@@ -59,6 +59,62 @@ final class ShutterFeedbackTests: XCTestCase {
         XCTAssertEqual(feedback.count, 1)
     }
 
+    // MARK: - Live Photo press parity with Photo (ORTU build 1545 follow-on)
+
+    @MainActor
+    func test_model_liveCapture_firesPhotoShutterFeedbackOnce() {
+        // Live one-tap capture must feel like Photo: same haptic + shutterFlash bump at press instant.
+        let feedback = RecordingShutterFeedback()
+        let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
+        model.captureModeStub = .live
+        let flashBefore = model.shutterFlash
+
+        model.shutterPressed()
+
+        XCTAssertEqual(feedback.count, 1,
+                       "Live capture start must fire the Photo shutter haptic exactly once")
+        XCTAssertEqual(model.shutterFlash, flashBefore &+ 1,
+                       "Live capture start must bump shutterFlash (screen blink) like Photo")
+    }
+
+    @MainActor
+    func test_model_videoStartStop_doesNotFirePhotoShutterFeedback() {
+        // Video must keep today's feel — no Photo blink/haptic on start or stop.
+        let feedback = RecordingShutterFeedback()
+        let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
+        model.captureModeStub = .video
+        let flashBefore = model.shutterFlash
+
+        model.shutterPressed()   // start (sim: CameraSession no-ops)
+        model.shutterPressed()   // stop
+
+        XCTAssertEqual(feedback.count, 0,
+                       "Video start/stop must not fire the Photo shutter haptic")
+        XCTAssertEqual(model.shutterFlash, flashBefore,
+                       "Video start/stop must not bump shutterFlash")
+    }
+
+    @MainActor
+    func test_model_liveEarlyStop_doesNotFireAgain() {
+        // Second press while Live is recording is an escape hatch stop — not a second shutter.
+        let feedback = RecordingShutterFeedback()
+        let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
+        model.captureModeStub = .live
+
+        model.shutterPressed()   // start → one fire; recordVideo() sets isRecordingVideo
+        XCTAssertEqual(feedback.count, 1)
+        XCTAssertTrue(model.isRecordingVideo,
+                      "Live start must mark recording so a second press is early-stop")
+        let flashAfterStart = model.shutterFlash
+
+        model.shutterPressed()   // early stop
+
+        XCTAssertEqual(feedback.count, 1,
+                       "Live early-stop must not fire a second Photo shutter haptic")
+        XCTAssertEqual(model.shutterFlash, flashAfterStart,
+                       "Live early-stop must not bump shutterFlash again")
+    }
+
     // MARK: - The pure timing law (the contract a rig asserts)
 
     /// Build a timeline from a compact script of (kind, atSeconds) so each case reads like a story.
