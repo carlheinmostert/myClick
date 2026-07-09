@@ -117,6 +117,11 @@ final class LightTableSession: ObservableObject {
     private let obscurer: any ImageObscuring
     private let manualCapture: ManualFaceCapture
 
+    /// Still-fidelity recogniser for PROTOCOL §8.16 auto re-render on roster change. Late-bound (same
+    /// pattern as `liveRosterProvider`) so the owner can capture `self` after `init`. Nil disables
+    /// still auto re-render (tests that don't wire it keep the prior badge-only behaviour).
+    private var stillRecognizer: (any StillRecognizing)?
+
     /// Live roster for the #668 develop-time hard re-check (PROTOCOL §8.16). Returns nil when the
     /// roster is uncertain (offline / decrypt failed) so the gate fail-closes. Late-bound via
     /// `setLiveRosterProvider` when the owner needs to capture `self` (same pattern as the video
@@ -138,7 +143,8 @@ final class LightTableSession: ObservableObject {
          obscurer: any ImageObscuring = SegmentationObscurer(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
          defaults: UserDefaults = .standard,
-         liveRoster: @escaping () -> (roster: [EnrolledPerson], known: Bool) = { ([], true) }) {
+         liveRoster: @escaping () -> (roster: [EnrolledPerson], known: Bool) = { ([], true) },
+         stillRecognizer: (any StillRecognizing)? = nil) {
         self.store = store
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
@@ -146,6 +152,7 @@ final class LightTableSession: ObservableObject {
         self.manualCapture = manualCapture
         self.settingsDefaults = defaults
         self.liveRosterProvider = liveRoster
+        self.stillRecognizer = stillRecognizer
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
         self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
         self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
@@ -154,6 +161,11 @@ final class LightTableSession: ObservableObject {
     /// Late-bind the live roster provider after the owner finishes `init` (captures `self` safely).
     func setLiveRosterProvider(_ provider: @escaping () -> (roster: [EnrolledPerson], known: Bool)) {
         liveRosterProvider = provider
+    }
+
+    /// Late-bind the still recogniser used by auto pixel re-render on roster change.
+    func setStillRecognizer(_ recognizer: (any StillRecognizing)?) {
+        stillRecognizer = recognizer
     }
 
     /// Count of frames needing the attention badge (#668) — rolls up to the Light Table entry and app icon.
@@ -531,6 +543,168 @@ final class LightTableSession: ObservableObject {
         }
         sem.wait()
         return try outcome.get()
+    }
+
+
+    // MARK: - Auto pixel re-render on roster change (PROTOCOL §8.16 / #668 stub)
+
+    /// Result of scanning the table for items whose cached render no longer matches the live roster.
+    struct RosterRerenderPlan: Equatable {
+        /// Still ids that need an immediate in-process re-obscure.
+        var stillIDs: [UUID] = []
+        /// Video ids that must be reset to `.rendering` and re-enqueued on the video worker.
+        var videoIDs: [UUID] = []
+        var isEmpty: Bool { stillIDs.isEmpty && videoIDs.isEmpty }
+    }
+
+    /// Ids whose cached roster-version stamp no longer matches the live roster (or whose stamp is
+    /// missing). Skips `.rendering` videos (already in flight). Uncertain roster ⇒ empty plan
+    /// (fail-closed: develop stays blocked; we do not invent a re-render against unknown consent).
+    func itemsNeedingRosterRerender() -> RosterRerenderPlan {
+        let live = liveRosterProvider()
+        guard live.known else { return RosterRerenderPlan() }
+        var plan = RosterRerenderPlan()
+        for frame in frames where !pendingShred.contains(frame.id) {
+            if frame.state == .rendering { continue }
+            let stamp = RosterVersionStamp.make(roster: live.roster, clickRefs: frame.contributingClickIDs)
+            guard !RosterVersionStamp.matches(cached: frame.rosterVersionStamp, live: stamp) else { continue }
+            if frame.isVideo {
+                plan.videoIDs.append(frame.id)
+            } else {
+                plan.stillIDs.append(frame.id)
+            }
+        }
+        return plan
+    }
+
+    /// Re-recognise + re-obscure ONE still against the live roster, persist the new pixels, stamp the
+    /// new roster version, and raise `.consentChanged` so develop still needs tap→read→OK.
+    /// Fail-closed: any decrypt / recognise / obscure / persist failure leaves the prior render and
+    /// surfaces `lastError`. Returns true when pixels were rewritten.
+    @discardableResult
+    func rerenderStillForRosterChange(_ id: UUID) -> Bool {
+        guard let frame = frames.first(where: { $0.id == id }), !frame.isVideo else { return false }
+        guard let recognizer = stillRecognizer else {
+            // Recogniser not wired — raise the badge only (prior stub behaviour) so develop stays gated.
+            _ = try? evaluateConsentBeforeOK(id)
+            return false
+        }
+        let live = liveRosterProvider()
+        guard live.known else {
+            lastError = "Couldn't confirm who's recognised right now — re-render is blocked until consent is re-checked."
+            return false
+        }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to refresh consent. Nothing was changed."
+            print("[LightTable] roster re-render: decrypt failed for \(id): \(error)")
+            return false
+        }
+        // Same fail-closed whole-frame obscure the Mode B path uses when recognition returns nil.
+        let item = recognizer.process(original, roster: live.roster)
+            ?? ReviewItem(id: UUID(), original: original,
+                          faces: [ReviewFace(rect: CGRect(origin: .zero,
+                                                          size: CGSize(width: original.width,
+                                                                       height: original.height)),
+                                             isMatch: false, isHidden: true)])
+        // Preserve photographer-placed MANUAL masks (blur-only, never recognised) — roster re-match
+        // only replaces the detected set. Manual masks can only ADD obscuring.
+        let manualFaces = frame.faces.filter { $0.source == "manual" }.map(FaceBridge.face)
+        var faces = item.faces
+        faces.append(contentsOf: manualFaces)
+        let hiddenRects = faces.filter(\.isHidden).map(\.rect)
+        let style = effectiveStyle(for: id)
+        guard let render = obscurer.obscure(original, blurring: hiddenRects,
+                                            style: style, quality: .develop) else {
+            lastError = "Couldn't refresh that photo for the new consent. Nothing was changed."
+            print("[LightTable] roster re-render: obscure failed for \(id) (fail-closed).")
+            return false
+        }
+        let stamp = RosterVersionStamp.make(roster: live.roster, clickRefs: frame.contributingClickIDs)
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces, styleToken: style.token)
+            try store.markRerenderedForConsentChange(id, stamp: stamp)
+            // Mirror the sidecar we just wrote so in-memory matches disk (badge + stamp + faces).
+            if let i = frames.firstIndex(where: { $0.id == id }),
+               let item = try store.loadAll().first(where: { $0.id == id }) {
+                frames[i].rosterVersionStamp = item.rosterVersionStamp
+                frames[i].attentionReasons = item.attentionReasons ?? [.awaitingReview, .consentChanged]
+                frames[i].attentionAcknowledgedAt = item.attentionAcknowledgedAt
+                frames[i].faces = item.faces
+            }
+            return true
+        } catch {
+            lastError = "Couldn't save the refreshed photo. Nothing was changed."
+            print("[LightTable] roster re-render: persist failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// Reset ONE rendered video to `.rendering` so the background worker re-runs against the live
+    /// roster. Returns the id when reset (caller enqueues the worker); nil on failure / not a video.
+    @discardableResult
+    func resetVideoForRosterRerender(_ id: UUID) -> UUID? {
+        guard let frame = frames.first(where: { $0.id == id }), frame.isVideo else { return nil }
+        guard frame.state != .rendering else { return id }   // already in flight
+        do {
+            try store.markVideoNeedsRerender(id)
+            let placeholder = Self.neutralVideoPlaceholder()
+            if let i = frames.firstIndex(where: { $0.id == id }) {
+                frames[i].state = .rendering
+                frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: placeholder)
+                frames[i].render = nil
+                frames[i].faces = []
+                frames[i].rosterVersionStamp = nil
+                frames[i].attentionReasons = [.awaitingReview, .consentChanged]
+                frames[i].attentionAcknowledgedAt = nil
+            }
+            clampIndex()
+            return id
+        } catch {
+            lastError = "Couldn't refresh that video for the new consent. Nothing was changed."
+            print("[LightTable] roster re-render: video reset failed for \(id): \(error)")
+            return nil
+        }
+    }
+
+    /// Scan the table and re-render every item whose roster stamp is stale. Stills re-obscure
+    /// in-process; videos are reset to `.rendering` and returned for the caller to enqueue on the
+    /// video worker. No-op when the roster is uncertain or every stamp still matches.
+    @discardableResult
+    func rerenderForRosterChange() -> [UUID] {
+        let plan = itemsNeedingRosterRerender()
+        guard !plan.isEmpty else { return [] }
+        for id in plan.stillIDs {
+            _ = rerenderStillForRosterChange(id)
+        }
+        var videoEnqueue: [UUID] = []
+        for id in plan.videoIDs {
+            if let reset = resetVideoForRosterRerender(id) {
+                videoEnqueue.append(reset)
+            }
+        }
+        return videoEnqueue
+    }
+
+    /// Content-free neutral grey tile for a video mid re-render (never a scene frame).
+    private static func neutralVideoPlaceholder() -> CGImage {
+        let side = 256
+        if let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.setFillColor(gray: 0.16, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            if let image = ctx.makeImage() { return image }
+        }
+        // 1x1 fallback — unreachable on supported devices; never force-unwrap.
+        let cs = CGColorSpaceCreateDeviceGray()
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.setFillColor(gray: 0.16, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        return ctx.makeImage()!
     }
 
     /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the

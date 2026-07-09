@@ -601,6 +601,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             guard let self else { return ([], false) }
             return (self.currentRoster(), true)
         }
+        // Still-fidelity recogniser for PROTOCOL §8.16 auto pixel re-render on roster change.
+        lightTable?.setStillRecognizer(
+            CaptureProcessor(detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
+                             pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold())))
         // Fresh roster at render time (PROTOCOL §8.16 — frozen clickRefs, live roster). Empty ⇒ obscure-all.
         videoRenderWorker?.setRosterProvider { [weak self] in self?.currentRoster() ?? [] }
         // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
@@ -608,6 +612,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         videoRenderWorker?.setOnRendered { [weak self] rendered in
             Task { @MainActor in
                 var reasons: [AttentionReason] = [.awaitingReview]
+                // Preserve consentChanged across a roster-driven video re-render finish.
+                if self?.lightTable?.frames.first(where: { $0.id == rendered.id })?
+                    .attentionReasons.contains(.consentChanged) == true {
+                    reasons.append(.consentChanged)
+                }
                 if rendered.timeline.tracks.contains(where: { $0.verdict == .obscure && $0.personID == nil }) {
                     reasons.append(.unresolvedTrack)
                 }
@@ -1299,6 +1308,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // this pass was clean, stop any chain in flight (the surface has healed). Done on the main actor,
             // inside the same publish hop, so the retry-task state and the @Published snapshot stay coherent.
             self.reactToDecryptShortfall(snapshot.hadDecryptShortfall)
+            // PROTOCOL §8.16 / #668: when the live roster moved, re-render pocket pixels so the Light Table
+            // shows the re-consented obscure (revocation obscures, addition reveals). Videos are reset to
+            // `.rendering` and re-enqueued on the background worker; stills re-obscure in-process.
+            let videoIDs = self.lightTable?.rerenderForRosterChange() ?? []
+            if !videoIDs.isEmpty {
+                self.videoRenderWorker?.enqueue(videoIDs)
+            }
         }
     }
 

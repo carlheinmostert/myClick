@@ -24,4 +24,6 @@ enum StoreError: Error, Equatable {
     /// A Live Photo pocket item was asked to develop, but no `LivePhotoSaving` conformer was supplied (#669).
     /// Fail loud — never silently fall back to plain video or still-only develop.
     case livePhotoSaverUnavailable(UUID)
+    /// A video-only pocket operation was asked of a still (or an item with no original movie).
+    case notAVideo(UUID)
 }
