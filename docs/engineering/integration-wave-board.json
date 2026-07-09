@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1558",
-        "integTip": "2bed3a2b",
+        "number": "1559",
+        "integTip": "038d4b67",
         "installedAt": "2026-07-09"
       },
       "tier2PR": null,
@@ -897,7 +897,7 @@
           "featureBranch": "feat/video-live-photo-spine",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass retained; O2 Pass retained @1558 — unmerged; do NOT merge until Carl says go",
+          "intoInteg": "Pass retained; O2 Pass retained @1559 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/admiring-poitras-63fa19",
           "tests": [
             {
@@ -917,9 +917,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack stack/ortu-device-test tip 2bed3a2b; build 1558 installed+launched on CHM (D13+show-anyway+roster stacked). Install OK. R/T/U/O2 Pass retained — do not ask retest. Y/Z/AA Pending retest. Do NOT mark Merged.",
+          "notes": "Local ORTU stack tip 038d4b67; build 1559 installed on CHM (D13+show-anyway+roster StoreError course-correct cherry-pick of 591c652e). Install OK; launch may need unlock. R/T/U/O2 Pass retained — do not ask retest. Y/Z still Pending (not judged). AA Pending retest @1559. Do NOT mark Merged / do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1558",
+          "build": "1559",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
@@ -957,7 +957,7 @@
           "featureBranch": "feat/capture-mode-pill",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass @1558 — unmerged; do NOT merge until Carl says go",
+          "intoInteg": "Pass @1559 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/capture-mode-pill",
           "tests": [
             {
@@ -970,16 +970,16 @@
               "id": "R",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1558 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1559 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1558 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1559 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1558",
+          "build": "1559",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
         },
         {
@@ -987,37 +987,37 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass @1558 — unmerged; do NOT merge until Carl says go",
+          "intoInteg": "Pass @1559 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-rollup-sync",
           "tests": [
             {
               "id": "T",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1558 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1559 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1558 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1559 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1558"
+          "build": "1559"
         },
         {
           "label": "U",
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass retained @1558 — unmerged; do NOT merge until Carl says go",
+          "intoInteg": "Pass retained @1559 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-layout",
           "tests": [
             {
               "id": "U",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1558 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1559 — do not ask retest. NOT Merged."
             },
             {
               "id": "U5",
@@ -1042,9 +1042,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1558 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1559 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1558"
+          "build": "1559"
         },
         {
           "label": "V",
@@ -1125,60 +1125,60 @@
           "label": "Y",
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
-          "intoInteg": "Pending @1558 — not yet judged (Carl testing roster+show-anyway path); do NOT merge until Carl says go",
-          "notes": "D13 still Pending @1558 @ 2bed3a2b — not yet judged; Carl was testing roster+show-anyway path. Do NOT merge integ. R/T/U/O2 Pass retained.",
+          "intoInteg": "Pending @1559 — not yet judged; do NOT merge until Carl says go",
+          "notes": "D13 still Pending — not yet judged @1559 stack (038d4b67). Do NOT merge integ. R/T/U/O2 Pass retained.",
           "tests": [
             {
               "id": "Y1",
               "status": "Pending",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Build 1558 — not yet judged (Carl testing roster+show-anyway path)."
+              "notes": "Build 1559 — not yet judged."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1558"
+          "build": "1559"
         },
         {
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Pending @1558 — not yet judged (Carl testing roster+show-anyway path); do NOT merge until Carl says go",
-          "notes": "Show-anyway still Pending @1558 @ 2bed3a2b — not yet judged; Carl was testing roster+show-anyway path. Do NOT merge integ. R/T/U/O2 Pass retained.",
+          "intoInteg": "Pending @1559 — not yet judged; do NOT merge until Carl says go",
+          "notes": "Show-anyway still Pending — not yet judged @1559 stack (038d4b67). Do NOT merge integ. R/T/U/O2 Pass retained.",
           "tests": [
             {
               "id": "Z1",
               "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Build 1558 — not yet judged (Carl testing roster+show-anyway path)."
+              "notes": "Build 1559 — not yet judged."
             },
             {
               "id": "Z2",
               "status": "Pending",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Build 1558 — not yet judged (Carl testing roster+show-anyway path)."
+              "notes": "Build 1559 — not yet judged."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1558"
+          "build": "1559"
         },
         {
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Pending @1559 — StoreError course-correct installed; do NOT merge until Carl says go",
-          "notes": "Build 1559 @ 038d4b67 (fix tip 591c652e on feat/lt-roster-rerender-store-fix): course-correct for StoreError.crypto (rawValue 1) on roster video re-render. Keep prior render; restore on failure instead of shred; Pass 1 forced; alert title not Capture failed. Retest AA1/AA2. Do NOT merge integ.",
+          "intoInteg": "Pending retest @1559 — StoreError course-correct installed (OK; launch may need unlock); do NOT merge until Carl says go",
+          "notes": "Build 1559 on CHM @ 038d4b67 (cherry-pick of 591c652e on feat/lt-roster-rerender-store-fix). StoreError 1 = .crypto; root cause: roster video reset shredded sealed original on failure. Fix: keep prior render, force Pass 1, restore on failure, better alert copy (not Capture failed). Install OK; launch may need unlock. AA1/AA2 Pending retest @1559. R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
               "status": "Pending",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Build 1559 — retest roster shrink → multi-video re-render completes (or recoverable restore, no shred / no Capture failed)"
+              "notes": "Fail→Pending retest @1559 — StoreError.crypto (1): reset shredded sealed original; fix keeps prior render / Pass 1 / restore on failure. Install OK; launch may need unlock."
             },
             {
               "id": "AA2",
               "status": "Pending",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Build 1559 — retest after AA1"
+              "notes": "Pending retest @1559 after AA1 — install OK; launch may need unlock."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "636146bc",
+      "tip": "be519327",
       "deviceBuild": null
     }
   ],
