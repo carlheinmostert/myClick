@@ -1182,9 +1182,9 @@
             },
             {
               "id": "AA2",
-              "status": "Pending",
+              "status": "Pass",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Build 1560 — retest after AA1 · Pending retest @1562 with D13 critical-only."
+              "notes": "Pass @1562 with AA1 — attention / Develop gate still honest after re-render. Do NOT ask retest of leave/return quirk unless he complains later."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1207,7 +1207,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "288f5eeb",
+      "tip": "e0c77523",
       "deviceBuild": null
     }
   ],
