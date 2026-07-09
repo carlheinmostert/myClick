@@ -36,6 +36,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// so a still face's outline doesn't buzz. LIVE PREVIEW ONLY — never baked into the saved photo.
     @Published var recognisedFaces: [RecognisedFace] = []
     @Published var lastError: String?
+    /// Title for the generic `lastError` alert. Capture failures keep "Capture failed"; roster / video
+    /// re-render failures use a distinct title so a mid-batch Light Table refresh is not mislabelled.
+    @Published var lastErrorTitle: String = "Capture failed"
     /// True when the camera failed to start specifically because access is denied/restricted (#299). The
     /// view shows a distinct "camera access needed" alert with an Open-Settings button — a path the user
     /// can actually act on — instead of the generic `lastError` "Capture failed" message, which is for
@@ -633,13 +636,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self?.lightTable?.updateVideoRenderProgress(id: id, progress: progress)
             }
         }
-        // Fail-loud out of `.rendering`: shred the sealed original and drop the strip placeholder so a
-        // mux/render failure never leaves a forever-"Rendering…" tile (O2 mic-on hang).
+        // Fail-loud out of `.rendering`. First-time capture renders (no prior obscured movie) still
+        // shred so a forever-"Rendering…" tile cannot linger (O2 mic-on hang). Roster-driven
+        // re-renders keep the prior obscured movie and never destroy the sealed original — shredding
+        // mid-batch was the StoreError-1 / empty-spinner failure mode on device.
         videoRenderWorker?.setOnRenderFailed { [weak self] id, error in
             Task { @MainActor in
                 guard let self else { return }
-                self.lastError = "That video couldn't finish rendering. \(error.localizedDescription)"
-                try? self.lightTable?.confirmShred(id)
+                let restored = self.lightTable?.restoreVideoAfterFailedRerender(id) == true
+                if restored {
+                    self.lastErrorTitle = "Couldn't refresh"
+                    self.lastError = "That video couldn't refresh for the new consent. The previous version is still here — try again after consent settles."
+                } else {
+                    self.lastErrorTitle = "Couldn't finish rendering"
+                    self.lastError = "That video couldn't finish rendering. \(Self.userFacingStoreError(error))"
+                    try? self.lightTable?.confirmShred(id)
+                }
             }
         }
         // Show-anyway / track correction (#669): loupe editorial reveals enqueue a Pass-2 re-render that
@@ -2312,6 +2324,42 @@ extension ViewfinderModel: CameraSessionDelegate {
             }
             await self.processVideoCapture(url: url)
         }
+    }
+
+    /// Plain-English surface for store / crypto failures — never dump `MyClick.StoreError error N`.
+    private static func userFacingStoreError(_ error: Error) -> String {
+        if let store = error as? StoreError {
+            switch store {
+            case .crypto:
+                return "Couldn't open the sealed original for that clip."
+            case .blobMissing:
+                return "A sealed file for that clip is missing."
+            case .itemNotFound:
+                return "That clip is no longer on the Light Table."
+            case .codec:
+                return "Couldn't decode that clip."
+            case .journalCorrupt:
+                return "The Light Table index looks damaged — reopen the app and try again."
+            case .shredIncomplete:
+                return "Couldn't fully clear that clip."
+            case .keychain:
+                return "Couldn't reach the on-device key for that clip."
+            case .notAVideo:
+                return "That item isn't a video."
+            case .videoSaverUnavailable, .livePhotoSaverUnavailable:
+                return "Photos saving isn't available right now."
+            case .developBlocked(_, let reason):
+                switch reason {
+                case .attentionRequired:
+                    return "Review this item and tap OK before developing to Photos."
+                case .rosterUncertain, .rosterChanged:
+                    return "Couldn't confirm who's recognised right now."
+                case .stillRendering:
+                    return "That video is still finishing."
+                }
+            }
+        }
+        return error.localizedDescription
     }
 }
 

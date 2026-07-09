@@ -156,7 +156,63 @@ final class RosterAutoRerenderTests: XCTestCase {
         XCTAssertNil(item.rosterVersionStamp)
         XCTAssertNil(item.attentionAcknowledgedAt)
         XCTAssertTrue(item.attentionReasons?.contains(.consentChanged) == true)
-        XCTAssertThrowsError(try store.decryptRenderVideo(id))
+        // Prior render bytes are KEPT as a recoverable fallback (StoreError-1 course-correct) —
+        // tracks are cleared so the worker still runs Pass 1 against the new roster.
+        XCTAssertNoThrow(try store.decryptRenderVideo(id))
+        XCTAssertNil(item.videoTracks)
+    }
+
+    func test_restoreVideoAfterFailedRerender_keepsPriorRender() throws {
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let id = try store.putRenderingVideo(originalMovie: Data([0x00, 0x01]),
+                                             placeholderThumbnail: solid())
+        try store.setVideoRender(id: id, renderMovie: Data([0xBB, 0xCC]), posterRender: solid(70),
+                                 faces: [], rosterVersionStamp: "old")
+        try store.markVideoNeedsRerender(id)
+        XCTAssertEqual(try XCTUnwrap(try store.loadAll().first { $0.id == id }).state, .rendering)
+
+        XCTAssertTrue(try store.restoreVideoAfterFailedRerender(id))
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(item.state, .undecided)
+        XCTAssertEqual(try store.decryptRenderVideo(id), Data([0xBB, 0xCC]))
+        XCTAssertTrue(item.attentionReasons?.contains(.consentChanged) == true)
+        // Sealed original must still be intact — never shredded on re-render failure.
+        XCTAssertEqual(try store.decryptOriginalVideo(id), Data([0x00, 0x01]))
+    }
+
+    func test_markVideoNeedsRerender_thenWorkerPass1_notTimelineOverride() throws {
+        // Regression for StoreError-1: keeping the prior render must not make the worker skip Pass 1
+        // with a stale (cleared) timeline — override requires non-empty tracks.
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let id = try store.putRenderingVideo(originalMovie: Data([0x01]),
+                                             placeholderThumbnail: solid())
+        let tracks = VideoTrackTimeline(tracks: [
+            VideoTrack(
+                id: UUID(),
+                observations: [
+                    VideoTrackObservation(
+                        frameIndex: 0,
+                        rect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                        isMatch: false,
+                        similarity: 0,
+                        personID: nil,
+                        personName: nil,
+                        associationAmbiguous: false)
+                ],
+                personID: nil,
+                personName: nil,
+                verdict: .obscure)
+        ])
+        try store.setVideoRender(id: id, renderMovie: Data([0xCC]), posterRender: solid(60),
+                                 faces: [], videoTracks: tracks, rosterVersionStamp: "stale")
+        try store.markVideoNeedsRerender(id)
+        let after = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertNil(after.videoTracks)
+        XCTAssertNoThrow(try store.decryptRenderVideo(id))
+        // Mimic worker kick gate: empty/nil tracks ⇒ no override even though render decrypts.
+        let overrideEligible = (try? store.videoTracks(for: id))?.tracks.isEmpty == false
+            && (try? store.decryptRenderVideo(id)) != nil
+        XCTAssertFalse(overrideEligible)
     }
 
     func test_session_resetVideo_updatesInMemoryFrame() throws {

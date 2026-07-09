@@ -1178,8 +1178,8 @@ struct ViewfinderView: View {
             if isReviewing { showHub = false }
         }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
-        .alert("Capture failed", isPresented: $showError) {
-            Button("OK") { model.lastError = nil }
+        .alert(model.lastErrorTitle, isPresented: $showError) {
+            Button("OK") { model.lastError = nil; model.lastErrorTitle = "Capture failed" }
         } message: {
             Text(model.lastError ?? "")
         }
