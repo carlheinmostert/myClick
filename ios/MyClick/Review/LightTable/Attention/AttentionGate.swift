@@ -18,6 +18,7 @@ enum AttentionReason: String, Codable, Equatable, Sendable, CaseIterable {
 enum AttentionGate {
     /// An item needs the attention badge when it is reviewable (not still `.rendering`) and
     /// either has never been acknowledged, or carries an unacknowledged reason.
+    /// Acknowledgement is tap→OK **or** film-strip front-and-centre dwell ≥1s (`AttentionDwellAck`).
     static func needsAttention(
         state: PocketState,
         reasons: [AttentionReason]?,

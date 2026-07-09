@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Per-item Light Table attention badge (#668 / design note §5 / D10–D11).
 /// White-on-red via the shared `CountBadge` — the one sanctioned non-monochrome exception.
-/// Tap opens the read→OK sheet; acknowledgement clears the badge and unlocks develop.
+/// Tap opens the read→OK sheet. Acknowledgement also happens automatically after ≥1s
+/// front-and-centre on the film strip (`AttentionDwellAck`) — like streaming “seen”.
 struct LightTableAttentionBadge: View {
     let reasons: [AttentionReason]
     var onTap: () -> Void
