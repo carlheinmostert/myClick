@@ -387,6 +387,13 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try journal.upsert(record)
     }
 
+    /// Read the Pass-1 track timeline for a video item (#669 re-render path). Nil when absent (legacy /
+    /// still / first-time render). Fail-loud if the id is unknown.
+    func videoTracks(for id: UUID) throws -> VideoTrackTimeline? {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.videoTracks
+    }
+
     /// Whether a pocket item is a Live Photo (#669). O(1) sidecar read.
     func isLivePhoto(_ id: UUID) throws -> Bool {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }

@@ -125,6 +125,23 @@ final class LivePhotoPocketItemTests: XCTestCase {
         XCTAssertFalse(revealed.shouldObscure(onFrame: 0))
     }
 
+    func test_editorialObscure_clearsRevealAndReblurs() {
+        let trackID = UUID()
+        var timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: trackID, observations: [
+                VideoTrackObservation(frameIndex: 0, rect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                                      isMatch: false, similarity: 0, personID: nil, personName: nil,
+                                      associationAmbiguous: false)
+            ], personID: nil, personName: nil, verdict: .obscure)
+        ])
+        timeline = timeline.applyingEditorialReveal(trackID: trackID)
+        timeline = timeline.applyingEditorialObscure(trackID: trackID)
+        let track = timeline.tracks[0]
+        XCTAssertEqual(track.editorialReveal, false)
+        XCTAssertEqual(track.verdict, .obscure)
+        XCTAssertTrue(track.shouldObscure(onFrame: 0))
+    }
+
     func test_streamSharedCopy_reobscuresEditorialReveal() throws {
         let face = FaceRecord(id: UUID(),
                               rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5),

@@ -52,6 +52,28 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(f.name, "Sam")
     }
 
+    // Show-anyway = A (#669): revealing an UNNAMED stranger is an editorial reveal — clear for develop,
+    // but Stream must re-obscure (no person id).
+    func test_setHidden_unblurringStranger_setsEditorialReveal() {
+        var f = ReviewFace(rect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                           isMatch: false, isHidden: true)
+        f.setHidden(false)
+        XCTAssertFalse(f.isHidden)
+        XCTAssertTrue(f.editorialReveal)
+        XCTAssertNil(f.personID)
+    }
+
+    // Re-blurring clears the editorial reveal (AH33 parity for Show-anyway).
+    func test_setHidden_reblurringEditorialReveal_clearsFlag() {
+        var f = ReviewFace(rect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                           isMatch: false, isHidden: true)
+        f.setHidden(false)
+        XCTAssertTrue(f.editorialReveal)
+        f.setHidden(true)
+        XCTAssertFalse(f.editorialReveal)
+        XCTAssertTrue(f.isHidden)
+    }
+
     static func solid() -> CGImage {
         let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

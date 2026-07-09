@@ -98,12 +98,25 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
 
     /// Apply Show-anyway = A on a whole track (#669): editorial reveal for develop-to-Photos without
     /// asserting roster identity. Returns a new timeline; caller re-renders from the sealed original.
+    /// Unknown `trackID` leaves the timeline unchanged (idempotent).
     func applyingEditorialReveal(trackID: UUID) -> VideoTrackTimeline {
         var copy = self
         guard let i = copy.tracks.firstIndex(where: { $0.id == trackID }) else { return copy }
         copy.tracks[i].editorialReveal = true
         copy.tracks[i].verdict = .keep
         // Do not assert identity — Stream consent stays hard (no personID to clear distribute).
+        copy.tracks[i].personID = nil
+        copy.tracks[i].personName = nil
+        return copy
+    }
+
+    /// Clear a Show-anyway editorial reveal (re-blur the whole track). Mirrors stills AH33: blurring drops
+    /// identity + editorialReveal. Caller re-renders from the sealed original.
+    func applyingEditorialObscure(trackID: UUID) -> VideoTrackTimeline {
+        var copy = self
+        guard let i = copy.tracks.firstIndex(where: { $0.id == trackID }) else { return copy }
+        copy.tracks[i].editorialReveal = false
+        copy.tracks[i].verdict = .obscure
         copy.tracks[i].personID = nil
         copy.tracks[i].personName = nil
         return copy

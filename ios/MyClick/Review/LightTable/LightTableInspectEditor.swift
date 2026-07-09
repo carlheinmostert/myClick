@@ -304,9 +304,18 @@ struct LightTableInspectEditor: View {
     private let obscurer: ImageObscuring = SegmentationObscurer()
     private let manualCapture = ManualFaceCapture()
 
-    /// Editing is only possible once the original decrypted. Without it there is nothing to re-obscure
-    /// against, so markers render for context but do not accept taps/handles (fail-loud, not fake).
-    private var editable: Bool { original != nil }
+    /// Editing is possible once the still original decrypted (stills / Live shutter), OR when this is a
+    /// video with a Pass-1 track timeline (#669 Show-anyway). Video has no still original — corrections
+    /// go through `showAnywayTrack` + re-render, not the still re-obscure path.
+    private var editable: Bool {
+        if original != nil { return true }
+        return frame.isVideo && frame.videoTracks != nil && !frame.isRendering
+    }
+
+    /// True when Show-anyway / Blur must target a whole video track (product call A), not a still face.
+    private var isVideoTrackCorrection: Bool {
+        frame.isVideo && frame.videoTracks != nil && !frame.isRendering
+    }
 
     /// The blur rects (hidden faces) — the obscurer input, and the change key for the display cache.
     private var blurRects: [CGRect] { editFaces.filter { $0.isHidden }.map { $0.rect } }
@@ -452,7 +461,10 @@ struct LightTableInspectEditor: View {
         // Picking a member un-blurs the face here and teaches their profile (quality-gated, against the in-memory
         // original); "Show anyway" reveals it without identifying (the old toggle). A plain list of names matches
         // the review screen's minimal style — the SAME dialog `ReviewView` shows, now on the live surface.
-        .confirmationDialog("Who is this?",
+        //
+        // VIDEO (#669 / product call A): same menu, but Unblur / Blur is a WHOLE-CLIP editorial reveal on the
+        // tapped track (re-render from sealed original). Stream consent stays hard — no person id asserted.
+        .confirmationDialog(isVideoTrackCorrection ? "Who is this in the clip?" : "Who is this?",
                             isPresented: Binding(get: { whoIsThisFaceId != nil },
                                                  set: { if !$0 { whoIsThisFaceId = nil } }),
                             titleVisibility: .visible) {
@@ -465,17 +477,31 @@ struct LightTableInspectEditor: View {
                 }
                 .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
             }
-            // AH21 — "Show anyway" becomes a deliberate Blur / Unblur, so blurring/revealing happens THROUGH the
-            // menu (a stray tap never flips it): Unblur reveals a hidden face, Blur re-hides a revealed one.
-            Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
-                if let id = whoIsThisFaceId { toggleDetected(id: id) }
-                whoIsThisFaceId = nil
+            // Stills: AH21 Blur / Unblur through the menu. Video: Show anyway / Blur again — whole-clip
+            // editorial reveal (product call A), accessibility id shared so the WhoIsThisRig still finds it.
+            if isVideoTrackCorrection {
+                Button((whoIsThisFace?.isHidden ?? true) ? "Show anyway" : "Blur again") {
+                    if let id = whoIsThisFaceId { toggleDetected(id: id) }
+                    whoIsThisFaceId = nil
+                }
+                .accessibilityIdentifier("who-is-this-blur-toggle")
+            } else {
+                Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
+                    if let id = whoIsThisFaceId { toggleDetected(id: id) }
+                    whoIsThisFaceId = nil
+                }
+                .accessibilityIdentifier("who-is-this-blur-toggle")
             }
-            .accessibilityIdentifier("who-is-this-blur-toggle")
             Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
                 .accessibilityIdentifier("who-is-this-cancel")
         } message: {
-            if let name = whoIsThisCurrentName {
+            if isVideoTrackCorrection {
+                if let name = whoIsThisCurrentName {
+                    Text("Identified as \(name). Pick a different name, or Show anyway for the whole clip (your Photos only — Streams still need consent).")
+                } else {
+                    Text("Identify this person, or Show anyway to keep them clear in the whole clip when you develop to Photos. Streams still re-blur without consent.")
+                }
+            } else if let name = whoIsThisCurrentName {
                 Text("Identified as \(name). Pick a different name, or blur / unblur.")
             } else {
                 Text("Identify this person, or unblur to reveal them.")
@@ -1855,6 +1881,28 @@ struct LightTableInspectEditor: View {
 
     private func toggleDetected(id: UUID) {
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
+        // VIDEO (#669 / product call A): Show-anyway is a WHOLE-CLIP editorial reveal on the track whose
+        // poster face was tapped. Persist timeline + enqueue re-render; do NOT run the still re-obscure path
+        // (there is no still original). Stream consent stays hard — no person id asserted.
+        if isVideoTrackCorrection {
+            let reveal = editFaces[i].isHidden   // currently hidden → Show anyway; currently clear → Blur again
+            let ok = session.showAnywayTrack(id: frame.id, trackID: id, reveal: reveal)
+            if ok {
+                // Refresh working copy from the session's updated poster faces (editorialReveal stamped).
+                if let updated = session.visibleFrames.first(where: { $0.id == frame.id }) {
+                    editFaces = updated.faces.map(FaceBridge.face)
+                    seedFingerprint = editFaces.map(FaceFingerprint.init)
+                    // Optimistic poster: drop the track from the blur set immediately while re-render runs.
+                    if let poster = updated.render ?? Optional(updated.thumbnail) {
+                        display = poster
+                        displayBlurKey = blurRects
+                    }
+                }
+            } else if let err = session.lastError {
+                correctionNote = (title: "Couldn't update that clip", message: err)
+            }
+            return
+        }
         // AH33 — flip the obscure state through `setHidden`, which BLURRING a recognised face CLEARS its identity
         // (a freshly-hidden matched face becomes a hidden UNNAMED face: name "", isMatch false), so `caption(for:)`
         // draws nothing and AH27 persistence stores no name. Blur-then-unblur does NOT restore the old name (the
@@ -1869,11 +1917,20 @@ struct LightTableInspectEditor: View {
     /// face (proximity guard, spec §14) the face stays blurred and the refusal is surfaced honestly. The
     /// re-obscure (and so the persist-on-close) follows the un-blur via `refreshDisplay()`. Clears the dialog
     /// either way. Identical outcome -> note copy to `ReviewView.identify`, so the two surfaces read as one.
+    ///
+    /// VIDEO: teach still needs a still crop. Until a movie-frame crop path lands, identify on video without a
+    /// still original surfaces honestly and leaves Show-anyway as the explicit whole-clip reveal.
     private func identify(faceId: UUID?, asPersonID personID: UUID) {
         defer { whoIsThisFaceId = nil }
         guard let faceId,
-              let original,
               let i = editFaces.firstIndex(where: { $0.id == faceId }) else { return }
+        guard let original else {
+            if isVideoTrackCorrection {
+                correctionNote = (title: "Identify needs a still",
+                                  message: "Naming someone in a clip isn't ready yet — use Show anyway to keep them clear when you develop to Photos. Streams still need consent.")
+            }
+            return
+        }
         let faceRect = editFaces[i].rect
         let outcome = session.identify(faceRect: faceRect, in: original, asPersonID: personID)
         let name = session.rosterMembers().first(where: { $0.id == personID })?.name ?? ""
@@ -1966,6 +2023,18 @@ struct LightTableInspectEditor: View {
         // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.
         selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
+        // VIDEO (#669): no still original — seed the poster as the display and keep track-correction editable.
+        // A failed still decrypt is only view-only for STILLS (and for video without a track timeline).
+        if frame.isVideo {
+            original = nil
+            display = frame.render ?? frame.thumbnail
+            displayBlurKey = blurRects
+            decryptFailed = (frame.videoTracks == nil || frame.isRendering)
+            if decryptFailed {
+                print("[LightTable] inspect: video \(frame.id) has no track timeline yet — Show-anyway unavailable.")
+            }
+            return
+        }
         do {
             original = try session.original(of: frame.id)
             refreshDisplay()
@@ -2013,7 +2082,11 @@ struct LightTableInspectEditor: View {
     /// (rect + hidden-state) fingerprint — an add, a remove, a moved/resized manual ellipse, or a
     /// detected-face hide/show toggle. On no change we skip the write entirely. Called on close, before
     /// paging away, AND before a dismiss-exit, so an edit is never lost.
+    ///
+    /// VIDEO: Show-anyway already persisted the timeline + enqueued re-render — skip the still applyFaceFix
+    /// path (no still original; fingerprint was re-seeded after the track write).
     private func persistIfChanged(for target: LightTableFrame) {
+        if target.isVideo { return }
         guard let original else { return }   // view-only: nothing was editable, nothing to persist
         guard editFaces.map(FaceFingerprint.init) != seedFingerprint else { return }
         guard let finalRender = obscurer.obscure(original, blurring: blurRects,

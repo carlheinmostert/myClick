@@ -633,6 +633,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 try? self.lightTable?.confirmShred(id)
             }
         }
+        // Show-anyway / track correction (#669): loupe editorial reveals enqueue a Pass-2 re-render that
+        // reuses the corrected sidecar timeline (worker kick path — never wipe editorialReveal via Pass 1).
+        lightTable?.setVideoReRender { [weak self] id in
+            self?.videoRenderWorker?.enqueue(id)
+        }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
         // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
