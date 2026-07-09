@@ -981,21 +981,21 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1540 — course-correct on feat/lt-attention-auto-ack (in progress); do NOT merge to integ",
-          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/light-table-attention-badge",
+          "intoInteg": "Fix ready @25145a58 — awaiting re-stack/device",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack",
           "tests": [
             {
               "id": "T",
               "text": "",
               "status": "Fail",
-              "notes": "build 1540 — badge does not auto-clear when front-and-centre in film strip mode (≥1s dwell). Course-correct on feat/lt-attention-auto-ack in progress. Do NOT merge integ."
+              "notes": "course-correct landed @25145a58 on feat/lt-attention-auto-ack (AttentionDwellAck + Gate + DevelopGate green). Film-strip: session.currentIndex ≥1s front-and-centre auto-acks attention badge; brief glance cancels. NOT on device — re-stack onto stack/ortu-device-test with U fix e069f6fb before CHM retest. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM. 1540 feedback: Fail — attention badge does not auto-clear when front-and-centre in film strip mode (≥1s dwell). Course-correct on feat/lt-attention-auto-ack (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack) in progress — do NOT merge to integ. Sibling polish still READY: feat/lt-roster-auto-rerender @ 38f497b2.",
+          "notes": "Course-correct landed on feat/lt-attention-auto-ack @ 25145a58 (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack). Film-strip: session.currentIndex ≥1s front-and-centre auto-acks attention badge; brief glance cancels. Tests green (AttentionDwellAck + Gate + DevelopGate). NOT on device — needs re-stack onto stack/ortu-device-test with U fix e069f6fb before CHM retest. intoInteg NOT Merged — do NOT merge to integ. Sibling polish still READY: feat/lt-roster-auto-rerender @ 38f497b2.",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1089,7 +1089,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3a950648",
+      "tip": "5d8f3f23",
       "deviceBuild": null
     }
   ],
