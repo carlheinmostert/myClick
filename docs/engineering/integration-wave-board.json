@@ -1178,7 +1178,7 @@
               "id": "AA2",
               "status": "Pending",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Pending retest @1559 after AA1 — install OK; launch may need unlock."
+              "notes": "Blocked by AA1 hang @1559 — course-correct in progress; do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "635e81d0",
+      "tip": "32ee1505",
       "deviceBuild": null
     }
   ],
