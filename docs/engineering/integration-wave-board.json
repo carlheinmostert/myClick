@@ -746,6 +746,12 @@
               "text": "",
               "status": "Pass",
               "notes": "finer brush + slider"
+            },
+            {
+              "id": "F5",
+              "text": "",
+              "status": "Pass",
+              "notes": "lock-on"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -862,7 +868,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3fad5a7a",
+      "tip": "02132767",
       "deviceBuild": null
     }
   ],
