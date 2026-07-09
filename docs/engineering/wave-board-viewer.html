@@ -1353,14 +1353,14 @@
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Pending retest @1558 — stacked local-only; do NOT merge until Carl says go",
-          "notes": "Stacked on local ORTU stack/ortu-device-test @ 2bed3a2b (union with attention dwell). Build 1558 install OK on CHM — Pending retest. Not Merged.",
+          "intoInteg": "Fail @1558 — course-correct on feat/lt-roster-rerender-store-fix; do NOT merge until Carl says go",
+          "notes": "Build 1558 @ 2bed3a2b: Fail — removed self from roster; LT videos started re-rendering then alert \"Capture failed … MyClick.StoreError error 1\". Course-correct in progress: feat/lt-roster-rerender-store-fix. Do NOT merge integ. R/T/U/O2 Pass retained.",
           "tests": [
             {
               "id": "AA1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Install OK @1558 — Pending retest: enrol/remove → stale LT items re-render."
+              "notes": "Build 1558 — removed self from roster; LT videos started re-rendering then alert \"Capture failed … MyClick.StoreError error 1\". Course-correct: feat/lt-roster-rerender-store-fix."
             },
             {
               "id": "AA2",
@@ -1389,7 +1389,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e9351f85",
+      "tip": "c992996e",
       "deviceBuild": null
     }
   ],
