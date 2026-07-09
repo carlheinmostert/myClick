@@ -438,6 +438,19 @@ struct LightTableInspectEditor: View {
                     }
                     .transition(.opacity)
                 }
+
+                // Bottom scrubbers are SIBLINGS of `trueGlass`, not children under its `.highPriorityGesture`.
+                // Device 1564: a Slider nested under the loupe pan/slide high-priority drag never received the
+                // finger — the photo moved instead. Mounting above the gesturing host (and above the band rack)
+                // means hit-testing delivers the touch to the scrub hit area first; photo pan still works
+                // everywhere above the control (Spacer is hit-transparent).
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                        .allowsHitTesting(false)
+                    loupeScrubOverlay
+                }
+                .frame(width: screen.width, height: screen.height)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
         }
         .ignoresSafeArea()
@@ -557,59 +570,8 @@ struct LightTableInspectEditor: View {
             // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
             chrome
 
-            // Live Photo key-photo scrub (#669 / D15) — ONLY for Live Photo items; scrubs the OBSCURED clip.
-            // TEMP: compact bottom control until #667 absorbs this into the self-expanding pill row.
-            if frame.isLivePhoto && !frame.isRendering {
-                VStack {
-                    Spacer()
-                    LivePhotoKeyPhotoScrub(
-                        frameID: frame.id,
-                        session: session,
-                        currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                        isFullResShutter: frame.keyPhotoIsFullResShutter)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 28)
-                }
-                .frame(width: region.size.width, height: region.size.height)
-                .position(x: region.midX, y: region.midY)
-                .allowsHitTesting(true)
-            }
-
-            // Video Show-anyway mid-clip scrub (#679 / day one): reach a frame where the person is
-            // visible, then tap the track marker → whole-clip editorial reveal. Not Live Photo
-            // (that surface already has the key-photo scrub; mid-clip Live follow-on).
-            if isVideoTrackCorrection && !frame.isLivePhoto {
-                VStack(spacing: 8) {
-                    Spacer()
-                    if videoScrubEmptyFaces {
-                        Text("No face at this time — scrub to where they appear, then tap")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 10)
-                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityIdentifier("loupe.video-show-anyway-empty")
-                    }
-                    VideoShowAnywayScrub(
-                        frameID: frame.id,
-                        session: session,
-                        scrubSeconds: $videoScrubSeconds,
-                        onMovieMeta: { duration, native, transform in
-                            videoScrubDuration = duration
-                            videoNativeSize = native
-                            videoPreferredTransform = transform
-                        },
-                        onScrub: { seconds in
-                            applyVideoScrub(timeSeconds: seconds)
-                        })
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 28)
-                }
-                .frame(width: region.size.width, height: region.size.height)
-                .position(x: region.midX, y: region.midY)
-                .allowsHitTesting(true)
-            }
+            // Scrubbers intentionally NOT here — they mount in `loupeScrubOverlay` AFTER the container's
+            // `.highPriorityGesture`, so the loupe pan/slide cannot starve the bottom Slider (device 1564).
         }
         // THE CONTAINER IS THE TRUE GLASS (item 22), NOT `geo.size`. Sizing the inner stack to `screen` here — and
         // establishing the named space + gestures + reporters on THIS sized stack below, before the `.position` —
@@ -687,6 +649,53 @@ struct LightTableInspectEditor: View {
         // `.position` only re-anchors the whole container — it does NOT re-expand the named space. On the sim,
         // where `geo.size == screen`, this is a no-op centre-in-itself.
         .position(x: geo.size.width / 2, y: geo.size.height / 2)
+    }
+
+    // MARK: loupe bottom scrubbers (sibling of trueGlass — must win over pan)
+
+    /// Live Photo key-photo scrub + video Show-anyway mid-clip scrub. Mounted as a ZStack sibling of
+    /// `trueGlass` (not under its `.highPriorityGesture`) so the Slider receives the drag. Intrinsic height
+    /// only — the caller bottom-aligns inside a true-glass frame, so clear space above does not claim hits
+    /// and photo pan/slide still works everywhere above the scrub card.
+    @ViewBuilder
+    private var loupeScrubOverlay: some View {
+        if frame.isLivePhoto && !frame.isRendering {
+            LivePhotoKeyPhotoScrub(
+                frameID: frame.id,
+                session: session,
+                currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                isFullResShutter: frame.keyPhotoIsFullResShutter)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 28)
+        } else if isVideoTrackCorrection && !frame.isLivePhoto {
+            VStack(spacing: 8) {
+                if videoScrubEmptyFaces {
+                    Text("No face at this time — scrub to where they appear, then tap")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("loupe.video-show-anyway-empty")
+                        .allowsHitTesting(false)
+                }
+                VideoShowAnywayScrub(
+                    frameID: frame.id,
+                    session: session,
+                    scrubSeconds: $videoScrubSeconds,
+                    onMovieMeta: { duration, native, transform in
+                        videoScrubDuration = duration
+                        videoNativeSize = native
+                        videoPreferredTransform = transform
+                    },
+                    onScrub: { seconds in
+                        applyVideoScrub(timeSeconds: seconds)
+                    })
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 28)
+        }
     }
 
     // MARK: the frame reel (centred full-screen frame + sliding neighbours)

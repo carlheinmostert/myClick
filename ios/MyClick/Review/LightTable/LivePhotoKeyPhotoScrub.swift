@@ -22,12 +22,15 @@ struct LivePhotoKeyPhotoScrub: View {
             Text(isFullResShutter ? "Key photo · full-res shutter" : "Key photo · movie frame")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
-            Slider(value: $scrub, in: 0...max(duration, 0.01)) { editing in
-                if !editing {
-                    _ = session.setKeyPhoto(id: frameID, timeSeconds: scrub)
-                }
-            }
-            .tint(.white)
+            ExclusiveScrubSlider(
+                value: $scrub,
+                range: 0...max(duration, 0.01),
+                onEditingChanged: { editing in
+                    if !editing {
+                        _ = session.setKeyPhoto(id: frameID, timeSeconds: scrub)
+                    }
+                })
+            .frame(height: 44)
             .accessibilityIdentifier("loupe.live-key-photo-scrub")
             HStack {
                 Button("Use shutter still") {
