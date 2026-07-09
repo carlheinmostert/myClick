@@ -1233,14 +1233,14 @@
           "featureBranch": "feat/lt-embedded-video-loupe",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending @1566 — embedded AVPlayerLayer in loupe; scrub seeks visible frame; strip play opens loupe. Tip 8dae4da6. Do NOT merge integ.",
+          "intoInteg": "Fail @1566 — duration/seek broken; Film Strip still not embedded. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-embedded-video-loupe",
           "tests": [
             {
               "id": "AD2",
               "text": "",
-              "status": "Pending",
-              "notes": "Film-strip play opens the loupe with embedded player (no detached sheet). Mid-clip Show-anyway: scrub to face → tap → whole-clip reveal."
+              "status": "Fail",
+              "notes": "Fail @1566 — Film Strip still not embedded player; requirement is loupe AND strip both show obscured render movie in-place."
             },
             {
               "id": "AD1",
@@ -1253,7 +1253,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "ORTU 1566 course-correct for detached VideoPlayer sheet (1565). Loupe IS the play surface (EmbeddedRenderMovieLayer). Scrubber + face markers stay synced. Show-anyway still whole-clip after mid-clip tap. Film strip play → openInspect (no modal). Tip 8dae4da6 on stack/ortu-device-test. Do NOT merge integ.",
+          "notes": "Fail @1566 (CHM): loupe embedded player partially works (play) but scrub max stuck at 1.0s and scrub does not seek; Film Strip still lacks in-strip AVPlayerLayer (play only opens loupe). Fix on feat/lt-embedded-video-loupe then restack. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1566"
         }
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "24d4cdcf",
+      "tip": "298d44a9",
       "deviceBuild": null
     }
   ],
