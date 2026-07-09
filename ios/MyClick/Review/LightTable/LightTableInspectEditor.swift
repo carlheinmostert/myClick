@@ -2263,6 +2263,7 @@ struct LightTableInspectEditor: View {
         let pending = pendingRemoval
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
+        session.lastError = nil
         guard pending != nil else { return }
         // ITEM 2 / build 1568 F2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the
         // processing flag over it (the removal overlay shows a spinner while it's set) so the user isn't left
@@ -2590,7 +2591,8 @@ struct LightTableInspectEditor: View {
         selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
         // v2 (brush-to-trace): a fresh frame opens with a clean removal brush + no pending confirm, so a
-        // half-painted stroke or a stale confirm never carries across a page.
+        // half-painted stroke or a stale confirm never carries across a page — unless the filmstrip just
+        // handed off a resolved removal (#676 / build 1570), which we adopt as the pending confirm below.
         removalBrush = PersonBrushMask()
         pendingRemoval = nil
         do {
@@ -2600,6 +2602,19 @@ struct LightTableInspectEditor: View {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
+        }
+        // Strip → loupe removal handoff: show the centre-screen confirm immediately for the brushed target.
+        if let handoff = session.removalHandoff {
+            session.removalHandoff = nil
+            removalHintDismissed = true
+            switch handoff {
+            case .face(let id):
+                if editFaces.contains(where: { $0.id == id }) {
+                    pendingRemoval = .face(id)
+                }
+            case .trace(let brush):
+                pendingRemoval = .trace(brush)
+            }
         }
     }
 

@@ -114,6 +114,10 @@ struct PersonBrushOverlay: View {
     /// The pinch anchor (unit 0...1 of the aperture) the zoom scales around — the SAME anchor the loupe
     /// feeds `scaleEffect(anchor:)`.
     var anchor: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    /// When true, map touches with the strip's fit-or-fill projection (`StripFaceProjection`) instead of the
+    /// loupe's always-aspect-fit. Required on the filmstrip centre plate (build 1570 / #676) — portrait photos
+    /// are centre-cropped on the strip, so a fit-only map paints in the wrong place.
+    var useStripProjection: Bool = false
     /// The current mask (seeded with the auto-kept dabs), painted as it grows. The parent owns it.
     @Binding var mask: PersonBrushMask
     /// Fired when a stroke finishes, so the host can resolve + re-render on stroke-end (not per sample).
@@ -122,11 +126,14 @@ struct PersonBrushOverlay: View {
     var body: some View {
         GeometryReader { geo in
             // The overlay COVERS THE WHOLE APERTURE (geo.size), so a touch lands anywhere the zoomed photo can
-            // reach — not only over the fit rect. The map letterboxes `imageSize` inside this aperture at fit,
-            // then folds in the live zoom/pan so the projection matches the photo's on-screen transform exactly.
+            // reach — not only over the fit rect. The map letterboxes (loupe) OR fit-or-fills (strip) `imageSize`
+            // inside this aperture, then folds in the live zoom/pan so the projection matches the photo.
+            let picture = CGRect(origin: .zero, size: geo.size)
+            let fitFrame = useStripProjection
+                ? StripFaceProjection.photoFrame(imageSize: imageSize, picture: geo.size)
+                : PersonBrushCoordinateMap.aspectFitFrame(imageSize: imageSize, in: picture)
             let map = PersonBrushCoordinateMap(
-                fitFrame: PersonBrushCoordinateMap.aspectFitFrame(
-                    imageSize: imageSize, in: CGRect(origin: .zero, size: geo.size)),
+                fitFrame: fitFrame,
                 aperture: geo.size, zoom: zoom, pan: pan, anchor: anchor)
             ZStack {
                 // The painted strokes, drawn as capsule chains over the photo. A soft blue tint reads as
@@ -166,8 +173,11 @@ struct PersonBrushOverlay: View {
                         // extend it. `startLocation` seeds the first point so a tap still paints a dab.
                         if !inStroke {
                             inStroke = true
-                            // Build 1568 F6: prove the brush overlay claimed this fit/zoomed drag.
-                            BrushGestureDiag.log("fit-drag.brush claimed=true")
+                            // Build 1568 F6 / 1570 F7: prove the brush overlay claimed this drag
+                            // (loupe fit-zoom or filmstrip centre plate).
+                            BrushGestureDiag.log(useStripProjection
+                                ? "strip-drag.brush claimed=true"
+                                : "fit-drag.brush claimed=true")
                             mask.beginStroke(radius: radiusFraction)
                             if let sp = map.normalizedPoint(fromView: value.startLocation) {
                                 mask.extend(to: sp, radius: radiusFraction)

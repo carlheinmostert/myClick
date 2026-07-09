@@ -82,11 +82,15 @@ struct NegativeTrimFrame<Content: View>: View {
                     .padding(.vertical, rebate)
                     .padding(.horizontal, gutter)
                 // The two black rebate bands with their punched-through perforations.
+                // VISUAL ONLY — must not steal hits from the picture content underneath. The filmstrip
+                // brush (#676 / build 1570) mounts inside `content()`; without this, the rebate VStack
+                // (drawn later in the ZStack, full-plate) ate every drag and the brush never painted.
                 VStack(spacing: 0) {
                     rebateBand()
                     Spacer(minLength: 0)
                     rebateBand()
                 }
+                .allowsHitTesting(false)
             }
             // No corner radius and no clip: the plate is a flush rectangle that butts against its neighbours
             // so the strip reads continuous. Only the inset image (with its gutters) sits between the rebates.
@@ -108,6 +112,8 @@ struct NegativeTrimFrame<Content: View>: View {
             // top-trailing chip drops clear of the loupe's exit disc (the strip passes 0, so it is unchanged).
             .padding(.top, 6 + chipTopInset)
             .padding([.leading, .trailing, .bottom], 6)
+            // Label only — never steal hits from the picture (filmstrip brush / face taps).
+            .allowsHitTesting(false)
             // DEVICE-TRUTH DUMP (issue #153 item 25). Report the chip's resolved on-screen frame up to the loupe
             // when the diagnostic is enabled, so the dump records where the chip actually seated. No-op in normal
             // builds (gated inside `reportLoupeChromeFrame`); only meaningful in the loupe, where the chip rides

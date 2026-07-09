@@ -223,6 +223,9 @@ struct LightTableView: View {
     /// mask's id and calls `openInspect`, and the loupe (mounting at fit/100%) seeds `selectedFaceId` from it. nil
     /// for a plain double-tap open (no pre-selection). Cleared on close.
     @State private var loupeInitialSelection: UUID?
+    /// Filmstrip brush stroke in progress (#676 / build 1570). Shared by DoF refine + removal erase on the centre
+    /// plate; seeded when DoF brush arms, cleared on disarm / mode switch / stroke handoff.
+    @State private var stripBrush = PersonBrushMask()
     /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
     /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
     /// SAME identify / blur menu the loupe shows pops IN PLACE on the strip. Holds the frame id, the detected
@@ -1341,7 +1344,35 @@ struct LightTableView: View {
             .onDisappear { session.setSurfaceActive(false) }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
-            .onChange(of: session.currentIndex) { _, _ in publishHost.model?.setCurrentFrame(current) }
+            .onChange(of: session.currentIndex) { _, _ in
+                publishHost.model?.setCurrentFrame(current)
+                // Filmstrip brush (#676): a page change drops any in-progress stroke; re-seed DoF dabs
+                // for the newly centred photo when refine is armed.
+                if session.dofBrushMode, let id = current?.id, session.isDepthOfField(id) {
+                    let img = current?.render ?? current?.displayRender
+                    let size = CGSize(width: img?.width ?? 1, height: img?.height ?? 1)
+                    stripBrush = session.seedDoFBrush(for: id, imageSize: size)
+                } else {
+                    stripBrush = PersonBrushMask()
+                }
+            }
+            // Filmstrip brush seed / clear (#676): when DoF refine arms, seed the auto-kept dabs on the centre
+            // photo (same as the loupe); disarming either brush clears the in-progress stroke.
+            .onChange(of: session.dofBrushMode) { _, on in
+                if on, let id = current?.id, session.isDepthOfField(id) {
+                    let img = current?.render ?? current?.displayRender
+                    let size = CGSize(width: img?.width ?? 1, height: img?.height ?? 1)
+                    stripBrush = session.seedDoFBrush(for: id, imageSize: size)
+                } else if !on {
+                    stripBrush = PersonBrushMask()
+                }
+            }
+            .onChange(of: session.removeBrushMode) { _, on in
+                if !on { stripBrush = PersonBrushMask() }
+            }
+            .onChange(of: session.removeMode) { _, on in
+                if !on { stripBrush = PersonBrushMask() }
+            }
             .onChange(of: streamingClickIDs) { _, ids in
                 publishHost.syncStreamingDestinations(ids)
             }
@@ -2038,23 +2069,57 @@ struct LightTableView: View {
             // body is the active view, it re-renders to that Click's exact outgoing copy (consent re-blur in the
             // photo's style) via `LensedCentrePicture`. Non-centre plates, or when no publish model is mounted,
             // draw your copy directly — unchanged, and with zero extra render cost.
-            if index == session.currentIndex, let publishModel = publishHost.model {
-                LensedCentrePicture(model: publishModel,
-                                    engine: publishModel.lensEngine,
-                                    frame: frame,
-                                    effectiveStyle: session.effectiveStyle(for: frame.id),
-                                    showMarkers: session.showMarkers)
-                    // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
-                    // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
-                    // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
-                    // render immediately, with no pinch-to-refresh. `dofApplied` is folded in explicitly. See
-                    // `CentrePlateRenderKey`.
-                    .id(CentrePlateRenderKey(frame: frame, style: session.effectiveStyle(for: frame.id),
-                                             dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id)))
+            let picture: AnyView = {
+                if index == session.currentIndex, let publishModel = publishHost.model {
+                    return AnyView(
+                        LensedCentrePicture(model: publishModel,
+                                            engine: publishModel.lensEngine,
+                                            frame: frame,
+                                            effectiveStyle: session.effectiveStyle(for: frame.id),
+                                            showMarkers: session.showMarkers)
+                            // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
+                            // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
+                            // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
+                            // render immediately, with no pinch-to-refresh. `dofApplied` is folded in explicitly. See
+                            // `CentrePlateRenderKey`.
+                            .id(CentrePlateRenderKey(frame: frame, style: session.effectiveStyle(for: frame.id),
+                                                     dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id)))
+                    )
+                }
+                return AnyView(
+                    StripPicture(image: frame.displayRender,
+                                 faces: frame.faces,
+                                 showMarkers: session.showMarkers)
+                )
+            }()
+            // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
+            // aperture when a DoF/removal brush is armed for THIS photo. The strip pan is already gated on
+            // `editToolArmed`; without this overlay the drag was a silent no-op. Uses strip fit-or-fill
+            // projection so portrait centre-crops map correctly (loupe is always aspect-fit).
+            let brushOn = LoupeBrushGesturePolicy.brushArmed(
+                editable: true,
+                dofBrushMode: session.dofBrushMode,
+                dofOnThisPhoto: session.isDepthOfField(frame.id),
+                removeMode: session.removeMode,
+                removeBrushMode: session.removeBrushMode)
+            if index == session.currentIndex, brushOn, inspecting == nil {
+                let img = frame.render ?? frame.displayRender
+                let imageSize = CGSize(width: img.width, height: img.height)
+                // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
+                // owns hit-testing; clip so fill-projection strokes don't paint into the rebates.
+                ZStack {
+                    picture
+                    PersonBrushOverlay(imageSize: imageSize,
+                                       radiusFraction: session.brushRadiusFraction,
+                                       useStripProjection: true,
+                                       mask: $stripBrush) { mask in
+                        handleStripBrushStroke(mask, on: frame)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .clipped()
             } else {
-                StripPicture(image: frame.displayRender,
-                             faces: frame.faces,
-                             showMarkers: session.showMarkers)
+                picture
             }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
@@ -2065,6 +2130,36 @@ struct LightTableView: View {
         // into an actually-vacant slot while the `takeBackRiseOverlay` snapshot travels up into it, and the
         // real plate only appears at the pixel-aligned swap when `takeBackFlight` clears.
         .opacity(shred?.id == frame.id || takeBackFlight?.id == frame.id ? 0 : 1)
+    }
+
+    /// Stroke-end on the filmstrip centre-plate brush (#676). DoF applies in place; removal resolves then
+    /// hands off to the loupe for the named confirm / erase / undo (same UX as brushing in the loupe).
+    private func handleStripBrushStroke(_ brush: PersonBrushMask, on frame: LightTableFrame) {
+        BrushGestureDiag.log("strip-drag.brush claimed=true")
+        if session.dofBrushMode, session.isDepthOfField(frame.id) {
+            _ = session.applyDoFBrush(brush, for: frame.id)
+            return
+        }
+        guard session.removeMode, session.removeBrushMode else { return }
+        session.removalRejectionNotice = nil
+        session.lastError = nil
+        let faces = frame.faces.map(FaceBridge.face)
+        let imageSize = CGSize(width: (frame.render ?? frame.displayRender).width,
+                               height: (frame.render ?? frame.displayRender).height)
+        let candidates = session.removalCandidates(from: faces)
+        switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: imageSize) {
+        case .targetFace(let id):
+            stripBrush = PersonBrushMask()
+            session.removalHandoff = .face(id)
+            openInspect(frame)
+        case .traceRegion:
+            stripBrush = PersonBrushMask()
+            session.removalHandoff = .trace(brush)
+            openInspect(frame)
+        case .empty:
+            stripBrush = PersonBrushMask()
+            session.removalRejectionNotice = "Brush over the person to remove"
+        }
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket
@@ -4270,6 +4365,13 @@ enum StripFaceProjection {
         let imageAspect = imageSize.width / imageSize.height
         let pictureAspect = picture.width / picture.height
         return imageAspect > pictureAspect
+    }
+
+    /// The on-screen frame of the WHOLE photo inside the strip picture aperture (fit-or-fill). Used by the
+    /// filmstrip brush overlay (#676) so stroke mapping matches `StripPicture` / markers — not loupe aspect-fit.
+    static func photoFrame(imageSize: CGSize, picture: CGSize) -> CGRect {
+        projectedRect(imageRect: CGRect(origin: .zero, size: imageSize),
+                      imageSize: imageSize, picture: picture)
     }
 
     /// Project an image-pixel rect into the strip plate's PICTURE space, honouring `usesFit`. For fill: scale by
