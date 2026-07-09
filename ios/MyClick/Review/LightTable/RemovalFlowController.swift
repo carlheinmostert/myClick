@@ -41,6 +41,23 @@ final class RemovalFlowController: ObservableObject {
     /// The fast-undo window is open (drives the toolbar undo chip + the on-photo Undo affordance).
     var isUndoAvailable: Bool { undoFaceID != nil }
 
+    /// PROCESSING FLAG (item 2): true WHILE a LaMa erase is running. The removal UI shows a spinner over the
+    /// photo while it is set, so the user gets feedback instead of a silent, seconds-long freeze. Cleared on
+    /// success OR failure (the `withRemoving` wrapper `defer`s the reset so it can never get stuck on). The
+    /// erase itself is heavy, real work (the fp32 model on a full photo), so this is not cosmetic.
+    @Published private(set) var isRemoving: Bool = false
+
+    /// Run an erase operation with the processing flag held for its duration (item 2). Sets `isRemoving` true,
+    /// awaits the operation, and ALWAYS clears the flag on the way out (success, refusal, or throw) via `defer`
+    /// — so a spinner can never hang. Returns the operation's result. Unit-tested to prove the flag flips on
+    /// then off around the async work.
+    @discardableResult
+    func withRemoving<T>(_ operation: () async -> T) async -> T {
+        isRemoving = true
+        defer { isRemoving = false }
+        return await operation()
+    }
+
     private var countdownTask: Task<Void, Never>?
 
     // MARK: - pure layout (unit-tested with no SwiftUI live view)

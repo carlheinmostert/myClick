@@ -42,6 +42,45 @@ final class RemovalBrushTracerTests: XCTestCase {
         XCTAssertTrue(RemovalBrushTracer.isConfident(coverageInROI: RemovalBrushTracer.maxCoverage))
     }
 
+    /// Item 5b — the ceiling was raised (0.97 -> 0.99): a well-brushed, nearly-complete body is no longer
+    /// rejected for being "too complete". 0.98 is now confident; a segmentation that swallows the whole ROI
+    /// (1.0) still fails closed.
+    func testConfidenceCeilingAcceptsANearlyCompleteBody() {
+        XCTAssertTrue(RemovalBrushTracer.isConfident(coverageInROI: 0.98), "a nearly-complete body is confident")
+        XCTAssertFalse(RemovalBrushTracer.isConfident(coverageInROI: 1.0), "swallowing the whole ROI still fails")
+    }
+
+    // MARK: - grown segmentation ROI (item 5a)
+
+    func testExpandedROIGrowsBeyondBrushWithExtraBelow() {
+        // A small central brushed box grows outward on every side (a partial brush captures the whole instance),
+        // with extra room BELOW for a standing body, clamped to the image.
+        let roi = CGRect(x: 80, y: 80, width: 40, height: 40)
+        let grown = RemovalBrushTracer.expandedROI(roi, imageSize: imageSize)
+        XCTAssertLessThan(grown.minX, roi.minX, "grows left")
+        XCTAssertLessThan(grown.minY, roi.minY, "grows up")
+        XCTAssertGreaterThan(grown.maxX, roi.maxX, "grows right")
+        XCTAssertGreaterThan(grown.maxY, roi.maxY, "grows down")
+        // Extra room below: the downward growth exceeds the upward growth.
+        XCTAssertGreaterThan(roi.maxY.distance(to: grown.maxY), roi.minY.distance(to: grown.minY),
+                             "a standing body gets more room below the brush than above")
+        // Clamped inside the image.
+        XCTAssertGreaterThanOrEqual(grown.minX, 0)
+        XCTAssertGreaterThanOrEqual(grown.minY, 0)
+        XCTAssertLessThanOrEqual(grown.maxX, CGFloat(side))
+        XCTAssertLessThanOrEqual(grown.maxY, CGFloat(side))
+    }
+
+    func testExpandedROIClampsToImageBounds() {
+        // A brush near the edge can't grow past the image.
+        let roi = CGRect(x: 0, y: 0, width: 30, height: 30)
+        let grown = RemovalBrushTracer.expandedROI(roi, imageSize: imageSize)
+        XCTAssertGreaterThanOrEqual(grown.minX, 0)
+        XCTAssertGreaterThanOrEqual(grown.minY, 0)
+        XCTAssertLessThanOrEqual(grown.maxX, CGFloat(side))
+        XCTAssertLessThanOrEqual(grown.maxY, CGFloat(side))
+    }
+
     // MARK: - SNAP to a confident ROI-scoped silhouette
 
     func testSnapsToConfidentScopedSilhouette() {

@@ -123,6 +123,19 @@ final class LightTableSession: ObservableObject {
     /// Never names or remembers the stranger — no biometric is created (POPIA s.11 / GDPR).
     @Published var dofBrushRejectionNotice: String?
 
+    /// THE USER-ADJUSTABLE BRUSH SIZE (item 4), as a fraction of the image's longest side. SHARED by BOTH the
+    /// removal erase brush and the DoF refine brush (one size control for the whole "brush to indicate people"
+    /// family), which is why it lives on the session both surfaces hold. Defaults to the finer
+    /// `PersonBrushOverlay.defaultRadiusFraction`; the in-brush size control writes it, always CLAMPED into
+    /// `[minRadiusFraction, maxRadiusFraction]` so a bad value can never make a hairline or a screen-wide dab.
+    @Published var brushRadiusFraction: CGFloat = PersonBrushOverlay.defaultRadiusFraction {
+        didSet {
+            let clamped = min(max(brushRadiusFraction, PersonBrushOverlay.minRadiusFraction),
+                              PersonBrushOverlay.maxRadiusFraction)
+            if clamped != brushRadiusFraction { brushRadiusFraction = clamped }
+        }
+    }
+
     /// A gentle, non-alarming notice when a "brush to remove" stroke crossed a RECOGNISED, consented person
     /// (person-removal v2, spec section 4.2): the removal is refused — you keep your own people, only strangers
     /// can be erased. The view surfaces it briefly and clears it. Never names or remembers anyone.
@@ -144,6 +157,14 @@ final class LightTableSession: ObservableObject {
     /// loupe show the "brush to remove" surface and suspend its one-finger pan so the stroke paints. Reset with
     /// the mode (surface deactivate / mode switch). Symmetric to `dofBrushMode` (the DoF refine brush).
     @Published var removeBrushMode: Bool = false
+
+    /// GESTURE PRECEDENCE (item 6): true when a DRAG-based edit tool is armed — the removal erase brush or the
+    /// DoF refine brush. While armed, the OUTER Light Table strip's horizontal scroll (and any enclosing scroll)
+    /// must NOT claim the drag: the armed edit surface owns it. The strip gates its own pan on `!editToolArmed`
+    /// (the loupe container drag is already suspended via the editor's `brushArmed`), so a stroke at the
+    /// un-zoomed strip level paints instead of scrolling the film (memory `gotcha_swiftui_drag_starved_by_child
+    /// _gestures` — a parent scroll starves a child drag). Manual-obscure is a TAP, not a drag, so it is excluded.
+    var editToolArmed: Bool { removeBrushMode || dofBrushMode }
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
     /// the zoom-gate (tap-while-zoomed-out magnifies), select -> confirm, and the ~10s quick-undo window with
@@ -856,6 +877,8 @@ final class LightTableSession: ObservableObject {
         // Match the hidden stranger under the tap by rect (CGRect equality), mirroring the strip/loupe hit-test.
         // Only a HIDDEN, not-yet-removed face is a removal target — a recognised subject is never erased.
         guard let i = faces.firstIndex(where: { $0.rect == faceRect && $0.isHidden && !$0.isRemoved }) else {
+            // No silent nothing (house rule): a tap that lands on no removable stranger tells the user why.
+            lastError = "Couldn't find that person to remove. Nothing was changed."
             return false
         }
         faces[i].isRemoved = true

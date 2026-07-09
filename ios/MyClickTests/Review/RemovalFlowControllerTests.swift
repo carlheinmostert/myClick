@@ -130,6 +130,29 @@ final class RemovalFlowControllerTests: XCTestCase {
         XCTAssertEqual(sut.undoProgress, 0, accuracy: 0.0001)
     }
 
+    // MARK: - processing flag (item 2)
+
+    func testWithRemovingFlipsProcessingFlagOnThenOff() async {
+        let sut = RemovalFlowController()
+        XCTAssertFalse(sut.isRemoving, "idle: not removing")
+        var sawTrueDuringOp = false
+        let result: Int = await sut.withRemoving {
+            sawTrueDuringOp = sut.isRemoving   // the flag is HELD for the whole operation
+            return 7
+        }
+        XCTAssertTrue(sawTrueDuringOp, "isRemoving is true while the erase runs")
+        XCTAssertFalse(sut.isRemoving, "isRemoving clears once the erase finishes")
+        XCTAssertEqual(result, 7, "the operation's result is returned")
+    }
+
+    func testWithRemovingClearsFlagEvenOnEarlyReturn() async {
+        // The flag must never get stuck on — a defer clears it whatever the operation does (here it returns a
+        // refusal-like false without touching the flag itself).
+        let sut = RemovalFlowController()
+        await sut.withRemoving { /* a no-op erase that "refuses" */ }
+        XCTAssertFalse(sut.isRemoving, "the processing flag is cleared even when the erase did nothing")
+    }
+
     func testResetClearsEverything() {
         let sut = RemovalFlowController()
         sut.armUndo(for: UUID(), autostart: false)

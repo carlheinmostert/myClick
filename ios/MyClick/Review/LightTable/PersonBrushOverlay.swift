@@ -93,10 +93,19 @@ struct PersonBrushCoordinateMap: Equatable {
 /// judged on the iPhone; the simulator can't segment a synthetic image. The projection math it relies on
 /// (`PersonBrushCoordinateMap`) is unit-tested.
 struct PersonBrushOverlay: View {
+    /// The DEFAULT brush radius as a fraction of the image's longest side (item 4). Was 0.06 — far too thick
+    /// (~12% of the long edge drawn), so a stroke aimed at one person smeared over neighbours. A finer default
+    /// gives control; the user can still widen it with the in-brush size control (`LightTableSession.
+    /// brushRadiusFraction`, clamped to `minRadiusFraction…maxRadiusFraction`).
+    static let defaultRadiusFraction: CGFloat = 0.025
+    static let minRadiusFraction: CGFloat = 0.01
+    static let maxRadiusFraction: CGFloat = 0.08
+
     /// The photo's pixel size — strokes are normalised against the fitted frame of this size.
     let imageSize: CGSize
-    /// The brush radius as a fraction of the image's longest side (matches `PersonBrushMask.Stroke`).
-    var radiusFraction: CGFloat = 0.06
+    /// The brush radius as a fraction of the image's longest side (matches `PersonBrushMask.Stroke`). Defaults
+    /// to the finer `defaultRadiusFraction`; the host passes the user-adjustable size from the session.
+    var radiusFraction: CGFloat = PersonBrushOverlay.defaultRadiusFraction
     /// The loupe's live photo zoom (1 == fit). Folded into the coordinate map so a stroke lands on the
     /// right pixels when zoomed in to brush one person; the drawn strokes scale with it.
     var zoom: CGFloat = 1

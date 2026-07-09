@@ -18,6 +18,33 @@ final class PersonBrushMaskTests: XCTestCase {
         XCTAssertFalse(m.isEmpty)
     }
 
+    // MARK: - configured brush size (item 4)
+
+    func test_defaultBrushRadius_isFinerThanTheOldThickDefault() {
+        // The default was 0.06 (~12% of the long edge drawn) — too thick; item 4 makes it finer.
+        XCTAssertEqual(PersonBrushOverlay.defaultRadiusFraction, 0.025, accuracy: 0.0001)
+        XCTAssertLessThan(PersonBrushOverlay.defaultRadiusFraction, 0.06, "the new default is finer than the old")
+        XCTAssertLessThan(PersonBrushOverlay.minRadiusFraction, PersonBrushOverlay.maxRadiusFraction)
+    }
+
+    func test_maskRadius_honoursTheConfiguredSize() throws {
+        // A stroke built with the configured radius carries EXACTLY that radius, and a finer radius draws a
+        // narrower footprint than a thicker one (the mask honours the size the user picked).
+        var fine = PersonBrushMask()
+        fine.beginStroke(radius: PersonBrushOverlay.minRadiusFraction)
+        fine.extend(to: CGPoint(x: 0.5, y: 0.5), radius: PersonBrushOverlay.minRadiusFraction)
+        let firstRadius = try XCTUnwrap(fine.strokes.first?.radius)
+        XCTAssertEqual(firstRadius, PersonBrushOverlay.minRadiusFraction, accuracy: 0.0001)
+
+        let size = CGSize(width: 100, height: 100)
+        // A far rect that a THICK brush would reach but a FINE brush would not — proving the radius drives reach.
+        let farRect = CGRect(x: 56, y: 48, width: 2, height: 2)   // ~6px from the (50,50) centre
+        let thin = PersonBrushMask(strokes: [.dab(atNormalized: CGPoint(x: 0.5, y: 0.5), radius: 0.02)]) // 2px
+        let thick = PersonBrushMask(strokes: [.dab(atNormalized: CGPoint(x: 0.5, y: 0.5), radius: 0.08)]) // 8px
+        XCTAssertFalse(thin.intersects(pixelRect: farRect, imageSize: size), "a fine brush doesn't reach as far")
+        XCTAssertTrue(thick.intersects(pixelRect: farRect, imageSize: size), "a thick brush reaches further")
+    }
+
     func test_extend_clampsPointsIntoTheUnitSquare() {
         var m = PersonBrushMask()
         m.extend(to: CGPoint(x: 1.7, y: -0.4), radius: 0.1)

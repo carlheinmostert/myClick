@@ -1025,7 +1025,12 @@ struct LightTableView: View {
                                 // commit (Carl: "it doesn't follow my finger; it moves on its own"). Taking
                                 // priority makes the pan fire continuously so the strip tracks the finger 1:1.
                                 // A stationary double-tap still inspects (the pan's minimumDistance isn't met).
-                                .highPriorityGesture(dragGesture)
+                                // ITEM 6 — GESTURE PRECEDENCE AT THE UN-ZOOMED STRIP LEVEL. When a drag-based edit
+                                // tool is armed (`editToolArmed` — the removal/DoF brush), DISABLE this strip pan
+                                // (`including: .subviews`) so the armed edit surface owns the drag and the film no
+                                // longer scrolls under the finger. Not armed -> full strip pan as before (`.all`).
+                                .highPriorityGesture(dragGesture,
+                                                     including: session.editToolArmed ? .subviews : .all)
                         }
                         // GESTURE EXCLUSIVITY while inspecting (issue #153 loupe rebuild): the loupe owns
                         // every touch, so the strip — its pan AND its full-width hit band — must receive
