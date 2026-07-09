@@ -82,17 +82,78 @@ final class VideoRenderWorkerTests: XCTestCase {
 
     func test_renderWorker_enqueue_firesOnRendered_andFlipsItem() throws {
         let store = try makeStore()
-        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
+        // Short clip: the two-pass worker is heavy on a contended sim; keep the schedule path cheap.
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 2),
                                              placeholderThumbnail: solid(16, 128))
         // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
         let done = DispatchSemaphore(value: 0)
         let worker = VideoRenderWorker(store: store)
+        // Pin a clear governance snapshot so the host's thermal / LPM state cannot flake the schedule.
+        worker.setGovernanceOverride(Self.clearGovernance)
         worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
         worker.enqueue(id)
-        XCTAssertEqual(done.wait(timeout: .now() + 60), .success, "the background render did not complete in time")
+        XCTAssertEqual(done.wait(timeout: .now() + 180), .success, "the background render did not complete in time")
         XCTAssertEqual(try store.loadAll().first?.state, .undecided)
         XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
     }
+
+    // MARK: - D13 governance scheduling
+
+    func test_renderWorker_thermalBlock_defersWithoutFlipping_thenRunsWhenCleared() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 2),
+                                             placeholderThumbnail: solid(16, 128))
+        let done = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+
+        // Blocked: thermal .serious — must NOT start; item stays `.rendering`.
+        worker.setGovernanceOverride(VideoRenderGovernance.Snapshot(
+            captureLive: false,
+            thermalState: .serious,
+            batteryState: .unplugged,
+            isLowPowerMode: false,
+            memoryPressure: false))
+        worker.enqueue(id)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(try store.loadAll().first?.state, .rendering,
+                       "a blocked gate must defer — never flip or invent a partial render")
+        XCTAssertEqual(done.wait(timeout: .now() + 0.1), .timedOut,
+                       "onRendered must not fire while deferred")
+
+        // Clear the gate — the queued id must run and flip.
+        worker.setGovernanceOverride(Self.clearGovernance)
+        XCTAssertEqual(done.wait(timeout: .now() + 180), .success,
+                       "clearing the gate must resume the deferred clip")
+        XCTAssertEqual(try store.loadAll().first?.state, .undecided)
+    }
+
+    func test_renderWorker_recordingSuspend_defersThenResumes() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 2),
+                                             placeholderThumbnail: solid(16, 128))
+        let done = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setGovernanceOverride(Self.clearGovernance)
+        worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+
+        worker.setRecording(true)
+        worker.enqueue(id)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(try store.loadAll().first?.state, .rendering)
+        XCTAssertEqual(done.wait(timeout: .now() + 0.1), .timedOut)
+
+        worker.setRecording(false)
+        XCTAssertEqual(done.wait(timeout: .now() + 180), .success)
+        XCTAssertEqual(try store.loadAll().first?.state, .undecided)
+    }
+
+    private static let clearGovernance = VideoRenderGovernance.Snapshot(
+        captureLive: false,
+        thermalState: .nominal,
+        batteryState: .charging,
+        isLowPowerMode: false,
+        memoryPressure: false)
 
     // MARK: - Synthetic clip generator (a few real H.264 frames)
 
