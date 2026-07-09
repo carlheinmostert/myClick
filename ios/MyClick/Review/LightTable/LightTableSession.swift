@@ -14,7 +14,13 @@ final class LightTableSession: ObservableObject {
     /// (drops the in-memory full render — the disk pocket still holds it). So in-memory full renders are O(window)
     /// ≈ 11, regardless of whether the table holds 28 or 800 photos.
     @Published var currentIndex: Int = 0 {
-        didSet { if currentIndex != oldValue { reconcileHydrationWindow() } }
+        didSet {
+            if currentIndex != oldValue {
+                reconcileHydrationWindow()
+                // Film-strip (and loupe) focus: restart the ≥1s dwell→auto-ack timer on the new centre.
+                scheduleAttentionDwellAck()
+            }
+        }
     }
 
     /// How many frames either side of `currentIndex` keep a HYDRATED full render in memory (wave-lazy-render).
@@ -43,7 +49,10 @@ final class LightTableSession: ObservableObject {
         surfaceActive = active
         if active {
             reconcileHydrationWindow()
+            // Opening the table with a badged frame already centred starts the dwell clock (film-strip mode).
+            scheduleAttentionDwellAck()
         } else {
+            cancelAttentionDwellAck()
             dehydrateAll()
             // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
             // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
@@ -113,6 +122,10 @@ final class LightTableSession: ObservableObject {
     /// `setLiveRosterProvider` when the owner needs to capture `self` (same pattern as the video
     /// worker's `setRosterProvider`). Default empty-known roster keeps headless tests deterministic.
     private var liveRosterProvider: () -> (roster: [EnrolledPerson], known: Bool)
+
+    /// In-flight film-strip dwell→auto-ack task (#668). Cancelled when the centre changes, the
+    /// surface deactivates, or a brief glance pages away before `AttentionDwellAck.dwellNanoseconds`.
+    private var attentionDwellTask: Task<Void, Never>?
 
     init(store: EncryptedPocketStore,
          correction: (any FaceCorrecting)? = nil,
@@ -339,11 +352,51 @@ final class LightTableSession: ObservableObject {
     }
 
     /// Tap→read→OK — clears the attention badge so develop may proceed (D11). Does not develop.
+    /// Also the persistence path for film-strip dwell auto-ack (same store write; no sheet required).
     func acknowledgeAttention(_ id: UUID) throws {
         try store.acknowledgeAttention(id)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].attentionAcknowledgedAt = Date()
         }
+        // Badge gone — stop any in-flight dwell for this (or another) centre.
+        if centredNegativeFrame?.id == id {
+            cancelAttentionDwellAck()
+        }
+    }
+
+    /// The negatives-strip frame currently front-and-centre (`currentIndex`), or nil when the strip is empty.
+    /// Film-strip focus detection for dwell→auto-ack.
+    var centredNegativeFrame: LightTableFrame? {
+        let negs = negativeFrames
+        guard negs.indices.contains(currentIndex) else { return nil }
+        return negs[currentIndex]
+    }
+
+    /// Restart the ≥1s front-and-centre dwell timer for the current strip centre.
+    /// Brief glances cancel via `currentIndex` changes; surface-off cancels entirely.
+    func scheduleAttentionDwellAck() {
+        cancelAttentionDwellAck()
+        guard AttentionDwellAck.shouldSchedule(
+            surfaceActive: surfaceActive,
+            centred: centredNegativeFrame
+        ), let id = centredNegativeFrame?.id else { return }
+
+        let nanos = AttentionDwellAck.dwellNanoseconds
+        attentionDwellTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanos)
+            guard let self, !Task.isCancelled else { return }
+            // Still the same front-and-centre frame, still needs attention, table still open.
+            guard self.surfaceActive,
+                  self.centredNegativeFrame?.id == id,
+                  self.centredNegativeFrame?.needsAttention == true else { return }
+            try? self.acknowledgeAttention(id)
+        }
+    }
+
+    /// Cancel an in-flight dwell (page away, surface off, or explicit OK).
+    func cancelAttentionDwellAck() {
+        attentionDwellTask?.cancel()
+        attentionDwellTask = nil
     }
 
     /// Whether develop is currently allowed for this frame (UI gate on the My Photos band).
@@ -949,6 +1002,9 @@ final class LightTableSession: ObservableObject {
     private func clampIndex() {
         if currentIndex >= negativeFrames.count { currentIndex = max(0, negativeFrames.count - 1) }
         reconcileHydrationWindow()
+        // Membership changes (render finished, keep/shred) can put a newly-badged frame under the
+        // existing centre without moving `currentIndex` — restart dwell for that case.
+        scheduleAttentionDwellAck()
     }
 
     // MARK: - hydration window (wave-lazy-render — the rapid-fire-burst memory fix)
