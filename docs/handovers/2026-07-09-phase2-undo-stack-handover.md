@@ -16,7 +16,7 @@ ADR-0035 (Accepted) and confirmed PROTOCOL §8 already has the op-list field.**
 6. [Signed ADR-0035 decisions (CLOSED)](#6-signed-adr-0035-decisions)
 7. [PROTOCOL.md §8 status](#7-protocolmd-8-status)
 8. [House rules you must follow](#8-house-rules)
-9. [Explicitly OUT of scope](#9-explicitly-out-of-scope)
+9. [Explicitly OUT of scope + post-Phase-2 roadmap](#9-explicitly-out-of-scope--post-phase-2-roadmap)
 10. [Key files map](#10-key-files-map)
 11. [Suggested first steps](#11-suggested-first-steps)
 12. [Open vs closed questions](#12-open-vs-closed-questions)
@@ -199,11 +199,34 @@ Phase 2 code** — protocol-spec-first is load-bearing.
 - Framework-first: prefer `UndoManager` / a small explicit command stack over bespoke machinery.
 - Shred-undo (swipe-up discard ~4s window) is a **different** surface — do not conflate it with edit-undo.
 
-## 9. Explicitly OUT of scope
-For this Phase 2 session / workline:
-- **Phase 3** — Accept/Cancel in-toolbar rebuild; multi-stroke brush accumulation + Apply; DoF Focus/Blur
-  two modes with live preview
-- **Phase 4** — polish (full off-main render if spinner hitch remains; redo; brush-size tuning)
+## 9. Explicitly OUT of scope + post-Phase-2 roadmap
+**Do not start Phase 3. Do not merge `feat/general2`.** This session builds the undo-stack
+foundation only. Everything below is identified for later — keep it out of the Phase 2 diff.
+
+### Already done (not open work)
+These shipped in **Phase 1** and are closed — do not re-open them as Phase 2 tasks:
+- **Filmstrip brush (#676 / F7)** and **strip-native removal (#677)** — done on builds **1570–1571**
+  (device-blessed with the rest of row K).
+- **Destination-lenses Phase 2** is a *different* track (obscure-styles destination lenses plan). Most of
+  that work is already on `feat/general2`. It is **not** this handover's job.
+
+### Phase 3 — rebuild tools on the stack
+Consumes the Phase 2 op-list. **Depends on Phase 2 — do NOT start in the Phase 2 session.**
+- **In-toolbar Accept/Cancel** — tool-local Apply/Cancel UI rebuilt onto the stack (ADR-0035 two-level
+  model: tool Apply/Cancel vs pill Undo/Burn; Phase 2 only ships stack + pill Undo + burn-collapse).
+- **Multi-stroke Apply** — brush strokes accumulate; one Apply commits a single stack op.
+- **DoF Focus/Blur** — two modes with live preview, committed as stack ops.
+- **Retire the 10s removal countdown UX** in favour of real undo steps — Phase 2 already makes removal
+  a stack op and retires the countdown *as the undo path*; Phase 3 finishes any remaining countdown UX
+  / tool-flow polish so take-back is purely Undo.
+
+### Phase 4 — polish
+Only after Phase 2 (and usually Phase 3) feel right on device:
+- **Spinner hitch** — full off-main render path if the spinner hitch remains after the stack lands.
+- **Redo** — only if Carl misses it in real use (ADR-0035 already deferred redo; undo-only for now).
+- **Brush tuning** — size / feel polish once the stack and tool rebuilds are in place.
+
+### Also out of scope for this Phase 2 workline
 - **Merging `feat/general2`** into staging / integ / main
 - Re-opening ADR-0035 decisions
 - Video / Live Photo undo-stack extension (named follow-on; stills only)
