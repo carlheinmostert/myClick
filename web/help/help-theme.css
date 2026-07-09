@@ -1,0 +1,341 @@
+/* myClick Help — first-pass theme tokens
+   Teaching / warm neutral. Not coral. Not purple AI aesthetic.
+   Brand sprint may retokenize without rewriting atoms. */
+
+:root {
+  /* Surfaces */
+  --help-page: #f3efe6;
+  --help-surface: #fffdf8;
+  --help-surface-muted: #ebe6db;
+  --help-board: #f7f4ec;
+  --help-border: #d9d3c6;
+  --help-border-strong: #b8b1a2;
+
+  /* Ink */
+  --help-ink: #2a2a28;
+  --help-ink-soft: #5a5850;
+  --help-ink-faint: #8a867c;
+
+  /* Accent (temporary — replace when brand lands; NOT coral #FF6B35) */
+  --help-accent: #2f6f6a;
+  --help-accent-soft: rgba(47, 111, 106, 0.12);
+  --help-warn: #b45a2a;
+
+  /* Type */
+  --help-font-body: "Source Sans 3", "Source Sans Pro", "Segoe UI", sans-serif;
+  --help-font-display: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  --help-font-hand: Caveat, "Segoe Print", "Comic Sans MS", cursive;
+  --help-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --help-size-body: 1.0625rem;
+  --help-size-small: 0.875rem;
+  --help-size-h1: clamp(1.75rem, 4vw, 2.25rem);
+  --help-size-h2: 1.35rem;
+  --help-leading: 1.55;
+
+  /* Space */
+  --help-space-1: 0.25rem;
+  --help-space-2: 0.5rem;
+  --help-space-3: 0.75rem;
+  --help-space-4: 1rem;
+  --help-space-5: 1.5rem;
+  --help-space-6: 2rem;
+  --help-space-7: 3rem;
+  --help-max: 42rem;
+  --help-max-wide: 64rem;
+  --help-radius: 0.35rem;
+
+  /* Focus */
+  --help-focus: 2px solid var(--help-accent);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--help-font-body);
+  font-size: var(--help-size-body);
+  line-height: var(--help-leading);
+  color: var(--help-ink);
+  background:
+    radial-gradient(ellipse 80% 50% at 10% -10%, rgba(47, 111, 106, 0.08), transparent 50%),
+    radial-gradient(ellipse 60% 40% at 100% 0%, rgba(180, 90, 42, 0.05), transparent 45%),
+    var(--help-page);
+}
+
+a {
+  color: var(--help-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+a:hover {
+  color: var(--help-ink);
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: var(--help-focus);
+  outline-offset: 2px;
+}
+
+.help-shell {
+  max-width: var(--help-max-wide);
+  margin: 0 auto;
+  padding: var(--help-space-5) var(--help-space-4) var(--help-space-7);
+}
+
+.help-brand {
+  font-family: var(--help-font-display);
+  font-size: var(--help-size-h1);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0 0 var(--help-space-2);
+  color: var(--help-ink);
+}
+
+.help-brand span {
+  color: var(--help-accent);
+}
+
+.help-lede {
+  max-width: var(--help-max);
+  color: var(--help-ink-soft);
+  margin: 0 0 var(--help-space-6);
+}
+
+.help-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--help-space-3);
+  margin-bottom: var(--help-space-5);
+  font-size: var(--help-size-small);
+}
+
+.help-nav a {
+  color: var(--help-ink-soft);
+}
+
+.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--help-space-4);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.hub-tile {
+  display: block;
+  padding: var(--help-space-4);
+  background: var(--help-surface);
+  border: 1px solid var(--help-border);
+  border-radius: var(--help-radius);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.hub-tile:hover {
+  border-color: var(--help-accent);
+  transform: translateY(-1px);
+  color: inherit;
+}
+
+.hub-tile .order {
+  display: block;
+  font-size: var(--help-size-small);
+  color: var(--help-ink-faint);
+  margin-bottom: var(--help-space-2);
+}
+
+.hub-tile h2 {
+  font-family: var(--help-font-display);
+  font-size: 1.2rem;
+  margin: 0 0 var(--help-space-2);
+  font-weight: 600;
+}
+
+.hub-tile p {
+  margin: 0;
+  font-size: var(--help-size-small);
+  color: var(--help-ink-soft);
+}
+
+.help-main {
+  max-width: var(--help-max);
+}
+
+.help-main h1 {
+  font-family: var(--help-font-display);
+  font-size: var(--help-size-h1);
+  margin: 0 0 var(--help-space-3);
+  font-weight: 600;
+}
+
+.help-main h2 {
+  font-family: var(--help-font-display);
+  font-size: var(--help-size-h2);
+  margin: var(--help-space-6) 0 var(--help-space-3);
+}
+
+.help-summary {
+  color: var(--help-ink-soft);
+  border-left: 3px solid var(--help-accent);
+  padding-left: var(--help-space-3);
+  margin: 0 0 var(--help-space-5);
+}
+
+.atom-list {
+  list-style: none;
+  padding: 0;
+  margin: var(--help-space-4) 0 0;
+}
+
+.atom-list li {
+  border-bottom: 1px solid var(--help-border);
+}
+
+.atom-list a {
+  display: block;
+  padding: var(--help-space-3) 0;
+  color: var(--help-ink);
+  text-decoration: none;
+}
+
+.atom-list a:hover {
+  color: var(--help-accent);
+}
+
+.atom-list .sum {
+  display: block;
+  font-size: var(--help-size-small);
+  color: var(--help-ink-soft);
+  margin-top: var(--help-space-1);
+}
+
+.help-prose p {
+  margin: 0 0 var(--help-space-4);
+}
+
+.help-prose ul,
+.help-prose ol {
+  margin: 0 0 var(--help-space-4);
+  padding-left: 1.25rem;
+}
+
+.help-prose li {
+  margin-bottom: var(--help-space-2);
+}
+
+.help-prose code {
+  font-family: var(--help-font-mono);
+  font-size: 0.9em;
+  background: var(--help-surface-muted);
+  padding: 0.1em 0.35em;
+  border-radius: 0.2rem;
+}
+
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 var(--help-space-5);
+  font-size: var(--help-size-small);
+}
+
+.help-table th,
+.help-table td {
+  text-align: left;
+  padding: var(--help-space-2) var(--help-space-3);
+  border-bottom: 1px solid var(--help-border);
+  vertical-align: top;
+}
+
+.help-table th {
+  font-weight: 600;
+  color: var(--help-ink-soft);
+}
+
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--help-space-2);
+  margin: var(--help-space-4) 0;
+  font-size: var(--help-size-small);
+  color: var(--help-ink-faint);
+}
+
+.meta-row span {
+  background: var(--help-accent-soft);
+  color: var(--help-accent);
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.2rem;
+}
+
+.diagram-wrap {
+  position: relative;
+  margin: var(--help-space-5) 0;
+  background: var(--help-board);
+  border: 1px solid var(--help-border);
+  border-radius: var(--help-radius);
+  overflow: hidden;
+}
+
+.diagram-wrap svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.diagram-hotspot {
+  position: absolute;
+  border: 2px dashed transparent;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  background: transparent;
+  padding: 0;
+}
+
+.diagram-hotspot:hover,
+.diagram-hotspot:focus-visible {
+  border-color: var(--help-accent);
+  background: var(--help-accent-soft);
+}
+
+.diagram-caption {
+  font-size: var(--help-size-small);
+  color: var(--help-ink-soft);
+  margin: var(--help-space-2) 0 0;
+}
+
+.help-footer {
+  margin-top: var(--help-space-7);
+  padding-top: var(--help-space-4);
+  border-top: 1px solid var(--help-border);
+  font-size: var(--help-size-small);
+  color: var(--help-ink-faint);
+  max-width: var(--help-max);
+}
+
+.article-path {
+  background: var(--help-surface);
+  border: 1px solid var(--help-border);
+  border-radius: var(--help-radius);
+  padding: var(--help-space-4);
+  margin-bottom: var(--help-space-5);
+}
+
+@media (max-width: 560px) {
+  .help-shell {
+    padding: var(--help-space-4) var(--help-space-3) var(--help-space-6);
+  }
+}
