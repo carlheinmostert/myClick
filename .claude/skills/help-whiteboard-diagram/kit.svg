@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="Whiteboard diagram kit: copy primitives into Help SVGs. Wobbly box, circle, arrow, stick figure, accent stroke.">
+  <title>myClick Help whiteboard kit</title>
+  <defs>
+    <style>
+      :root {
+        --ink: #2a2a28;
+        --ink-soft: #5a5850;
+        --marker: #2f6f6a;
+        --marker-warm: #b45a2a;
+      }
+      .stroke {
+        fill: none;
+        stroke: var(--ink);
+        stroke-width: 2.4;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .stroke-accent {
+        fill: none;
+        stroke: var(--marker);
+        stroke-width: 2.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .stroke-warm {
+        fill: none;
+        stroke: var(--marker-warm);
+        stroke-width: 2.4;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .fill-soft {
+        fill: rgba(47, 111, 106, 0.08);
+        stroke: none;
+      }
+      text {
+        fill: var(--ink);
+        font-family: Caveat, "Segoe Print", "Comic Sans MS", cursive;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      text.small {
+        font-size: 16px;
+        font-weight: 500;
+        fill: var(--ink-soft);
+      }
+      text.accent { fill: var(--marker); }
+    </style>
+  </defs>
+
+  <!-- Wobbly box -->
+  <path class="stroke" d="M40,40
+    C48,36 120,34 160,40
+    C168,70 170,110 162,140
+    C120,148 50,146 40,138
+    C34,100 32,70 40,40 Z" />
+  <text class="small" x="56" y="160">wobbly box</text>
+
+  <!-- Circle -->
+  <circle class="stroke-accent" cx="250" cy="90" r="36" />
+  <text class="small accent" x="220" y="160">accent circle</text>
+
+  <!-- Arrow -->
+  <path class="stroke" d="M320,90 C360,70 400,70 440,90" />
+  <path class="stroke" d="M426,78 L444,92 L426,104" />
+  <text class="small" x="360" y="160">arrow</text>
+
+  <!-- Stick figure -->
+  <circle class="stroke" cx="520" cy="60" r="18" />
+  <path class="stroke" d="M520,78 L520,120" />
+  <path class="stroke" d="M520,92 L498,108" />
+  <path class="stroke" d="M520,92 L542,108" />
+  <path class="stroke" d="M520,120 L504,152" />
+  <path class="stroke" d="M520,120 L538,152" />
+  <text class="small" x="488" y="176">stick figure</text>
+
+  <!-- Warm out mark -->
+  <circle class="stroke-warm" cx="120" cy="260" r="22" />
+  <path class="stroke-warm" d="M108,260 h24 M120,248 v24" />
+  <text class="small" x="70" y="310">warm = out / obscured</text>
+
+  <!-- Soft fill blob -->
+  <path class="fill-soft" d="M280,220
+    C330,210 390,230 400,270
+    C410,310 350,340 300,330
+    C250,320 240,250 280,220 Z" />
+  <path class="stroke-accent" d="M280,220
+    C330,210 390,230 400,270
+    C410,310 350,340 300,330
+    C250,320 240,250 280,220 Z" />
+  <text class="small accent" x="300" y="360">soft fill + accent edge</text>
+
+  <text x="40" y="380">Copy paths into atom SVGs; keep class names + CSS variables.</text>
+</svg>
