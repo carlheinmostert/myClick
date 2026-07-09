@@ -51,6 +51,76 @@ final class ModeBImporterTests: XCTestCase {
         return (importer, s, session)
     }
 
+    func test_warmUp_emitsRosterThenFaceModelThenPipeline_beforeImporting() async throws {
+        // Pre-progress: cold-start stages fire onTick BEFORE any photo is attempted, then phase flips to
+        // `.importing` for the attended grid. A blocked gate still emits the roster stage first.
+        let (importer, _, _) = try makeImporter(.ready(contributing: []),
+                                                roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
+        var ticks: [ModeBImporter.ProgressTick] = []
+        _ = await importer.importImages([img()], onProgress: { _, _ in }) { tick in
+            ticks.append(tick)
+        }
+        let warmPhases = ticks.compactMap { tick -> ModeBImporter.WarmUpStage? in
+            if case .warmingUp(let stage) = tick.phase { return stage }
+            return nil
+        }
+        XCTAssertEqual(warmPhases, [.roster, .faceModel, .pipeline])
+        XCTAssertTrue(ticks.contains { $0.phase == .importing })
+        // Warm-up ticks never claim a photo was attempted.
+        XCTAssertTrue(ticks.filter {
+            if case .warmingUp = $0.phase { return true }
+            return false
+        }.allSatisfy { $0.done == 0 })
+    }
+
+    func test_warmUp_blockedGate_stillEmitsRosterStage_thenStops() async throws {
+        let (importer, s, session) = try makeImporter(.outOfPremises)
+        var ticks: [ModeBImporter.ProgressTick] = []
+        let result = await importer.importImages([img(), img()], onProgress: { _, _ in }) { tick in
+            ticks.append(tick)
+        }
+        if case .blocked = result {} else { XCTFail("expected blocked") }
+        XCTAssertEqual(ticks.count, 1)
+        if case .warmingUp(.roster) = ticks[0].phase {} else {
+            XCTFail("expected roster warm-up before the gate blocks")
+        }
+        XCTAssertEqual(try s.loadAll().count, 0)
+        XCTAssertEqual(session.negativeFrames.count, 0)
+    }
+
+    func test_cancelDuringWarmUp_sealsNothing() async throws {
+        // Cancel while roster warm-up is still in flight (slow context) — nothing has been sealed yet,
+        // so the result must be `.cancelled(0, 0)` with an empty pocket.
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(
+            roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+            outcome: .ready(contributing: []))
+        let importer = ModeBImporter(context: SlowContext(snap: snap, delayNanoseconds: 200_000_000),
+                                     recognizer: OneFaceRecognizer(),
+                                     obscurer: PassThroughObscurer(),
+                                     store: s, session: session)
+        let task = Task { await importer.importImages([img(), img(), img()]) }
+        try await Task.sleep(nanoseconds: 30_000_000)   // let the roster stage start
+        task.cancel()
+        let result = await task.value
+        guard case let .cancelled(count, failed) = result else { return XCTFail("expected cancelled") }
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(failed, 0)
+        XCTAssertEqual(try s.loadAll().count, 0)
+        XCTAssertEqual(session.negativeFrames.count, 0)
+    }
+
+    /// Context that sleeps before returning — lets cancel land during the roster warm-up stage.
+    private struct SlowContext: ModeBContextProviding {
+        let snap: BackendRosterProvider.RosterSnapshot
+        let delayNanoseconds: UInt64
+        func currentContext() async -> BackendRosterProvider.RosterSnapshot {
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            return snap
+        }
+    }
+
     func test_proceed_sealsEachImageAndSurfacesOnLightTable() async throws {
         let (importer, s, session) = try makeImporter(.ready(contributing: []),
                                                       roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
@@ -132,12 +202,19 @@ final class ModeBImporterTests: XCTestCase {
     }
 
     func test_cancel_finishesCurrentThenStops_keepsWhatWasSealed() async throws {
-        // ADR-0026 (item #19): cancel is finish-current-then-stop. Cancelling the surrounding task before the run
-        // starts still seals the FIRST image (the in-flight photo finishes), then bails — and everything sealed
-        // STAYS (non-destructive). Result is `.cancelled` with the kept count.
+        // ADR-0026 (item #19): cancel is finish-current-then-stop. Cancel AFTER warm-up once photo 1 is
+        // in flight — that photo finishes and stays sealed; later photos do not start.
         let (importer, s, session) = try makeImporter(.ready(contributing: []),
                                                       roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
-        let task = Task { await importer.importImages([img(), img(), img()]) }
+        let gate = CancelGate()
+        let task = Task {
+            await importer.importImages([img(), img(), img()], onProgress: { _, _ in }) { tick in
+                if tick.phase == .importing {
+                    gate.signal()
+                }
+            }
+        }
+        await gate.wait()
         task.cancel()
         let result = await task.value
         guard case let .cancelled(count, failed) = result else { return XCTFail("expected cancelled") }
@@ -145,6 +222,32 @@ final class ModeBImporterTests: XCTestCase {
         XCTAssertEqual(failed, 0)
         XCTAssertEqual(try s.loadAll().count, 1) // and it STAYS sealed in the pocket (non-destructive)
         XCTAssertEqual(session.negativeFrames.count, 1)
+    }
+
+    /// Tiny async gate so a test can cancel the import Task the moment `.importing` begins.
+    private final class CancelGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<Void, Never>?
+        private var fired = false
+        func signal() {
+            lock.lock()
+            defer { lock.unlock() }
+            fired = true
+            cont?.resume()
+            cont = nil
+        }
+        func wait() async {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if fired {
+                    lock.unlock()
+                    c.resume()
+                } else {
+                    cont = c
+                    lock.unlock()
+                }
+            }
+        }
     }
 
     func test_tick_reportsFailedCount_andEventuallyAnETA() async throws {
