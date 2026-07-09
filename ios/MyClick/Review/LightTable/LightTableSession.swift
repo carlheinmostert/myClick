@@ -107,6 +107,11 @@ final class LightTableSession: ObservableObject {
     private let obscurer: any ImageObscuring
     private let manualCapture: ManualFaceCapture
 
+    /// Optional background video re-render hook (#669 Show-anyway / track correction). When set, a loupe
+    /// editorial reveal enqueues a Pass-2 re-render that REUSES the corrected sidecar timeline (never
+    /// re-runs Pass 1 — that would wipe editorialReveal). Nil in headless tests / stills-only sessions.
+    private var videoReRender: ((UUID) -> Void)?
+
     init(store: EncryptedPocketStore,
          correction: (any FaceCorrecting)? = nil,
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
@@ -122,6 +127,12 @@ final class LightTableSession: ObservableObject {
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
         self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
         self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
+    }
+
+    /// Late-bind the video re-render enqueue (ViewfinderModel captures `self` after init — same pattern as
+    /// `VideoRenderWorker.setOnRendered`). Idempotent; replacing is fine.
+    func setVideoReRender(_ handler: @escaping (UUID) -> Void) {
+        videoReRender = handler
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -309,38 +320,43 @@ final class LightTableSession: ObservableObject {
     /// parity). Does NOT assert roster identity — Stream publish re-obscures (Layer-2 consent hard).
     /// Persists the updated timeline and re-enqueues a re-render from the sealed original when a worker
     /// is available; otherwise updates the poster faces only (tests / headless).
+    ///
+    /// `reveal: false` re-blurs the track (AH33 parity — drops editorialReveal + identity).
     @discardableResult
-    func showAnywayTrack(id: UUID, trackID: UUID, reRender: ((UUID) -> Void)? = nil) -> Bool {
+    func showAnywayTrack(id: UUID, trackID: UUID, reveal: Bool = true,
+                         reRender: ((UUID) -> Void)? = nil) -> Bool {
         guard let i = frames.firstIndex(where: { $0.id == id }),
               var timeline = frames[i].videoTracks else { return false }
-        timeline = timeline.applyingEditorialReveal(trackID: trackID)
+        timeline = reveal
+            ? timeline.applyingEditorialReveal(trackID: trackID)
+            : timeline.applyingEditorialObscure(trackID: trackID)
         do {
             try store.setVideoTracks(id: id, timeline: timeline)
             frames[i].videoTracks = timeline
-            // Update poster faces immediately so the loupe reflects the editorial reveal.
-            let faces = timeline.tracks.compactMap { track -> FaceRecord? in
-                guard track.id == trackID || track.editorialReveal == true || track.verdict == .keep else {
-                    return frames[i].faces.first(where: { $0.id == track.id })
-                }
+            // Rebuild poster faces from the corrected timeline so the loupe reflects reveal / re-blur
+            // immediately (re-render will replace with Pass-2 poster when the worker finishes).
+            let trackFaces = timeline.tracks.compactMap { track -> FaceRecord? in
                 let first = track.observations.min(by: { $0.frameIndex < $1.frameIndex })
                 guard let obs = first else { return nil }
                 let editorial = track.editorialReveal == true
-                return FaceRecord(id: track.id, rect: obs.rect, isMatch: !editorial && track.verdict == .keep,
-                                  isHidden: false, source: "detected", shape: "rect",
+                let kept = track.verdict == .keep || editorial
+                return FaceRecord(id: track.id, rect: obs.rect,
+                                  isMatch: !editorial && track.verdict == .keep,
+                                  isHidden: !kept, source: "detected", shape: "rect",
                                   name: editorial ? nil : track.personName,
                                   personID: editorial ? nil : track.personID,
                                   editorialReveal: editorial ? true : nil)
             }
-            // Merge: replace matching track faces, keep others.
-            var byID = Dictionary(uniqueKeysWithValues: frames[i].faces.compactMap { f -> (UUID, FaceRecord)? in
-                guard let id = f.id else { return nil }
-                return (id, f)
-            })
-            for f in faces {
-                if let id = f.id { byID[id] = f }
+            let trackIDs = Set(trackFaces.compactMap(\.id))
+            // Keep any non-track faces (e.g. future manual masks); replace track-backed ones.
+            let extras = frames[i].faces.filter { face in
+                guard let id = face.id else { return true }
+                return !trackIDs.contains(id)
             }
-            frames[i].faces = Array(byID.values)
-            reRender?(id)
+            frames[i].faces = trackFaces + extras
+            // Prefer an explicit reRender (tests), else the late-bound worker hook.
+            let kick = reRender ?? videoReRender
+            kick?(id)
             return true
         } catch {
             lastError = "Couldn't apply Show anyway on that clip. Nothing was changed."

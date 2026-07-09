@@ -200,12 +200,12 @@ xcrun devicectl device process launch --device 6674E9EC-4824-575C-B891-6366AA311
 
 ## 10. Open decisions
 
-**The "Show anyway" boundary for video correction (UNRESOLVED — needs Carl).**
+**The "Show anyway" boundary for video correction (RESOLVED — product call A, 2026-07-09).**
 A correction to a wrongly-blurred person is a fail-*open* reveal. The still path solves it consent-safely: identify an *existing* enrolled member ("Who is this?") → teach + un-blur; plus an explicit per-face **"Show anyway"** override. For video the correction is **per-track, whole-clip, and requires a re-render from the retained original** (this is why D4 retention exists).
 
-The question put to Carl: does the fail-open **"Show anyway"** override survive into video (photographer's editorial call on their own develop-to-Photos, but must NOT bypass per-Click Layer-2 consent when shared to a Stream) — or is video stricter than stills, requiring *identification* to un-blur? **Not yet answered.**
+**Product call A (locked):** Show-anyway survives into video with **stills parity for the photographer's develop-to-Photos** — editorial whole-clip reveal, no roster identity asserted. **Stream Layer-2 consent stays hard** — `StreamSharedCopy` re-obscures editorial reveals (no person id ⇒ no distribute clearance). The loupe surfaces this on video as **"Show anyway" / "Blur again"** on the tapped track (`LightTableInspectEditor` → `showAnywayTrack`), and the worker re-renders Pass 2 from the corrected sidecar timeline (never re-runs Pass 1, which would wipe the editorial call).
 
-**Concrete spec consequence already identified:** for a tap to target a whole track, the engine (#665) must **persist the per-track timeline** (which detections belong to which person, across time) alongside the render. The spine does not do this (it obscures all, no tracks). "Persist tracks so corrections can target them" is a firm requirement on #665. The attention badge (D10) is the guide to unresolved-and-hidden tracks.
+**Still open:** video **"Who is this?" teach** (identify + teach from a movie-frame crop) — needs a still crop path; until then the loupe surfaces an honest note and leaves Show-anyway as the explicit whole-clip reveal.
 
 ---
 

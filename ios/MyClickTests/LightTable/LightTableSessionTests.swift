@@ -833,6 +833,116 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.identifyDetectedFace(faceRect: .init(x: 0, y: 0, width: 4, height: 4),
                                                     on: UUID(), asPersonID: alice), .noop)
     }
+
+    // MARK: - Show-anyway video track (#669 / product call A)
+
+    func test_showAnywayTrack_editorialReveal_clearsWithoutPersonID_andKicksReRender() throws {
+        let s = try store()
+        let trackID = UUID()
+        let rect = CGRect(x: 2, y: 2, width: 8, height: 8)
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: trackID, observations: [
+                VideoTrackObservation(frameIndex: 0, rect: rect, isMatch: false, similarity: 0,
+                                      personID: nil, personName: nil, associationAmbiguous: false)
+            ], personID: nil, personName: nil, verdict: .obscure)
+        ])
+        let faces = [FaceRecord(id: trackID, rect: rect, isMatch: false, isHidden: true,
+                                source: "detected", shape: "rect")]
+        let id = try s.putRenderingVideo(originalMovie: Data([0x00, 0x01]),
+                                         placeholderThumbnail: img(16))
+        try s.setVideoRender(id: id, renderMovie: Data([0x02, 0x03]),
+                             posterRender: img(16), faces: faces, videoTracks: timeline)
+
+        var kicked: UUID?
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+        XCTAssertTrue(session.showAnywayTrack(id: id, trackID: trackID) { kicked = $0 })
+        XCTAssertEqual(kicked, id)
+
+        let frame = try XCTUnwrap(session.visibleFrames.first { $0.id == id })
+        let face = try XCTUnwrap(frame.faces.first { $0.id == trackID })
+        XCTAssertFalse(face.isHidden)
+        XCTAssertEqual(face.editorialReveal, true)
+        XCTAssertNil(face.personID)
+        XCTAssertFalse(face.isMatch)
+        XCTAssertEqual(frame.videoTracks?.tracks.first?.editorialReveal, true)
+        XCTAssertEqual(try s.videoTracks(for: id)?.tracks.first?.editorialReveal, true)
+    }
+
+    func test_showAnywayTrack_blurAgain_reobscures() throws {
+        let s = try store()
+        let trackID = UUID()
+        let rect = CGRect(x: 1, y: 1, width: 6, height: 6)
+        var timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: trackID, observations: [
+                VideoTrackObservation(frameIndex: 0, rect: rect, isMatch: false, similarity: 0,
+                                      personID: nil, personName: nil, associationAmbiguous: false)
+            ], personID: nil, personName: nil, verdict: .obscure)
+        ])
+        timeline = timeline.applyingEditorialReveal(trackID: trackID)
+        let faces = [FaceRecord(id: trackID, rect: rect, isMatch: false, isHidden: false,
+                                source: "detected", shape: "rect", editorialReveal: true)]
+        let id = try s.putRenderingVideo(originalMovie: Data([0x00]), placeholderThumbnail: img(16))
+        try s.setVideoRender(id: id, renderMovie: Data([0x01]),
+                             posterRender: img(16), faces: faces, videoTracks: timeline)
+
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+        XCTAssertTrue(session.showAnywayTrack(id: id, trackID: trackID, reveal: false))
+
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first { $0.id == trackID })
+        XCTAssertTrue(face.isHidden)
+        XCTAssertNotEqual(face.editorialReveal, true)
+        XCTAssertEqual(try s.videoTracks(for: id)?.tracks.first?.verdict, .obscure)
+    }
+
+    func test_showAnywayTrack_lateBoundReRender_firesWhenNoExplicitCallback() throws {
+        let s = try store()
+        let trackID = UUID()
+        let rect = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: trackID, observations: [
+                VideoTrackObservation(frameIndex: 0, rect: rect, isMatch: false, similarity: 0,
+                                      personID: nil, personName: nil, associationAmbiguous: false)
+            ], personID: nil, personName: nil, verdict: .obscure)
+        ])
+        let id = try s.putRenderingVideo(originalMovie: Data([0x00]), placeholderThumbnail: img(16))
+        try s.setVideoRender(id: id, renderMovie: Data([0x01]),
+                             posterRender: img(16),
+                             faces: [FaceRecord(id: trackID, rect: rect, isMatch: false, isHidden: true,
+                                                source: "detected", shape: "rect")],
+                             videoTracks: timeline)
+
+        var kicked: UUID?
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        session.setVideoReRender { kicked = $0 }
+        try session.load()
+        XCTAssertTrue(session.showAnywayTrack(id: id, trackID: trackID))
+        XCTAssertEqual(kicked, id)
+    }
+
+    func test_showAnywayTrack_unknownTrack_isNoOp() throws {
+        let s = try store()
+        let trackID = UUID()
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: trackID, observations: [
+                VideoTrackObservation(frameIndex: 0, rect: .init(x: 0, y: 0, width: 2, height: 2),
+                                      isMatch: false, similarity: 0, personID: nil, personName: nil,
+                                      associationAmbiguous: false)
+            ], personID: nil, personName: nil, verdict: .obscure)
+        ])
+        let id = try s.putRenderingVideo(originalMovie: Data([0x00]), placeholderThumbnail: img(16))
+        try s.setVideoRender(id: id, renderMovie: Data([0x01]),
+                             posterRender: img(16), faces: [], videoTracks: timeline)
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+        // Unknown track id: applyingEditorialReveal is a no-op on the timeline, but persist still succeeds.
+        // Contract: missing frame / missing timeline returns false; unknown track still returns true with
+        // unchanged tracks (idempotent write). Prefer false when the track is absent.
+        let before = try s.videoTracks(for: id)
+        XCTAssertTrue(session.showAnywayTrack(id: id, trackID: UUID()))
+        XCTAssertEqual(try s.videoTracks(for: id), before)
+    }
 }
 
 /// A trivial obscurer that returns the image unchanged — enough to drive the persist path without invoking the

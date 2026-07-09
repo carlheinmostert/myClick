@@ -123,7 +123,17 @@ final class VideoRenderWorker: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             do {
-                let rendered = try self.renderOne(id: next)
+                // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
+                // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
+                // editorial calls. First-time `.rendering` items have no usable override → Pass 1 as usual.
+                let timelineOverride: VideoTrackTimeline?
+                if let tracks = try? self.store.videoTracks(for: next),
+                   (try? self.store.decryptRenderVideo(next)) != nil {
+                    timelineOverride = tracks
+                } else {
+                    timelineOverride = nil
+                }
+                let rendered = try self.renderOne(id: next, timelineOverride: timelineOverride)
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
             } catch {
