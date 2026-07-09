@@ -31,12 +31,30 @@ struct RemovalBrushTracer {
 
     init(masker: any PersonInstanceMasking = PersonInstanceMasker()) { self.masker = masker }
 
-    /// The ROI-scoped segmentation is CONFIDENT when its white coverage of the brushed ROI sits in a plausible
-    /// person band: enough of the ROI to be a body (not a stray speck), but not the WHOLE ROI (which would mean it
-    /// grabbed the background too). A NAMED, unit-tested pure decision.
+    /// The ROI-scoped segmentation is CONFIDENT when its white coverage of the (grown) segmentation ROI sits in a
+    /// plausible person band: enough of the ROI to be a body (not a stray speck), but not essentially the WHOLE
+    /// ROI (which means it grabbed the background too). A NAMED, unit-tested pure decision. `maxCoverage` was
+    /// 0.97 — too strict: a body that fills a tightly-brushed ROI was rejected for being "too complete" (item 5b).
+    /// We now measure coverage against a GROWN ROI (see `expandedROI`), so a real person leaves margin around it
+    /// and the ceiling only needs to reject a segmentation that swallowed the whole (grown) crop.
     static let minCoverage = 0.05
-    static let maxCoverage = 0.97
+    static let maxCoverage = 0.99
     static func isConfident(coverageInROI cov: Double) -> Bool { cov >= minCoverage && cov <= maxCoverage }
+
+    /// GROW the brushed ROI outward by a margin before segmenting (item 5a), so a PARTIAL brush (e.g. over a head
+    /// or torso) still captures the WHOLE person instance. The margin is a fraction of the ROI's longest side on
+    /// every side, with extra room BELOW (a standing body extends downward from a head/torso brush). Clamped to
+    /// the image and pixel-integral. Pure, so the margin math is unit-tested off-device.
+    static func expandedROI(_ roi: CGRect, imageSize: CGSize,
+                            margin: CGFloat = 0.5, extraBelow: CGFloat = 0.6) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0, roi.width > 0, roi.height > 0 else { return roi }
+        let m = max(roi.width, roi.height) * margin
+        let below = max(roi.width, roi.height) * extraBelow
+        let grown = CGRect(x: roi.minX - m, y: roi.minY - m,
+                           width: roi.width + 2 * m, height: roi.height + 2 * m + below)
+        let bounds = CGRect(x: 0, y: 0, width: imageSize.width, height: imageSize.height)
+        return grown.intersection(bounds).integral
+    }
 
     /// Trace the brushed person into a whole-body target. nil (fail-closed) when the brush is empty or degenerate
     /// — the caller then refuses the removal, never erases a guess.
@@ -46,8 +64,11 @@ struct RemovalBrushTracer {
         guard let roi = brush.pixelROI(imageSize: imageSize), roi.width >= 1, roi.height >= 1 else { return nil }
 
         // 1. SNAP to the ROI-scoped person silhouette when segmentation is confident (whole-body, per-instance).
-        if let scoped = masker.roiScopedMask(in: image, roi: roi) {
-            let cov = Self.whiteCoverage(of: scoped, withinTopLeftROI: roi, imageSize: imageSize)
+        //    Segment on the GROWN ROI (item 5a) so a partial brush still captures the whole instance; measure
+        //    coverage against that same grown ROI so a real person sits mid-band (item 5b).
+        let segROI = Self.expandedROI(roi, imageSize: imageSize)
+        if let scoped = masker.roiScopedMask(in: image, roi: segROI) {
+            let cov = Self.whiteCoverage(of: scoped, withinTopLeftROI: segROI, imageSize: imageSize)
             if Self.isConfident(coverageInROI: cov), let bbox = Self.maskBBoxTopLeft(scoped, extent: extent) {
                 return TracedRemoval(mask: scoped, bbox: bbox, confident: true)
             }
@@ -89,7 +110,15 @@ struct RemovalBrushTracer {
         guard let cg = ctx.makeImage() else { return nil }
         let extent = CGRect(x: 0, y: 0, width: imageSize.width, height: imageSize.height)
         let blurR = max(longest * 0.01, 2)
+        // CLEANER FALLBACK (item 5c): a morphological CLOSE (dilate then erode) knits the per-sample discs of a
+        // fast flick into one solid blob and fills the small gaps between them BEFORE the blur+threshold — so the
+        // fallback mask reads as a coherent region, not a lumpy chain of circles. Net size is preserved (the
+        // erode undoes the dilate's growth); only the interior gaps close.
+        let closeR = max(longest * 0.012, 2)
         let smoothed = CIImage(cgImage: cg)
+            .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": closeR])
+            .applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": closeR])
+            .cropped(to: extent)
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurR])
             .applyingFilter("CIColorThreshold", parameters: ["inputThreshold": 0.4])
             .cropped(to: extent)

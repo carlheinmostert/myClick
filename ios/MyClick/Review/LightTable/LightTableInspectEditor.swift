@@ -1057,7 +1057,8 @@ struct LightTableInspectEditor: View {
         // anywhere the zoomed photo can reach; the coordinate map folds in the live zoom/pan/anchor so the
         // stroke maps to the right pixels (item 1). At fit these all reduce to the plain aspect-fit projection.
         ZStack {
-            PersonBrushOverlay(imageSize: imageSize, zoom: zoom, pan: pan,
+            PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
+                               zoom: zoom, pan: pan,
                                anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $dofBrush) { mask in
                 _ = session.applyDoFBrush(mask, for: frame.id)
                 refreshDisplay()
@@ -1077,10 +1078,32 @@ struct LightTableInspectEditor: View {
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("dofBrush.hint")
                 Spacer()
+                brushSizeControl                                   // item 4 — adjust the brush thickness
+                    .padding(.bottom, max(safeArea.bottom, 12) + 8)
             }
             .padding(.top, region.minY + 46)
         }
         .animation(.easeOut(duration: 0.2), value: session.dofBrushRejectionNotice)
+    }
+
+    /// THE BRUSH-SIZE CONTROL (item 4) — a compact slider that sets the shared `session.brushRadiusFraction`
+    /// (clamped in the session). Used by BOTH brush surfaces (DoF refine + removal) so the "brush to indicate
+    /// people" family has one size the user tunes. A minus/plus glyph flanks the slider so the direction reads at
+    /// a glance; the track is narrow so it never covers the photo. DEVICE-TRUTH: the on-photo feel is judged on
+    /// the iPhone; the mask-radius plumbing is unit-tested.
+    private var brushSizeControl: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.white.opacity(0.8))
+            Slider(value: $session.brushRadiusFraction,
+                   in: PersonBrushOverlay.minRadiusFraction...PersonBrushOverlay.maxRadiusFraction)
+                .frame(width: 150)
+                .tint(.white)
+                .accessibilityIdentifier("brush.size")
+            Image(systemName: "circle.fill").font(.system(size: 15)).foregroundStyle(.white.opacity(0.8))
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(.black.opacity(0.62), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
     }
 
     /// THE REMOVE-PERSON OVERLAY (design spec section 4.2, brush-to-trace). Laid out in TRUE-glass (`screen`)
@@ -1103,8 +1126,9 @@ struct LightTableInspectEditor: View {
             // removal brush; on stroke-end it resolves (recognised -> refuse; stranger -> pending face; undetected
             // -> pending trace). Reuses the shared `PersonBrushOverlay` family. When the brush is NOT armed the
             // surface is absent, so pan/zoom stays free until the user reaches for the brush.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable {
-                PersonBrushOverlay(imageSize: imageSize, zoom: zoom, pan: pan,
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !flow.isRemoving {
+                PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
+                                   zoom: zoom, pan: pan,
                                    anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $removalBrush) { mask in
                     resolveRemovalBrush(mask)
                 }
@@ -1114,7 +1138,7 @@ struct LightTableInspectEditor: View {
 
             // (a) ACTIVATION HINT / recognised-refusal notice — shown while the brush is armed + brushing (nothing
             // pending, no undo). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !removalHintDismissed {
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !flow.isRemoving && !removalHintDismissed {
                 Text(session.removalRejectionNotice ?? "Brush over a stranger to remove them")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
@@ -1126,6 +1150,14 @@ struct LightTableInspectEditor: View {
                     .transition(.opacity)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("remove.hint")
+            }
+
+            // The shared BRUSH-SIZE control (item 4) — only while the erase brush is armed + idle (no pending
+            // confirm, no undo, not mid-erase), so it never sits over the confirm card or the spinner.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !flow.isRemoving {
+                brushSizeControl
+                    .position(x: screen.width / 2, y: bottomY)
+                    .transition(.opacity)
             }
 
             // (c) CONFIRM CARD — a CENTRE-SCREEN, modal-weight card with Remove + Cancel once a target resolves.
@@ -1176,6 +1208,28 @@ struct LightTableInspectEditor: View {
                 .accessibilityIdentifier("remove.confirmBar")
             }
 
+            // (b) PROCESSING SPINNER (item 2) — while the erase runs, a centre-screen spinner replaces the confirm
+            // card so the user sees the app is working, not frozen. `pendingRemoval` is already cleared by the time
+            // this shows, so the spinner and the confirm card are never up together.
+            if flow.isRemoving {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .scaleEffect(1.2)
+                    Text("Removing…")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 26).padding(.vertical, 22)
+                .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(.white.opacity(0.16), lineWidth: 1))
+                .position(x: screen.width / 2, y: screen.height / 2)
+                .transition(.opacity)
+                .accessibilityIdentifier("remove.spinner")
+            }
+
             // (d/e) QUICK-UNDO — a floating Undo button on the photo with a depleting countdown ring over ~10s.
             // The SAME undo also lives on the host toolbar (both call `performRemovalUndo`); this is the on-photo
             // half. The ring reads `undoProgress` (1 -> 0); when the window expires the button fades out.
@@ -1210,6 +1264,7 @@ struct LightTableInspectEditor: View {
         .animation(.easeOut(duration: 0.2), value: session.removeMode)
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
         .animation(.easeOut(duration: 0.2), value: session.removalFlow.isUndoAvailable)
+        .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
         .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
     }
 
@@ -1230,7 +1285,10 @@ struct LightTableInspectEditor: View {
             removalHintDismissed = true
             pendingRemoval = .trace(brush)
         case .empty:
+            // A stroke that painted nothing (a stray tap while armed): clear it and re-show the gentle nudge
+            // rather than a silent nothing (item 3 — no silent no-op).
             removalBrush = PersonBrushMask()
+            removalHintDismissed = false
         }
     }
 
@@ -2159,14 +2217,27 @@ struct LightTableInspectEditor: View {
         let pending = pendingRemoval
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
-        switch pending {
-        case .face(let id):
-            guard let face = editFaces.first(where: { $0.id == id }) else { return }
-            attemptRemoval(of: face)
-        case .trace(let brush):
-            attemptTraceRemoval(brush: brush)
-        case nil:
-            return
+        guard pending != nil else { return }
+        // ITEM 2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the processing flag over
+        // it (the removal overlay shows a spinner while it's set) so the user isn't left staring at a frozen,
+        // silent photo. `withRemoving` flips the flag on, yields once so SwiftUI mounts the spinner before the
+        // heavy pass, runs the erase, and ALWAYS clears the flag on the way out (success OR refusal).
+        Task { @MainActor in
+            await session.removalFlow.withRemoving {
+                await Task.yield()
+                switch pending {
+                case .face(let id):
+                    guard let face = editFaces.first(where: { $0.id == id }) else {
+                        session.lastError = "Couldn't find that person to remove. Nothing was changed."
+                        return
+                    }
+                    attemptRemoval(of: face)
+                case .trace(let brush):
+                    attemptTraceRemoval(brush: brush)
+                case nil:
+                    return
+                }
+            }
         }
     }
 
@@ -2176,7 +2247,11 @@ struct LightTableInspectEditor: View {
     /// immediately. On a REFUSAL — entangled with a kept subject, no person instance, or no model — NOTHING
     /// changes and the honest reason is surfaced. Fail-closed, one direction only.
     private func attemptRemoval(of face: ReviewFace) {
-        guard let original, let i = editFaces.firstIndex(where: { $0.id == face.id }) else { return }
+        guard let original, let i = editFaces.firstIndex(where: { $0.id == face.id }) else {
+            // No silent nothing (item 3): a decrypt-less photo or a target that vanished says so.
+            session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
         let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
                                            styleToken: displayStyleToken, dofKey: displayDoFKey)
         var trial = editFaces
@@ -2196,7 +2271,10 @@ struct LightTableInspectEditor: View {
     /// removal face at the traced bounding box so a later restyle re-derives the erase. Fail-closed: a nil trace
     /// or a refused erase changes nothing and surfaces the honest reason.
     private func attemptTraceRemoval(brush: PersonBrushMask) {
-        guard let original else { return }
+        guard let original else {
+            session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
         guard let traced = session.traceRemoval(brush: brush, in: original) else {
             session.lastError = "Couldn't find a person there to remove. Try brushing over them again."
             return

@@ -87,6 +87,42 @@ final class LightTableSessionRemovalTests: XCTestCase {
         XCTAssertEqual(removable.first?.rect, strangerRect)
     }
 
+    // MARK: - gesture precedence (item 6)
+
+    func test_editToolArmed_reflectsArmedBrushes_andGatesTheStripScroll() throws {
+        let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
+        let session = LightTableSession(store: store, defaults: defaults)
+        XCTAssertFalse(session.editToolArmed, "idle: the strip scroll is live")
+        session.removeBrushMode = true
+        XCTAssertTrue(session.editToolArmed, "the removal erase brush arms the gate (strip scroll disabled)")
+        session.removeBrushMode = false
+        XCTAssertFalse(session.editToolArmed)
+        session.dofBrushMode = true
+        XCTAssertTrue(session.editToolArmed, "the DoF refine brush arms the gate too")
+        session.dofBrushMode = false
+        XCTAssertFalse(session.editToolArmed)
+        // Manual-obscure is a TAP, not a drag — it must NOT gate the strip scroll.
+        session.manualObscureMode = true
+        XCTAssertFalse(session.editToolArmed, "manual-obscure (a tap) does not disable the strip scroll")
+    }
+
+    // MARK: - brush size (item 4)
+
+    func test_brushRadiusFraction_defaultsFine_andClamps() throws {
+        let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
+        let session = LightTableSession(store: store, defaults: defaults)
+        XCTAssertEqual(session.brushRadiusFraction, PersonBrushOverlay.defaultRadiusFraction, accuracy: 0.0001)
+        // Below the floor clamps up.
+        session.brushRadiusFraction = 0.0001
+        XCTAssertEqual(session.brushRadiusFraction, PersonBrushOverlay.minRadiusFraction, accuracy: 0.0001)
+        // Above the ceiling clamps down.
+        session.brushRadiusFraction = 10
+        XCTAssertEqual(session.brushRadiusFraction, PersonBrushOverlay.maxRadiusFraction, accuracy: 0.0001)
+        // An in-range value is kept as-is.
+        session.brushRadiusFraction = 0.04
+        XCTAssertEqual(session.brushRadiusFraction, 0.04, accuracy: 0.0001)
+    }
+
     // MARK: - the render router
 
     func test_router_inpaintsRemovedThenObscuresRest() throws {
@@ -188,12 +224,14 @@ final class LightTableSessionRemovalTests: XCTestCase {
         XCTAssertEqual(session.removableStrangers(for: id).count, 1)
     }
 
-    func test_removeStranger_missingFace_isNoOp() throws {
+    func test_removeStranger_missingFace_isNoOp_surfacesMessage() throws {
         let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
         let id = try seedFrame(in: store)
         let session = LightTableSession(store: store, remover: SpyRemover(result: .removed(blank(64))),
                                         defaults: defaults)
         try session.load()
         XCTAssertFalse(session.removeStranger(faceRect: CGRect(x: 999, y: 999, width: 1, height: 1), on: id))
+        // Item 3 — no silent nothing: a tap that resolves to no removable stranger tells the user why.
+        XCTAssertNotNil(session.lastError, "a no-op removal must surface a plain-English message")
     }
 }
