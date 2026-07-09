@@ -554,6 +554,8 @@ def cmd_register(args) -> int:
 def _apply_row_updates(row: dict, args) -> None:
     if args.status is not None:
         row["intoInteg"] = args.status
+    if getattr(args, "notes", None) is not None:
+        row["notes"] = args.notes
     if args.pr is not None:
         row["pr"] = args.pr
         prs = set(row.get("prs", []) or [])
@@ -766,6 +768,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--branch", default=None)
     sp.add_argument("--label", default=None)
     sp.add_argument("--status", default=None)
+    sp.add_argument("--notes", default=None, help="row-level notes (free text)")
     sp.add_argument("--pr", type=int, default=None)
     sp.add_argument("--build", default=None)
     sp.add_argument("--merge-target", dest="merge_target", default=None)
