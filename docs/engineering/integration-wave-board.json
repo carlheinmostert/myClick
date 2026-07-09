@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1565",
-        "integTip": "b6a435e0",
+        "number": "1566",
+        "integTip": "8dae4da6",
         "installedAt": "2026-07-09"
       },
       "tier2PR": null,
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b498f085",
+      "tip": "94712bce",
       "deviceBuild": null
     }
   ],
