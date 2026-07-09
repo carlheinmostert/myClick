@@ -671,7 +671,8 @@
             {
               "id": "K3",
               "text": "Capture a photo of a stranger — the Light Table render is in the app-default style.",
-              "status": "To test"
+              "status": "Pass",
+              "notes": ""
             },
             {
               "id": "K4",
@@ -909,7 +910,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fbb03059",
+      "tip": "0940fc5b",
       "deviceBuild": null
     }
   ],
