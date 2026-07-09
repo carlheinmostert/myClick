@@ -944,7 +944,7 @@
           "featureBranch": "feat/capture-mode-pill",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "In progress — device test",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/capture-mode-pill",
           "tests": [
             {
@@ -958,9 +958,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Device 2026-07-09: build+install+launch OK (build 1531). Awaiting Carl test list A.",
+          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1539 on CHM (camera.myclick.ios.dev); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. Was: Device 2026-07-09 build+install+launch OK @1531 (superseded by ORTU stack 1539).",
           "onDeviceBuild": "Not merged",
-          "build": "1533",
+          "build": "1539",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
         },
         {
@@ -1047,7 +1047,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9c7d793c",
+      "tip": "6e7715c5",
       "deviceBuild": null
     }
   ],
