@@ -902,15 +902,16 @@
           "featureBranch": "feat/capture-mode-pill",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress — #666+#667 landed on branch (sim green); tip 2efafc1a; Live capture still stubs to still until #36/#669; awaiting device when Carl asks",
+          "intoInteg": "On device awaiting Carl test — #666+#667 tip 2efafc1a; installed build 1531 on CHM (launch blocked: phone locked — unlock and open app); Live still stubs to still until #36/#669; not merged",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/capture-mode-pill",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "Device install 2026-07-09: build SUCCEEDED, install OK, auto-launch failed (device locked). Awaiting Carl unlock + test list A.",
+          "onDeviceBuild": "Not merged",
+          "build": "1531"
         },
         {
           "label": "T",
@@ -990,7 +991,7 @@
           "onDeviceBuild": "Not merged"
         }
       ],
-      "tip": "735e4189",
+      "tip": "b916333d",
       "deviceBuild": null
     }
   ],
