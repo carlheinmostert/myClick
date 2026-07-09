@@ -1336,8 +1336,8 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Fail @1562 — course-correct feat/lt-show-anyway-video-unblur; do NOT merge until Carl says go",
-          "notes": "Pending retest @1563 tip 4059cdad (feat 52353f5f). Root cause: strip Unblur used stills decrypt path on video. Fix: route video to showAnywayTrack (whole-clip). Install OK on CHM; unlock to launch. Product scrub/multi-person parked as #679 — not Fail. AA Pass retained; Y/D13 Pass retained; R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "intoInteg": "Fail @1563 — course-correct feat/lt-show-anyway-scrub (#679 day-one mid-clip); do NOT merge until Carl says go",
+          "notes": "Fail @1563 — first frame empty on purpose; person enters ~2s; poster markers cannot target them. Course-correct: feat/lt-show-anyway-scrub (scrub to frame + tap face → whole-clip Show anyway). #679 elevated parked polish → in-progress day-one. AA/Y/D13/R/T/U/O2 Pass retained. Build still 1563 until new install. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
@@ -1433,7 +1433,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7e27cd55",
+      "tip": "354e3462",
       "deviceBuild": null
     }
   ],
