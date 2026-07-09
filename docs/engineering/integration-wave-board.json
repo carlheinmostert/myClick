@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "48c8930d",
+      "tip": "ca6dcfc4",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -861,7 +861,7 @@
           "featureBranch": "feat/notification-accumulation-model",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-notification-accumulation",
           "tests": [],
           "stack": {
@@ -869,7 +869,7 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Unknown"
         }
       ]
     },
@@ -888,7 +888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "042df50a",
+      "tip": "d6eb87b7",
       "deviceBuild": null
     }
   ],
