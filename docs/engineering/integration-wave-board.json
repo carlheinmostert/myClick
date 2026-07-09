@@ -720,7 +720,7 @@
               "id": "D3",
               "text": "",
               "status": "To test",
-              "notes": "stranger cannot be brushed sharp"
+              "notes": "unblocked - stranger brush refuse after D2"
             },
             {
               "id": "M1",
@@ -914,7 +914,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2fe61b3e",
+      "tip": "eb05b1b6",
       "deviceBuild": null
     }
   ],
