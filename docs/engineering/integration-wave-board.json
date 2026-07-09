@@ -1149,7 +1149,7 @@
               "id": "Z1",
               "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Build 1559 — not yet judged."
+              "notes": "Build 1559 — still Pending; not yet judged."
             },
             {
               "id": "Z2",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1d6e957a",
+      "tip": "bb805248",
       "deviceBuild": null
     }
   ],
