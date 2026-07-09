@@ -222,8 +222,8 @@ struct LightTableView: View {
     /// mask's id and calls `openInspect`, and the loupe (mounting at fit/100%) seeds `selectedFaceId` from it. nil
     /// for a plain double-tap open (no pre-selection). Cleared on close.
     @State private var loupeInitialSelection: UUID?
-    /// Filmstrip brush stroke in progress (#676 / build 1570). Shared by DoF refine + removal erase on the centre
-    /// plate; seeded when DoF brush arms, cleared on disarm / mode switch / stroke handoff.
+    /// Filmstrip brush stroke in progress (#676). Shared by DoF refine + removal erase on the centre
+    /// plate; seeded when DoF brush arms, cleared on disarm / mode switch / stroke resolve.
     @State private var stripBrush = PersonBrushMask()
     /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
     /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
@@ -1131,6 +1131,12 @@ struct LightTableView: View {
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
 
+                // FILMSTRIP-NATIVE REMOVAL (#676 / build 1571): confirm / spinner / undo stay on the strip.
+                // Mounted above the plates, below the loupe (so a deliberate loupe open still owns the glass).
+                if inspecting == nil, importProgress == nil {
+                    stripRemovalChrome(screen: geo.size, safeArea: effectiveSafeArea(geo.safeAreaInsets))
+                }
+
                 // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
                 // full-screen; mounting these UNDER it buried removal refusals (`session.lastError`) so a
                 // Confirm that fail-closed looked like a silent no-op. Same chrome, now on top of everything.
@@ -1339,8 +1345,9 @@ struct LightTableView: View {
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
             .onChange(of: session.currentIndex) { _, _ in
                 publishHost.model?.setCurrentFrame(current)
-                // Filmstrip brush (#676): a page change drops any in-progress stroke; re-seed DoF dabs
-                // for the newly centred photo when refine is armed.
+                // Filmstrip brush (#676): a page change drops any in-progress stroke + pending confirm;
+                // re-seed DoF dabs for the newly centred photo when refine is armed.
+                session.cancelStripRemoval()
                 if session.dofBrushMode, let id = current?.id, session.isDepthOfField(id) {
                     let img = current?.render ?? current?.displayRender
                     let size = CGSize(width: img?.width ?? 1, height: img?.height ?? 1)
@@ -1361,10 +1368,21 @@ struct LightTableView: View {
                 }
             }
             .onChange(of: session.removeBrushMode) { _, on in
-                if !on { stripBrush = PersonBrushMask() }
+                if !on {
+                    stripBrush = PersonBrushMask()
+                    session.cancelStripRemoval()
+                }
             }
             .onChange(of: session.removeMode) { _, on in
-                if !on { stripBrush = PersonBrushMask() }
+                if !on {
+                    stripBrush = PersonBrushMask()
+                    session.cancelStripRemoval()
+                }
+            }
+            // Toolbar Undo while the strip owns the removal snapshot (loupe not open).
+            .onChange(of: session.removalFlow.undoRequested) { _, requested in
+                guard requested, inspecting == nil, session.removalUndoPayload != nil else { return }
+                session.performSessionRemovalUndo()
             }
             .onChange(of: streamingClickIDs) { _, ids in
                 publishHost.syncStreamingDestinations(ids)
@@ -2025,7 +2043,11 @@ struct LightTableView: View {
                 dofOnThisPhoto: session.isDepthOfField(frame.id),
                 removeMode: session.removeMode,
                 removeBrushMode: session.removeBrushMode)
-            if index == session.currentIndex, brushOn, inspecting == nil {
+            // Hide the brush while a confirm / erase / undo window owns the strip (same as the loupe).
+            let brushIdle = session.stripPendingRemoval == nil
+                && !session.removalFlow.isRemoving
+                && !session.removalFlow.isUndoAvailable
+            if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
                 let img = frame.render ?? frame.displayRender
                 let imageSize = CGSize(width: img.width, height: img.height)
                 // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
@@ -2055,8 +2077,8 @@ struct LightTableView: View {
         .opacity(shred?.id == frame.id || takeBackFlight?.id == frame.id ? 0 : 1)
     }
 
-    /// Stroke-end on the filmstrip centre-plate brush (#676). DoF applies in place; removal resolves then
-    /// hands off to the loupe for the named confirm / erase / undo (same UX as brushing in the loupe).
+    /// Stroke-end on the filmstrip centre-plate brush (#676 / build 1571). DoF applies in place; removal
+    /// resolves to a strip-native confirm — stay on the filmstrip (loupe is a dedicated user action only).
     private func handleStripBrushStroke(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         BrushGestureDiag.log("strip-drag.brush claimed=true")
         if session.dofBrushMode, session.isDepthOfField(frame.id) {
@@ -2073,15 +2095,147 @@ struct LightTableView: View {
         switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: imageSize) {
         case .targetFace(let id):
             stripBrush = PersonBrushMask()
-            session.removalHandoff = .face(id)
-            openInspect(frame)
+            session.stripPendingRemoval = .face(photoID: frame.id, faceID: id)
         case .traceRegion:
             stripBrush = PersonBrushMask()
-            session.removalHandoff = .trace(brush)
-            openInspect(frame)
+            session.stripPendingRemoval = .trace(photoID: frame.id, brush: brush)
         case .empty:
             stripBrush = PersonBrushMask()
             session.removalRejectionNotice = "Brush over the person to remove"
+        }
+    }
+
+    /// Strip-native removal chrome: centre confirm, spinner, on-photo undo — same choreography as the loupe,
+    /// without leaving the filmstrip (build 1571).
+    @ViewBuilder
+    private func stripRemovalChrome(screen: CGSize, safeArea: EdgeInsets) -> some View {
+        let flow = session.removalFlow
+        let topY = safeArea.top + 56
+        let bottomY = screen.height - safeArea.bottom - 120
+
+        if session.removeBrushMode,
+           session.stripPendingRemoval == nil,
+           !flow.isUndoAvailable,
+           !flow.isRemoving,
+           session.removalRejectionNotice != nil {
+            Text(session.removalRejectionNotice ?? "")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .background(.black.opacity(0.62), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                .position(x: screen.width / 2, y: topY)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("remove.hint.strip")
+        }
+
+        if let pending = session.stripPendingRemoval {
+            let cardW = min(320, screen.width - 48)
+            let frame = RemovalFlowController.confirmFrame(
+                cardSize: CGSize(width: cardW, height: 150), container: screen, safeArea: safeArea)
+            let title: String = {
+                switch pending {
+                case .face(_, let faceID):
+                    let faces = (session.frames.first(where: { $0.id == pending.photoID })?.faces ?? [])
+                        .map(FaceBridge.face)
+                    let name = faces.first(where: { $0.id == faceID }).flatMap { face -> String? in
+                        let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
+                    }
+                    return RemovalConfirmCopy.title(personName: name)
+                case .trace:
+                    return RemovalConfirmCopy.title(personName: nil)
+                }
+            }()
+            VStack(spacing: 14) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button { session.cancelStripRemoval() } label: {
+                        Text("Cancel")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(.white.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("remove.cancel.strip")
+                    Button {
+                        Task { @MainActor in await session.confirmStripRemoval() }
+                    } label: {
+                        Label("Remove", systemImage: "person.slash.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color.accentColor, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("remove.confirm.strip")
+                }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 18)
+            .frame(width: cardW)
+            .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(.white.opacity(0.16), lineWidth: 1))
+            .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
+            .position(x: frame.midX, y: frame.midY)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            .accessibilityIdentifier("remove.confirmBar.strip")
+        }
+
+        if flow.isRemoving, inspecting == nil {
+            VStack(spacing: 12) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(.white)
+                    .scaleEffect(1.2)
+                Text("Removing…")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 26).padding(.vertical, 22)
+            .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(.white.opacity(0.16), lineWidth: 1))
+            .position(x: screen.width / 2, y: screen.height / 2)
+            .transition(.opacity)
+            .accessibilityIdentifier("remove.spinner.strip")
+        }
+
+        if flow.isUndoAvailable, session.removalUndoPayload != nil, inspecting == nil {
+            Button { session.performSessionRemovalUndo() } label: {
+                HStack(spacing: 9) {
+                    ZStack {
+                        Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
+                        Circle()
+                            .trim(from: 0, to: max(0.0001, CGFloat(flow.undoProgress)))
+                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 26, height: 26)
+                    Text("Undo")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.leading, 12).padding(.trailing, 18).padding(.vertical, 8)
+                .background(.black.opacity(0.72), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .position(x: screen.width / 2, y: bottomY)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .accessibilityIdentifier("remove.undo.strip")
         }
     }
 
@@ -2530,7 +2684,13 @@ struct LightTableView: View {
         // loupe editor (which owns the snapshot + live render) to restore the person via the flow's one-shot
         // command. The editor clears the window once it has restored.
         if session.removalFlow.isUndoAvailable {
-            session.removalFlow.requestUndo()
+            // Strip-owned snapshot (erase happened on the filmstrip) restores here; loupe-owned
+            // snapshot is consumed by the editor via `undoRequested`.
+            if inspecting == nil, session.removalUndoPayload != nil {
+                session.performSessionRemovalUndo()
+            } else {
+                session.removalFlow.requestUndo()
+            }
             return
         }
         if let id = pendingUndo {
