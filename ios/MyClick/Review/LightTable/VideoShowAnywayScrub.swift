@@ -15,6 +15,8 @@ struct VideoShowAnywayScrub: View {
     @Binding var scrubSeconds: Double
     /// Called when duration / transform / native size are known (once per appear / reload).
     var onMovieMeta: (_ duration: Double, _ nativeSize: CGSize, _ transform: CGAffineTransform) -> Void
+    /// Finger down/up on the exclusive scrub slider — parent pauses the embedded player while dragging.
+    var onEditingChanged: (Bool) -> Void = { _ in }
     /// Called when the scrub settles (or while dragging) so the parent can refresh markers + frame.
     var onScrub: (Double) -> Void
 
@@ -32,6 +34,7 @@ struct VideoShowAnywayScrub: View {
                 range: 0...max(duration, 0.01),
                 onEditingChanged: { editing in
                     isEditing = editing
+                    onEditingChanged(editing)
                     onScrub(scrubSeconds)
                 })
             .frame(height: 44)
@@ -60,6 +63,8 @@ struct VideoShowAnywayScrub: View {
     }
 
     private func loadMeta() {
+        // Meta-only decrypt: read duration/transform then shred. The loupe's embedded player
+        // owns its own temp file for the visible surface (ORTU 1565).
         guard let url = try? session.renderMovieTempFileURL(for: frameID) else { return }
         defer { try? FileManager.default.removeItem(at: url) }
         let asset = AVURLAsset(url: url)

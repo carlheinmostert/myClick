@@ -238,10 +238,6 @@ struct LightTableView: View {
     /// could not be confirmed — proximity guard, spec §14 — then it also stays blurred). Identical copy to the
     /// loupe's `correctionNote`, so the two surfaces read as one. nil when there is nothing to surface.
     @State private var stripCorrectionNote: (title: String, message: String)?
-    /// The rendered video the user is playing back in the minimal AVPlayer sheet (video/Live-Photo spine, Stage B).
-    /// Set when the play affordance on a centred video negative is tapped; keys the playback `.sheet(item:)`. nil
-    /// when nothing is playing. Full scrub / key-photo is a later slice (#669).
-    @State private var playingVideo: PlayableVideo?
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1236,11 +1232,9 @@ struct LightTableView: View {
             // VIDEO (video/Live-Photo spine, Stage B) — `.rendering` items sit on the strip as in-place
             // placeholders with frame/percent progress. That strip chrome is the ONLY busy feedback (no top
             // banner — it clashed with the Dynamic Island). Keep/develop/play stay gated until `.undecided`.
-            // VIDEO — minimal in-loupe/centred playback of the OBSCURED render movie so a human can confirm faces
-            // are obscured in motion (never the sealed original). Present the player over the decrypted temp file.
-            .sheet(item: $playingVideo) { video in
-                VideoPlaybackView(video: video)
-            }
+            // VIDEO (ORTU 1565) — play opens the loupe, which hosts an embedded AVPlayerLayer. Never present
+            // a detached `VideoPlayer` / sheet here: that orphans the scrubber + face markers (Carl device
+            // feedback on build 1565). Strip play is hidden while the loupe is already up.
             // #668 — tap→read→OK attention sheet. Consent was re-evaluated in `openAttentionSheet`.
             .sheet(isPresented: Binding(
                 get: { attentionSheetFrameID != nil },
@@ -1259,8 +1253,8 @@ struct LightTableView: View {
             // VIDEO — a play affordance over the CENTRED negative when it is a playable (rendered) video. Minimal
             // by design (a play glyph, not a scrubber). Only shown while the room is lit and a frame is centred.
             .overlay(alignment: .center) {
-                if roomLit, let videoFrame = centredPlayableVideoFrame {
-                    Button { playCentredVideo(videoFrame.id) } label: {
+                if roomLit, inspecting == nil, let videoFrame = centredPlayableVideoFrame {
+                    Button { openInspect(videoFrame) } label: {
                         Image(systemName: "play.circle.fill")
                             .font(.system(size: 54))
                             .foregroundStyle(.white.opacity(0.9))
@@ -1927,18 +1921,6 @@ struct LightTableView: View {
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isVideo && !frame.isRendering) ? frame : nil
-    }
-
-    /// Decrypt the centred video's OBSCURED render movie to a temp file and present the minimal player. Fail-loud:
-    /// a decrypt failure surfaces the session's error banner rather than presenting an empty player.
-    private func playCentredVideo(_ id: UUID) {
-        do {
-            let url = try session.renderMovieTempFileURL(for: id)
-            playingVideo = PlayableVideo(id: id, url: url)
-        } catch {
-            session.lastError = "Couldn't open that video for playback."
-            print("[LightTable] video playback: could not decrypt render movie for \(id): \(error)")
-        }
     }
 
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {

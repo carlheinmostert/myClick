@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 /// The full-screen LOUPE — the Light Table's inspect + manual face-fix surface for one persisted frame.
 ///
@@ -309,6 +310,9 @@ struct LightTableInspectEditor: View {
     @State private var videoScrubFrameIndex: Int?
     /// True when the scrubbed frame has no track observation (mid-clip empty state).
     @State private var videoScrubEmptyFaces = false
+    /// Embedded AVPlayerLayer for the obscured render movie — the loupe IS the play surface
+    /// (ORTU 1565). Never present a detached `VideoPlayer` / sheet over this.
+    @StateObject private var videoSurface = EmbeddedRenderMovieController()
 
     // The SAME obscurer + reverse-detector the review tray uses.
     private let obscurer: ImageObscuring = SegmentationObscurer()
@@ -451,6 +455,22 @@ struct LightTableInspectEditor: View {
                 }
                 .frame(width: screen.width, height: screen.height)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
+
+                // In-loupe play/pause (ORTU 1565) — sibling above the tap catcher so it is not starved, and
+                // NEVER a `.sheet` / `VideoPlayer` modal. Visible when paused; while playing, tap the glyph
+                // (or scrub) to pause. Markers + scrubber stay on this same surface.
+                if isVideoTrackCorrection && !frame.isLivePhoto, videoSurface.isReady {
+                    Button {
+                        videoSurface.togglePlayPause()
+                    } label: {
+                        Image(systemName: videoSurface.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: videoSurface.isPlaying ? 44 : 54))
+                            .foregroundStyle(.white.opacity(videoSurface.isPlaying ? 0.55 : 0.9))
+                            .shadow(radius: 6)
+                    }
+                    .accessibilityIdentifier(videoSurface.isPlaying ? "loupe.video.pause" : "loupe.video.play")
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                }
             }
         }
         .ignoresSafeArea()
@@ -464,6 +484,19 @@ struct LightTableInspectEditor: View {
             // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame. Subsequent
             // zoom changes flow through `.onChange(of: zoom)` below.
             loupeZoomBinding?.wrappedValue = zoom
+        }
+        .onDisappear {
+            videoSurface.tearDown()
+        }
+        // Keep face markers synced while the embedded movie plays in the loupe.
+        .onChange(of: videoSurface.currentSeconds) { _, seconds in
+            guard isVideoTrackCorrection, videoSurface.isPlaying else { return }
+            videoScrubSeconds = seconds
+            applyVideoScrub(timeSeconds: seconds, seekPlayer: false)
+        }
+        .onChange(of: videoSurface.durationSeconds) { _, duration in
+            guard isVideoTrackCorrection, duration > 0 else { return }
+            videoScrubDuration = duration
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -689,8 +722,11 @@ struct LightTableInspectEditor: View {
                         videoNativeSize = native
                         videoPreferredTransform = transform
                     },
+                    onEditingChanged: { editing in
+                        videoSurface.setScrubbing(editing)
+                    },
                     onScrub: { seconds in
-                        applyVideoScrub(timeSeconds: seconds)
+                        applyVideoScrub(timeSeconds: seconds, seekPlayer: true)
                     })
             }
             .padding(.horizontal, 16)
@@ -801,6 +837,15 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                        // While the embedded movie is ready, keep the poster under the layer as a first-frame
+                        // fallback; the AVPlayerLayer paints the scrubbed / playing frame on top (ORTU 1565).
+                        .opacity(isVideoTrackCorrection && videoSurface.isReady ? 0 : 1)
+                    if isVideoTrackCorrection, let player = videoSurface.player {
+                        EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     // K17 — WHILE MOVING / RESIZING a manual blur, reveal the face UNDER it so the element can be
                     // placed accurately: the unobscured original, clipped to the live dashed ellipse, drawn over
                     // the baked-in blur render for exactly the duration of the handle drag. It clears the instant
@@ -2050,21 +2095,23 @@ struct LightTableInspectEditor: View {
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
     /// Mid-clip Show-anyway scrub (#679): map playhead → Pass-1 frame, swap markers to faces present
-    /// at that time, and show the obscured render frame under the playhead. Empty when no track is
-    /// present (Carl's "I enter after two seconds" case). Whole-clip editorial reveal stays on tap.
-    private func applyVideoScrub(timeSeconds: Double) {
+    /// at that time, and seek the embedded loupe player to the playhead (ORTU 1565). Empty when no
+    /// track is present (Carl's "I enter after two seconds" case). Whole-clip editorial reveal stays on tap.
+    /// - Parameter seekPlayer: false while the player itself is driving time (playback tick).
+    private func applyVideoScrub(timeSeconds: Double, seekPlayer: Bool = true) {
         guard isVideoTrackCorrection,
               let timeline = frame.videoTracks ?? session.visibleFrames.first(where: { $0.id == frame.id })?.videoTracks
         else { return }
         // Prefer the live session timeline (editorial reveal may have just landed).
         let liveTimeline = session.visibleFrames.first(where: { $0.id == frame.id })?.videoTracks ?? timeline
-        let duration = max(videoScrubDuration, 0.01)
+        let duration = max(videoScrubDuration, videoSurface.durationSeconds, 0.01)
         guard let frameIndex = liveTimeline.nearestFrameIndex(timeSeconds: timeSeconds,
                                                               durationSeconds: duration)
         else {
             videoScrubFrameIndex = nil
             videoScrubEmptyFaces = true
             editFaces = []
+            if seekPlayer { videoSurface.seek(to: timeSeconds, exact: true) }
             return
         }
         videoScrubFrameIndex = frameIndex
@@ -2092,9 +2139,30 @@ struct LightTableInspectEditor: View {
         }
         editFaces = records.map(FaceBridge.face) + extras
 
-        if let scrubImage = session.scrubFrameImage(id: frame.id, at: timeSeconds) {
+        // Visible frame comes from the embedded AVPlayerLayer seek — not a static poster swap.
+        // Keep a still extract as fallback only when the player is not ready yet.
+        if seekPlayer {
+            videoSurface.seek(to: timeSeconds, exact: true)
+        }
+        if !videoSurface.isReady, let scrubImage = session.scrubFrameImage(id: frame.id, at: timeSeconds) {
             display = scrubImage
             displayBlurKey = blurRects
+        }
+    }
+
+    /// Decrypt the obscured render movie into the loupe's embedded player (chrome-free AVPlayerLayer).
+    private func loadEmbeddedVideoSurface() {
+        guard isVideoTrackCorrection, !frame.isLivePhoto else {
+            videoSurface.tearDown()
+            return
+        }
+        do {
+            let url = try session.renderMovieTempFileURL(for: frame.id)
+            videoSurface.load(url: url)
+            videoSurface.seek(to: videoScrubSeconds, exact: true)
+        } catch {
+            videoSurface.tearDown()
+            print("[LightTable] loupe embedded video: could not decrypt render movie for \(frame.id): \(error)")
         }
     }
 
@@ -2133,6 +2201,7 @@ struct LightTableInspectEditor: View {
             videoScrubFrameIndex = 0
             videoNativeSize = .zero
             videoPreferredTransform = .identity
+            videoSurface.tearDown()
             if let timeline = frame.videoTracks, !frame.isRendering {
                 let native = CGSize(width: displayedImage.width, height: displayedImage.height)
                 let atZero = timeline.faces(onFrame: 0, nativeSize: native, transform: .identity)
@@ -2153,9 +2222,13 @@ struct LightTableInspectEditor: View {
             decryptFailed = (frame.videoTracks == nil || frame.isRendering)
             if decryptFailed {
                 print("[LightTable] inspect: video \(frame.id) has no track timeline yet — Show-anyway unavailable.")
+            } else {
+                // Loupe IS the play surface — load the obscured movie into the embedded layer (ORTU 1565).
+                loadEmbeddedVideoSurface()
             }
             return
         }
+        videoSurface.tearDown()
         do {
             original = try session.original(of: frame.id)
             refreshDisplay()
