@@ -62,9 +62,13 @@ final class VideoPocketItemTests: XCTestCase {
 
         // 3) develop via a mock VideoSaving — it must receive the RENDER movie bytes, NEVER the original, and
         //    the still photo saver must not be touched (a video develops its movie, not its poster image).
+        // #668: tap→read→OK + matching roster stamp before the leak-boundary write.
+        try store.setRosterVersionStamp(id, RosterVersionStamp.make(roster: [], clickRefs: nil))
+        try store.acknowledgeAttention(id)
         let videoSaver = SpyVideoSaver()
         let photoSaver = SpyPhotoSaver()
-        try await store.saveOneToPhotos(id, using: photoSaver, videoSaver: videoSaver)
+        try await store.saveOneToPhotos(id, using: photoSaver, videoSaver: videoSaver,
+                                        liveRoster: [], rosterKnown: true)
         XCTAssertEqual(videoSaver.savedBytes, [renderMovie])
         XCTAssertNotEqual(videoSaver.savedBytes.first, originalMovie)  // privacy invariant: never the original
         XCTAssertNil(videoSaver.lastStamp)                            // video provenance deferred (nil for now)
@@ -88,11 +92,14 @@ final class VideoPocketItemTests: XCTestCase {
         let renderMovie = Data([9, 8, 7, 6, 5])
         let id = try store.putRenderingVideo(originalMovie: originalMovie, placeholderThumbnail: solid(8, 100))
         try store.setVideoRender(id: id, renderMovie: renderMovie, posterRender: solid(8, 200), faces: [])
+        try store.setRosterVersionStamp(id, RosterVersionStamp.make(roster: [], clickRefs: nil))
+        try store.acknowledgeAttention(id)
         try store.stamp(id)
 
         let videoSaver = SpyVideoSaver()
         let photoSaver = SpyPhotoSaver()
-        try await store.commit(using: photoSaver, videoSaver: videoSaver)
+        try await store.commit(using: photoSaver, videoSaver: videoSaver,
+                               liveRoster: [], rosterKnown: true)
 
         XCTAssertEqual(videoSaver.savedBytes, [renderMovie])          // the obscured render movie, once
         XCTAssertTrue(photoSaver.saved.isEmpty)                       // never the poster image
@@ -115,8 +122,12 @@ final class VideoPocketItemTests: XCTestCase {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: Data([1]), placeholderThumbnail: solid(8, 100))
         try store.setVideoRender(id: id, renderMovie: Data([2]), posterRender: solid(8, 200), faces: [])
+        try store.setRosterVersionStamp(id, RosterVersionStamp.make(roster: [], clickRefs: nil))
+        try store.acknowledgeAttention(id)
         try store.stamp(id)
-        await XCTAssertThrowsErrorAsync(try await store.commit(using: SpyPhotoSaver()))   // no videoSaver
+        // Gate passes; missing videoSaver still fails loud (no silent fallback).
+        await XCTAssertThrowsErrorAsync(
+            try await store.commit(using: SpyPhotoSaver(), liveRoster: [], rosterKnown: true))
         XCTAssertEqual(try store.loadAll().count, 1)                  // not developed, not shredded — survives
         XCTAssertTrue(blobExists(id, "origvid.enc"))
     }

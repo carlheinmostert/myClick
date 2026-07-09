@@ -40,11 +40,25 @@ struct LightTableFrame: Identifiable {
     /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
     /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
     var isVideo: Bool
+    /// Roster-version stamp the current render was computed against (#668 / PROTOCOL §8.16).
+    var rosterVersionStamp: String?
+    /// Active attention reasons for the per-item badge (#668 / D10).
+    var attentionReasons: [AttentionReason]
+    /// When the photographer completed tap→read→OK (#668 / D11). Nil blocks develop.
+    var attentionAcknowledgedAt: Date?
 
     /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
     /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
     /// `.undecided` (the poster + render movie now exist).
     var isRendering: Bool { state == .rendering }
+
+    /// Whether this frame needs the attention badge (pure gate projection).
+    var needsAttention: Bool {
+        AttentionGate.needsAttention(
+            state: state,
+            reasons: attentionReasons.isEmpty ? nil : attentionReasons,
+            acknowledgedAt: attentionAcknowledgedAt)
+    }
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
@@ -52,6 +66,9 @@ struct LightTableFrame: Identifiable {
         contributingClickIDs = item.clickRefs ?? []
         styleToken = item.styleToken
         isVideo = item.isVideo
+        rosterVersionStamp = item.rosterVersionStamp
+        attentionReasons = item.attentionReasons ?? (item.state == .rendering ? [] : [.awaitingReview])
+        attentionAcknowledgedAt = item.attentionAcknowledgedAt
     }
 
     #if DEBUG
@@ -63,6 +80,9 @@ struct LightTableFrame: Identifiable {
         self.contributingClickIDs = contributingClickIDs
         self.styleToken = nil
         self.isVideo = false
+        self.rosterVersionStamp = nil
+        self.attentionReasons = [.awaitingReview]
+        self.attentionAcknowledgedAt = nil
     }
     #endif
 

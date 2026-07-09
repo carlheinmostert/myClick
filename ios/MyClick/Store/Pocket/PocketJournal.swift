@@ -119,10 +119,32 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// metadata (opaque person ids + geometry, no embeddings) inside the already-encrypted sidecar.
     var videoTracks: VideoTrackTimeline? = nil
 
+    /// Roster-version stamp the CURRENT render was computed against (PROTOCOL §8.16 / #668). Compared at
+    /// develop against the live roster; a mismatch forces re-render before the leak boundary. OPTIONAL
+    /// (defaulted nil) so legacy sidecars decode cleanly — nil means "no stamp → always re-check"
+    /// (fail-closed). Privacy-inert opaque digest inside the already-encrypted sidecar.
+    var rosterVersionStamp: String? = nil
+
+    /// Active attention reasons for the Light Table badge (#668 / D10). Nil/empty on a never-reviewed
+    /// item is treated as `.awaitingReview` by `AttentionGate`. OPTIONAL so legacy sidecars decode.
+    var attentionReasons: [AttentionReason]? = nil
+
+    /// When the photographer completed tap→read→OK for the current attention set (#668 / D11). Nil
+    /// means develop is blocked. Cleared when consent re-evaluation raises a new reason. OPTIONAL.
+    var attentionAcknowledgedAt: Date? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
     var effectiveOrder: Double { displayOrder ?? createdAt.timeIntervalSince1970 }
+
+    /// Whether this item currently needs the attention badge (pure projection of gate state).
+    var needsAttention: Bool {
+        AttentionGate.needsAttention(
+            state: state,
+            reasons: attentionReasons,
+            acknowledgedAt: attentionAcknowledgedAt)
+    }
 }
 
 /// A pocket item's lifecycle state.
