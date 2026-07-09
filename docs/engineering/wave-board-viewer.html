@@ -1192,21 +1192,21 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fix ready @e069f6fb — awaiting re-stack/device",
+          "intoInteg": "Course-correct in progress — feat/lt-live-photo-timer + feat/lt-live-photo-layout; do NOT merge integ",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix",
           "tests": [
             {
               "id": "U",
               "text": "",
-              "status": "Pending",
-              "notes": "course-correct on ORTU stack build 1542 @ 8ade55e8 (from e069f6fb). Awaiting retest: Live one-tap ~1.5s auto-stop (not Video); lands Live + motion peek; Develop→Photos Live; Video start/stop unchanged. Do NOT merge integ."
+              "status": "Fail",
+              "notes": "build 1542 @ 8ade55e8 — U5 Partial (timer still shows after Live auto-stop; course-correct feat/lt-live-photo-timer) + U7 Fail (Live breaks LT film-strip/STREAMS; course-correct feat/lt-live-photo-layout). Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct cherry-picked onto stack/ortu-device-test @ 8ade55e8 (from feat/lt-live-photo-fix e069f6fb) with conflict union: kept R captureMode pill + Button shutter; wired U Live single-press ~1.5s auto-stop + CaptureModeRouting + LT LivePhotoStripPeek under attention badge ZStack. Build 1542 on CHM — awaiting Carl retest of open U items only (Live one-tap auto-stop; LT Live+peek; Develop→Photos Live; Video start/stop unchanged). intoInteg NOT Merged — do NOT merge to integ. Prior tip c5a68cde / build 1540 is superseded for U.",
+          "notes": "Build 1542 on CHM @ tip 8ade55e8 (stack/ortu-device-test). Carl feedback: U5 Partial — Live auto-stop works but timer still shows (feels like must pause); question pre-shutter buffer — course-correct feat/lt-live-photo-timer. U7 Fail — Live Photo breaks LT film-strip/STREAMS layout (screenshot); swipe to photo/video recovers — course-correct feat/lt-live-photo-layout. intoInteg NOT Merged — do NOT merge to integ. R/O Pass retained @1540 — do not ask retest.",
           "onDeviceBuild": "Not merged",
           "build": "1542"
         },
@@ -1279,7 +1279,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5725e362",
+      "tip": "f76a9def",
       "deviceBuild": null
     }
   ],
