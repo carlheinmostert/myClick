@@ -200,9 +200,9 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1506",
-        "integTip": "8464478e",
-        "installedAt": "2026-07-07"
+        "number": "1545",
+        "integTip": "5091bbbe",
+        "installedAt": "2026-07-09"
       },
       "tier2PR": null,
       "backlog": [],
@@ -1169,21 +1169,21 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "On device @1545 — Pending open retest (NOT Merged)",
+          "intoInteg": "Pass @1545 — unmerged / awaiting next phase shutter parity then Carl merge go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-rollup-sync",
           "tests": [
             {
               "id": "T",
               "text": "",
-              "status": "Pending",
-              "notes": "build 1545 @5091bbbe on CHM — open retest: (1) photos→bean builds (2) LT dwell≥1s→badges clear (3) camera→bean drops. NOT Merged."
+              "status": "Pass",
+              "notes": "build 1545 @5091bbbe on CHM — Pass: bean rollup + dwell ack (photos→bean builds; LT dwell≥1s→badges clear; camera→bean drops). NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "On local ORTU stack build 1545 @ 5091bbbe (CHM). Course-correct feat/lt-attention-rollup-sync @ d6168a3a cherry-picked onto stack/ortu-device-test. Peanut uses attentionCount; acknowledgeAttention publishes. Awaiting Carl open retest only (bean count / dwell clear / camera drop). Do NOT mark Merged. R/O Pass retained.",
+          "notes": "Pass @1545 on CHM @5091bbbe (bean rollup + dwell ack). Local ORTU stack only — do NOT merge integ. R/O remain Pass. Next phase (Live shutter haptic + screen flash parity) tracked on U / feat/lt-live-shutter-parity.",
           "onDeviceBuild": "Not merged",
           "build": "1545"
         },
@@ -1192,33 +1192,39 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "On device @1545 — Pending open retest (NOT Merged)",
+          "intoInteg": "Pass @1545 — unmerged / awaiting next phase shutter parity then Carl merge go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-layout",
           "tests": [
             {
               "id": "U",
               "text": "",
-              "status": "Pending",
-              "notes": "build 1545 @5091bbbe on CHM — open retest: Live one-tap ~1.5s no timer/white shutter; LT centre Live STREAMS intact muted peek; Develop→Photos Live; Video still timer+red. NOT Merged."
+              "status": "Pass",
+              "notes": "build 1545 @5091bbbe on CHM — Pass overall; items 5, 6, 7 Pass. Next: feat/lt-live-shutter-parity. Known gap parked: press-forward only (no pre-shutter buffer). NOT Merged."
             },
             {
               "id": "U5",
               "text": "",
-              "status": "Pending",
-              "notes": "build 1545 on CHM — Live one-tap ~1.5s; no timer; shutter stays white (not red stop). Honest: press-forward only."
+              "status": "Pass",
+              "notes": "build 1545 on CHM — Pass (item 5)."
             },
             {
               "id": "U7",
               "text": "",
-              "status": "Pending",
-              "notes": "build 1545 on CHM — centre Live on LT → STREAMS/film strip intact; muted motion peek; no big play button."
+              "status": "Pass",
+              "notes": "build 1545 on CHM — Pass (item 7)."
+            },
+            {
+              "id": "U6",
+              "text": "",
+              "status": "Pass",
+              "notes": "build 1545 on CHM — Pass (item 6)."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "On local ORTU stack build 1545 @ 5091bbbe (CHM). Course-corrects stacked: feat/lt-live-photo-timer @ eed162bd (Live hides timer/red stop; Video unchanged) + feat/lt-live-photo-layout @ 914d8757 (contained Live strip peek, no big play). Honest: Live is press-forward only (~1.5s after shutter) — no pre-shutter buffer yet (not a pass criterion). Awaiting Carl open retest only. Do NOT mark Merged.",
+          "notes": "Pass @1545 overall on CHM @5091bbbe; items 5, 6, 7 Pass. Next phase started: Live shutter haptic + screen flash parity with Photo (feat/lt-live-shutter-parity in progress). Honest known gap remains: Live press-forward only (no pre-shutter buffer) — parked as follow-up, not Fail. Local ORTU stack only — do NOT merge integ. R/O remain Pass.",
           "onDeviceBuild": "Not merged",
           "build": "1545"
         },
@@ -1291,7 +1297,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5ad9b40c",
+      "tip": "52eb9a7d",
       "deviceBuild": null
     }
   ],
