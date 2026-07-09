@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "6a989c42",
+      "tip": "58d8fc7d",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1047,15 +1047,15 @@
           "featureBranch": "feat/light-board-import-speed",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-light-board-import-speed",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "Merged into integ/light-table-wave-july",
+          "onDeviceBuild": "Unknown"
         },
         {
           "label": "X",
@@ -1089,7 +1089,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5d8f3f23",
+      "tip": "cf1b1625",
       "deviceBuild": null
     }
   ],
