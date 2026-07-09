@@ -245,19 +245,39 @@ struct ViewfinderView: View {
         // A plain tappable disc (no `Button`) so ONE gesture owns both the tap and the hold — the old
         // `Button { model.shutter() }` + `.onLongPressGesture` pair let the Button's tap win (so recording never
         // started) and double-fired on release (a photo AND a stop). The fill goes solid RED while recording.
-        Circle().fill(model.isRecordingVideo ? Color.red : .white).frame(width: 72, height: 72)
-            .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
-            // The whole 72pt disc is the hit target for the gesture (a `Circle` fill is hit-testable, but this is
-            // explicit and keeps the target the visible shape).
-            .contentShape(Circle())
-            // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
-            // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
-            .accessibilityIdentifier("viewfinder.shutter")
-            // TODO: replace with the Photo / Video / Live mode selector (#666). TEMP video trigger (video/Live-Photo
-            // spine, Stage B): a QuickTake-style press-and-HOLD starts recording, the release stops it; a quick TAP
-            // still takes a photo. SIM-SAFE: recording no-ops on the Simulator (no camera), so a hold there just
-            // does nothing and the release falls through to a photo.
-            .gesture(shutterGesture)
+        VStack(spacing: 8) {
+            Circle().fill(model.isRecordingVideo ? Color.red : .white).frame(width: 72, height: 72)
+                .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
+                // The whole 72pt disc is the hit target for the gesture (a `Circle` fill is hit-testable, but this is
+                // explicit and keeps the target the visible shape).
+                .contentShape(Circle())
+                // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
+                // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
+                .accessibilityIdentifier("viewfinder.shutter")
+                // TODO: replace with the Photo / Video / Live mode selector (#666). TEMP video trigger (video/Live-Photo
+                // spine, Stage B): a QuickTake-style press-and-HOLD starts recording, the release stops it; a quick TAP
+                // still takes a photo. SIM-SAFE: recording no-ops on the Simulator (no camera), so a hold there just
+                // does nothing and the release falls through to a photo.
+                // TEMP: depends on #666 / feat/capture-mode-pill — stub mode chips below drive Live seal (#669).
+                .gesture(shutterGesture)
+            // TEMP: depends on #666 / feat/capture-mode-pill — three-way stub so Stream C can enter Live mode.
+            HStack(spacing: 8) {
+                ForEach(ViewfinderModel.CaptureModeStub.allCases, id: \.self) { mode in
+                    Button(mode.rawValue.capitalized) {
+                        model.captureModeStub = mode
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(model.captureModeStub == mode ? Color.black : Color.white.opacity(0.7))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(model.captureModeStub == mode ? Color.white : Color.white.opacity(0.15))
+                    )
+                    .accessibilityIdentifier("viewfinder.capture-mode-stub.\(mode.rawValue)")
+                }
+            }
+            // End TEMP #666 stub.
+        }
     }
 
     /// THE SINGLE shutter gesture (video/Live-Photo spine, Stage B — TEMP trigger, #666 replaces it). A

@@ -137,8 +137,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     // MARK: - The render (exposed for the simulator test — synchronous, no scheduling)
 
     /// Render ONE `.rendering` item: Pass 1 timeline → Pass 2 obscured movie + poster → seal.
+    /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
     @discardableResult
-    func renderOne(id: UUID) throws -> Rendered {
+    func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
         lock.lock(); let roster = _rosterProvider(); lock.unlock()
 
@@ -151,9 +152,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             try? FileManager.default.removeItem(at: outURL)
         }
 
+        // Live Photo (#669): prefer the full-res obscured shutter still as the default key/poster when sealed.
+        let shutterStill = (try? store.decryptLivePhotoShutterStill(id)) ?? nil
+
         let (poster, faces, timeline) = try Self.renderMovie(
             at: inURL, to: outURL,
-            engine: engine, obscurer: obscurer, roster: roster)
+            engine: engine, obscurer: obscurer, roster: roster,
+            timelineOverride: timelineOverride,
+            shutterStill: shutterStill)
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
                                  faces: faces, videoTracks: timeline)
@@ -163,21 +169,30 @@ final class VideoRenderWorker: @unchecked Sendable {
     // MARK: - Two streaming passes
 
     /// Pass 1 (analyse) then Pass 2 (render). Peak memory stays flat at one frame.
+    /// Audio is copied through unchanged (PROTOCOL §8.18 — faces only, not voices).
+    /// `shutterStill` (Live Photo): when present, obscured as the full-res default key/poster.
     private static func renderMovie(at inURL: URL, to outURL: URL,
                                     engine: RecognitionEngine, obscurer: ImageObscuring,
-                                    roster: [EnrolledPerson]) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                                    roster: [EnrolledPerson],
+                                    timelineOverride: VideoTrackTimeline? = nil,
+                                    shutterStill: CGImage? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
 
-        // --- Pass 1: analyse, track, decide ---
-        var analyser = VideoTrackAnalyser(engine: engine)
-        try streamFrames(asset: asset, track: track) { frame, _ in
-            analyser.ingest(frame: frame.image, roster: roster)
+        // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
+        let timeline: VideoTrackTimeline
+        if let timelineOverride {
+            timeline = timelineOverride
+        } else {
+            var analyser = VideoTrackAnalyser(engine: engine)
+            try streamFrames(asset: asset, track: track) { frame, _ in
+                analyser.ingest(frame: frame.image, roster: roster)
+            }
+            timeline = analyser.finalize()
         }
-        let timeline = analyser.finalize()
 
-        // --- Pass 2: apply verdicts, write obscured movie ---
+        // --- Pass 2: apply verdicts, write obscured movie (+ audio passthrough) ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
         let height = max(2, Int(naturalSize.height.rounded()) & ~1)
 
@@ -196,6 +211,20 @@ final class VideoRenderWorker: @unchecked Sendable {
                                           kCVPixelBufferHeightKey as String: height])
         guard writer.canAdd(writerInput) else { throw VideoRenderError.writerFailed("cannot add video input") }
         writer.add(writerInput)
+
+        // Audio pass-through (PROTOCOL §8.18): copy the source audio track unchanged when present.
+        let audioTrack = try? loadFirstAudioTrack(asset)
+        var audioReaderOut: AVAssetReaderTrackOutput?
+        var audioWriterIn: AVAssetWriterInput?
+        if let audioTrack {
+            let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+            inp.expectsMediaDataInRealTime = false
+            if writer.canAdd(inp) {
+                writer.add(inp)
+                audioWriterIn = inp
+            }
+        }
+
         guard writer.startWriting() else {
             throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "startWriting returned false")
         }
@@ -218,12 +247,42 @@ final class VideoRenderWorker: @unchecked Sendable {
             wroteAny = true
             sharedObscurerContext.clearCaches()
         }
-
         writerInput.markAsFinished()
+
+        // Copy audio samples after video (separate reader — Pass 2 video already consumed its reader).
+        if let audioTrack, let audioWriterIn {
+            let audioReader = try AVAssetReader(asset: asset)
+            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            out.alwaysCopiesSampleData = false
+            guard audioReader.canAdd(out) else { throw VideoRenderError.readerFailed("cannot add audio output") }
+            audioReader.add(out)
+            guard audioReader.startReading() else {
+                throw VideoRenderError.readerFailed(audioReader.error.map { String(describing: $0) } ?? "audio startReading failed")
+            }
+            while let sample = out.copyNextSampleBuffer() {
+                while !audioWriterIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                _ = audioWriterIn.append(sample)
+            }
+            audioWriterIn.markAsFinished()
+            audioReaderOut = out
+        }
+        _ = audioReaderOut
+
         try finishWriting(writer)
         guard wroteAny else { throw VideoRenderError.noFramesProduced }
 
-        let poster = try uprightPoster(fromRenderMovieAt: outURL)
+        // Live Photo default key: full-res obscured shutter still when sealed; else movie-res upright poster.
+        let poster: CGImage
+        if let shutterStill {
+            let blur = timeline.blurBoxes(onFrame: 0)
+            if let obscured = obscurer.obscure(shutterStill, blurring: blur, style: style, quality: .develop) {
+                poster = obscured
+            } else {
+                poster = try uprightPoster(fromRenderMovieAt: outURL)
+            }
+        } else {
+            poster = try uprightPoster(fromRenderMovieAt: outURL)
+        }
         let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
         return (poster, faces, timeline)
     }
@@ -281,6 +340,19 @@ final class VideoRenderWorker: @unchecked Sendable {
         sem.wait()
         guard let track = try outcome.get() else { throw VideoRenderError.noVideoTrack }
         return track
+    }
+
+    /// Optional audio track for pass-through (PROTOCOL §8.18). Nil when the source has no audio.
+    private static func loadFirstAudioTrack(_ asset: AVURLAsset) throws -> AVAssetTrack? {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<AVAssetTrack?, Error>!
+        Task {
+            do { outcome = .success(try await asset.loadTracks(withMediaType: .audio).first) }
+            catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
     }
 
     private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {
