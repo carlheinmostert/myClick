@@ -768,8 +768,8 @@
             {
               "id": "F3",
               "text": "",
-              "status": "Fail",
-              "notes": "silent no-op - refusal buried under loupe; fix in next install"
+              "status": "To test",
+              "notes": "retest on 1569 - refusal banner should show if erase fails"
             },
             {
               "id": "F7",
@@ -894,7 +894,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a955c6a3",
+      "tip": "3ad9d3d7",
       "deviceBuild": null
     }
   ],
