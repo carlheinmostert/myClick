@@ -1982,13 +1982,19 @@ struct LightTableView: View {
     }
 
     /// Honest in-place "still finishing" chrome over a `.rendering` strip placeholder — the ONLY busy
-    /// feedback (no top banner). Shows Pass 1/2 progress when the worker reports it. Overlay UI only —
-    /// never written into the saved movie.
+    /// feedback (no top banner). Shows Pass 1/2 progress when the worker reports it, or "Waiting…"
+    /// when D13 deferred the clip. Overlay UI only — never written into the saved movie.
     private func renderingPlaceholderChrome(for frame: LightTableFrame) -> some View {
         let progress = frame.renderProgress
         let fraction = progress?.overallFraction ?? progress?.fractionCompleted
         let label: String = {
             guard let progress else { return "Rendering…" }
+            if progress.phase == .waiting {
+                if let reason = progress.waitingReason, !reason.isEmpty {
+                    return "Waiting… \(reason)"
+                }
+                return "Waiting…"
+            }
             if let total = progress.totalFrames, total > 0 {
                 return "\(progress.phaseLabel)… \(progress.completedFrames)/\(total)"
             }
