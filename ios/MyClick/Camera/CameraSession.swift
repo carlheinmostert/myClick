@@ -1532,6 +1532,10 @@ private final class VideoSampleRecorder {
     /// configured from the first sample buffer's format description, so the session start is deferred to that
     /// first `append`. Audio samples arriving before the session starts are dropped.
     private var sessionStarted = false
+    /// Mic-on recordings must actually receive at least one audio sample. An empty AAC track (writer
+    /// created up-front at a hard-coded 44.1 kHz while the mic delivers 48 kHz PCM, or no samples ever
+    /// appended) looks like "mic was on" in the UI but plays silent — fail loud at finish instead.
+    private var didAppendAudio = false
 
     /// Guards the public `isRecording` flag only (the owner reads it off-queue). All other state is queue-confined.
     private let stateLock = NSLock()
@@ -1541,10 +1545,11 @@ private final class VideoSampleRecorder {
 
     /// Begin a recording to `url` with the given display `transform`. Creates the `AVAssetWriter` (which needs only
     /// the url + file type); the video input is configured lazily on the first appended buffer, from that buffer's
-    /// real dimensions. When `includeAudio` is true, an AAC audio input is added up front so a mic-on recording
-    /// fails loud if the writer refuses audio rather than silently producing a mute clip. Returns `false` (and
-    /// stays not-recording) if a writer is already live or the writer cannot be created — the caller then fails
-    /// LOUD (no silent fallback). Call on the sample-buffer queue.
+    /// real dimensions. When `includeAudio` is true, an AAC audio input is added up front (AVAssetWriter requires
+    /// all inputs before `startWriting`) using the Built-in Mic's native sample rate — typically 48 kHz, NOT a
+    /// hard-coded 44.1 kHz which can yield an empty silent track. Returns `false` (and stays not-recording) if a
+    /// writer is already live or the writer cannot be created — the caller then fails LOUD (no silent fallback).
+    /// Call on the sample-buffer queue.
     func start(to url: URL, transform: CGAffineTransform, includeAudio: Bool) -> Bool {
         guard writer == nil else {
             log.error("recorder: start called while already recording — ignoring")
@@ -1554,14 +1559,10 @@ private final class VideoSampleRecorder {
             let w = try AVAssetWriter(outputURL: url, fileType: .mov)
             var audioInp: AVAssetWriterInput?
             if includeAudio {
-                let audioSettings: [String: Any] = [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVNumberOfChannelsKey: 1,
-                    AVSampleRateKey: 44_100,
-                    AVEncoderBitRateKey: 64_000,
-                ]
-                let a = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-                a.expectsMediaDataInRealTime = true
+                guard let a = Self.makeAudioWriterInput() else {
+                    log.error("recorder: could not build AAC audio input — aborting recording")
+                    return false
+                }
                 guard w.canAdd(a) else {
                     log.error("recorder: writer refused the audio input — aborting recording")
                     return false
@@ -1574,6 +1575,7 @@ private final class VideoSampleRecorder {
             self.transform = transform
             self.includeAudio = includeAudio
             sessionStarted = false
+            didAppendAudio = false
             input = nil
             audioWriterInput = audioInp
             setRecording(true)
@@ -1582,6 +1584,32 @@ private final class VideoSampleRecorder {
             log.error("recorder: could not create AVAssetWriter: \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+
+    /// AAC writer input matched to the Built-in Mic's native format (usually 48 kHz mono). Hard-coding
+    /// 44.1 kHz while the mic delivers 48 kHz PCM is a common silent-track failure mode.
+    private static func makeAudioWriterInput() -> AVAssetWriterInput? {
+        var sampleRate: Double = 48_000
+        var channels = 1
+        var hint: CMFormatDescription?
+        if let device = AVCaptureDevice.default(for: .audio) {
+            let fmt = device.activeFormat.formatDescription
+            hint = fmt
+            if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmt)?.pointee {
+                if asbd.mSampleRate > 0 { sampleRate = asbd.mSampleRate }
+                if asbd.mChannelsPerFrame > 0 { channels = Int(asbd.mChannelsPerFrame) }
+            }
+        }
+        let audioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVNumberOfChannelsKey: channels,
+            AVSampleRateKey: sampleRate,
+            AVEncoderBitRateKey: 64_000,
+        ]
+        let a = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings,
+                                   sourceFormatHint: hint)
+        a.expectsMediaDataInRealTime = true
+        return a
     }
 
     /// Append a video sample buffer to the writer. On the FIRST buffer it configures the video input from the
@@ -1632,7 +1660,11 @@ private final class VideoSampleRecorder {
         guard isRecording, includeAudio, sessionStarted else { return }
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
         guard let audioWriterInput, audioWriterInput.isReadyForMoreMediaData else { return }
-        audioWriterInput.append(sampleBuffer)
+        if audioWriterInput.append(sampleBuffer) {
+            didAppendAudio = true
+        } else if let writer {
+            log.error("recorder: audio append failed: \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+        }
     }
 
     /// Finalise the recording and deliver the url + any writer error to `completion` (fired on the writer's own
@@ -1649,6 +1681,20 @@ private final class VideoSampleRecorder {
                 domain: "camera.myclick.recorder", code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Recording captured no video frames."])
             log.error("recorder: finish with no started session — reporting error")
+            reset()
+            completion(url, err)
+            return
+        }
+
+        // Mic-on with zero appended audio samples = empty/silent track. Fail loud (PROTOCOL §8.18 /
+        // no silent fallbacks) rather than sealing a mute clip the UI claimed had sound.
+        if includeAudio && !didAppendAudio {
+            let err = NSError(
+                domain: "camera.myclick.recorder", code: -2,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "Microphone was on but no audio samples were recorded."])
+            log.error("recorder: mic-on recording finished with zero audio samples — failing loud")
+            writer.cancelWriting()
             reset()
             completion(url, err)
             return
@@ -1671,5 +1717,6 @@ private final class VideoSampleRecorder {
         outputURL = nil
         sessionStarted = false
         includeAudio = false
+        didAppendAudio = false
     }
 }
