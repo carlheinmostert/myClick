@@ -1398,21 +1398,21 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending @1566 — retest mid-clip scrub on embedded player (AD). Tip 8dae4da6. Do NOT merge integ.",
+          "intoInteg": "Fail @1566 — scrub 1s + no seek on embedded player. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Pending",
-              "notes": "Day-one mid-clip show-anyway @1566 — scrub to frame where person appears (~2s) + tap face → whole-clip Show anyway. Video frame must update with scrub; play stays in loupe."
+              "status": "Fail",
+              "notes": "Fail @1566 — cannot scrub to mid-clip face (~15s conceptually); duration capped at 1.0s and scrub does not seek. Day-one #679 blocked."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Was Fail @1565 because scrub moved markers over a static poster / play opened a detached sheet. Embedded AVPlayerLayer @1566 (AD). Retest: scrub to ~2s face → tap → whole-clip Show anyway. Do NOT merge integ.",
+          "notes": "Fail @1566 (CHM): scrubber end shows 1.0s while playhead/centre can show ~5.9s; within 1s range scrub does not update visible video. Root cause likely duration race (temp shredded before async load / synchronous CMTime before ready) + seek binding. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1566"
         },
@@ -1462,7 +1462,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "435613b5",
+      "tip": "24d4cdcf",
       "deviceBuild": null
     }
   ],
