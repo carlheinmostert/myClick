@@ -48,6 +48,12 @@ struct StreamSharedCopy {
         var blurredPersonIDs: Set<UUID> = []
         var addRects: [CGRect] = []
         for face in faces {
+            // Show-anyway = A (#669): editorial reveals are clear in the reviewed / developed render but MUST
+            // be re-obscured for Stream — Layer-2 distribution consent is hard (no person id to clear).
+            if face.editorialReveal == true && !face.isHidden {
+                addRects.append(face.rect)
+                continue
+            }
             // Key on the REAL server person id, NOT the per-face review `id`: distribute consent is keyed by
             // `person_id`, so resolving it against the review UUID would never match → every child unknown →
             // fail-closed over-blur. A face with NO person id is a stranger / unidentified / manual face — it is

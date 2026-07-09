@@ -520,6 +520,24 @@ struct LightTableInspectEditor: View {
             // while the photo is zoomed. Both ride above the frame, trailing-aligned against the TRUE glass width
             // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
             chrome
+
+            // Live Photo key-photo scrub (#669 / D15) — ONLY for Live Photo items; scrubs the OBSCURED clip.
+            // TEMP: compact bottom control until #667 absorbs this into the self-expanding pill row.
+            if frame.isLivePhoto && !frame.isRendering {
+                VStack {
+                    Spacer()
+                    LivePhotoKeyPhotoScrub(
+                        frameID: frame.id,
+                        session: session,
+                        currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                        isFullResShutter: frame.keyPhotoIsFullResShutter)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 28)
+                }
+                .frame(width: region.size.width, height: region.size.height)
+                .position(x: region.midX, y: region.midY)
+                .allowsHitTesting(true)
+            }
         }
         // THE CONTAINER IS THE TRUE GLASS (item 22), NOT `geo.size`. Sizing the inner stack to `screen` here — and
         // establishing the named space + gestures + reporters on THIS sized stack below, before the `.position` —

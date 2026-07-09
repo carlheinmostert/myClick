@@ -32,15 +32,20 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     var personID: UUID?
     var personName: String?
     var verdict: VideoTrackVerdict
+    /// Show-anyway = A (#669): editorial whole-clip reveal for develop-to-Photos (stills parity). Clears
+    /// the track in the re-render WITHOUT minting / asserting a roster identity. Stream publish re-obscures
+    /// editorial reveals (Layer-2 consent hard). OPTIONAL (`nil` = false) so pre-#669 timelines decode cleanly.
+    var editorialReveal: Bool? = nil
 
     /// Frame indices where this track was present.
     var frameIndices: Set<Int> { Set(observations.map(\.frameIndex)) }
 
     /// Whether Pass 2 should blur this track's box on `frameIndex`. Fail-closed whole-clip rule
-    /// (PROTOCOL §8.15): an obscure track blurs every frame; a keep track stays clear EXCEPT on
-    /// frames that remain association-ambiguous after backtrack (unresolved crossing spans).
+    /// (PROTOCOL §8.15): an obscure track blurs every frame; a keep / editorial-reveal track stays clear
+    /// EXCEPT on frames that remain association-ambiguous after backtrack (unresolved crossing spans).
     func shouldObscure(onFrame frameIndex: Int) -> Bool {
         guard let obs = observations.first(where: { $0.frameIndex == frameIndex }) else { return false }
+        if editorialReveal == true { return obs.associationAmbiguous }
         if verdict == .obscure { return true }
         return obs.associationAmbiguous
     }
@@ -74,16 +79,33 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         return tracks.compactMap { track -> FaceRecord? in
             guard let obs = track.observations.first(where: { $0.frameIndex == firstFrame }) else { return nil }
             let mapped = obs.rect.applying(transform).applying(normalize)
-            let kept = track.verdict == .keep && !track.shouldObscure(onFrame: firstFrame)
+            let editorial = track.editorialReveal == true
+            let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: firstFrame)
+            // Editorial reveal: clear in the reviewed render, but NO person id / match — Stream re-obscures.
+            let identified = kept && !editorial && track.verdict == .keep
             return FaceRecord(
                 id: track.id,
                 rect: mapped,
-                isMatch: kept,
+                isMatch: identified,
                 isHidden: !kept,
                 source: "detected",
                 shape: "rect",
-                name: kept ? track.personName : nil,
-                personID: kept ? track.personID : nil)
+                name: identified ? track.personName : nil,
+                personID: identified ? track.personID : nil,
+                editorialReveal: editorial ? true : nil)
         }
+    }
+
+    /// Apply Show-anyway = A on a whole track (#669): editorial reveal for develop-to-Photos without
+    /// asserting roster identity. Returns a new timeline; caller re-renders from the sealed original.
+    func applyingEditorialReveal(trackID: UUID) -> VideoTrackTimeline {
+        var copy = self
+        guard let i = copy.tracks.firstIndex(where: { $0.id == trackID }) else { return copy }
+        copy.tracks[i].editorialReveal = true
+        copy.tracks[i].verdict = .keep
+        // Do not assert identity — Stream consent stays hard (no personID to clear distribute).
+        copy.tracks[i].personID = nil
+        copy.tracks[i].personName = nil
+        return copy
     }
 }

@@ -149,9 +149,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// elapsed-time overlay on the viewfinder — overlay UI only, never baked into the saved movie.
     @Published private(set) var recordingStartedAt: Date? = nil
     /// THE CAPTURE MODE (#666 / D14) — Photo / Video / Live. Drives the shutter's look and what a shutter
-    /// press does. Defaults to Photo. Live is selectable now; capture for Live is stubbed (still takes a
-    /// photo until #36's Live Photo capture path lands) so the selector is complete without a half-built
-    /// Live pipeline.
+    /// press does. Defaults to Photo. Live records a short clip and seals it as a Live Photo (#669).
     @Published var captureMode: CaptureMode = .photo
 
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
@@ -603,7 +601,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self?.lightTable?.applyVideoRender(
                     id: rendered.id, poster: rendered.poster, faces: rendered.faces,
                     rosterVersionStamp: rendered.timeline.rosterVersionStamp,
-                    attentionReasons: reasons)
+                    attentionReasons: reasons,
+                    timeline: rendered.timeline)
             }
         }
         // Strip-placeholder progress (Pass 1/2) — overlay UI only; never baked into the saved movie.
@@ -893,9 +892,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     // MARK: - Video capture (video/Live-Photo spine — mode-driven via #666)
     //
-    // Capture mode lives on `captureMode` (Photo / Video / Live). In Video mode a shutter press starts
-    // recording and a second press stops it. SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the
-    // Simulator (no camera); the synthetic-clip test exercises the render worker instead.
+    // Capture mode lives on `captureMode` (Photo / Video / Live). Video + Live shutter presses
+    // start/stop recording; Live seals the clip as a Live Photo pocket item (#669).
+    // SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the Simulator (no camera);
+    // the synthetic-clip test exercises the render worker instead.
 
     /// Start recording video (Video mode shutter press). Suspends the background render worker for the duration
     /// (it must not contend the camera while recording), then records into an `NSFileProtectionComplete` temp file.
@@ -903,6 +903,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @MainActor
     func recordVideo() {
         guard !isRecordingVideo else { return }
+        // Photo mode never records; Video + Live both record a clip (Live seals as isLivePhoto).
+        guard captureMode != .photo else { return }
         guard let url = Self.makeRecordingTempURL() else {
             lastError = "Couldn't start recording — no temporary space available."
             return
@@ -950,9 +952,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 recordVideo()
             }
         case .live:
-            // Stub: Live Photo capture (#36) not yet wired — take a still so the mode is selectable without a
-            // half-built pipeline. The shutter already mirrors the Live look (two always-on signals).
-            shutter()
+            // Live Photo (#669): record a short clip (same start/stop as Video); seal marks isLivePhoto.
+            if isRecordingVideo {
+                stopVideoRecording()
+            } else {
+                recordVideo()
+            }
         }
     }
 
@@ -978,13 +983,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // unobscured pixels reach the strip). A small neutral grey tile.
         let placeholder = Self.neutralVideoPlaceholder()
         let clickIDs = contributingClicks.map(\.clickID)
+        // Live mode seals the clip as a Live Photo pocket item (#669).
+        let asLivePhoto = (captureMode == .live)
         // Seal the original movie (off the main actor — AES + file write), then append the placeholder + enqueue.
         let id: UUID? = await Task.detached(priority: .userInitiated) {
             do {
                 return try store.putRenderingVideo(originalMovie: movie,
                                                    placeholderThumbnail: placeholder,
                                                    mode: ProvenanceStamp.Mode.capture.rawValue,
-                                                   clickRefs: clickIDs)
+                                                   clickRefs: clickIDs,
+                                                   isLivePhoto: asLivePhoto)
             } catch {
                 os_log("video capture: failed to seal the recorded movie to the pocket — dropping it: %{public}@",
                        log: .default, type: .error, String(describing: error))
@@ -992,7 +1000,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
             }
         }.value
         guard let id else { return }
-        session.appendRenderingVideo(id: id, placeholder: placeholder, clickRefs: clickIDs)
+        session.appendRenderingVideo(id: id, placeholder: placeholder, clickRefs: clickIDs,
+                                     isLivePhoto: asLivePhoto)
         worker.enqueue(id)
     }
 

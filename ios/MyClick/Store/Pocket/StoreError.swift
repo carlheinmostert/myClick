@@ -21,4 +21,7 @@ enum StoreError: Error, Equatable {
     /// Develop was refused by the attention / roster gate (#668 / PROTOCOL §8.16). Fail loud — never
     /// silently write to Apple Photos when acknowledgement is missing or the roster is uncertain.
     case developBlocked(UUID, DevelopBlockReason)
+    /// A Live Photo pocket item was asked to develop, but no `LivePhotoSaving` conformer was supplied (#669).
+    /// Fail loud — never silently fall back to plain video or still-only develop.
+    case livePhotoSaverUnavailable(UUID)
 }

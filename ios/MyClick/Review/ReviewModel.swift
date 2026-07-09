@@ -43,11 +43,15 @@ struct ReviewFace: Identifiable {
     /// fail-closed. Cleared by `setHidden` (AH33 parity): a re-blurred face stops asserting who it is.
     var personID: UUID? = nil
 
+    /// Show-anyway = A (#669): photographer editorial reveal — clear in develop-to-Photos without roster
+    /// identity. Stream publish re-obscures (Layer-2 consent hard). Cleared when re-blurred via `setHidden`.
+    var editorialReveal: Bool = false
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
     /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25).
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
-         id: UUID = UUID(), personID: UUID? = nil) {
+         id: UUID = UUID(), personID: UUID? = nil, editorialReveal: Bool = false) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -56,6 +60,7 @@ struct ReviewFace: Identifiable {
         self.shape = shape
         self.name = name
         self.personID = personID
+        self.editorialReveal = editorialReveal
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.
@@ -79,6 +84,11 @@ struct ReviewFace: Identifiable {
             // distribute/publish path from ever resolving sharing consent for a face the user chose to obscure
             // (and the shared-copy masker already skips hidden faces — they're blurred in the reviewed render).
             personID = nil
+            editorialReveal = false
+        } else if !isMatch && personID == nil {
+            // Show-anyway = A (#669): revealing without identifying is an editorial reveal — clear for
+            // develop-to-Photos, but Stream must re-obscure (no person id / Layer-2 consent).
+            editorialReveal = true
         }
     }
 }

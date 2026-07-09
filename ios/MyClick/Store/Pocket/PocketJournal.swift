@@ -41,6 +41,12 @@ struct FaceRecord: Codable, Equatable {
     /// unidentified face that stays blurred in any shared copy. Privacy-inert opaque id riding inside the
     /// already-encrypted per-item sidecar; no name, no biometric, no server boundary crossed.
     var personID: UUID? = nil
+
+    /// Show-anyway = A (#669): photographer editorial reveal for develop-to-Photos (stills parity). When true,
+    /// the face is clear in the reviewed / developed render WITHOUT an identified roster person. Stream
+    /// publish MUST re-obscure these (Layer-2 distribution consent is hard — no person id to clear). OPTIONAL
+    /// (`nil` = false) so legacy sidecars decode cleanly via `decodeIfPresent`.
+    var editorialReveal: Bool? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record
@@ -132,6 +138,26 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// When the photographer completed tap→read→OK for the current attention set (#668 / D11). Nil
     /// means develop is blocked. Cleared when consent re-evaluation raises a new reason. OPTIONAL.
     var attentionAcknowledgedAt: Date? = nil
+
+    /// Whether this video item is a LIVE PHOTO (#669 / PROTOCOL §8.18) — develop writes a re-paired
+    /// obscured still + obscured paired movie, not a plain `.video` asset. OPTIONAL (`nil` = false) so
+    /// legacy / still / plain-video sidecars decode cleanly via `decodeIfPresent`.
+    var isLivePhoto: Bool? = nil
+
+    /// Shared Live Photo content identifier (UUID string) stamped onto the still MakerApple note and the
+    /// QuickTime `com.apple.quicktime.content.identifier` at develop (#669). Nil until first develop pairing
+    /// (or minted at seal for Live items). OPTIONAL so non-Live sidecars decode unchanged.
+    var livePhotoContentIdentifier: String? = nil
+
+    /// Key-photo presentation time on the OBSCURED render movie timeline, in seconds (#669 / D12/D15).
+    /// Nil = default key photo (full-res shutter still when present, else movie frame at t=0). A loupe
+    /// re-pick stores a movie-timeline time; that frame is movie-resolution (Apple parity). OPTIONAL.
+    var keyPhotoTimeSeconds: Double? = nil
+
+    /// Whether the current key photo is the full-resolution obscured shutter still (true) or a
+    /// movie-resolution frame extracted from the render clip (false). `nil` = true (default shutter).
+    /// OPTIONAL so legacy sidecars decode cleanly.
+    var keyPhotoIsFullResShutter: Bool? = nil
 
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space

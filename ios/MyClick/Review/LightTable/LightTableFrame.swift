@@ -40,7 +40,7 @@ struct LightTableFrame: Identifiable {
     /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
     /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
     var isVideo: Bool
-/// Live Pass 1/2 progress while `isRendering` (nil once flipped to `.undecided`, or before the worker
+    /// Live Pass 1/2 progress while `isRendering` (nil once flipped to `.undecided`, or before the worker
     /// reports). Overlay UI only — never persisted, never baked into the saved movie.
     var renderProgress: VideoRenderProgress?
     /// Roster-version stamp the current render was computed against (#668 / PROTOCOL §8.16).
@@ -49,6 +49,14 @@ struct LightTableFrame: Identifiable {
     var attentionReasons: [AttentionReason]
     /// When the photographer completed tap→read→OK (#668 / D11). Nil blocks develop.
     var attentionAcknowledgedAt: Date?
+    /// Whether this video frame is a Live Photo (#669) — key-photo loupe control + Live develop path.
+    var isLivePhoto: Bool
+    /// Loupe key-photo time on the obscured render movie (nil = default full-res shutter / t=0).
+    var keyPhotoTimeSeconds: Double?
+    /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
+    var keyPhotoIsFullResShutter: Bool
+    /// Pass-1 track timeline for video corrections / Show-anyway (#669). Nil for stills.
+    var videoTracks: VideoTrackTimeline?
 
     /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
     /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
@@ -69,10 +77,14 @@ struct LightTableFrame: Identifiable {
         contributingClickIDs = item.clickRefs ?? []
         styleToken = item.styleToken
         isVideo = item.isVideo
-renderProgress = nil
+        renderProgress = nil
         rosterVersionStamp = item.rosterVersionStamp
         attentionReasons = item.attentionReasons ?? (item.state == .rendering ? [] : [.awaitingReview])
         attentionAcknowledgedAt = item.attentionAcknowledgedAt
+        isLivePhoto = item.isLivePhoto
+        keyPhotoTimeSeconds = item.keyPhotoTimeSeconds
+        keyPhotoIsFullResShutter = item.keyPhotoIsFullResShutter
+        videoTracks = item.videoTracks
     }
 
     #if DEBUG
@@ -84,10 +96,14 @@ renderProgress = nil
         self.contributingClickIDs = contributingClickIDs
         self.styleToken = nil
         self.isVideo = false
-self.renderProgress = nil
+        self.renderProgress = nil
         self.rosterVersionStamp = nil
         self.attentionReasons = [.awaitingReview]
         self.attentionAcknowledgedAt = nil
+        self.isLivePhoto = false
+        self.keyPhotoTimeSeconds = nil
+        self.keyPhotoIsFullResShutter = true
+        self.videoTracks = nil
     }
     #endif
 
@@ -119,7 +135,8 @@ enum FaceBridge {
                    // distribute path resolves each child's per-Click sharing consent under. nil for a stranger/
                    // manual blur (so the shared-copy masker leaves it obscured, fail-closed); a re-blurred face
                    // already had its id cleared by `setHidden`, so `isMatch` is false here too.
-                   personID: f.isMatch ? f.personID : nil)
+                   personID: f.isMatch ? f.personID : nil,
+                   editorialReveal: f.editorialReveal ? true : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -133,6 +150,7 @@ enum FaceBridge {
                    id: r.id ?? UUID(),
                    // Restore the REAL server person id (legacy nil stays nil → an unidentified face the masker
                    // leaves obscured, fail-closed). Separate from the review `id` restored just above.
-                   personID: r.personID)
+                   personID: r.personID,
+                   editorialReveal: r.editorialReveal == true)
     }
 }
