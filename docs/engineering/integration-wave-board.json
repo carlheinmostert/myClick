@@ -973,8 +973,24 @@
       "kind": "lane",
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
-      "rows": [],
-      "tip": "28fb27c8",
+      "rows": [
+        {
+          "label": "A",
+          "featureBranch": "chore/waveboard-git-visualization",
+          "base": "main",
+          "mergeTarget": "main",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-waveboard-git-visualization",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
+        }
+      ],
+      "tip": "d93b3f9c",
       "deviceBuild": null
     }
   ],
