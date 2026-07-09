@@ -1199,7 +1199,7 @@
           "worktree": "/Users/chm/dev/myclick-mobile-web-friendly-product-guide",
           "tests": [],
           "stack": {
-            "count": 0,
+            "count": 4,
             "building": 0
           },
           "notes": "",
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d9beab98",
+      "tip": "3412ed35",
       "deviceBuild": null
     }
   ],
