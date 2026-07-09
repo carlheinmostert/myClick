@@ -17,6 +17,7 @@
 // RESPONSE 400: { error } missing/invalid email.
 
 import { generateAuthenticationOptions } from "npm:@simplewebauthn/server@^11";
+import { type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import {
   CHALLENGE_TTL_MS,
   clearChallenges,
@@ -83,12 +84,17 @@ Deno.serve(async (req) => {
 });
 
 // Find the account id for an email via the admin API. Returns null if no such user.
-// deno-lint-ignore no-explicit-any
-async function resolveAccountIdByEmail(svc: any, email: string): Promise<string | null> {
+// A DB/API error on any page is treated as "not found" (privacy-safe: caller returns empty
+// allowCredentials, indistinguishable from unknown email) but is logged so ops can diagnose.
+async function resolveAccountIdByEmail(svc: SupabaseClient, email: string): Promise<string | null> {
   const perPage = 200;
   for (let page = 1; page <= 50; page++) {
     const { data, error } = await svc.auth.admin.listUsers({ page, perPage });
-    if (error || !data?.users?.length) return null;
+    if (error) {
+      console.error(`passkey-login-begin: listUsers error on page ${page}: ${error.message}`);
+      return null;
+    }
+    if (!data?.users?.length) return null; // genuinely empty page — not found
     const hit = data.users.find((u: { email?: string | null }) =>
       (u.email ?? "").toLowerCase() === email
     );
