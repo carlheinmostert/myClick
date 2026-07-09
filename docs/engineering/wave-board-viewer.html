@@ -1353,14 +1353,14 @@
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Pending retest @1559 — StoreError course-correct installed (OK; launch may need unlock); do NOT merge until Carl says go",
-          "notes": "Build 1559 on CHM @ 038d4b67 (cherry-pick of 591c652e on feat/lt-roster-rerender-store-fix). StoreError 1 = .crypto; root cause: roster video reset shredded sealed original on failure. Fix: keep prior render, force Pass 1, restore on failure, better alert copy (not Capture failed). Install OK; launch may need unlock. AA1/AA2 Pending retest @1559. R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "intoInteg": "Fail @1559 — hang (videos re-render >2min no error); course-correct in progress; do NOT merge",
+          "notes": "Build 1559 on CHM @ 038d4b67. Carl re-added self to roster; LT videos re-rendering but not completing after 2+ min (no error). AA Fail hang; course-correct in progress. Y/Z still Pending. R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Fail→Pending retest @1559 — StoreError.crypto (1): reset shredded sealed original; fix keeps prior render / Pass 1 / restore on failure. Install OK; launch may need unlock."
+              "notes": "@1559 — re-added self to roster; LT videos re-rendering but not completing after 2+ min (no error). Course-correct in progress. Do NOT merge integ."
             },
             {
               "id": "AA2",
@@ -1389,7 +1389,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "be519327",
+      "tip": "635e81d0",
       "deviceBuild": null
     }
   ],
