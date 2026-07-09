@@ -14,6 +14,8 @@
   ];
 
   let packCache = null;
+  let glossaryById = null;
+  let activePopup = null;
 
   async function fetchJson(url) {
     const res = await fetch(url, { cache: "no-store" });
@@ -34,17 +36,26 @@
           packCache = await fetchJson(packUrl);
           packCache._meta = latest;
           packCache._base = base;
+          indexGlossary(packCache);
           return packCache;
         }
         packCache = await fetchJson(cand);
         packCache._meta = { version: packCache.version, url: cand };
         packCache._base = cand.replace(/[^/]+$/, "");
+        indexGlossary(packCache);
         return packCache;
       } catch (_) {
         /* try next */
       }
     }
     throw new Error("Could not load Help pack. Run: python3 scripts/build_pack.py");
+  }
+
+  function indexGlossary(pack) {
+    glossaryById = {};
+    (pack.glossary || []).forEach(function (t) {
+      glossaryById[t.id] = t;
+    });
   }
 
   function qs(name) {
@@ -59,9 +70,208 @@
     return (pack.hubs || []).find((h) => h.id === id);
   }
 
+  function articleById(pack, id) {
+    return (pack.articles || []).find((a) => a.id === id);
+  }
+
   function diagramById(pack, id) {
     return (pack.diagrams || []).find((d) => d.id === id);
   }
+
+  function pageKind() {
+    const path = location.pathname;
+    if (/atom\.html$/.test(path) || /\/atom\/?$/.test(path)) return "atom";
+    if (/hub\.html$/.test(path) || /\/hub\/?$/.test(path)) return "hub";
+    if (/article\.html$/.test(path) || /\/article\/?$/.test(path)) return "article";
+    return "index";
+  }
+
+  function currentOriginToken() {
+    const kind = pageKind();
+    const id = qs("id");
+    if (kind === "atom" && id) return "atom:" + id;
+    if (kind === "hub" && id) return "hub:" + id;
+    if (kind === "article" && id) return "article:" + id;
+    return "index";
+  }
+
+  function parseOrigin(token) {
+    if (!token || token === "index") return { kind: "index" };
+    const i = token.indexOf(":");
+    if (i < 0) return { kind: "index" };
+    return { kind: token.slice(0, i), id: token.slice(i + 1) };
+  }
+
+  function hrefForOrigin(token) {
+    const o = parseOrigin(token);
+    if (o.kind === "atom" && o.id) return "atom.html?id=" + encodeURIComponent(o.id);
+    if (o.kind === "hub" && o.id) return "hub.html?id=" + encodeURIComponent(o.id);
+    if (o.kind === "article" && o.id) {
+      return "article.html?id=" + encodeURIComponent(o.id);
+    }
+    return "index.html";
+  }
+
+  function labelForOrigin(pack, token) {
+    const o = parseOrigin(token);
+    if (o.kind === "atom" && o.id) {
+      const a = atomById(pack, o.id);
+      return a ? a.title : o.id;
+    }
+    if (o.kind === "hub" && o.id) {
+      const h = hubById(pack, o.id);
+      return h ? h.title : o.id;
+    }
+    if (o.kind === "article" && o.id) {
+      const art = articleById(pack, o.id);
+      return art ? art.title : o.id;
+    }
+    return "Help home";
+  }
+
+  function originQuery() {
+    return "from=" + encodeURIComponent(currentOriginToken());
+  }
+
+  function atomHref(id, withOrigin) {
+    let href = "atom.html?id=" + encodeURIComponent(id);
+    if (withOrigin) href += "&" + originQuery();
+    return href;
+  }
+
+  function setBreadcrumb(pack, crumbs) {
+    const nav = document.querySelector(".help-nav");
+    if (!nav) return;
+    nav.innerHTML = "";
+    crumbs.forEach(function (c, i) {
+      if (i > 0) {
+        const sep = document.createElement("span");
+        sep.className = "help-nav-sep";
+        sep.setAttribute("aria-hidden", "true");
+        sep.textContent = "/";
+        nav.appendChild(sep);
+      }
+      if (c.href && i < crumbs.length - 1) {
+        const a = document.createElement("a");
+        a.href = c.href;
+        a.textContent = c.label;
+        nav.appendChild(a);
+      } else {
+        const span = document.createElement("span");
+        span.className = "help-nav-current";
+        span.textContent = c.label;
+        if (i === crumbs.length - 1) span.setAttribute("aria-current", "page");
+        nav.appendChild(span);
+      }
+    });
+  }
+
+  function closeGlossaryPopup() {
+    if (activePopup) {
+      activePopup.remove();
+      activePopup = null;
+    }
+    document.querySelectorAll(".glossary-term.is-open").forEach(function (el) {
+      el.classList.remove("is-open");
+      el.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  function openGlossaryPopup(termEl, term) {
+    closeGlossaryPopup();
+    termEl.classList.add("is-open");
+    termEl.setAttribute("aria-expanded", "true");
+
+    const pop = document.createElement("div");
+    pop.className = "glossary-popup";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "Definition");
+
+    const title = document.createElement("p");
+    title.className = "glossary-popup-term";
+    title.textContent = termEl.textContent;
+    pop.appendChild(title);
+
+    const def = document.createElement("p");
+    def.className = "glossary-popup-def";
+    def.textContent = term.definition;
+    pop.appendChild(def);
+
+    if (term.atomId) {
+      const link = document.createElement("a");
+      link.className = "glossary-popup-link";
+      link.href = atomHref(term.atomId, true);
+      link.textContent = "Read more";
+      pop.appendChild(link);
+    } else if (term.articleId) {
+      const link = document.createElement("a");
+      link.className = "glossary-popup-link";
+      link.href =
+        "article.html?id=" +
+        encodeURIComponent(term.articleId) +
+        "&" +
+        originQuery();
+      link.textContent = "Read more";
+      pop.appendChild(link);
+    }
+
+    document.body.appendChild(pop);
+    activePopup = pop;
+
+    const rect = termEl.getBoundingClientRect();
+    const pad = 8;
+    let top = rect.bottom + window.scrollY + pad;
+    let left = rect.left + window.scrollX;
+    pop.style.left = "0px";
+    pop.style.top = "0px";
+    const pw = pop.offsetWidth;
+    const ph = pop.offsetHeight;
+    const maxLeft = window.scrollX + document.documentElement.clientWidth - pw - pad;
+    left = Math.max(window.scrollX + pad, Math.min(left, maxLeft));
+    if (rect.bottom + ph + pad > window.innerHeight && rect.top > ph + pad) {
+      top = rect.top + window.scrollY - ph - pad;
+    }
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
+  function bindGlossary(root) {
+    if (!root || !glossaryById) return;
+    root.querySelectorAll(".glossary-term").forEach(function (el) {
+      if (el.dataset.bound === "1") return;
+      el.dataset.bound = "1";
+      el.setAttribute("aria-expanded", "false");
+      el.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const id = el.getAttribute("data-glossary-id");
+        const term = glossaryById[id];
+        if (!term) return;
+        if (el.classList.contains("is-open")) {
+          closeGlossaryPopup();
+          return;
+        }
+        openGlossaryPopup(el, term);
+      });
+      el.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          el.click();
+        }
+      });
+    });
+  }
+
+  document.addEventListener("click", function (ev) {
+    if (!activePopup) return;
+    if (activePopup.contains(ev.target)) return;
+    if (ev.target.closest && ev.target.closest(".glossary-term")) return;
+    closeGlossaryPopup();
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") closeGlossaryPopup();
+  });
 
   function renderDiagram(pack, diagramId) {
     const d = diagramById(pack, diagramId);
@@ -76,20 +286,21 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "diagram-hotspot";
-      btn.style.left = (hs.x * 100) + "%";
-      btn.style.top = (hs.y * 100) + "%";
-      btn.style.width = (hs.w * 100) + "%";
-      btn.style.height = (hs.h * 100) + "%";
+      btn.style.left = hs.x * 100 + "%";
+      btn.style.top = hs.y * 100 + "%";
+      btn.style.width = hs.w * 100 + "%";
+      btn.style.height = hs.h * 100 + "%";
       btn.title = hs.label || hs.atomId;
       btn.setAttribute("aria-label", (hs.label || "Open") + ": " + hs.atomId);
       btn.addEventListener("click", () => {
-        location.href = "atom.html?id=" + encodeURIComponent(hs.atomId);
+        location.href = atomHref(hs.atomId, true);
       });
       wrap.appendChild(btn);
     });
     const cap = document.createElement("p");
     cap.className = "diagram-caption";
-    cap.textContent = d.alt || "Interactive diagram — tap a region for a related topic.";
+    cap.textContent =
+      d.alt || "Interactive diagram — tap a region for a related topic.";
     const frag = document.createDocumentFragment();
     frag.appendChild(wrap);
     frag.appendChild(cap);
@@ -101,7 +312,12 @@
     const grid = document.getElementById("hub-grid");
     const label = document.getElementById("pack-label");
     if (label) {
-      label.textContent = "v" + pack.version + (pack._meta && pack._meta.sha256 ? " · " + pack._meta.sha256.slice(0, 12) : "");
+      label.textContent =
+        "v" +
+        pack.version +
+        (pack._meta && pack._meta.sha256
+          ? " · " + pack._meta.sha256.slice(0, 12)
+          : "");
     }
     (pack.hubs || []).forEach((hub, i) => {
       const li = document.createElement("li");
@@ -109,9 +325,19 @@
       a.className = "hub-tile";
       a.href = "hub.html?id=" + encodeURIComponent(hub.id);
       a.innerHTML =
-        '<span class="order">' + (i + 1) + " / " + pack.hubs.length + "</span>" +
-        "<h2>" + escapeHtml(hub.title) + "</h2>" +
-        "<p>" + escapeHtml(stripTags(hub.introHtml || hub.introMarkdown || "").slice(0, 160)) + "</p>";
+        '<span class="order">' +
+        (i + 1) +
+        " / " +
+        pack.hubs.length +
+        "</span>" +
+        "<h2>" +
+        escapeHtml(hub.title) +
+        "</h2>" +
+        "<p>" +
+        escapeHtml(
+          stripTags(hub.introHtml || hub.introMarkdown || "").slice(0, 160)
+        ) +
+        "</p>";
       li.appendChild(a);
       grid.appendChild(li);
     });
@@ -119,9 +345,13 @@
     (pack.articles || []).forEach((art) => {
       const li = document.createElement("li");
       li.innerHTML =
-        '<a href="article.html?id=' + encodeURIComponent(art.id) + '">' +
+        '<a href="article.html?id=' +
+        encodeURIComponent(art.id) +
+        '">' +
         escapeHtml(art.title) +
-        '<span class="sum">' + escapeHtml(art.summary || "") + "</span></a>";
+        '<span class="sum">' +
+        escapeHtml(art.summary || "") +
+        "</span></a>";
       alist.appendChild(li);
     });
   }
@@ -136,21 +366,34 @@
       return;
     }
     document.title = hub.title + " — myClick Help";
+    setBreadcrumb(pack, [
+      { label: "Help", href: "index.html" },
+      { label: hub.title },
+    ]);
     let html =
-      "<h1>" + escapeHtml(hub.title) + "</h1>" +
-      '<div class="help-prose">' + (hub.introHtml || "") + "</div>" +
+      "<h1>" +
+      escapeHtml(hub.title) +
+      "</h1>" +
+      '<div class="help-prose">' +
+      (hub.introHtml || "") +
+      "</div>" +
       "<h2>Topics</h2><ul class=\"atom-list\">";
     (hub.atomIds || []).forEach((aid) => {
       const atom = atomById(pack, aid);
       const title = atom ? atom.title : aid;
       const sum = atom ? atom.summary : "";
       html +=
-        "<li><a href=\"atom.html?id=" + encodeURIComponent(aid) + "\">" +
+        "<li><a href=\"" +
+        atomHref(aid, false) +
+        "\">" +
         escapeHtml(title) +
-        '<span class="sum">' + escapeHtml(sum) + "</span></a></li>";
+        '<span class="sum">' +
+        escapeHtml(sum) +
+        "</span></a></li>";
     });
     html += "</ul>";
     main.innerHTML = html;
+    bindGlossary(main);
   }
 
   async function mountAtom() {
@@ -159,23 +402,59 @@
     const atom = atomById(pack, id);
     const main = document.getElementById("main");
     if (!atom) {
-      main.innerHTML = "<p>Topic not found. <a href=\"index.html\">Back to Help</a></p>";
+      main.innerHTML =
+        '<p>Topic not found. <a href="index.html">Back to Help</a></p>';
       return;
     }
     document.title = atom.title + " — myClick Help";
+
+    const from = qs("from");
     const hubId = (atom.hubs && atom.hubs[0]) || "";
-    const hubLink = document.getElementById("hub-link");
-    if (hubLink && hubId) {
-      hubLink.href = "hub.html?id=" + encodeURIComponent(hubId);
-      const hub = hubById(pack, hubId);
-      hubLink.textContent = hub ? hub.title : "Hub";
+    const hub = hubId ? hubById(pack, hubId) : null;
+    const crumbs = [{ label: "Help", href: "index.html" }];
+    if (from && from !== "index" && from !== "atom:" + id) {
+      crumbs.push({
+        label: labelForOrigin(pack, from),
+        href: hrefForOrigin(from),
+      });
+    } else if (hub) {
+      crumbs.push({
+        label: hub.title,
+        href: "hub.html?id=" + encodeURIComponent(hub.id),
+      });
     }
+    crumbs.push({ label: atom.title });
+    setBreadcrumb(pack, crumbs);
+
+    let backHtml = "";
+    if (from && from !== "atom:" + id) {
+      const backLabel =
+        parseOrigin(from).kind === "atom" && atomById(pack, parseOrigin(from).id)
+          ? "Back to diagram topic"
+          : "Back to " + labelForOrigin(pack, from);
+      // Prefer browser history when we arrived via hotspot (same-session).
+      backHtml =
+        '<p class="help-back"><a href="' +
+        hrefForOrigin(from) +
+        '" id="back-origin">' +
+        escapeHtml(backLabel) +
+        "</a></p>";
+    }
+
     main.innerHTML =
-      "<h1>" + escapeHtml(atom.title) + "</h1>" +
-      '<p class="help-summary">' + escapeHtml(atom.summary || "") + "</p>" +
+      backHtml +
+      "<h1>" +
+      escapeHtml(atom.title) +
+      "</h1>" +
+      '<p class="help-summary">' +
+      escapeHtml(atom.summary || "") +
+      "</p>" +
       '<div class="meta-row" id="meta"></div>' +
       '<div id="diagram-slot"></div>' +
-      '<div class="help-prose">' + (atom.bodyHtml || "") + "</div>";
+      '<div class="help-prose">' +
+      (atom.bodyHtml || "") +
+      "</div>";
+
     const meta = document.getElementById("meta");
     (atom.hubs || []).forEach((h) => {
       const s = document.createElement("span");
@@ -186,32 +465,63 @@
       const slot = document.getElementById("diagram-slot");
       slot.appendChild(renderDiagram(pack, atom.diagram));
     }
+
+    const back = document.getElementById("back-origin");
+    if (back && from) {
+      back.addEventListener("click", function (ev) {
+        // If history can return to the origin page, prefer that (keeps scroll).
+        if (window.history.length > 1 && document.referrer) {
+          try {
+            const ref = new URL(document.referrer);
+            if (ref.origin === location.origin) {
+              ev.preventDefault();
+              history.back();
+            }
+          } catch (_) {
+            /* fall through to href */
+          }
+        }
+      });
+    }
+
+    bindGlossary(main);
   }
 
   async function mountArticle() {
     const pack = await loadPack();
     const id = qs("id");
-    const art = (pack.articles || []).find((a) => a.id === id);
+    const art = articleById(pack, id);
     const main = document.getElementById("main");
     if (!art) {
       main.innerHTML = "<p>Article not found.</p>";
       return;
     }
     document.title = art.title + " — myClick Help";
+    setBreadcrumb(pack, [
+      { label: "Help", href: "index.html" },
+      { label: art.title },
+    ]);
     let html =
-      "<h1>" + escapeHtml(art.title) + "</h1>" +
-      '<p class="help-summary">' + escapeHtml(art.summary || "") + "</p>" +
+      "<h1>" +
+      escapeHtml(art.title) +
+      "</h1>" +
+      '<p class="help-summary">' +
+      escapeHtml(art.summary || "") +
+      "</p>" +
       '<div class="article-path"><h2 style="margin-top:0">Path</h2><ol>';
     (art.atomIds || []).forEach((aid) => {
       const atom = atomById(pack, aid);
       html +=
-        "<li><a href=\"atom.html?id=" + encodeURIComponent(aid) + "\">" +
+        "<li><a href=\"" +
+        atomHref(aid, true) +
+        "\">" +
         escapeHtml(atom ? atom.title : aid) +
         "</a></li>";
     });
     html +=
-      "</ol></div><div class=\"help-prose\">" + (art.bodyHtml || "") + "</div>";
+      '</ol></div><div class="help-prose">' + (art.bodyHtml || "") + "</div>";
     main.innerHTML = html;
+    bindGlossary(main);
   }
 
   function escapeHtml(s) {
