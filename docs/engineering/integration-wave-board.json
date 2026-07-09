@@ -1148,14 +1148,14 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Pending @1559 — not yet judged; do NOT merge until Carl says go",
-          "notes": "Show-anyway still Pending — not yet judged @1559 stack (038d4b67). Do NOT merge integ. R/T/U/O2 Pass retained.",
+          "intoInteg": "Fail @1562 — course-correct feat/lt-show-anyway-video-unblur; do NOT merge until Carl says go",
+          "notes": "Fail @1562 — video first frame obscured; unblur → \"Can't open that photo to change the blur. No one was recognized.\" Course-correct in progress: feat/lt-show-anyway-video-unblur. Product follow-ups (not Fail items yet): scrub for mid-clip faces; multi-person; frame-3 step-in. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Build 1559 — still Pending; not yet judged."
+              "notes": "Fail @1562 — video first frame obscured; unblur → \"Can't open that photo to change the blur. No one was recognized.\" Course-correct: feat/lt-show-anyway-video-unblur. Product follow-ups noted (not Fail yet): scrub mid-clip faces; multi-person; frame-3 step-in."
             },
             {
               "id": "Z2",
@@ -1165,7 +1165,7 @@
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1559"
+          "build": "1562"
         },
         {
           "label": "AA",
@@ -1207,7 +1207,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e0c77523",
+      "tip": "d7079f40",
       "deviceBuild": null
     }
   ],
