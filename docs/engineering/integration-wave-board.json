@@ -758,6 +758,12 @@
               "text": "",
               "status": "Fail",
               "notes": "no spinner visible on device"
+            },
+            {
+              "id": "F6",
+              "text": "",
+              "status": "Fail",
+              "notes": "strip still scrolls instead of edit"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -874,7 +880,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a0475ae9",
+      "tip": "fc868b29",
       "deviceBuild": null
     }
   ],
