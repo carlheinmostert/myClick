@@ -1558,6 +1558,8 @@ struct LightTableInspectEditor: View {
                     endHandleDrag()
                     return
                 }
+                // Build 1572 D4z: brush owns the drag — do not commit pan/slide/decision from this gesture.
+                if brushArmed { return }
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
