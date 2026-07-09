@@ -774,8 +774,8 @@
             {
               "id": "F7",
               "text": "",
-              "status": "To test",
-              "notes": "1571 strip-native confirm/erase - stay on filmstrip, no auto-loupe"
+              "status": "Pass",
+              "notes": "1571 strip-native confirm/erase stays on filmstrip"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -909,7 +909,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "91084331",
+      "tip": "578d97f9",
       "deviceBuild": null
     }
   ],
