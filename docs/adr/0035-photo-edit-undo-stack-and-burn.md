@@ -24,7 +24,7 @@ But each tool grew its **own** small, ad-hoc undo, and they do not talk to each 
 
 Three different mental models for "take that back", each scoped to one tool, none of them able to step across tools. A user who turns on blur, brushes someone out of the blur, then removes a *different* person, and then wants to walk all three back, cannot — there is no single place that remembers the order those things happened in. Meanwhile the underlying data is *already* an original-plus-op-list; the ad-hoc undos are re-implementing, per tool and inconsistently, a history that the architecture already implies.
 
-This ADR proposes making that implied history explicit and shared: **one ordered, reversible edit history per photo, walked by a single undo/redo, committed by a single deliberate act — burn (develop).**
+This ADR proposes making that implied history explicit and shared: **one ordered, reversible edit history per photo, walked by a single undo, committed by a single deliberate act — burn (develop).** (Whether a forward *redo* is offered alongside undo is the one open decision — [§5.6](#56-redo--undo-only-to-start).)
 
 ### Scope boundary — this is about *edit* history, not the keep/discard decision
 
@@ -53,7 +53,7 @@ The visible picture is that op-list re-derived over the original. Every user edi
 - `Style(styleId)` — a stranger-obscuring style change
 - `LensTweak(clickId, …)` — a per-photo-per-Click destination-lens override
 
-**Undo / redo walk that one list**, regardless of which tool produced each entry. The worked example that motivates the whole ADR:
+**Undo walks that one list**, regardless of which tool produced each entry (whether a forward *redo* also walks it is left open — [§5.6](#56-redo--undo-only-to-start)). The worked example that motivates the whole ADR:
 
 > Blur on → brush someone out of the blur → remove a *different* person → **undo, undo, undo** steps back through all three, in reverse order, across three different tools.
 
@@ -87,17 +87,27 @@ These are for Carl to react to. Each states the tension, the options, and a reco
 
 **Recommendation: per-photo, confirmed.** Each photo on the Light Table owns its own independent edit history. There is no cross-photo / batch-level undo stack in v1 (a Mode B batch is N photos each with its own history). Per-photo matches the mental model ("undo affects the photo I am looking at") and keeps the checkpoint cache bounded per item. Stated, not merely assumed.
 
-### 5.3 Where undo/redo and Burn live in the UI
+### 5.3 Where undo and Burn live in the UI — the two-level model
 
-**Constraint (just agreed).** Per the tool-toolbar convention, a tool's own **Accept / Cancel live in that tool's toolbar** — accepting or cancelling *within* the DoF tool, the removal tool, etc., is a tool-local affordance. The unified stack must not collide with that.
+**Constraint (just agreed).** Per the tool-toolbar convention, a tool's own commit/discard controls live in *that tool's* sub-menu toolbar; the unified, whole-photo stack must not collide with them. Carl confirmed the resolution on 2026-07-09: a **two-level model** that keeps tool-local commit and photo-level history on visibly different surfaces. Making the **tool-level-vs-photo-level split explicit is the key clarity of this design** — commit happens inside the tool, history is walked on the photo's main pill, and develop is the one-way gate.
 
-**Recommendation.** Keep two clearly separate layers:
+**Tool level — Apply / Cancel, inside each tool's own sub-menu toolbar.** Every edit tool (DoF, Focus / Blur strokes, removal, styles, lenses) carries its own **Apply** and **Cancel** in its own toolbar:
 
-- **Tool-local Accept/Cancel** stays in each tool's toolbar (unchanged). "Cancel" abandons the *in-progress, uncommitted* tool interaction; "Accept" commits it — and committing is what **appends one op to the stack**. Cancelling a half-drawn stroke never touches the stack.
-- **Stack-level undo/redo** live as a **pair on the Light Table's Action Toolbar (the floating pill)** — a single global back/forward for the whole photo, not inside any one tool. They step the committed op-list from [§3](#3-the-model).
-- **Burn** is the **develop** action, presented as the deliberate, guarded commit it already is — consistent with "develop is the leak boundary" and the existing guard on bulk develop-all. Burn should read as the weighty, irreversible act (it shreds the original and clears history); undo/redo read as the light, always-available pair. They are visually and semantically different tiers and should not sit in the same cluster.
+- **Apply** commits the in-progress tool interaction, and is the *only* action that **pushes one op onto the photo's undo stack**. One Applied tool-action = exactly one undo-stack entry.
+- **Cancel** discards the in-progress, uncommitted work *before it ever reaches the stack* — a cancelled stroke or an abandoned DoF adjustment never becomes history.
 
-The exact glyphs, placement in both orientations, and whether undo/redo also expose a scrubbable history are follow-on UI questions, not architecture.
+So the stack holds only **deliberately-committed** ops, never half-finished or abandoned ones. That is what the two-level split buys: the tool level decides *whether an edit becomes an op at all*; the photo level acts on *the ops that already exist*.
+
+**Photo level — Undo and Burn, persistent on the main Action Toolbar (the floating pill).** These act on the whole photo's cross-tool history, not on any single tool:
+
+- **Undo** is a **permanent, contextual button on the main pill** — never buried inside a tool's sub-menu. Its confirmed behaviour:
+  - **Hidden while the stack is empty.** There is nothing to take back, so the button does not appear.
+  - **Shown the moment stack depth > 0**, carrying a **badge equal to the number of Applied ops on the stack** (the stack depth).
+  - **Pressed → one physical undo:** it steps back the single most-recent op *and* decrements the badge by one. At depth 0 the button disappears again.
+  - The badge is therefore a literal, honest readout of "how many committed edits are still reversible" — a single decrementing counter, nothing more.
+- **Burn** is the **develop** action, presented as the deliberate, guarded commit it already is — consistent with "develop is the leak boundary" and the existing guard on bulk develop-all. Burn reads as the weighty, irreversible act (it shreds the original and clears history); the Undo button reads as the light, always-available step-back. They are visually and semantically different tiers and must not sit in the same cluster.
+
+The exact glyphs, badge styling, placement in both orientations, and whether the Undo button ever expands into a scrubbable history are follow-on UI questions, not architecture. Whether a **redo** affordance ever joins Undo on the pill is deliberately left open — see [§5.6](#56-redo--undo-only-to-start).
 
 ### 5.4 Persistence of the history across relaunch
 
@@ -105,15 +115,23 @@ The exact glyphs, placement in both orientations, and whether undo/redo also exp
 
 **Options.** (A) **Session-only** — simplest; but a user who edited five photos, got a phone call, and came back to a cold-launched app would lose their in-progress edits, which is surprising given the photo *itself* survives (the pocket item is durable, [ADR-0008](0008-pocket-metadata-per-item-sidecars.md) / [ADR-0034](0034-video-and-live-photo-async-pocket-render.md)). (B) **Persist the whole history** including checkpoints — durable, but the ML checkpoints are large to persist per item. (C) **Persist the op-list; re-derive on relaunch.**
 
-**Recommendation: (C).** The op-list is tiny (a handful of ops, each a small struct / mask reference) and should be persisted as part of the item's encrypted sidecar set, exactly where the pocket already keeps per-item metadata ([ADR-0008](0008-pocket-metadata-per-item-sidecars.md)) — so re-opening the photo after a relaunch restores the full undo/redo stack. The **checkpoint cache is *not* persisted** (it is a runtime accelerator); on relaunch the nearest-needed checkpoint is rebuilt lazily by replaying up to it once. This gives durable, honest undo (the history is real and survives) at near-zero extra storage, paying the one-time replay cost only if the user actually undoes across an ML op after a cold launch. The masks a stroke/removal references are already on-device; persisting the op that points at them is cheap. (This must be reflected in `PROTOCOL.md` §8's per-item sidecar description before it ships, since it adds a field to what the pocket stores — no new key material, same per-file protection.)
+**Recommendation: (C).** The op-list is tiny (a handful of ops, each a small struct / mask reference) and should be persisted as part of the item's encrypted sidecar set, exactly where the pocket already keeps per-item metadata ([ADR-0008](0008-pocket-metadata-per-item-sidecars.md)) — so re-opening the photo after a relaunch restores the full undo stack. The **checkpoint cache is *not* persisted** (it is a runtime accelerator); on relaunch the nearest-needed checkpoint is rebuilt lazily by replaying up to it once. This gives durable, honest undo (the history is real and survives) at near-zero extra storage, paying the one-time replay cost only if the user actually undoes across an ML op after a cold launch. The masks a stroke/removal references are already on-device; persisting the op that points at them is cheap. (This must be reflected in `PROTOCOL.md` §8's per-item sidecar description before it ships, since it adds a field to what the pocket stores — no new key material, same per-file protection.)
 
 ### 5.5 Interaction with the provenance stamp / develop
 
 **Recommendation: no change to the provenance contract.** Burn *is* develop, and the [ADR-0014](0014-unified-photo-provenance.md) provenance stamp is already written at develop, with kept/obscured counts **recomputed at develop** and the applied styles/options recorded ([obscure-styles design](../superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md) §10.1). The undo stack changes only *when the final op-list is fixed* — it is fixed at the moment of burn, which is exactly when provenance is already written. So provenance reads the burned result (the op-list as it stood at burn) and stamps it as it always has. The stack introduces **no new provenance surface, no new stored data-flow, no ledger** — provenance stays the identity-free, on-device-only marker it is. The only thing to confirm in copy is that provenance describes the *burned* photo (post-undo, as committed), which is already true by construction.
 
+### 5.6 Redo — undo-only to start
+
+**Tension.** The founder's confirmed interface is a **pure-undo counter**: a single Undo button whose badge is the stack depth and decrements by one on each press ([§5.3](#53-where-undo-and-burn-live-in-the-ui--the-two-level-model)). A **redo** (stepping *forward* again after an undo) does not fit a single decrementing count cleanly — the moment redo exists, the number on the button stops being a plain tally of reversible edits and becomes a *position* in a two-way history, which is a heavier mental model and a second control on an already-busy pill. This is the one genuinely open decision in the design; everything else above is confirmed or recommended-with-a-lean.
+
+**Options.** (A) **Undo-only to start** — ship the pure decrementing-counter model exactly as confirmed, no redo. (B) **Undo + redo from day one** — a two-way stack with a forward control, which breaks the single-count readout and adds a second history button.
+
+**Recommendation: (A) undo-only to start.** Keep the single-count model exact — it is what Carl confirmed, and it is honest and legible. Redo is a strict superset that can be added later at low cost (the ordered op-list already supports walking forward; only the UI and the badge's semantics would need to change), so deferring it forecloses nothing. Add redo **only if it turns out to be missed** in real use, not pre-emptively. Until then the pill carries exactly one history control — Undo — not two.
+
 ## 6. Consequences
 
-- **One undo model, three tools retired.** The removal countdown, DoF cancel-to-last-applied, and style keep-last are replaced by a single cross-tool undo/redo up to burn ([§4](#4-what-this-retires)). Net simplification of the edit surface, and the removal timer's "race the clock" UX pressure is gone.
+- **One undo model, three tools retired.** The removal countdown, DoF cancel-to-last-applied, and style keep-last are replaced by a single cross-tool undo up to burn ([§4](#4-what-this-retires)), surfaced as a permanent badge-counting Undo button on the main pill ([§5.3](#53-where-undo-and-burn-live-in-the-ui--the-two-level-model); redo deferred, [§5.6](#56-redo--undo-only-to-start)). Net simplification of the edit surface, and the removal timer's "race the clock" UX pressure is gone.
 - **A new per-photo edit-history subsystem** exists on the Light Table: an ordered op-list (persisted, [§5.4](#54-persistence-of-the-history-across-relaunch)) plus a runtime checkpoint cache for expensive ops ([§5.1](#51-re-derivation-vs-snapshots--checkpointing)). It should be built on the framework's undo primitives where possible, not hand-rolled.
 - **Burn gains an explicit "collapse history" step.** Develop already shreds the original and writes provenance; it now *additionally* clears the op-list and drops the checkpoint cache for that item. Post-burn, the photo has no editable history — correct, because its source is gone.
 - **`PROTOCOL.md` §8 gains a field.** The per-item sidecar description must record that a durable op-list is stored alongside the encrypted original (no new key material; same `NSFileProtectionComplete` + per-file key). Protocol-spec-first: that update lands before implementation.

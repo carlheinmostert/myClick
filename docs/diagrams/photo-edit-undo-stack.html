@@ -331,8 +331,8 @@
       <!-- undo/redo controller -->
       <g class="node-g" data-tip="rUndo" data-kind="walk">
         <rect class="walk-bg" x="720" y="150" width="320" height="72" rx="9"/>
-        <text class="t" x="880" y="181" text-anchor="middle">undo / redo controller</text>
-        <text class="ts" x="880" y="200" text-anchor="middle">walks the op stack · one pair on the Action Toolbar</text>
+        <text class="t" x="880" y="181" text-anchor="middle">Undo controller (badge = stack depth)</text>
+        <text class="ts" x="880" y="200" text-anchor="middle">contextual Undo button on the pill · redo deferred</text>
       </g>
       <!-- persisted op-list sidecar -->
       <g class="node-g" data-tip="rSidecar" data-kind="safe">
@@ -446,8 +446,8 @@
     t9: { n:"9", title:"provenance stamp written", kind:"gate", body:
       "The identity-free provenance stamp (ADR-0014) is written into the developed photo's own metadata at develop — obscuring style/options, the contributing Click UUIDs (Universally Unique Identifiers — opaque ids, no names), and kept/obscured face counts RECOMPUTED at develop. This ADR changes nothing here: burn is develop, which is exactly when provenance was already written, and it stamps the burned (post-undo, as-committed) result. No new stored data, no ledger — the stamp stays an on-device-only marker." },
 
-    rUndo: { title:"undo / redo controller", kind:"walk", body:
-      "Reads the current position in the op stack and steps it back (undo) or forward (redo). It is a SINGLE pair for the whole photo — proposed to live on the Light Table's floating Action Toolbar (the pill), NOT inside any one tool. It is distinct from each tool's own Accept/Cancel, which commit or abandon an in-progress tool interaction: accepting a tool action is what APPENDS an op to this stack." },
+    rUndo: { title:"Undo controller (badge = stack depth)", kind:"walk", body:
+      "The confirmed interface is a PERMANENT, CONTEXTUAL Undo button on the whole-photo Action Toolbar (the pill), NOT inside any one tool. It is HIDDEN while the stack is empty and appears the moment stack depth > 0, carrying a BADGE equal to the number of committed ops on the stack (the stack depth). One press = one physical undo AND the badge decrements by one; at 0 the button disappears. This is the two-level model: it is distinct from each tool's own Apply / Cancel (in that tool's sub-menu toolbar), where Apply is what APPENDS one op to this stack and Cancel discards in-progress work before it ever stacks — so the stack holds only deliberately-committed ops. REDO (stepping forward again) is the one open decision: recommended undo-only to start, keeping the single decrementing-count model exact, adding redo later only if missed." },
     rSidecar: { title:"persisted op-list sidecar", kind:"safe", body:
       "Where the op stack lives so it survives an app relaunch. The op list is tiny (a handful of small structs / mask references) and is persisted as part of the item's encrypted sidecar set (ADR-0008 — per-item sealed sidecars), under the same NSFileProtectionComplete (iOS file encryption that keeps data unreadable while the device is locked) + per-file key as the original. Re-opening the photo after a cold launch restores the full undo/redo stack. (Recommended in the ADR; the checkpoint cache is NOT persisted — only the op list.)" },
     rCache: { title:"checkpoint cache", kind:"cache", body:
