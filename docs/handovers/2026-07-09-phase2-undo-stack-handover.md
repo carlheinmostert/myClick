@@ -98,7 +98,7 @@ liquid-glass lens, Watercolor as factory default.
 the 1568/157x robustness pass (F2 spinner, F6 fit-zoom brush, F3 named confirm for recognised people,
 F7 strip-native confirm, DoF brush fixes). Build **1573** is the current tip on the founder's phone line.
 
-**ADR-0035 is Accepted** (2026-07-09) with the recommended package — see §6. The diagram
+**ADR-0035 is Accepted** (2026-07-09, myClick `main` commit `6b006459`) with the recommended package — see §6. The diagram
 `docs/diagrams/photo-edit-undo-stack.html` on `main` is marked ACCEPTED.
 
 **PROTOCOL §8 op-list field is landed** in the myclick-protocol repo — see §7. Protocol-spec-first gate
@@ -172,10 +172,13 @@ ADR-0035 sign-off:
   runtime-only; per-item; cleared at develop; provenance unchanged; stills v1). Switch-off/develop
   prose notes that developing clears the op-list.
 
+**Landed commit:** `5469c7a` on myclick-protocol `main`
+(`protocol(§8): durable pre-develop edit op-list on pocket sidecars`).
+
 Confirm with:
 ```
 rg -n "durable op-list|Pre-develop edit history" /Users/chm/dev/myclick-protocol/PROTOCOL.md
-git -C /Users/chm/dev/myclick-protocol log -1 --oneline
+git -C /Users/chm/dev/myclick-protocol rev-parse HEAD   # expect 5469c7a… on main
 ```
 If that subsection is missing on `origin/main` of myclick-protocol, **stop and land it before any
 Phase 2 code** — protocol-spec-first is load-bearing.
