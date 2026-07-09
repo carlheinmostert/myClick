@@ -932,7 +932,7 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "In progress — #669 Live Photo output + key-photo loupe (+ Show-anyway=A with loupe); DEPENDS ON R (#666) for Photo/Video/Live mode entry — stub OK until R lands; base spine tip b4a8434f; worktree live-photo-output; Stream C",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/live-photo-output",
           "tests": [],
           "stack": {
@@ -959,7 +959,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4a30ab47",
+      "tip": "cfcc0fd6",
       "deviceBuild": null
     }
   ],
