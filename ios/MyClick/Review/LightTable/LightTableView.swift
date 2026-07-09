@@ -1149,7 +1149,7 @@ struct LightTableView: View {
             // the session's `identifyDetectedFace`; Blur / Unblur flips the obscure state through
             // `setDetectedFaceHidden` (AH33 — blurring a recognised face clears its identity). The same dialog the
             // loupe shows, now reachable without ever leaving the strip.
-            .confirmationDialog("Who is this?",
+            .confirmationDialog(stripFaceMenu?.isVideo == true ? "Who is this in the clip?" : "Who is this?",
                                 isPresented: Binding(get: { stripFaceMenu != nil },
                                                      set: { if !$0 { stripFaceMenu = nil } }),
                                 titleVisibility: .visible) {
@@ -1163,18 +1163,32 @@ struct LightTableView: View {
                         }
                         .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
                     }
-                    // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
-                    // a hidden face, Blur re-hides a revealed one (mirrors the loupe).
-                    Button(target.isHidden ? "Unblur" : "Blur") {
-                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
-                        stripFaceMenu = nil
+                    // Stills: Blur / Unblur. Video (#669): Show anyway / Blur again — whole-clip editorial
+                    // reveal via `setDetectedFaceHidden` → `showAnywayTrack` (no still decrypt).
+                    if target.isVideo {
+                        Button(target.isHidden ? "Show anyway" : "Blur again") {
+                            session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
+                            stripFaceMenu = nil
+                        }
+                        .accessibilityIdentifier("strip-who-is-this-blur-toggle")
+                    } else {
+                        Button(target.isHidden ? "Unblur" : "Blur") {
+                            session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
+                            stripFaceMenu = nil
+                        }
+                        .accessibilityIdentifier("strip-who-is-this-blur-toggle")
                     }
-                    .accessibilityIdentifier("strip-who-is-this-blur-toggle")
                     Button("Cancel", role: .cancel) { stripFaceMenu = nil }
                         .accessibilityIdentifier("strip-who-is-this-cancel")
                 }
             } message: {
-                if let name = stripFaceMenu?.currentName {
+                if stripFaceMenu?.isVideo == true {
+                    if let name = stripFaceMenu?.currentName {
+                        Text("Identified as \(name). Pick a different name, or Show anyway for the whole clip (your Photos only — Streams still need consent).")
+                    } else {
+                        Text("Identify this person, or Show anyway to keep them clear in the whole clip when you develop to Photos. Streams still re-blur without consent.")
+                    }
+                } else if let name = stripFaceMenu?.currentName {
                     Text("Identified as \(name). Pick a different name, or blur / unblur.")
                 } else {
                     Text("Identify this person, or unblur to reveal them.")
@@ -1716,7 +1730,8 @@ struct LightTableView: View {
                 if let hit = frame.faces.first(where: { $0.source == "detected" && $0.rect.contains(imagePoint) }) {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
                     stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
-                                                        isHidden: hit.isHidden, currentName: currentName)
+                                                        isHidden: hit.isHidden, currentName: currentName,
+                                                        isVideo: frame.isVideo)
                     return
                 }
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
@@ -3506,11 +3521,13 @@ struct LightTableView: View {
         /// The detected face's full-res image rect — the key the session matches the face by (CGRect equality).
         let faceRect: CGRect
         /// Whether the face is currently hidden (obscured), so the menu labels its toggle Unblur (hidden) vs
-        /// Blur (shown), exactly as the loupe does.
+        /// Blur (shown), exactly as the loupe does. On video: Show anyway / Blur again.
         let isHidden: Bool
         /// The name the face is CURRENTLY identified as (a recognised match), or nil if it isn't identified yet —
         /// drives the menu's "(identified)" mark + message, mirroring the loupe.
         let currentName: String?
+        /// Video frames use Show-anyway whole-clip copy (product call A); stills keep Blur / Unblur.
+        let isVideo: Bool
     }
 }
 

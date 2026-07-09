@@ -736,9 +736,29 @@ final class LightTableSession: ObservableObject {
     /// the clear original is never surfaced, the frame keeps its previous obscured render, and `lastError` carries
     /// the reason. Faces are matched by RECT (CGRect equality) so the strip menu need not thread a face id; returns
     /// true on a successful persist, false (fail-closed, or no detected face at that rect) otherwise.
+    ///
+    /// VIDEO (#669 / product call A): a video has no still original — strip Unblur / Blur must NOT attempt
+    /// `decryptOriginal` (that was Carl's Z fail: "Couldn't open that photo to change the blur" on an
+    /// obscured stranger on the poster). Route to `showAnywayTrack` — whole-clip editorial reveal / re-blur
+    /// on the track whose poster face matches `faceRect`.
     @discardableResult
     func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, on id: UUID) -> Bool {
-        guard frames.contains(where: { $0.id == id }) else { return false }
+        guard let frame = frames.first(where: { $0.id == id }) else { return false }
+        // VIDEO: Show-anyway / Blur again on the track behind the poster face (no still decrypt).
+        if frame.isVideo {
+            guard frame.videoTracks != nil else {
+                lastError = "That clip isn't ready to change yet. Nothing was changed."
+                print("[LightTable] strip blur toggle: video \(id) has no track timeline. No change.")
+                return false
+            }
+            guard let trackID = videoTrackID(matchingPosterFaceRect: faceRect, on: frame) else {
+                lastError = "Couldn't find that face on the clip. Nothing was changed."
+                print("[LightTable] strip blur toggle: no video track for faceRect on \(id). No change.")
+                return false
+            }
+            // `hidden == false` → reveal (Show anyway); `hidden == true` → re-blur (Blur again).
+            return showAnywayTrack(id: id, trackID: trackID, reveal: !hidden)
+        }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -747,7 +767,7 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] strip blur toggle: could not decrypt original for \(id): \(error). No change.")
             return false
         }
-        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        var faces = frame.faces.map(FaceBridge.face)
         // Match the DETECTED face under the marker by rect (CGRect equality), mirroring the strip hit-test that
         // opened this menu. A manual mask at the same rect is never the target — only a detected marker carries
         // the "Who is this?" menu.
@@ -775,6 +795,26 @@ final class LightTableSession: ObservableObject {
         }
     }
 
+    /// Resolve the Pass-1 track id for a strip/loupe poster face rect. Poster faces use `track.id` as
+    /// `FaceRecord.id` (`VideoTrackTimeline.posterFaces` / `showAnywayTrack` rebuild). Prefer id match;
+    /// fall back to rect equality against the frame's detected faces or the timeline's first observation.
+    private func videoTrackID(matchingPosterFaceRect faceRect: CGRect, on frame: LightTableFrame) -> UUID? {
+        if let face = frame.faces.first(where: { $0.source == "detected" && $0.rect == faceRect }),
+           let id = face.id,
+           frame.videoTracks?.tracks.contains(where: { $0.id == id }) == true {
+            return id
+        }
+        if let timeline = frame.videoTracks {
+            for track in timeline.tracks {
+                if let first = track.observations.min(by: { $0.frameIndex < $1.frameIndex }),
+                   first.rect == faceRect {
+                    return track.id
+                }
+            }
+        }
+        return frame.faces.first(where: { $0.source == "detected" && $0.rect == faceRect })?.id
+    }
+
     /// STRIP "Who is this?" identify on a DETECTED face (AH34a) — teach the member's profile and un-blur the face
     /// IN PLACE, without opening the loupe. The SAME teach contract the loupe runs (`identify(faceRect:in:…)`),
     /// then — for every CONFIRMED outcome — the un-blur + re-obscure + persist the loupe defers to its editor,
@@ -793,7 +833,14 @@ final class LightTableSession: ObservableObject {
     /// by RECT (CGRect equality) — robust and matching the shared `identify` signature; the face id is not relied on.
     @discardableResult
     func identifyDetectedFace(faceRect: CGRect, on id: UUID, asPersonID personID: UUID) -> ReviewQueue.IdentifyOutcome {
-        guard frames.contains(where: { $0.id == id }) else { return .noop }
+        guard let frame = frames.first(where: { $0.id == id }) else { return .noop }
+        // VIDEO: teach still needs a still crop. Until a movie-frame crop path lands, identify on video
+        // surfaces honestly and leaves Show-anyway as the explicit whole-clip reveal (loupe parity).
+        if frame.isVideo {
+            lastError = "Naming someone in a clip isn't ready yet — use Show anyway / Unblur to keep them clear when you develop to Photos. Streams still need consent."
+            print("[LightTable] strip identify: video \(id) has no still original for teach. No change.")
+            return .noop
+        }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
