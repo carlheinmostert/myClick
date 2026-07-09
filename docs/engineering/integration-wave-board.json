@@ -1233,15 +1233,23 @@
           "featureBranch": "feat/lt-embedded-video-loupe",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Pending @1566 — embedded AVPlayerLayer in loupe; scrub seeks visible frame; strip play opens loupe. Tip 8dae4da6. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-embedded-video-loupe",
-          "tests": [],
+          "tests": [
+            {
+              "id": "AD2",
+              "text": "",
+              "status": "Pending",
+              "notes": "Film-strip play opens the loupe with embedded player (no detached sheet). Mid-clip Show-anyway: scrub to face → tap → whole-clip reveal."
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "ORTU 1566 course-correct for detached VideoPlayer sheet (1565). Loupe IS the play surface (EmbeddedRenderMovieLayer). Scrubber + face markers stay synced. Show-anyway still whole-clip after mid-clip tap. Film strip play → openInspect (no modal). Tip 8dae4da6 on stack/ortu-device-test. Do NOT merge integ.",
+          "onDeviceBuild": "Not merged",
+          "build": "1566"
         }
       ]
     },
@@ -1260,7 +1268,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7dd5fd03",
+      "tip": "61cc8bbe",
       "deviceBuild": null
     }
   ],
