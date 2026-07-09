@@ -236,12 +236,14 @@ struct ViewfinderView: View {
     /// bar and the landscape trailing bar share it. Drawn via `ShutterModeIcon` so it mirrors the pill's
     /// mode miniatures (#666 / D14 — the two always-on signals stay one visual family).
     @ViewBuilder private var shutterButton: some View {
+        let showStopChrome = model.isRecordingVideo
+            && CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: model.captureMode.rawValue)
         Button {
             model.shutterPressed()
         } label: {
             ShutterModeIcon(mode: model.captureMode,
                             size: 72,
-                            isRecording: model.isRecordingVideo)
+                            isRecording: showStopChrome)
         }
         .buttonStyle(.plain)
         .contentShape(Circle())
@@ -252,9 +254,9 @@ struct ViewfinderView: View {
         .accessibilityHint({
             switch model.captureMode {
             case .live:
-                return model.isRecordingVideo ? "Stops Live Photo capture" : "Captures a Live Photo"
+                return "Captures a Live Photo"
             case .video:
-                return model.isRecordingVideo ? "Stops recording" : "Starts recording"
+                return showStopChrome ? "Stops recording" : "Starts recording"
             case .photo:
                 return "Takes a photo"
             }
@@ -265,7 +267,8 @@ struct ViewfinderView: View {
     private var viewfinderCaptureModeChrome: CaptureModeChrome {
         CaptureModeChrome(
             mode: model.captureMode,
-            isRecording: model.isRecordingVideo,
+            isRecording: model.isRecordingVideo
+                && CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: model.captureMode.rawValue),
             onSelect: { model.captureMode = $0 }
         )
     }
@@ -652,6 +655,21 @@ struct ViewfinderView: View {
             // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
             // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
         }
+        // RECORDING TIMER (Apple Camera–like) — Video only. Live auto-captures ~1.5 s and must NOT show
+        // a ticking elapsed timer (feels like "you must pause" — ORTU build 1542 item 5). Overlay UI only;
+        // never baked into the saved movie. Hidden during Light Table review.
+        .overlay(alignment: .top) {
+            if !model.showReview,
+               model.isRecordingVideo,
+               CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
+               let started = model.recordingStartedAt {
+                RecordingElapsedTimer(startedAt: started)
+                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("viewfinder.recording.timer")
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
             // Light Table button in this corner. The shutter-latency timing diagnostic stays here, but ONLY
@@ -864,18 +882,6 @@ struct ViewfinderView: View {
         // THE FLOATING NAV CHIPS (My Clicks + Settings) that used to sit top-trailing here were MOVED onto the
         // floating toolbar in K36 (see `systemControls` on the `FloatingToolPill` overlay below), so they are
         // reachable on every surface the pill spans, not just the viewfinder. Nothing renders here now.
-        // RECORDING TIMER (Apple Camera–like) — elapsed time while `isRecordingVideo`. Overlay UI only; never
-        // baked into the saved movie. Hidden during Light Table review. Clears the Dynamic Island via the
-        // device-true top inset captured at this root.
-        .overlay(alignment: .top) {
-            if !model.showReview, model.isRecordingVideo, let started = model.recordingStartedAt {
-                RecordingElapsedTimer(startedAt: started)
-                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("viewfinder.recording.timer")
-            }
-        }
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
         // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
         // button-less capsule. The DURABLE outcomes (signed out / empty roster / no active Click) AND the
@@ -1195,7 +1201,8 @@ struct ViewfinderView: View {
 }
 
 /// Apple Camera–like elapsed recording timer. Overlay UI only — never written into the saved movie.
-/// Ticks once per second via `TimelineView` while the host keeps it mounted (`isRecordingVideo`).
+/// Host mounts this only for Video (`CaptureModeRouting.showsRecordingElapsedTimer`); Live must stay
+/// timer-free so the ~1.5 s auto-capture does not feel like a manual recording.
 private struct RecordingElapsedTimer: View {
     let startedAt: Date
 

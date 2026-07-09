@@ -145,8 +145,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// always-on recording signal (#666 — the two redundant mode/record cues). Mirrored into the worker so
     /// background rendering suspends while recording. Main-thread only.
     @Published private(set) var isRecordingVideo = false
-    /// Wall-clock moment the current recording started (nil when not recording). Drives the Apple-style
-    /// elapsed-time overlay on the viewfinder — overlay UI only, never baked into the saved movie.
+    /// Wall-clock moment the current **Video** recording started (nil when not recording, and always nil
+    /// during Live auto-capture). Drives the Apple-style elapsed-time overlay — overlay UI only, never
+    /// baked into the saved movie. Live deliberately omits this so the short clip does not feel like
+    /// "you must tap stop" (ORTU build 1542 item 5).
     @Published private(set) var recordingStartedAt: Date? = nil
     /// THE CAPTURE MODE (#666 / D14) — Photo / Video / Live. Drives the shutter's look and what a shutter
     /// press does. Defaults to Photo. Live records a short clip and seals it as a Live Photo (#669).
@@ -929,7 +931,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Live Photo capture (#669): start a short clip immediately, seal the press-instant preview frame as
     /// the key still (avoids `capturePhoto` contending with the in-flight recorder), auto-stop after
-    /// `CaptureModeRouting.livePhotoDuration`. A second press while recording stops early.
+    /// `CaptureModeRouting.livePhotoDuration`. A second press while recording stops early (escape hatch —
+    /// chrome must not look like Video start/stop).
+    ///
+    /// HONEST LIMIT: the paired movie starts at press and runs ~1.5 s forward. There is no pre-shutter
+    /// rolling buffer yet (`CaptureModeRouting.livePhotoIncludesMomentBeforeShutter == false`), so the
+    /// moment before the shutter is not in the clip. Key still = press-instant preview frame.
     /// Fail-closed: if already recording, stop instead of stacking a second clip.
     @MainActor
     func captureLivePhoto() {
@@ -973,7 +980,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return
         }
         isRecordingVideo = true
-        recordingStartedAt = Date()
+        // Elapsed timer is Video-only — Live auto-stops and must not show a ticking "you must pause" cue.
+        if CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: captureMode.rawValue) {
+            recordingStartedAt = Date()
+        } else {
+            recordingStartedAt = nil
+        }
         Self.playRecordingCue(starting: true)
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
         camera.startVideoRecording(to: url)
