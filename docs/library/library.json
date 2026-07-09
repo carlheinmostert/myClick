@@ -195,9 +195,9 @@
     },
     {
      "file": "docs/diagrams/photo-edit-undo-stack.html",
-     "title": "Photo-edit undo stack & burn (proposed)",
-     "desc": "Interactive house-style flow diagram of the PROPOSED unified photo-edit undo model (ADR-0035). Shows a photo's edit state as the encrypted original (untouched, in the ADR-0005 pocket) plus ONE ordered op stack whose entries come from many tools (depth-of-field on, blur soften stroke, focus keep-sharp stroke, remove-person inpaint, style change), re-derived non-destructively into the live Light Table preview; a single undo/redo controller walks the whole stack across tools; a runtime checkpoint cache holds the post-removal image so undo across the expensive inpaint stays instant (cheap ops just replay); and the op list persists to an encrypted ADR-0008 sidecar so history survives relaunch. The gold BURN = develop gate is drawn as the leak boundary: above it everything is reversible, below it the baked bytes leave for Apple Photos (irretrievable), the identity-free ADR-0014 provenance stamp is written, and the history is collapsed + the original crypto-shredded. Colour encodes the single axis of reversibility (green = pre-burn/reversible, blue = checkpoint cache, violet = undo/persistence access, gold = the burn boundary, warm/red = irreversible/leaves the device). Pan/zoom/drag, hover any node or connector for a plain-English explanation with every acronym spelled out.",
-     "badge": "proposed"
+     "title": "Photo-edit undo stack & burn (accepted)",
+     "desc": "Interactive house-style flow diagram of the ACCEPTED unified photo-edit undo model (ADR-0035, signed off 2026-07-09). Shows a photo's edit state as the encrypted original (untouched, in the ADR-0005 pocket) plus ONE ordered op stack whose entries come from many tools; re-derived non-destructively into the live Light Table preview; a single undo walks the whole stack across tools (redo deferred); a runtime checkpoint cache holds the post-removal image so undo across the expensive inpaint stays instant; and the op list persists to an encrypted ADR-0008 sidecar so history survives relaunch. The gold BURN = develop gate is the leak boundary.",
+     "badge": "accepted"
     },
     {
      "file": "docs/diagrams/post-shutter-pipeline.html",
@@ -458,8 +458,8 @@
     {
      "file": "docs/adr/0035-photo-edit-undo-stack-and-burn.md",
      "title": "ADR 0035 — Photo-edit undo stack, committed by burn",
-     "desc": "PROPOSED (2026-07-09) — awaiting Carl's sign-off, nothing decided. Captures Carl's proposal to unify the Light Table edit tools' per-tool ad-hoc undo into ONE ordered, reversible, per-photo edit history committed at develop ('burn'). The model: a photo's edit state = the encrypted original (ADR-0005 pocket, untouched) + an ordered op list (DoF on/off, Focus keep-sharp stroke, Blur soften stroke, person removal, style change, lens tweak); the visible picture is that op list re-derived non-destructively over the original (which myClick already does — 'lossless up to the leak boundary'). ONE undo/redo walks the whole list across every tool (blur on → brush someone out → remove a different person → undo/undo/undo steps back through all three). BURN = develop = the leak boundary: it bakes the current result into the final bytes, writes them to Apple Photos (irretrievable), writes the ADR-0014 provenance stamp, crypto-shreds the original, and COLLAPSES the history — nothing before a burn is undoable because it has left the device. The stack lives entirely in the pre-develop, still-re-derivable space. RETIRES (Carl-approved) the removal 10-second countdown and the DoF cancel-to-last-applied in favour of always-on undo up to burn. Open questions with recommendations for Carl: (1) re-derivation vs snapshots → hybrid: replay cheap ops, checkpoint the expensive ones (cache the post-removal image so undo is instant, evictable); (2) scope → per-photo, confirmed; (3) UI → tool-local Accept/Cancel stay in each tool's toolbar, stack-level undo/redo sit as a pair on the Action Toolbar pill, burn stays the deliberate guarded develop; (4) persistence → persist the tiny op-list as an encrypted ADR-0008 sidecar so history survives relaunch, rebuild checkpoints lazily; (5) provenance → no change to the contract, burn is the write trigger. Relates to ADR-0005, ADR-0034 §2.5, ADR-0008, ADR-0014, and the obscure-styles design. PROTOCOL.md §8 gains a persisted-op-list field before implementation.",
-     "badge": "proposed"
+     "desc": "Accepted (2026-07-09) — Carl signed off the recommended package. Unifies the Light Table edit tools' per-tool ad-hoc undo into ONE ordered, reversible, per-photo edit history committed at develop ('burn'). Decisions: 5.1 hybrid checkpoints (C); 5.2 per-photo; 5.3 two-level Apply/Cancel (tool) vs Undo/Burn (pill); 5.4 persist op-list not checkpoints; 5.5 no provenance change; 5.6 undo-only (redo later if missed). PROTOCOL.md §8 op-list field approved. Phase 2 = undo-stack foundation on feat/general2.",
+     "badge": "accepted"
     }
    ]
   },
@@ -787,6 +787,12 @@
      "file": "docs/handovers/2026-07-02-light-table-streaming-destinations-handover.md",
      "title": "Handover — Light Table streaming destinations (2026-07-02)",
      "desc": "Carl locked 2026-07-02: STREAMS panel shows all current non-family Clicks with streaming_enabled=true (not frozen contributingClickIDs); human picks destination; zero-face publish is red-advisory only; unpinned rows sort by coverage; Hub Matrix-rain on streaming-on rows; provenance stays audit-only. ADR-0033 + data-model update; device test checklist and affected files."
+    },
+    {
+     "file": "docs/handovers/2026-07-09-phase2-undo-stack-handover.md",
+     "title": "Handover — Phase 2 undo-stack foundation (2026-07-09)",
+     "desc": "Fresh-session Cursor handover for Phase 2 (undo-stack foundation ONLY) on feat/general2 at WT_General2. ADR-0035 Accepted with the six signed decisions; PROTOCOL §8 op-list field landed; Phase 1 device tests on row K all Pass (build 1573). Explicitly out of scope: Phase 3 tool rebuild, Phase 4 polish, merging feat/general2.",
+     "badge": "live"
     }
    ]
   }
