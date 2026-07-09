@@ -1130,9 +1130,9 @@
           "tests": [
             {
               "id": "Y1",
-              "status": "Pending",
+              "status": "Pass",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "build 1562 on CHM — critical-only thermal; retest short video should Analyse/Render not Waiting phone is warm"
+              "notes": "Pass with D13 @1562 — rendering under load OK after critical-only course-correct. Do NOT ask retest of warm-waiting."
             },
             {
               "id": "D13",
@@ -1207,7 +1207,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0276be89",
+      "tip": "b4c16bcd",
       "deviceBuild": null
     }
   ],
