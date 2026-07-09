@@ -703,7 +703,7 @@
               "id": "D4z",
               "text": "",
               "status": "To test",
-              "notes": "DoF refreshes when ZOOMED in"
+              "notes": "1573 zoomed DoF brush should paint not pan"
             },
             {
               "id": "D2",
@@ -909,7 +909,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7cec8c51",
+      "tip": "ef081698",
       "deviceBuild": null
     }
   ],
