@@ -950,8 +950,8 @@
             {
               "id": "R7",
               "text": "",
-              "status": "Fail",
-              "notes": "styles-in-pill pulled+reverted per 1531 feedback"
+              "status": "Pending",
+              "notes": "restored in-pill Styles+icons @1533 — retest"
             }
           ],
           "stack": {
@@ -1047,7 +1047,7 @@
           "onDeviceBuild": "Not merged"
         }
       ],
-      "tip": "838e0297",
+      "tip": "2576a5bd",
       "deviceBuild": null
     }
   ],
