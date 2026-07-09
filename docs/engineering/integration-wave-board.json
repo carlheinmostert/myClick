@@ -1159,9 +1159,9 @@
             },
             {
               "id": "Z2",
-              "status": "Pending",
+              "status": "Blocked",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Build 1559 — still Pending; not yet judged."
+              "notes": "Blocked on Z1 Fail @1562 — course-correct feat/lt-show-anyway-video-unblur first. Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1207,7 +1207,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d7079f40",
+      "tip": "b1db1daa",
       "deviceBuild": null
     }
   ],
