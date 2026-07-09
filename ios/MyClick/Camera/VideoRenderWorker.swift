@@ -412,6 +412,19 @@ final class VideoRenderWorker: @unchecked Sendable {
         return track
     }
 
+    /// Optional audio track for pass-through (PROTOCOL §8.18). Nil when the source has no audio.
+    private static func loadFirstAudioTrack(_ asset: AVURLAsset) throws -> AVAssetTrack? {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<AVAssetTrack?, Error>!
+        Task {
+            do { outcome = .success(try await asset.loadTracks(withMediaType: .audio).first) }
+            catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
     private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
