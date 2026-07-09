@@ -112,6 +112,13 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// Privacy-inert (a look, not a person), riding inside the already-encrypted sidecar.
     var dof: Bool? = nil
 
+    /// The durable pre-develop edit op-list (ADR-0035 / PROTOCOL §8.9). Ordered Applied edits re-derived
+    /// over the encrypted original at display time. OPTIONAL so legacy sidecars decode cleanly: nil /
+    /// missing key = empty history (pre-undo-stack record). Checkpoints are NEVER stored here — runtime
+    /// only. Cleared at develop (burn) and on discard shred. Privacy-inert (ops + mask refs, no biometric);
+    /// rides inside the already-encrypted per-item sidecar; no new key material.
+    var editOps: [EditOp]? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.

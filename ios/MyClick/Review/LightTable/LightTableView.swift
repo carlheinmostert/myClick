@@ -1379,11 +1379,8 @@ struct LightTableView: View {
                     session.cancelStripRemoval()
                 }
             }
-            // Toolbar Undo while the strip owns the removal snapshot (loupe not open).
-            .onChange(of: session.removalFlow.undoRequested) { _, requested in
-                guard requested, inspecting == nil, session.removalUndoPayload != nil else { return }
-                session.performSessionRemovalUndo()
-            }
+            // Toolbar Undo while the strip owns the removal snapshot is retired (ADR-0035) —
+            // photo-level Undo on the pill / on-photo chip calls `session.undoEdit` directly.
             .onChange(of: streamingClickIDs) { _, ids in
                 publishHost.syncStreamingDestinations(ids)
             }
@@ -1541,6 +1538,7 @@ struct LightTableView: View {
                         // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
                         // action, so the bar chip and the card action clear together.
                         undoAvailable: undoAvailable,
+                        editUndoDepth: centredEditUndoDepth,
                         onUndo: { performUndo() },
                         // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
                         // so they are reachable independent of surface. nil on non-host callers (harness/previews).
@@ -2043,10 +2041,10 @@ struct LightTableView: View {
                 dofOnThisPhoto: session.isDepthOfField(frame.id),
                 removeMode: session.removeMode,
                 removeBrushMode: session.removeBrushMode)
-            // Hide the brush while a confirm / erase / undo window owns the strip (same as the loupe).
+            // Hide the brush while a confirm / erase owns the strip, or while edit undo is the focus.
             let brushIdle = session.stripPendingRemoval == nil
                 && !session.removalFlow.isRemoving
-                && !session.removalFlow.isUndoAvailable
+                && !session.isEditUndoAvailable(for: frame.id)
             if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
                 let img = frame.render ?? frame.displayRender
                 let imageSize = CGSize(width: img.width, height: img.height)
@@ -2125,7 +2123,7 @@ struct LightTableView: View {
 
         if session.removeBrushMode,
            session.stripPendingRemoval == nil,
-           !flow.isUndoAvailable,
+           centredEditUndoDepth == 0,
            !flow.isRemoving,
            session.removalRejectionNotice != nil {
             Text(session.removalRejectionNotice ?? "")
@@ -2220,21 +2218,17 @@ struct LightTableView: View {
             .accessibilityIdentifier("remove.spinner.strip")
         }
 
-        if flow.isUndoAvailable, session.removalUndoPayload != nil, inspecting == nil {
-            Button { session.performSessionRemovalUndo() } label: {
+        if centredEditUndoDepth > 0, inspecting == nil {
+            Button { performUndo() } label: {
                 HStack(spacing: 9) {
                     ZStack {
                         Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
-                        Circle()
-                            .trim(from: 0, to: max(0.0001, CGFloat(flow.undoProgress)))
-                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
                         Image(systemName: "arrow.uturn.backward")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .frame(width: 26, height: 26)
-                    Text("Undo")
+                    Text(centredEditUndoDepth > 1 ? "Undo (\(centredEditUndoDepth))" : "Undo")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                 }
@@ -2243,9 +2237,9 @@ struct LightTableView: View {
                 .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("remove.undo.strip")
             .position(x: screen.width / 2, y: bottomY)
             .transition(.opacity.combined(with: .move(edge: .bottom)))
-            .accessibilityIdentifier("remove.undo.strip")
         }
     }
 
@@ -2676,31 +2670,25 @@ struct LightTableView: View {
         dismissWithoutDevelop()
     }
 
-    /// Whether a take-back is available right now (part 4) — a single pending shred OR a pending bulk shred is
-    /// within its 4s window. Drives BOTH the bar's temporary undo chip (`undoAvailable` on the pill) AND the
-    /// card's gated Undo action (`isEnabled`), so the two share one truth and clear together.
+    /// Whether a take-back is available right now — a pending shred / bulk shred within its 4s window,
+    /// OR Applied edits on the centred photo's undo stack (ADR-0035). Drives BOTH the bar's temporary
+    /// undo chip AND the card's gated Undo action.
     private var undoAvailable: Bool {
-        // The removal quick-undo window (design spec section 4.2) also lights the toolbar Undo, so a just-erased
-        // person is takeable back from the bar as well as the on-photo affordance — both call the same restore.
-        pendingUndo != nil || !pendingBulkShred.isEmpty || session.removalFlow.isUndoAvailable
+        pendingUndo != nil || !pendingBulkShred.isEmpty || centredEditUndoDepth > 0
     }
 
-    /// Take back whatever is currently undoable (part 4) — the single pending shred (`cancelShred`, the torn
-    /// frame returns + the draining ring resets) OR the pending bulk shred (`cancelPendingBulkShred`, the whole
-    /// batch returns). Reuses the EXACT undo logic that backed the standalone discs; only the surface changed.
-    /// If both somehow held (they can't — the fences flush one before the other arms), the single is taken first.
+    /// Photo-level edit-stack depth for the centred / inspected photo (ADR-0035 badge).
+    private var centredEditUndoDepth: Int {
+        guard let id = styleTargetFrameID else { return 0 }
+        return session.editUndoDepth(for: id)
+    }
+
+    /// Take back whatever is currently undoable — photo-level edit Undo first (ADR-0035), then shred
+    /// take-back. Edit undo is permanent while pre-burn; shred undo remains the short 4s window.
     private func performUndo() {
-        // REMOVE-PERSON UX (spec section 4.2): a live removal quick-undo window takes precedence — signal the
-        // loupe editor (which owns the snapshot + live render) to restore the person via the flow's one-shot
-        // command. The editor clears the window once it has restored.
-        if session.removalFlow.isUndoAvailable {
-            // Strip-owned snapshot (erase happened on the filmstrip) restores here; loupe-owned
-            // snapshot is consumed by the editor via `undoRequested`.
-            if inspecting == nil, session.removalUndoPayload != nil {
-                session.performSessionRemovalUndo()
-            } else {
-                session.removalFlow.requestUndo()
-            }
+        // Photo-level edit stack (ADR-0035) — one Applied op per press. Distinct from shred-undo.
+        if let id = styleTargetFrameID, session.editUndoDepth(for: id) > 0 {
+            _ = session.undoEdit(on: id)
             return
         }
         if let id = pendingUndo {

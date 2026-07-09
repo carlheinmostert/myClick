@@ -139,7 +139,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
-                                  styleToken: record.styleToken, dof: record.dof ?? false)
+                                  styleToken: record.styleToken, dof: record.dof ?? false,
+                                  editOps: record.editOps ?? [])
             }
     }
 
@@ -217,7 +218,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// the strip plate reflects the fix even when the frame is dehydrated (wave-lazy-render). A legacy record
     /// with no thumbnail blob gains one here (lazy migration on its first face-fix write).
     func update(_ id: UUID, render: CGImage, faces: [FaceRecord], styleToken: String? = nil,
-                dof: Bool? = nil) throws {
+                dof: Bool? = nil, editOps: [EditOp]? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -230,6 +231,18 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.faces = faces
         if let styleToken { record.styleToken = styleToken }   // nil = leave the recorded style unchanged
         if let dof { record.dof = dof }                        // nil = leave the recorded option unchanged
+        if let editOps { record.editOps = editOps.isEmpty ? nil : editOps }  // empty -> omit (legacy-shaped)
+        try journal.upsert(record)
+    }
+
+    /// Persist ONLY the durable edit op-list (ADR-0035) — a single O(1) sidecar rewrite; blobs untouched.
+    /// Pass an empty list to clear (burn / develop collapse). nil-shaped on disk when empty so legacy
+    /// readers that ignore unknown keys stay happy and new readers see "no history".
+    func updateEditOps(_ id: UUID, editOps: [EditOp]) throws {
+        guard var record = try journal.loadOne(id) else {
+            throw StoreError.itemNotFound(id)
+        }
+        record.editOps = editOps.isEmpty ? nil : editOps
         try journal.upsert(record)
     }
 
@@ -408,4 +421,7 @@ struct PocketItem: Identifiable {
     /// Whether the persisted render carries the DEPTH-OF-FIELD option (nil-safe surfaced from the
     /// sidecar's `dof`), so the session seeds its per-photo DoF set across relaunches.
     var dof: Bool = false
+    /// The durable pre-develop edit op-list (ADR-0035 / PROTOCOL §8.9), surfaced from the sidecar so
+    /// the session restores undo depth across relaunches. Empty for legacy / pre-stack records.
+    var editOps: [EditOp] = []
 }

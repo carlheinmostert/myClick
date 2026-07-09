@@ -1164,7 +1164,7 @@ struct LightTableInspectEditor: View {
             // removal brush; on stroke-end it resolves (recognised -> refuse; stranger -> pending face; undetected
             // -> pending trace). Reuses the shared `PersonBrushOverlay` family. When the brush is NOT armed the
             // surface is absent, so pan/zoom stays free until the user reaches for the brush.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !flow.isRemoving {
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
                 PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
                                    zoom: zoom, pan: pan,
                                    anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $removalBrush) { mask in
@@ -1175,8 +1175,8 @@ struct LightTableInspectEditor: View {
             }
 
             // (a) ACTIVATION HINT / recognised-refusal notice — shown while the brush is armed + brushing (nothing
-            // pending, no undo). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !flow.isRemoving && !removalHintDismissed {
+            // pending). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving && !removalHintDismissed {
                 Text(session.removalRejectionNotice ?? "Brush over a stranger to remove them")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
@@ -1191,8 +1191,8 @@ struct LightTableInspectEditor: View {
             }
 
             // The shared BRUSH-SIZE control (item 4) — only while the erase brush is armed + idle (no pending
-            // confirm, no undo, not mid-erase), so it never sits over the confirm card or the spinner.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !flow.isRemoving {
+            // confirm, not mid-erase), so it never sits over the confirm card or the spinner.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
                 brushSizeControl
                     .position(x: screen.width / 2, y: bottomY)
                     .transition(.opacity)
@@ -1288,24 +1288,20 @@ struct LightTableInspectEditor: View {
                     .accessibilityIdentifier("remove.refusal")
             }
 
-            // (d/e) QUICK-UNDO — a floating Undo button on the photo with a depleting countdown ring over ~10s.
-            // The SAME undo also lives on the host toolbar (both call `performRemovalUndo`); this is the on-photo
-            // half. The ring reads `undoProgress` (1 -> 0); when the window expires the button fades out.
-            if flow.isUndoAvailable {
+            // Photo-level Undo (ADR-0035) — on-photo affordance while this frame has Applied edits.
+            // Same stack as the pill badge; no 10s countdown.
+            if session.isEditUndoAvailable(for: frame.id) {
+                let depth = session.editUndoDepth(for: frame.id)
                 Button { performRemovalUndo() } label: {
                     HStack(spacing: 9) {
                         ZStack {
                             Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
-                            Circle()
-                                .trim(from: 0, to: max(0.0001, CGFloat(flow.undoProgress)))
-                                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
                             Image(systemName: "arrow.uturn.backward")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white)
                         }
                         .frame(width: 26, height: 26)
-                        Text("Undo")
+                        Text(depth > 1 ? "Undo (\(depth))" : "Undo")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
                     }
@@ -1321,7 +1317,7 @@ struct LightTableInspectEditor: View {
         }
         .animation(.easeOut(duration: 0.2), value: session.removeMode)
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
-        .animation(.easeOut(duration: 0.2), value: session.removalFlow.isUndoAvailable)
+        .animation(.easeOut(duration: 0.2), value: session.editUndoDepth(for: frame.id))
         .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
         .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
     }
@@ -2380,7 +2376,7 @@ struct LightTableInspectEditor: View {
     }
 
     /// Commit a successful erase (shared by the detected + traced paths): promote the trial to the live edit +
-    /// display, persist, arm the 10s quick-undo window on `undoFaceID`, and refresh so the plate re-renders.
+    /// display, persist, and push a Removal op onto the photo-level undo stack (ADR-0035 — no 10s countdown).
     private func commitRemoval(trial: [ReviewFace], render out: CGImage, undoFaceID: UUID,
                                snapshot: RemovalUndoSnapshot) {
         editFaces = trial
@@ -2392,58 +2388,33 @@ struct LightTableInspectEditor: View {
             try session.applyFaceFix(id: frame.id, render: out, faces: editFaces)
             seedFingerprint = editFaces.map(FaceFingerprint.init)   // this render is now the persisted baseline
             Haptics.shutter()
-            // Open the quick-undo window (spec d/e): stash the snapshot for restore and arm the 10s countdown.
-            removalUndoSnapshot = snapshot
-            session.removalFlow.armUndo(for: undoFaceID)
+            // ADR-0035: removal is a stack op; take-back is photo-level Undo for as long as pre-burn.
+            session.recordLoupeRemoval(faceID: undoFaceID, on: frame.id,
+                                       checkpointRender: snapshot.display)
+            removalUndoSnapshot = nil
+            session.removalFlow.clearUndo()
         } catch {
             print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
         }
     }
 
-    /// UNDO the last removal (spec d/e) — restore the erased person, pre-develop. Driven by BOTH the on-photo
-    /// Undo overlay and the host toolbar's Undo (via the flow's one-shot `undoRequested` command). Restores the
-    /// pre-removal faces + display from the snapshot, re-persists that render (so disk agrees), and closes the
-    /// window. If the snapshot is somehow missing (never armed) it just closes the window — nothing to restore.
+    /// UNDO via the photo-level stack (ADR-0035). Driven by BOTH the on-photo Undo overlay and the host
+    /// toolbar. The 10s countdown path is retired — stack undo is the authority.
     private func performRemovalUndo() {
-        // Strip-owned erase (build 1571): the session holds the snapshot when the loupe never erased.
-        // Fall through so opening the loupe after a strip remove does not silently drop Undo.
-        if removalUndoSnapshot == nil, session.removalUndoPayload != nil {
-            session.performSessionRemovalUndo()
-            return
+        defer {
+            session.removalFlow.clearUndo()
+            removalUndoSnapshot = nil
         }
-        defer { session.removalFlow.clearUndo() }
-        guard let snap = removalUndoSnapshot else { return }
-        editFaces = snap.faces
-        let restoredRender: CGImage?
-        if let cached = snap.display {
-            display = cached
-            displayBlurKey = snap.blurKey
-            displayStyleToken = snap.styleToken
-            displayDoFKey = snap.dofKey
-            restoredRender = cached
-        } else if let original,
-                  let out = session.rerender(original: original, faces: snap.faces,
-                                             style: session.effectiveStyle(for: frame.id), for: frame.id) {
-            // No cached pre-removal render (should not happen — an erase always came off a shown display); rebuild
-            // it from the original + the restored (re-obscured) face set so the person comes back obscured.
-            display = out
+        guard session.undoEdit(on: frame.id) else { return }
+        // Refresh the loupe's working copy from the session's restored frame.
+        if let restored = session.frames.first(where: { $0.id == frame.id }) {
+            editFaces = restored.faces.map(FaceBridge.face)
+            display = restored.displayRender
             displayBlurKey = blurRects
             displayStyleToken = session.effectiveStyle(for: frame.id).token
             displayDoFKey = session.isDepthOfField(frame.id)
-            restoredRender = out
-        } else {
-            restoredRender = nil
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
         }
-        if let render = restoredRender {
-            do {
-                try session.applyFaceFix(id: frame.id, render: render, faces: editFaces)
-                seedFingerprint = editFaces.map(FaceFingerprint.init)
-                Haptics.tap()
-            } catch {
-                print("[LightTable] inspect: removal-undo persist failed for \(frame.id): \(error). In-memory only.")
-            }
-        }
-        removalUndoSnapshot = nil
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
