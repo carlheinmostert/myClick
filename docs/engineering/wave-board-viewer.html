@@ -1314,15 +1314,17 @@
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
           "intoInteg": "Pending retest @1558 — stacked local-only; do NOT merge until Carl says go",
-          "notes": "Stacked on local ORTU stack/ortu-device-test @ 2bed3a2b (union with O2 mux). Build 1558 Pending retest. Not Merged. Build 1558 Debug artifact ready; first install hit CoreDevice connection interrupt then CHM went offline — re-run install when phone reconnects.",
+          "notes": "Stacked on local ORTU stack/ortu-device-test @ 2bed3a2b (union with O2 mux). Build 1558 install OK on CHM — Pending retest. Not Merged.",
           "tests": [
             {
               "id": "Y1",
               "status": "Pending",
-              "text": "Record/render under load — render defers rather than corrupting when hot/recording"
+              "text": "Record/render under load — render defers rather than corrupting when hot/recording",
+              "notes": "Install OK @1558 @2bed3a2b — Pending retest: record/render under load defers, does not corrupt."
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "build": "1558"
         },
         {
           "label": "Z",
@@ -1381,7 +1383,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8ad7eb28",
+      "tip": "ad7a1c44",
       "deviceBuild": null
     }
   ],
