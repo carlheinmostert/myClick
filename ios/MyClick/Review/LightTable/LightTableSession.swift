@@ -52,7 +52,8 @@ final class LightTableSession: ObservableObject {
             // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
             // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
             removalFlow.reset()
-            removalHandoff = nil
+            stripPendingRemoval = nil
+            removalUndoPayload = nil
             // The DoF brush is a live REFINE tool mode, not a persisted toggle: reset it on close so
             // reopening never starts mid-brush (mirroring `removeMode`). The corrected pixels persisted in
             // each frame's render remain — only the tool mode + its transient notice reset.
@@ -142,13 +143,28 @@ final class LightTableSession: ObservableObject {
     /// entanglement gate still refuses at erase time with `lastError`. The view surfaces this briefly and clears it.
     @Published var removalRejectionNotice: String?
 
-    /// Strip → loupe handoff for a removal brush that resolved on the filmstrip (#676 / build 1570). The strip
-    /// paints + resolves; the loupe owns confirm / erase / undo. Cleared when the loupe adopts it (or on reset).
-    enum RemovalHandoff: Equatable {
-        case face(UUID)
-        case trace(PersonBrushMask)
+    /// Filmstrip-native pending removal (#676 / build 1571). Resolved on the centre plate; confirm + erase +
+    /// undo stay ON THE STRIP — the loupe is never auto-opened (Carl: loupe is a dedicated "need more space"
+    /// action). Cleared on cancel / confirm / mode reset / surface deactivate.
+    enum StripPendingRemoval: Equatable {
+        case face(photoID: UUID, faceID: UUID)
+        case trace(photoID: UUID, brush: PersonBrushMask)
+        var photoID: UUID {
+            switch self {
+            case .face(let id, _), .trace(let id, _): return id
+            }
+        }
     }
-    @Published var removalHandoff: RemovalHandoff?
+    @Published var stripPendingRemoval: StripPendingRemoval?
+
+    /// Pre-erase snapshot for the strip's quick-undo window (same ~10s `removalFlow` countdown the loupe uses).
+    /// Held here so Undo works whether the loupe is open or not after a strip erase.
+    struct RemovalUndoPayload {
+        let photoID: UUID
+        let faces: [ReviewFace]
+        let render: CGImage
+    }
+    var removalUndoPayload: RemovalUndoPayload?
 
     /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
     /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
@@ -763,7 +779,8 @@ final class LightTableSession: ObservableObject {
         removeMode = false
         removeBrushMode = false
         removalRejectionNotice = nil
-        removalHandoff = nil
+        stripPendingRemoval = nil
+        removalUndoPayload = nil
         removalFlow.reset()
     }
 
@@ -900,6 +917,118 @@ final class LightTableSession: ObservableObject {
     /// when nobody recognised is present (nothing to protect). DEVICE-TRUTH: real segmentation needs the iPhone.
     func recognisedBodyMask(in image: CGImage, recognisedRects: [CGRect]) -> CIImage? {
         recognisedRects.isEmpty ? nil : instanceMasker.keptUnionMask(in: image, keptFaceRects: recognisedRects)
+    }
+
+    /// Confirm + erase a filmstrip-resolved pending removal (#676 / build 1571). Stays on the strip — no loupe.
+    /// Runs the heavy LaMa path OFF the main actor (spinner paints). On success arms the shared ~10s undo window
+    /// with a strip-owned snapshot. Fail-closed: entanglement / decrypt / persist refuse with `lastError`.
+    func confirmStripRemoval() async {
+        let pending = stripPendingRemoval
+        stripPendingRemoval = nil
+        lastError = nil
+        guard let pending else { return }
+        await removalFlow.withRemoving {
+            switch pending {
+            case .face(let photoID, let faceID):
+                await eraseFaceOnStrip(faceID: faceID, photoID: photoID)
+            case .trace(let photoID, let brush):
+                await eraseTraceOnStrip(brush: brush, photoID: photoID)
+            }
+        }
+    }
+
+    /// Cancel a filmstrip pending confirm without erasing.
+    func cancelStripRemoval() {
+        stripPendingRemoval = nil
+        removalRejectionNotice = nil
+    }
+
+    /// Restore the last strip (or session-owned) removal from `removalUndoPayload`. Shared by the strip UI and
+    /// the toolbar Undo when the loupe is not holding its own snapshot.
+    func performSessionRemovalUndo() {
+        defer {
+            removalFlow.clearUndo()
+            removalUndoPayload = nil
+        }
+        guard let snap = removalUndoPayload else { return }
+        do {
+            try applyFaceFix(id: snap.photoID, render: snap.render, faces: snap.faces)
+            Haptics.tap()
+        } catch {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            print("[LightTable] strip removal-undo persist failed for \(snap.photoID): \(error).")
+        }
+    }
+
+    private func eraseFaceOnStrip(faceID: UUID, photoID: UUID) async {
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
+        var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        guard let i = faces.firstIndex(where: { $0.id == faceID }) else {
+            lastError = "Couldn't find that person to remove. Nothing was changed."
+            return
+        }
+        let preRender = frames.first(where: { $0.id == photoID })?.render
+            ?? frames.first(where: { $0.id == photoID })?.displayRender
+        let snapshotFaces = faces
+        faces[i].isRemoved = true
+        faces[i].isHidden = false
+        guard let out = await rerenderOffMain(original: original, faces: faces,
+                                              style: effectiveStyle(for: photoID), for: photoID) else {
+            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        do {
+            try applyFaceFix(id: photoID, render: out, faces: faces)
+            if let pre = preRender {
+                removalUndoPayload = RemovalUndoPayload(photoID: photoID, faces: snapshotFaces, render: pre)
+                removalFlow.armUndo(for: faceID)
+            }
+            Haptics.shutter()
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+        }
+    }
+
+    private func eraseTraceOnStrip(brush: PersonBrushMask, photoID: UUID) async {
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
+        guard let traced = traceRemoval(brush: brush, in: original) else {
+            lastError = "Couldn't find a person there to remove. Try brushing over them again."
+            return
+        }
+        let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        let preRender = frames.first(where: { $0.id == photoID })?.render
+            ?? frames.first(where: { $0.id == photoID })?.displayRender
+        let snapshotFaces = faces
+        let recognisedRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
+        let keptUnion = recognisedBodyMask(in: original, recognisedRects: recognisedRects)
+        guard let out = await rerenderOffMain(original: original, faces: faces,
+                                              style: effectiveStyle(for: photoID), for: photoID,
+                                              traceErase: (traced.mask, keptUnion)) else {
+            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        let synth = ReviewFace(rect: traced.bbox, isMatch: false, isHidden: false,
+                               source: .manual, isRemoved: true)
+        do {
+            try applyFaceFix(id: photoID, render: out, faces: faces + [synth])
+            if let pre = preRender {
+                removalUndoPayload = RemovalUndoPayload(photoID: photoID, faces: snapshotFaces, render: pre)
+                removalFlow.armUndo(for: synth.id)
+            }
+            Haptics.shutter()
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+        }
     }
 
     /// ERASE one tapped stranger from a photo (spec section 4.2): decrypt the original (Flow A — never written),

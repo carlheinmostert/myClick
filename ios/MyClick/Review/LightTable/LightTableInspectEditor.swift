@@ -2374,6 +2374,12 @@ struct LightTableInspectEditor: View {
     /// pre-removal faces + display from the snapshot, re-persists that render (so disk agrees), and closes the
     /// window. If the snapshot is somehow missing (never armed) it just closes the window — nothing to restore.
     private func performRemovalUndo() {
+        // Strip-owned erase (build 1571): the session holds the snapshot when the loupe never erased.
+        // Fall through so opening the loupe after a strip remove does not silently drop Undo.
+        if removalUndoSnapshot == nil, session.removalUndoPayload != nil {
+            session.performSessionRemovalUndo()
+            return
+        }
         defer { session.removalFlow.clearUndo() }
         guard let snap = removalUndoSnapshot else { return }
         editFaces = snap.faces
@@ -2591,8 +2597,7 @@ struct LightTableInspectEditor: View {
         selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
         // v2 (brush-to-trace): a fresh frame opens with a clean removal brush + no pending confirm, so a
-        // half-painted stroke or a stale confirm never carries across a page — unless the filmstrip just
-        // handed off a resolved removal (#676 / build 1570), which we adopt as the pending confirm below.
+        // half-painted stroke or a stale confirm never carries across a page.
         removalBrush = PersonBrushMask()
         pendingRemoval = nil
         do {
@@ -2602,19 +2607,6 @@ struct LightTableInspectEditor: View {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
-        }
-        // Strip → loupe removal handoff: show the centre-screen confirm immediately for the brushed target.
-        if let handoff = session.removalHandoff {
-            session.removalHandoff = nil
-            removalHintDismissed = true
-            switch handoff {
-            case .face(let id):
-                if editFaces.contains(where: { $0.id == id }) {
-                    pendingRemoval = .face(id)
-                }
-            case .trace(let brush):
-                pendingRemoval = .trace(brush)
-            }
         }
     }
 
