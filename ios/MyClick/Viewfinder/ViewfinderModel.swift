@@ -140,9 +140,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// recording, then flips the in-memory Light Table frame to the reviewable obscured poster. Nil when the
     /// pocket could not open (Light Table unavailable), exactly like `lightTable`.
     let videoRenderWorker: VideoRenderWorker?
-    /// True WHILE a video recording is in progress (the TEMP long-press trigger). Drives the shutter's recording
-    /// affordance and, mirrored into the worker, suspends background rendering while recording. Main-thread only.
+    /// True WHILE a video recording is in progress. Drives the shutter's recording look AND the pill's
+    /// always-on recording signal (#666 — the two redundant mode/record cues). Mirrored into the worker so
+    /// background rendering suspends while recording. Main-thread only.
     @Published private(set) var isRecordingVideo = false
+    /// THE CAPTURE MODE (#666 / D14) — Photo / Video / Live. Drives the shutter's look and what a shutter
+    /// press does. Defaults to Photo. Live is selectable now; capture for Live is stubbed (still takes a
+    /// photo until #36's Live Photo capture path lands) so the selector is complete without a half-built
+    /// Live pipeline.
+    @Published var captureMode: CaptureMode = .photo
 
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
@@ -863,15 +869,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Flip between the rear (photograph others) and front (selfie) cameras.
     func flipCamera() { camera.switchCamera() }
 
-    // MARK: - Video capture (video/Live-Photo spine, Stage B — TEMP long-press trigger)
+    // MARK: - Video capture (video/Live-Photo spine — mode-driven via #666)
     //
-    // TODO: replace with the Photo / Video / Live mode selector (#666). This slice wires the SPINE only: a
-    // long-press on the shutter starts recording and the release stops it (QuickTake-style), so the video path
-    // is device-testable end to end without the real mode UI. SIM-SAFE: `CameraSession.startVideoRecording`
-    // no-ops on the Simulator (no camera), so a long-press there does nothing (the synthetic-clip test exercises
-    // the render worker instead).
+    // Capture mode lives on `captureMode` (Photo / Video / Live). In Video mode a shutter press starts
+    // recording and a second press stops it. SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the
+    // Simulator (no camera); the synthetic-clip test exercises the render worker instead.
 
-    /// Start recording video (the TEMP long-press trigger). Suspends the background render worker for the duration
+    /// Start recording video (Video mode shutter press). Suspends the background render worker for the duration
     /// (it must not contend the camera while recording), then records into an `NSFileProtectionComplete` temp file.
     @MainActor
     func recordVideo() {
@@ -885,7 +889,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.startVideoRecording(to: url)
     }
 
-    /// Stop the in-flight video recording (the TEMP long-press release). The finished file arrives via
+    /// Stop the in-flight video recording (second shutter press in Video mode). The finished file arrives via
     /// `cameraSession(_:didFinishRecordingTo:error:)`. Idempotent — a no-op if not recording.
     @MainActor
     func stopVideoRecording() {
@@ -894,6 +898,27 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.stopVideoRecording()
         // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
         videoRenderWorker?.setRecording(false)
+    }
+
+    /// THE MODE-AWARE SHUTTER PRESS (#666). Photo / Live → still capture (`shutter()`); Video → start or stop
+    /// recording. Live currently falls through to a still (Live Photo capture path is #36 — stubbed here so the
+    /// selector is complete). Fail-closed: unknown mode takes a still.
+    @MainActor
+    func shutterPressed() {
+        switch captureMode {
+        case .photo:
+            shutter()
+        case .video:
+            if isRecordingVideo {
+                stopVideoRecording()
+            } else {
+                recordVideo()
+            }
+        case .live:
+            // Stub: Live Photo capture (#36) not yet wired — take a still so the mode is selectable without a
+            // half-built pipeline. The shutter already mirrors the Live look (two always-on signals).
+            shutter()
+        }
     }
 
     /// Seal a just-recorded movie into the pocket as a `.rendering` video item and enqueue the background render

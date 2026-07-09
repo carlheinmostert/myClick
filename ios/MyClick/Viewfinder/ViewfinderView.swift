@@ -118,13 +118,6 @@ struct ViewfinderView: View {
     /// guarantees `onAppear` → `playActivation()` re-warms it every time.
     @State private var lightTableOpenCount = 0
 
-    /// TEMP video-spine shutter trigger state (#666 replaces this). The single shutter `DragGesture` schedules a
-    /// hold->record transition on touch-down and cancels it on release; `shutterHoldWorkItem` is that scheduled
-    /// item and `shutterHoldFired` records whether it already ran. Together they let the ONE release handler tell a
-    /// quick tap (photo) from a press-and-hold (record) — so a photo and a stop can never both fire on one release.
-    @State private var shutterHoldWorkItem: DispatchWorkItem?
-    @State private var shutterHoldFired = false
-
     #if MYCLICK_DEVELOPER
     /// The label of the orientation PROBE currently pinned by the on-viewfinder "Cycle preview orientation"
     /// control (item 5). Mirrors the same probe Settings exposes; both drive `camera.cyclePreviewOrientationOverride()`,
@@ -240,62 +233,34 @@ struct ViewfinderView: View {
     }
 
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
-    /// bar and the landscape trailing bar share it.
+    /// bar and the landscape trailing bar share it. Drawn via `ShutterModeIcon` so it mirrors the pill's
+    /// mode miniatures (#666 / D14 — the two always-on signals stay one visual family).
     @ViewBuilder private var shutterButton: some View {
-        // A plain tappable disc (no `Button`) so ONE gesture owns both the tap and the hold — the old
-        // `Button { model.shutter() }` + `.onLongPressGesture` pair let the Button's tap win (so recording never
-        // started) and double-fired on release (a photo AND a stop). The fill goes solid RED while recording.
-        Circle().fill(model.isRecordingVideo ? Color.red : .white).frame(width: 72, height: 72)
-            .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
-            // The whole 72pt disc is the hit target for the gesture (a `Circle` fill is hit-testable, but this is
-            // explicit and keeps the target the visible shape).
-            .contentShape(Circle())
-            // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
-            // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
-            .accessibilityIdentifier("viewfinder.shutter")
-            // TODO: replace with the Photo / Video / Live mode selector (#666). TEMP video trigger (video/Live-Photo
-            // spine, Stage B): a QuickTake-style press-and-HOLD starts recording, the release stops it; a quick TAP
-            // still takes a photo. SIM-SAFE: recording no-ops on the Simulator (no camera), so a hold there just
-            // does nothing and the release falls through to a photo.
-            .gesture(shutterGesture)
+        Button {
+            model.shutterPressed()
+        } label: {
+            ShutterModeIcon(mode: model.captureMode,
+                            size: 72,
+                            isRecording: model.isRecordingVideo)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
+        // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
+        // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
+        .accessibilityIdentifier("viewfinder.shutter")
+        .accessibilityLabel(model.captureMode.accessibilityName)
+        .accessibilityHint(model.captureMode == .video
+                           ? (model.isRecordingVideo ? "Stops recording" : "Starts recording")
+                           : "Takes a photo")
     }
 
-    /// THE SINGLE shutter gesture (video/Live-Photo spine, Stage B — TEMP trigger, #666 replaces it). A
-    /// `DragGesture(minimumDistance: 0)` fires `onChanged` immediately on touch-down, so on press we schedule the
-    /// hold->record transition ~0.35s out. A release BEFORE it fires cancels it and takes a PHOTO
-    /// (`model.shutter()`); a release AFTER it fired (or once recording is live) STOPS the recording and does NOT
-    /// also take a photo. One gesture with one release handler is what guarantees no double-fire — the exact bug
-    /// the old `Button` + `.onLongPressGesture` pairing had (tap-wins + photo-and-stop on the same release).
-    ///
-    /// The tactile shutter cue + the OS `capturePhoto` shutter sound both fire INSIDE `model.shutter()` (the single
-    /// `ShutterFeedback` seam, issue #153 item 55), synchronously at the press — the tap path preserves that.
-    private var shutterGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                // `onChanged` fires repeatedly while the finger is down; schedule the hold transition only ONCE
-                // per press (guard on no pending item and not-yet-fired).
-                guard shutterHoldWorkItem == nil, !shutterHoldFired else { return }
-                let item = DispatchWorkItem {
-                    shutterHoldFired = true
-                    model.recordVideo()   // starts recording; a no-op on the Simulator (no camera)
-                }
-                shutterHoldWorkItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
-            }
-            .onEnded { _ in
-                // Release: cancel any still-pending hold. If it hasn't fired, this was a quick TAP.
-                shutterHoldWorkItem?.cancel()
-                shutterHoldWorkItem = nil
-                if shutterHoldFired || model.isRecordingVideo {
-                    // Press-and-hold: STOP the recording. `stopVideoRecording()` is idempotent (guarded by
-                    // `isRecordingVideo`), and we never fall through to a photo — no double-fire.
-                    model.stopVideoRecording()
-                } else {
-                    // Quick tap: take the photo. The model owns the synchronous haptic + OS shutter cue.
-                    model.shutter()
-                }
-                shutterHoldFired = false
-            }
+    /// Capture-mode chrome for the FloatingToolPill (#666) — always-on mode indicator + expanding selector.
+    private var viewfinderCaptureModeChrome: CaptureModeChrome {
+        CaptureModeChrome(
+            mode: model.captureMode,
+            isRecording: model.isRecordingVideo,
+            onSelect: { model.captureMode = $0 }
+        )
     }
 
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
@@ -1074,7 +1039,9 @@ struct ViewfinderView: View {
                         // K36: the myClick (Clicks-hub) + Settings controls ride the toolbar now (moved off the
                         // old top-menu nav cluster), so they are reachable regardless of surface. Preserves the
                         // count, the Clicks hub, the K14 offline indicator + reconnect, and Settings.
-                        systemControls: viewfinderSystemControls
+                        systemControls: viewfinderSystemControls,
+                        // #666 / D14 — always-on mode indicator + expanding Photo/Video/Live row in the capsule.
+                        captureModeChrome: viewfinderCaptureModeChrome
                         // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
                         // so the card glyphs and the chevron stay upright on their own.
                         // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
