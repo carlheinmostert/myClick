@@ -137,7 +137,7 @@ final class RemovalFlowControllerTests: XCTestCase {
         XCTAssertFalse(sut.isRemoving, "idle: not removing")
         var sawTrueDuringOp = false
         let result: Int = await sut.withRemoving {
-            sawTrueDuringOp = sut.isRemoving   // the flag is HELD for the whole operation
+            sawTrueDuringOp = sut.isRemoving   // the flag is HELD for the whole operation (incl. after yield)
             return 7
         }
         XCTAssertTrue(sawTrueDuringOp, "isRemoving is true while the erase runs")
@@ -151,6 +151,21 @@ final class RemovalFlowControllerTests: XCTestCase {
         let sut = RemovalFlowController()
         await sut.withRemoving { /* a no-op erase that "refuses" */ }
         XCTAssertFalse(sut.isRemoving, "the processing flag is cleared even when the erase did nothing")
+    }
+
+    func testWithRemovingHoldsFlagAcrossYieldSoSpinnerCanPaint() async {
+        // Build 1568 F2: withRemoving yields once after setting the flag so SwiftUI can mount the spinner
+        // before the heavy erase. Prove the flag is true at the start of the operation body (post-yield).
+        let sut = RemovalFlowController()
+        var flagAtOpStart = false
+        await sut.withRemoving {
+            flagAtOpStart = sut.isRemoving
+            // Simulate a short async erase (the real path awaits rerenderOffMain).
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            XCTAssertTrue(sut.isRemoving, "flag stays true across the async erase span")
+        }
+        XCTAssertTrue(flagAtOpStart, "flag is true when the erase body starts (after the paint yield)")
+        XCTAssertFalse(sut.isRemoving)
     }
 
     func testResetClearsEverything() {

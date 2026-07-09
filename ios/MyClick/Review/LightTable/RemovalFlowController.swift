@@ -48,13 +48,15 @@ final class RemovalFlowController: ObservableObject {
     @Published private(set) var isRemoving: Bool = false
 
     /// Run an erase operation with the processing flag held for its duration (item 2). Sets `isRemoving` true,
-    /// awaits the operation, and ALWAYS clears the flag on the way out (success, refusal, or throw) via `defer`
-    /// — so a spinner can never hang. Returns the operation's result. Unit-tested to prove the flag flips on
-    /// then off around the async work.
+    /// yields once so SwiftUI can mount + paint the spinner BEFORE the heavy work starts (build 1568 F2 —
+    /// without the yield the MainActor-bound erase starved the first frame), awaits the operation, and ALWAYS
+    /// clears the flag on the way out (success, refusal, or throw) via `defer` — so a spinner can never hang.
+    /// Returns the operation's result. Unit-tested to prove the flag flips on then off around the async work.
     @discardableResult
     func withRemoving<T>(_ operation: () async -> T) async -> T {
         isRemoving = true
         defer { isRemoving = false }
+        await Task.yield()
         return await operation()
     }
 

@@ -247,10 +247,10 @@ struct LightTableInspectEditor: View {
     /// brush is live). Non-nil shows the confirm card and hides the brush; Remove erases, Cancel clears it.
     @State private var pendingRemoval: PendingRemoval?
 
-    /// A resolved-but-not-yet-confirmed removal target (person-removal v2): a detected stranger's face, or an
-    /// undetected person to trace from the brushed region.
+    /// A resolved-but-not-yet-confirmed removal target (person-removal v2): a detected face (stranger OR
+    /// recognised — the latter gets a named confirm, build 1568 F3), or an undetected person to trace.
     private enum PendingRemoval: Equatable {
-        case face(UUID)                 // a detected stranger under the brush — erase that instance
+        case face(UUID)                 // a detected face under the brush — erase that instance after confirm
         case trace(PersonBrushMask)     // no known face under the brush — trace the brushed region
     }
 
@@ -361,15 +361,22 @@ struct LightTableInspectEditor: View {
     /// against, so markers render for context but do not accept taps/handles (fail-loud, not fake).
     private var editable: Bool { original != nil }
 
-    /// Whether the shared touch-up brush is ARMED right now (redesign 2026-07-08 — item 1). Armed in EITHER
+    /// Whether the shared touch-up brush is ARMED for THIS photo right now (build 1568 F6). Armed in EITHER
     /// edit mode: DoF refine (`dofBrushMode`, only while this photo carries DoF) or removal erase
-    /// (`removeMode && removeBrushMode`). While armed the loupe SUSPENDS its own one-finger pan/slide so the
-    /// brush overlay owns the drag and paints instead of scrolling the photo (the blocking bug). Two-finger
-    /// pinch stays alive. The two modes are mutually exclusive, so at most one brush is ever armed.
+    /// (`removeMode && removeBrushMode`). While armed the loupe does NOT mount its one-finger pan/slide at all
+    /// (not merely an unreachable `minimumDistance` — a parent high-priority SimultaneousGesture still starved
+    /// the brush overlay twice), so `PersonBrushOverlay` owns the drag and paints. Two-finger pinch stays
+    /// alive. The two modes are mutually exclusive, so at most one brush is ever armed. This is the SINGLE
+    /// notion of "brush owns this photo's drag" — the strip's `session.editToolArmed` is the coarser sibling
+    /// (any brush mode on, regardless of photo) used only to gate the filmstrip pan.
     private var brushArmed: Bool {
         guard editable else { return false }   // view-only (decrypt failed): no brush is mounted — keep pan alive
-        return (session.dofBrushMode && session.isDepthOfField(frame.id))
-            || (session.removeMode && session.removeBrushMode)
+        return LoupeBrushGesturePolicy.brushArmed(
+            editable: true,
+            dofBrushMode: session.dofBrushMode,
+            dofOnThisPhoto: session.isDepthOfField(frame.id),
+            removeMode: session.removeMode,
+            removeBrushMode: session.removeBrushMode)
     }
 
     /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
@@ -723,10 +730,19 @@ struct LightTableInspectEditor: View {
         // ONE drag gesture (not two): the slide and the pan are the SAME one-finger drag, branched on the live
         // `zoom` inside the handler (at fit -> loupe-slide; zoomed -> pan). A single drag combined SIMULTANEOUSLY
         // with the magnify keeps pinch + drag both alive; the double-tap is independent so it always resolves.
+        //
+        // Build 1568 F6: while a brush is ARMED for this photo, the container's one-finger drag is masked to
+        // `.subviews` so it does NOT claim the touch — the brush overlay's own high-priority drag paints.
+        // (An unreachable `minimumDistance` on a still-mounted parent SimultaneousGesture starved the brush
+        // twice.) Magnify stays on `.all` so two-finger pinch still works while brushing. Same GestureMask
+        // pattern the filmstrip uses for `editToolArmed`.
         .contentShape(Rectangle())
-        // The gestures map screen-space touches into the aperture against the TRUE glass (item 22), so the
-        // pinch/tap anchor lands where the finger actually is.
-        .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
+        .highPriorityGesture(loupeMagnifyGesture(screen: screen, region: region))
+        .highPriorityGesture(loupeDragGesture(screen: screen, region: region),
+                             including: brushArmed ? .subviews : .all)
+        .onChange(of: brushArmed) { _, armed in
+            BrushGestureDiag.log("fit-drag.policy brushArmed=\(armed) paging=\(!armed) zoom=\(String(format: "%.3f", Double(zoom)))")
+        }
         // K16, FOURTH FIX — BOTH the single tap AND the double tap are now UIKit `UITapGestureRecognizer`s on a
         // transparent sibling overlay (`LoupeTapCatcher`), NOT SwiftUI gestures. The device `loupe-tap-diag.txt`
         // proved the third fix's fatal flaw: a `.simultaneousGesture(DragGesture(minimumDistance:0))` has its
@@ -1162,14 +1178,15 @@ struct LightTableInspectEditor: View {
 
             // (c) CONFIRM CARD — a CENTRE-SCREEN, modal-weight card with Remove + Cancel once a target resolves.
             // Its frame is the UNIT-TESTED pure `RemovalFlowController.confirmFrame` (centred + clamped into the
-            // safe area), positioned by its centre — the maths, not an alignment guess, is what centres it. The
-            // entangled / recognised refusals still apply at confirm time inside `confirmRemoval`.
+            // safe area), positioned by its centre — the maths, not an alignment guess, is what centres it.
+            // Entanglement refusals still apply at confirm time inside `confirmRemoval`. Recognised people are
+            // allowed through with a NAMED confirm (build 1568 F3) — not a hard refuse.
             if pendingRemoval != nil {
                 let cardW = min(320, screen.width - 48)
                 let frame = RemovalFlowController.confirmFrame(
                     cardSize: CGSize(width: cardW, height: 150), container: screen, safeArea: safeArea)
                 VStack(spacing: 14) {
-                    Text("Remove this person?")
+                    Text(removalConfirmTitle)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -1268,17 +1285,30 @@ struct LightTableInspectEditor: View {
         .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
     }
 
-    /// Resolve a finished removal brush (person-removal v2, spec section 4.2). Recognised-overlap REFUSES (you
-    /// keep your own people); a detected stranger becomes a `.face` pending removal; an undetected person a
-    /// `.trace` pending removal — either way the CENTRE-SCREEN confirm appears. An empty / no-op brush is cleared.
+    /// The centre-screen confirm title (build 1568 F3): names a recognised person when we have one, else the
+    /// generic stranger / undetected copy. Pure helper so the wording is unit-tested.
+    private var removalConfirmTitle: String {
+        switch pendingRemoval {
+        case .face(let id):
+            let name = editFaces.first(where: { $0.id == id }).flatMap { face -> String? in
+                let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
+            }
+            return RemovalConfirmCopy.title(personName: name)
+        case .trace, nil:
+            return RemovalConfirmCopy.title(personName: nil)
+        }
+    }
+
+    /// Resolve a finished removal brush (person-removal v2, spec section 4.2 / build 1568 F3). A detected face
+    /// (recognised OR stranger) becomes a `.face` pending removal — recognised people get a NAMED confirm, not a
+    /// hard refuse; an undetected person becomes a `.trace` pending removal. Either way the CENTRE-SCREEN confirm
+    /// appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
     private func resolveRemovalBrush(_ brush: PersonBrushMask) {
         session.removalRejectionNotice = nil
         let candidates = session.removalCandidates(from: editFaces)
         switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: displayedImageSize) {
-        case .refusedRecognised:
-            session.removalRejectionNotice = "That's one of your people — only strangers can be removed."
-            removalBrush = PersonBrushMask()
-        case .targetStranger(let id):
+        case .targetFace(let id):
             removalHintDismissed = true
             pendingRemoval = .face(id)
         case .traceRegion:
@@ -1369,12 +1399,10 @@ struct LightTableInspectEditor: View {
     ///         updates `session.currentIndex` so the strip underneath stays synced), else snaps back;
     ///         rubber-bands at the ends. A clearly-vertical drag at fit is ignored.
     ///       * ZOOMED -> a PAN of the photo, clamped to content so it can't be dragged off its own edges.
-    private func dragAndPinchGesture(screen: CGSize, region: CGRect) -> some Gesture {
+    /// Two-finger pinch — always mounted (build 1568 F6 keeps it alive while the brush owns one-finger drag).
+    private func loupeMagnifyGesture(screen: CGSize, region: CGRect) -> some Gesture {
         let aperture = apertureSize(in: region.size)
-        // `MagnifyGesture` (iOS 17+) reports `startAnchor` — the pinch's centroid as a UnitPoint in the
-        // gesture view's (the full-screen container's) space — so we can anchor the photo zoom AT the pinch
-        // point (the spec's anchored zoom), not the centre. `magnification` is the scalar (1 at the start).
-        let magnify = MagnifyGesture()
+        return MagnifyGesture()
             .onChanged { value in
                 if reduceMotion { return }   // RM: zoom is a discrete double-tap action, not a live pinch
                 let raw = committedZoom * value.magnification
@@ -1397,18 +1425,19 @@ struct LightTableInspectEditor: View {
                 frameScale = frameFitScale
                 snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
             }
+    }
 
+    /// One-finger drag: at fit = loupe-slide / cut-keep; zoomed = pan. Masked to `.subviews` while `brushArmed`
+    /// so the brush overlay owns the drag (build 1568 F6).
+    private func loupeDragGesture(screen: CGSize, region: CGRect) -> some Gesture {
+        let aperture = apertureSize(in: region.size)
         // AH28's zero-distance TOUCH-DOWN GRAB was REMOVED (it caused a critical regression). As a
         // `minimumDistance: 0` member of this HIGH-PRIORITY gesture set on the full-screen container, it claimed
         // every touch-down the instant a finger landed and STARVED all descendant taps — face-marker menus, the
         // close / reset chrome buttons, and manual-mask place/select all went dead. The grab buzz fires from the
         // 6pt `drag` below instead (its `onChanged` calls `beginHandleDrag` on the first tick that lands on a
         // handle), which is the prior behaviour; re-doing the earlier buzz WITHOUT eating taps is a separate change.
-        // ITEM 1 (blocking bug) — WHILE THE BRUSH IS ARMED, this container drag is DISARMED (an unreachable
-        // `minimumDistance`), so a one-finger drag is never claimed here and falls straight through to the brush
-        // overlay's own high-priority drag, which paints instead of scrolling the photo / paging the strip. The
-        // MagnifyGesture above is untouched, so two-finger pinch-to-zoom still works while brushing.
-        let drag = DragGesture(minimumDistance: brushArmed ? 1_000_000 : 6, coordinateSpace: .named(Self.loupeSpace))
+        return DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
                 // ITEM 14 — A DRAG THAT STARTS ON A HANDLE OWNS IT. On the first tick we decide once whether
                 // the drag began inside the selected face's MOVE or RESIZE handle; if so EVERY tick routes the
@@ -1436,6 +1465,8 @@ struct LightTableInspectEditor: View {
                     clampPan(aperture: aperture)
                 } else if !dismissing {
                     // AT FIT -> HORIZONTAL is the loupe-slide; VERTICAL is the cut/keep decision swipe (item I).
+                    // Build 1568 F6 diag: this path only runs when the drag mask is `.all` (brush disarmed).
+                    BrushGestureDiag.log("fit-drag.paging brushArmed=false dx=\(Int(value.translation.width)) dy=\(Int(value.translation.height))")
                     // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
                     // so the frame never slides and lifts at once.
                     if abs(value.translation.height) > abs(value.translation.width) {
@@ -1505,11 +1536,6 @@ struct LightTableInspectEditor: View {
                     }
                 }
             }
-
-        // ONE drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; a STATIONARY tap (no
-        // 6pt travel) never engages this high-priority set, so it falls through to the descendant taps — face
-        // markers, the chrome close / reset buttons, and manual-mask place/select.
-        return magnify.simultaneously(with: drag)
     }
 
     /// AH28 — THE TOUCH-DOWN GRAB BUZZ, scoped by hit-test, attached as a SIMULTANEOUS gesture so it never eats a
@@ -2218,22 +2244,22 @@ struct LightTableInspectEditor: View {
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
         guard pending != nil else { return }
-        // ITEM 2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the processing flag over
-        // it (the removal overlay shows a spinner while it's set) so the user isn't left staring at a frozen,
-        // silent photo. `withRemoving` flips the flag on, yields once so SwiftUI mounts the spinner before the
-        // heavy pass, runs the erase, and ALWAYS clears the flag on the way out (success OR refusal).
+        // ITEM 2 / build 1568 F2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the
+        // processing flag over it (the removal overlay shows a spinner while it's set) so the user isn't left
+        // staring at a frozen, silent photo. `withRemoving` flips the flag on, yields once so SwiftUI mounts the
+        // spinner, then the erase runs OFF the main actor via `rerenderOffMain` (so the spinner actually paints),
+        // and ALWAYS clears the flag on the way out (success OR refusal).
         Task { @MainActor in
             await session.removalFlow.withRemoving {
-                await Task.yield()
                 switch pending {
                 case .face(let id):
                     guard let face = editFaces.first(where: { $0.id == id }) else {
                         session.lastError = "Couldn't find that person to remove. Nothing was changed."
                         return
                     }
-                    attemptRemoval(of: face)
+                    await attemptRemoval(of: face)
                 case .trace(let brush):
-                    attemptTraceRemoval(brush: brush)
+                    await attemptTraceRemoval(brush: brush)
                 case nil:
                     return
                 }
@@ -2241,12 +2267,13 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// Attempt to erase the DETECTED stranger `face` (spec section 4.2). Mutates a TRIAL copy of `editFaces`,
-    /// re-renders through the session's ONE router (which inpaints the whole body out and re-obscures the rest,
-    /// composing with style + DoF). On success the trial becomes the live edit + display and is persisted
-    /// immediately. On a REFUSAL — entangled with a kept subject, no person instance, or no model — NOTHING
-    /// changes and the honest reason is surfaced. Fail-closed, one direction only.
-    private func attemptRemoval(of face: ReviewFace) {
+    /// Attempt to erase the DETECTED person `face` (spec section 4.2 — stranger OR recognised-with-named-confirm).
+    /// Mutates a TRIAL copy of `editFaces`, re-renders OFF the main actor through the session's ONE router
+    /// (which inpaints the whole body out and re-obscures the rest, composing with style + DoF). On success the
+    /// trial becomes the live edit + display and is persisted immediately. On a REFUSAL — entangled with a kept
+    /// subject, no person instance, or no model — NOTHING changes and the honest reason is surfaced. Fail-closed,
+    /// one direction only.
+    private func attemptRemoval(of face: ReviewFace) async {
         guard let original, let i = editFaces.firstIndex(where: { $0.id == face.id }) else {
             // No silent nothing (item 3): a decrypt-less photo or a target that vanished says so.
             session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
@@ -2257,8 +2284,10 @@ struct LightTableInspectEditor: View {
         var trial = editFaces
         trial[i].isRemoved = true
         trial[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
-        guard let out = session.rerender(original: original, faces: trial,
-                                         style: session.effectiveStyle(for: frame.id), for: frame.id) else {
+        // Build 1568 F2: heavy LaMa erase runs OFF the main actor so the spinner paints.
+        guard let out = await session.rerenderOffMain(original: original, faces: trial,
+                                                      style: session.effectiveStyle(for: frame.id),
+                                                      for: frame.id) else {
             session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
             return
         }
@@ -2267,10 +2296,10 @@ struct LightTableInspectEditor: View {
 
     /// Attempt to erase an UNDETECTED person the user brushed (spec section 4.2, brush-to-trace). Traces the
     /// brushed region into a whole-body target mask (`session.traceRemoval`), builds the recognised-body union to
-    /// protect, and erases via the mask entry through the ONE router (`traceErase`). Persists a SYNTHESIZED
-    /// removal face at the traced bounding box so a later restyle re-derives the erase. Fail-closed: a nil trace
-    /// or a refused erase changes nothing and surfaces the honest reason.
-    private func attemptTraceRemoval(brush: PersonBrushMask) {
+    /// protect, and erases via the mask entry through the ONE router (`traceErase`) OFF the main actor. Persists a
+    /// SYNTHESIZED removal face at the traced bounding box so a later restyle re-derives the erase. Fail-closed: a
+    /// nil trace or a refused erase changes nothing and surfaces the honest reason.
+    private func attemptTraceRemoval(brush: PersonBrushMask) async {
         guard let original else {
             session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
             return
@@ -2281,14 +2310,15 @@ struct LightTableInspectEditor: View {
         }
         let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
                                            styleToken: displayStyleToken, dofKey: displayDoFKey)
+        // Entanglement protects every OTHER recognised person (not the one being erased). For a traced
+        // (undetected) erase there is no recognised target, so the full recognised union stays protected.
         let recognisedRects = editFaces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
         let keptUnion = session.recognisedBodyMask(in: original, recognisedRects: recognisedRects)
-        // Render with the traced person erased (mask entry) composed over style + DoF + any prior removals. The
-        // synthesized removal face is NOT in the render's face set (the traceErase erases it); it is persisted so
-        // a later restyle re-derives the erase via the face-box path.
-        guard let out = session.rerender(original: original, faces: editFaces,
-                                         style: session.effectiveStyle(for: frame.id), for: frame.id,
-                                         traceErase: (traced.mask, keptUnion)) else {
+        // Build 1568 F2: heavy LaMa erase runs OFF the main actor so the spinner paints.
+        guard let out = await session.rerenderOffMain(original: original, faces: editFaces,
+                                                      style: session.effectiveStyle(for: frame.id),
+                                                      for: frame.id,
+                                                      traceErase: (traced.mask, keptUnion)) else {
             session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
             return
         }
