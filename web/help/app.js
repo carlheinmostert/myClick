@@ -2,7 +2,11 @@
 (function () {
   "use strict";
 
+  // Prefer absolute /help/pack on myclick.camera (URL may be /help without
+  // trailing slash, which would resolve relative "pack/" to /pack/).
   const PACK_CANDIDATES = [
+    "/help/pack/latest.json",
+    "/help/pack/pack.json",
     "pack/latest.json",
     "pack/pack.json",
     "../dist/pack/latest.json",
