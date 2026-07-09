@@ -1132,7 +1132,7 @@
               "id": "Y1",
               "status": "Pending",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Build 1559 — not yet judged."
+              "notes": "Build 1559 — still Pending; not yet judged."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "32ee1505",
+      "tip": "1d6e957a",
       "deviceBuild": null
     }
   ],
