@@ -1165,8 +1165,8 @@
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Fail @1559 — hang (videos re-render >2min no error); course-correct in progress; do NOT merge",
-          "notes": "Build 1559 on CHM @ 038d4b67. Carl re-added self to roster; LT videos re-rendering but not completing after 2+ min (no error). AA Fail hang; course-correct in progress. Y/Z still Pending. R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "intoInteg": "Fail — hang course-correct on device @1560; Not Merged",
+          "notes": "Build 1560 @ ecdcff96 (fix tip a45052bc on feat/lt-roster-rerender-hang-fix): D13 defer silent hang course-correct — Waiting… strip copy, 2s resume poll when memory clears without notification, bounded AVFoundation waits. Installed on CHM (launch needs unlock). Retest AA1/AA2. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
@@ -1178,11 +1178,11 @@
               "id": "AA2",
               "status": "Pending",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Blocked by AA1 hang @1559 — course-correct in progress; do NOT merge integ."
+              "notes": "Build 1560 — retest after AA1"
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1559"
+          "build": "1560"
         }
       ]
     },
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6e8a54d5",
+      "tip": "984ad5cc",
       "deviceBuild": null
     }
   ],
