@@ -87,16 +87,29 @@ struct PersonRemover: PersonRemoving {
     /// composite. Never throws; every failure mode returns `.refused` with an honest reason. Removal only ever
     /// ERASES or REFUSES — it can never reveal, un-blur, or under-obscure (fail-closed, one direction only).
     private func erase(target: CIImage, keptUnion: CIImage?, from image: CGImage) -> RemovalOutcome {
+        // THE WHOLE ERASE runs inside one autoreleasepool: the CoreImage graphs, the 512 render buffers, and the
+        // full-res composite all allocate transient memory that MUST be freed the instant the pass returns — the
+        // fp32 LaMa model is already resident, so leaving these to a later drain is what tipped the process into
+        // a jetsam kill (Carl's device bomb-out). Every failure mode still returns `.refused` (never throws).
+        autoreleasepool {
+            eraseCore(target: target, keptUnion: keptUnion, from: image)
+        }
+    }
+
+    private func eraseCore(target: CIImage, keptUnion: CIImage?, from image: CGImage) -> RemovalOutcome {
         let masks = (target: target, keptUnion: keptUnion)
         let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let side = CGFloat(Self.modelSide)
+        InpaintDiag.log("erase.begin img=\(image.width)x\(image.height) freeMB=\(InpaintDiag.availableMB())")
 
         // Working crop in CI space (bottom-left origin): the target bbox, +50% each side, squarish, clamped.
         guard let bboxCI = Self.maskBoundingBoxCI(masks.target, imageExtent: extent) else {
+            InpaintDiag.log("erase.refuse reason=empty-mask")
             return .refused(reason: "Can't find that person to remove.")
         }
         let cropCI = Self.squarishExpandedRect(bboxCI, imageWidth: image.width, imageHeight: image.height)
         guard cropCI.width >= 8, cropCI.height >= 8 else {
+            InpaintDiag.log("erase.refuse reason=degenerate-crop")
             return .refused(reason: "Can't remove that person cleanly.")
         }
 
@@ -118,7 +131,10 @@ struct PersonRemover: PersonRemoving {
 
         guard let imageBuffer = Self.makeBuffer(side: Self.modelSide, format: kCVPixelFormatType_32BGRA),
               let maskBuffer = Self.makeBuffer(side: Self.modelSide, format: kCVPixelFormatType_OneComponent8)
-        else { return .refused(reason: "Can't remove that person right now.") }
+        else {
+            InpaintDiag.log("erase.refuse reason=buffer-alloc freeMB=\(InpaintDiag.availableMB())")
+            return .refused(reason: "Can't remove that person right now.")
+        }
 
         let base = CIImage(cgImage: image)
         sharedObscurerContext.render(toModelSpace(base), to: imageBuffer,
@@ -138,20 +154,25 @@ struct PersonRemover: PersonRemoving {
                                          colorSpace: CGColorSpaceCreateDeviceGray())
             if RemovalEntanglement.isEntangled(removalMask: maskBuffer, keptMask: keptBuffer,
                                                threshold: RemovalEntanglement.strictOverlapThreshold) {
+                InpaintDiag.log("erase.refuse reason=entangled")
                 return .refused(reason: "Can't remove cleanly — too close to someone you're keeping.")
             }
         }
 
-        // Inpaint the 512 crop. A nil fill (no model bundled / predict failed) is an honest refusal, not a leak.
+        // Inpaint the 512 crop. A nil fill (no model bundled / predict failed / mem guard) is an honest refusal,
+        // not a leak. The inpainter itself is fully guarded + autoreleasepool-wrapped (see LaMaInpainter).
         guard let output = inpainter.inpaint(image: imageBuffer, mask: maskBuffer) else {
+            InpaintDiag.log("erase.refuse reason=inpaint-nil freeMB=\(InpaintDiag.availableMB())")
             return .refused(reason: "Removal isn't available right now.")
         }
 
         // Composite ONLY the hole pixels (feathered edge) from the 512 output back into the full-res image.
         guard let composited = Self.compositeFill(output512: output, cropCI: cropCI, mask512: targetMask512,
                                                   base: base, extent: extent) else {
+            InpaintDiag.log("erase.refuse reason=composite-nil freeMB=\(InpaintDiag.availableMB())")
             return .refused(reason: "Can't remove that person right now.")
         }
+        InpaintDiag.log("erase.ok freeMB=\(InpaintDiag.availableMB())")
         return .removed(composited)
     }
 

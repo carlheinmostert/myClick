@@ -116,6 +116,16 @@ final class PersonRemoverTests: XCTestCase {
         }
     }
 
+    /// Crash-hardening (item 1): an EMPTY (all-black, no white) target mask has no bounding box, so the erase
+    /// refuses cleanly rather than feeding a degenerate crop into the net. Fail-closed, never a crash.
+    func testMaskEntryEmptyTargetRefuses() {
+        let sut = PersonRemover(masker: NilMasker(), inpainter: StubInpainter())
+        let allBlack = CIImage(color: .black).cropped(to: extent)
+        guard case .refused = sut.remove(targetMask: allBlack, keptUnionMask: nil, from: image) else {
+            return XCTFail("expected refusal for an empty target mask")
+        }
+    }
+
     // MARK: whole-body crop geometry (v2 change f) — the LaMa crop must cover the WHOLE BODY, not just the head
 
     func testCropCoversWholeBodyForTallSilhouette() {
