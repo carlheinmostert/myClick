@@ -799,6 +799,12 @@
               "text": "",
               "status": "Pending",
               "notes": "Front camera / format without depth: DoF still applies via segmentation; no crash; provenance has dof without dofTier depth."
+            },
+            {
+              "id": "Q4",
+              "text": "",
+              "status": "Pending",
+              "notes": "Mode B import: DoF uses segmentation only; no depth blob in pocket."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1023,7 +1029,7 @@
           "onDeviceBuild": "Not merged"
         }
       ],
-      "tip": "bb66b79d",
+      "tip": "3c02dbf0",
       "deviceBuild": null
     }
   ],
