@@ -1353,7 +1353,7 @@
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
           "intoInteg": "Pending retest @1558 — stacked local-only; do NOT merge until Carl says go",
-          "notes": "Stacked on local ORTU stack/ortu-device-test @ 2bed3a2b (union with attention dwell). Build 1558 Pending retest. Not Merged. Build 1558 Debug artifact ready; first install hit CoreDevice connection interrupt then CHM went offline — re-run install when phone reconnects.",
+          "notes": "Stacked on local ORTU stack/ortu-device-test @ 2bed3a2b (union with attention dwell). Build 1558 install OK on CHM — Pending retest. Not Merged.",
           "tests": [
             {
               "id": "AA1",
@@ -1363,10 +1363,12 @@
             {
               "id": "AA2",
               "status": "Pending",
-              "text": "Attention badge / Develop gate still honest after re-render"
+              "text": "Attention badge / Develop gate still honest after re-render",
+              "notes": "Install OK @1558 — Pending retest: attention / Develop gate honest after."
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "build": "1558"
         }
       ]
     },
@@ -1385,7 +1387,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f07cfd11",
+      "tip": "f527ea5f",
       "deviceBuild": null
     }
   ],
