@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import CoreGraphics
 import CoreMedia
+import AVFoundation
 import os
 
 /// The encrypted pocket — the persistent backing store for undecided Light Table
