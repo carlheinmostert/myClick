@@ -977,9 +977,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack: stack/ortu-device-test tip 2bed3a2b; build 1558 on CHM. R Pass retained — do not ask retest. Do NOT mark Merged.",
+          "notes": "Local ORTU stack: stack/ortu-device-test tip 2bed3a2b; build 1558 installed+launched on CHM. R Pass retained — do not ask retest. Do NOT mark Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1551",
+          "build": "1558",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
         },
         {
@@ -1193,7 +1193,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7f1f0c83",
+      "tip": "1d4a6639",
       "deviceBuild": null
     }
   ],
