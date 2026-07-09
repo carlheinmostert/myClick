@@ -11,11 +11,10 @@ protocol PhotoSaving {
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws
 }
 
-/// Writes an obscured RENDER MOVIE to Apple Photos (video/Live-Photo spine, Stage A). The caller (the pocket
-/// store) hands over a temp `.mov` file URL holding the decrypted OBSCURED render — never the sealed original.
-/// Video provenance stamping is a known follow-up: QuickTime metadata differs from the JPEG EXIF/XMP path, so
-/// `stamp` is currently always nil (see the store's develop path). Kept in the signature so the ADR-0014 video
-/// stamp can land without a protocol change.
+/// Writes an obscured RENDER MOVIE to Apple Photos (video/Live-Photo spine). The caller (the pocket store)
+/// hands over a temp `.mov` file URL holding the decrypted OBSCURED render — never the sealed original.
+/// When `stamp` is non-nil, the identity-free provenance token is baked into the movie's QuickTime metadata
+/// (ADR-0014 video amendment) BEFORE Photos sees the file — same bake-before-Photos rule as stills.
 protocol VideoSaving {
     func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws
 }
@@ -102,19 +101,41 @@ struct PhotoLibrarySaver: PhotoSaving {
     }
 }
 
-/// Video develop (video/Live-Photo spine, Stage A): add the obscured render movie at `url` as a `.video`
-/// asset. Add-only Photos access, same fail-closed permission posture as the photo path. Goes through the same
-/// `performChanges` seam so it stays testable without a real `PHPhotoLibrary`.
+/// Video develop: add the obscured render movie at `url` as a `.video` asset. Add-only Photos access, same
+/// fail-closed permission posture as the photo path. Goes through the same `performChanges` seam so it stays
+/// testable without a real `PHPhotoLibrary`. When `stamp` is present, remuxes a metadata-only stamped copy
+/// first (ADR-0014 video amendment); an embed failure falls back to the unstamped obscured movie.
 extension PhotoLibrarySaver: VideoSaving {
     func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws {
         let status = library.addAuthorizationStatus()
         guard status != .denied, status != .restricted else { throw SaveError() }
-        // TODO: video provenance stamp (ADR-0014 follow-up) — QuickTime metadata differs from the JPEG EXIF/XMP
-        // path, so the identity-free stamp is not yet baked into developed movies. `stamp` is nil for now.
-        _ = stamp
+
+        // Bake the provenance stamp into the movie bytes BEFORE Apple Photos sees them. Same hard rule as
+        // stills: PHAssetCreationRequest does not embed custom fields. A nil stamp (degraded edge) writes the
+        // plain movie unchanged — fail-open on the stamp, never on obscuring. An embed FAILURE likewise falls
+        // back to the unstamped (already-obscured) movie.
+        var stampedURL: URL?
+        let fileURL: URL
+        if let stamp {
+            if let stamped = try? await VideoProvenanceWriter.embed(stamp, intoMovieAt: url) {
+                stampedURL = stamped
+                fileURL = stamped
+            } else {
+                fileURL = url
+            }
+        } else {
+            fileURL = url
+        }
+        defer { if let stampedURL { try? FileManager.default.removeItem(at: stampedURL) } }
+
+        // Test seam: record the exact movie bytes about to be added (production library: no-op).
+        if let data = try? Data(contentsOf: fileURL) {
+            library.recordResource(data)
+        }
+
         try await library.performChanges {
             let req = PHAssetCreationRequest.forAsset()
-            req.addResource(with: .video, fileURL: url, options: nil)
+            req.addResource(with: .video, fileURL: fileURL, options: nil)
         }
     }
 }

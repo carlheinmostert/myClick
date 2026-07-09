@@ -71,7 +71,12 @@ final class VideoPocketItemTests: XCTestCase {
                                         liveRoster: [], rosterKnown: true)
         XCTAssertEqual(videoSaver.savedBytes, [renderMovie])
         XCTAssertNotEqual(videoSaver.savedBytes.first, originalMovie)  // privacy invariant: never the original
-        XCTAssertNil(videoSaver.lastStamp)                            // video provenance deferred (nil for now)
+        // ADR-0014 video amendment: develop assembles the same identity-free stamp as stills (mode from
+        // sidecar; kept/obscured recomputed from the sealed face set — empty here ⇒ 0/0).
+        let stamp = try XCTUnwrap(videoSaver.lastStamp)
+        XCTAssertEqual(stamp.mode, .capture)
+        XCTAssertEqual(stamp.kept, 0)
+        XCTAssertEqual(stamp.obscured, 0)
         XCTAssertTrue(photoSaver.saved.isEmpty)
 
         // 4) shred -> ALL blobs of the item are gone: both movie blobs, the render image, the thumbnail, and
