@@ -1,6 +1,8 @@
 // MyClickTests/PhotoLibrarySaverTests.swift
 import XCTest
+import AVFoundation
 import CoreGraphics
+import CoreVideo
 import Photos
 @testable import MyClick
 
@@ -147,5 +149,76 @@ final class PhotoLibrarySaverTests: XCTestCase {
         try await saver.save(image(16, 16), stamp: nil)
         let data = try XCTUnwrap(lib.savedData)
         XCTAssertNil(ProvenanceReader.read(from: data))
+    }
+
+    // MARK: - Video provenance stamp baked into the written movie
+
+    func test_saveVideo_embedsTheProvenanceStampIntoTheWrittenMovie() async throws {
+        // Same invariant as stills: the bytes handed to the library carry the stamp, readable back with
+        // `VideoProvenanceReader`. Bake happens BEFORE addResource.
+        let lib = RecordingPhotoLibrary()
+        let saver = PhotoLibrarySaver(library: lib)
+        let stamp = ProvenanceStamp(mode: .capture, clickIDs: [UUID()], kept: 0, obscured: 1,
+                                    timestamp: Date(timeIntervalSince1970: 1), appVersion: "1525 · staging")
+        let src = try Self.makeMinimalClip()
+        defer { try? FileManager.default.removeItem(at: src) }
+        try await saver.save(videoAt: src, stamp: stamp)
+        let data = try XCTUnwrap(lib.savedData, "the saver must hand movie bytes to the library")
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+        try data.write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let maybe = await VideoProvenanceReader.read(fromMovieAt: tmp)
+        let read = try XCTUnwrap(maybe)
+        XCTAssertEqual(read.mode, .capture)
+        XCTAssertEqual(read.obscured, 1)
+    }
+
+    func test_saveVideo_withNilStamp_writesPlainMovie_andReadsAsNoStamp() async throws {
+        let lib = RecordingPhotoLibrary()
+        let saver = PhotoLibrarySaver(library: lib)
+        let src = try Self.makeMinimalClip()
+        defer { try? FileManager.default.removeItem(at: src) }
+        try await saver.save(videoAt: src, stamp: nil)
+        let data = try XCTUnwrap(lib.savedData)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+        try data.write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let read = await VideoProvenanceReader.read(fromMovieAt: tmp)
+        XCTAssertNil(read)
+    }
+
+    /// Tiny real `.mov` so the video-saver remux path runs against genuine H.264 bytes.
+    private static func makeMinimalClip() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pls-\(UUID().uuidString).mov")
+        let size = CGSize(width: 32, height: 24)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video,
+                                       outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
+                                                        AVVideoWidthKey: Int(size.width),
+                                                        AVVideoHeightKey: Int(size.height)])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                          kCVPixelBufferWidthKey as String: Int(size.width),
+                                          kCVPixelBufferHeightKey as String: Int(size.height)])
+        writer.add(input)
+        guard writer.startWriting() else { throw XCTSkip("AVAssetWriter could not start on this host") }
+        writer.startSession(atSourceTime: .zero)
+        while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
+        guard let pool = adaptor.pixelBufferPool else { throw NSError(domain: "pls", code: 1) }
+        var pb: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess, let buffer = pb else {
+            throw NSError(domain: "pls", code: 2)
+        }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        adaptor.append(buffer, withPresentationTime: .zero)
+        input.markAsFinished()
+        let sem = DispatchSemaphore(value: 0)
+        writer.finishWriting { sem.signal() }
+        sem.wait()
+        guard writer.status == .completed else { throw writer.error ?? NSError(domain: "pls", code: 3) }
+        return url
     }
 }

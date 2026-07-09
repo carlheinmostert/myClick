@@ -380,9 +380,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return try BlobCrypto.open(try blobs.read(name: name), with: key)
     }
 
-    /// Develop a video item's OBSCURED render movie to Apple Photos: decrypt it to a temp `.mov`, hand the URL to
-    /// the `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant). Video
-    /// provenance is deferred (see the `stamp: nil` TODO) — the JPEG EXIF/XMP path does not apply to QuickTime.
+    /// Develop a video item's OBSCURED render movie to Apple Photos: decrypt it to a temp `.mov`, hand the URL
+    /// (plus the identity-free provenance stamp assembled from the sealed record — ADR-0014) to the
+    /// `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant).
     private func developRenderVideo(_ record: PocketRecord, using videoSaver: VideoSaving?) async throws {
         guard let name = record.renderVideoBlob else { throw StoreError.blobMissing("\(record.id).rendervid.enc") }
         guard let videoSaver else { throw StoreError.videoSaverUnavailable(record.id) }   // fail loud, no fallback
@@ -392,9 +392,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
             .appendingPathComponent("\(record.id).mov")
         try movie.write(to: tmp, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tmp) }
-        // TODO: video provenance stamp (ADR-0014 follow-up) — QuickTime metadata differs from the JPEG EXIF/XMP
-        // path, so the identity-free stamp is not yet baked into developed movies. Pass nil until that lands.
-        try await videoSaver.save(videoAt: tmp, stamp: nil)
+        // Same stamp assembly as stills: mode + Click ids from the sidecar; kept/obscured recomputed from
+        // the final face set (poster / track-derived faces sealed with the render).
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
+        try await videoSaver.save(videoAt: tmp, stamp: stamp)
     }
 
     /// Switch off the Light Table: write each stamped item's render to Photos and crypto-shred its original;
