@@ -1003,14 +1003,21 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress — #669 tip 722d1e85 (feat 7dfb9765 + AVFoundation import); sim BUILD SUCCEEDED; agent reported 13/13 Live/Video pocket tests; TEMP mode-entry stub until R/#666 on integ; awaiting device when Carl asks",
+          "intoInteg": "Fail @1540 — course-correct on feat/lt-live-photo-fix (in progress); do NOT merge to integ",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/live-photo-output",
-          "tests": [],
+          "tests": [
+            {
+              "id": "U",
+              "text": "",
+              "status": "Fail",
+              "notes": "build 1540 — Live Photo still starts video mode; blocks rest of U testing. Course-correct on feat/lt-live-photo-fix in progress. Do NOT merge integ."
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included.",
+          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM. 1540 feedback: Fail — Live Photo still starts video mode; blocks rest of U testing. Course-correct on feat/lt-live-photo-fix (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix) in progress — do NOT merge to integ.",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1067,7 +1074,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fa0bf2f0",
+      "tip": "5f05fc63",
       "deviceBuild": null
     }
   ],
