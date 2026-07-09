@@ -1092,16 +1092,16 @@
               "id": "O",
               "text": "",
               "status": "Pass",
-              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest"
+              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1542 stack)"
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "feat/video-provenance DONE and pushed @ 86ac1b4c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-provenance; ADR-0014 identity-free stamp on developed movies; 17 tests green; NOT on ORTU 1540; no device install; awaiting stack/device — do NOT merge integ. feat/video-thermal-d13 DONE and pushed @ 9afdeb42 (9afdeb429d4e3fe538339507c77cf40d6d4eb185); worktree /Users/chm/dev/myClick/.claude/worktrees/video-thermal-d13; render worker defers on capture-live, thermal, LPM-on-battery, 80 MiB memory floor; fail-loud; 11 tests green; NOT on ORTU 1540; no device install; do NOT merge integ. Related to O / parked D13. Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. 1540 feedback: Pass retained (already Pass — do not ask retest).",
+          "notes": "feat/video-provenance DONE and pushed @ 86ac1b4c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-provenance; ADR-0014 identity-free stamp on developed movies; 17 tests green; NOT on ORTU 1542; no device install; awaiting stack/device — do NOT merge integ. feat/video-thermal-d13 DONE and pushed @ 9afdeb42; worktree /Users/chm/dev/myClick/.claude/worktrees/video-thermal-d13; render worker defers on capture-live, thermal, LPM-on-battery, 80 MiB memory floor; fail-loud; 11 tests green; NOT on ORTU 1542; no device install; do NOT merge integ. Related to O / parked D13. Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip 8ade55e8; build 1542 on CHM (camera.myclick.ios.dev); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; T course-correct 25145a58 + U course-correct e069f6fb cherry-picked onto prior c5a68cde; install/launch OK 2026-07-09. O Pass retained @1540 — do not ask retest. Roster auto-rerender 38f497b2 skipped (conflicts).",
           "onDeviceBuild": "Not merged",
-          "build": "1527",
+          "build": "1542",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
@@ -1152,16 +1152,16 @@
               "id": "R",
               "text": "",
               "status": "Pass",
-              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest"
+              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1542 stack)"
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. 1540 feedback: Pass retained (already Pass — do not ask retest). Was: Device 2026-07-09 build+install+launch OK @1531 (superseded by ORTU stack 1540).",
+          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip 8ade55e8; build 1542 on CHM (camera.myclick.ios.dev); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; T+U course-corrects stacked; install/launch OK 2026-07-09. R Pass retained @1540 — do not ask retest.",
           "onDeviceBuild": "Not merged",
-          "build": "1540",
+          "build": "1542",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
         },
         {
@@ -1175,16 +1175,17 @@
             {
               "id": "T",
               "text": "",
-              "status": "Fail",
-              "notes": "course-correct landed @25145a58 on feat/lt-attention-auto-ack (AttentionDwellAck + Gate + DevelopGate green). Film-strip: session.currentIndex ≥1s front-and-centre auto-acks attention badge; brief glance cancels. NOT on device — re-stack onto stack/ortu-device-test with U fix e069f6fb before CHM retest. Do NOT merge integ."
+              "status": "Pending",
+              "notes": "course-correct on ORTU stack build 1542 @ 8ade55e8 (from 25145a58). Awaiting retest: badge+rollup; ≥1s film-strip dwell clears; <1s glance does not; Develop blocked until clear then consent re-check. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct landed on feat/lt-attention-auto-ack @ 25145a58 (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack). Film-strip: session.currentIndex ≥1s front-and-centre auto-acks attention badge; brief glance cancels. Tests green (AttentionDwellAck + Gate + DevelopGate). NOT on device — needs re-stack onto stack/ortu-device-test with U fix e069f6fb before CHM retest. intoInteg NOT Merged — do NOT merge to integ. Sibling polish still READY: feat/lt-roster-auto-rerender @ 38f497b2.",
-          "onDeviceBuild": "Not merged"
+          "notes": "Course-correct cherry-picked onto stack/ortu-device-test @ 356ad853 (from feat/lt-attention-auto-ack 25145a58). Film-strip: session.currentIndex ≥1s front-and-centre auto-acks attention badge; brief glance cancels. Build 1542 on CHM @ tip 8ade55e8 — awaiting Carl retest of open T items only (badge rollup, ≥1s clear, <1s no-clear, Develop gate). intoInteg NOT Merged — do NOT merge to integ. Sibling polish still READY but not stacked: feat/lt-roster-auto-rerender @ 38f497b2 (cherry-pick conflicted; aborted).",
+          "onDeviceBuild": "Not merged",
+          "build": "1542"
         },
         {
           "label": "U",
@@ -1197,16 +1198,17 @@
             {
               "id": "U",
               "text": "",
-              "status": "Fail",
-              "notes": "course-correct landed @e069f6fb on feat/lt-live-photo-fix (14 tests green). Root cause: ORTU mapped Live→Video start/stop; now Live=single-press ~1.5s auto-stop → Live Photo seal + LT motion peek. NOT on device — re-stack onto stack/ortu-device-test before CHM retest. Do NOT merge integ."
+              "status": "Pending",
+              "notes": "course-correct on ORTU stack build 1542 @ 8ade55e8 (from e069f6fb). Awaiting retest: Live one-tap ~1.5s auto-stop (not Video); lands Live + motion peek; Develop→Photos Live; Video start/stop unchanged. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct landed on feat/lt-live-photo-fix @ e069f6fb (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix). Root cause: ORTU mapped Live to Video start/stop; now Live = single-press ~1.5s auto-stop → Live Photo seal + LT motion peek. 14 tests green; NOT on device yet — needs re-stack onto stack/ortu-device-test before CHM retest. intoInteg NOT Merged — do NOT merge to integ. Prior ORTU stack tip c5a68cde / build 1540 is stale for this fix.",
-          "onDeviceBuild": "Not merged"
+          "notes": "Course-correct cherry-picked onto stack/ortu-device-test @ 8ade55e8 (from feat/lt-live-photo-fix e069f6fb) with conflict union: kept R captureMode pill + Button shutter; wired U Live single-press ~1.5s auto-stop + CaptureModeRouting + LT LivePhotoStripPeek under attention badge ZStack. Build 1542 on CHM — awaiting Carl retest of open U items only (Live one-tap auto-stop; LT Live+peek; Develop→Photos Live; Video start/stop unchanged). intoInteg NOT Merged — do NOT merge to integ. Prior tip c5a68cde / build 1540 is superseded for U.",
+          "onDeviceBuild": "Not merged",
+          "build": "1542"
         },
         {
           "label": "V",
@@ -1277,7 +1279,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cf1b1625",
+      "tip": "e79edffe",
       "deviceBuild": null
     }
   ],
