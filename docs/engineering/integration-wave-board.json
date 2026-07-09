@@ -1155,7 +1155,7 @@
               "id": "Z2",
               "status": "Pending",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Build 1559 — not yet judged."
+              "notes": "Build 1559 — still Pending; not yet judged."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bb805248",
+      "tip": "dce18263",
       "deviceBuild": null
     }
   ],
