@@ -981,21 +981,21 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fix ready @25145a58 — awaiting re-stack/device",
+          "intoInteg": "Course-correct in progress — feat/lt-attention-rollup-sync; do NOT merge integ",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack",
           "tests": [
             {
               "id": "T",
               "text": "",
-              "status": "Pending",
-              "notes": "course-correct on ORTU stack build 1542 @ 8ade55e8 (from 25145a58). Awaiting retest: badge+rollup; ≥1s film-strip dwell clears; <1s glance does not; Develop blocked until clear then consent re-check. Do NOT merge integ."
+              "status": "Fail",
+              "notes": "build 1542 @ 8ade55e8 Partial — dwell clear works in LT; LT bean handle notification count stays stale when returning to camera. Course-correct feat/lt-attention-rollup-sync in progress. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct cherry-picked onto stack/ortu-device-test @ 356ad853 (from feat/lt-attention-auto-ack 25145a58). Film-strip: session.currentIndex ≥1s front-and-centre auto-acks attention badge; brief glance cancels. Build 1542 on CHM @ tip 8ade55e8 — awaiting Carl retest of open T items only (badge rollup, ≥1s clear, <1s no-clear, Develop gate). intoInteg NOT Merged — do NOT merge to integ. Sibling polish still READY but not stacked: feat/lt-roster-auto-rerender @ 38f497b2 (cherry-pick conflicted; aborted).",
+          "notes": "Build 1542 on CHM @ tip 8ade55e8 (stack/ortu-device-test). Carl feedback: Partial — dwell clear works in LT, but LT bean handle notification count stays stale when returning to camera. Course-correct feat/lt-attention-rollup-sync in progress. intoInteg NOT Merged — do NOT merge to integ. R/O Pass retained @1540 — do not ask retest.",
           "onDeviceBuild": "Not merged",
           "build": "1542"
         },
@@ -1091,7 +1091,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "da65ab22",
+      "tip": "5725e362",
       "deviceBuild": null
     }
   ],
