@@ -1353,8 +1353,8 @@
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Fail @1558 — course-correct on feat/lt-roster-rerender-store-fix; do NOT merge until Carl says go",
-          "notes": "Build 1558 @ 2bed3a2b: Fail — removed self from roster; LT videos started re-rendering then alert \"Capture failed … MyClick.StoreError error 1\". Course-correct in progress: feat/lt-roster-rerender-store-fix. Do NOT merge integ. R/T/U/O2 Pass retained.",
+          "intoInteg": "Pending @1559 — StoreError course-correct installed; do NOT merge until Carl says go",
+          "notes": "Build 1559 @ 038d4b67 (fix tip 591c652e on feat/lt-roster-rerender-store-fix): course-correct for StoreError.crypto (rawValue 1) on roster video re-render. Keep prior render; restore on failure instead of shred; Pass 1 forced; alert title not Capture failed. Retest AA1/AA2. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
@@ -1366,11 +1366,11 @@
               "id": "AA2",
               "status": "Pending",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Install OK @1558 — Pending retest: attention / Develop gate honest after."
+              "notes": "Build 1559 — retest after AA1"
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1558"
+          "build": "1559"
         }
       ]
     },
@@ -1389,7 +1389,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "83fc7981",
+      "tip": "5472eb3f",
       "deviceBuild": null
     }
   ],
