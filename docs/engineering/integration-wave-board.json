@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1562",
-        "integTip": "e5bb3b22",
+        "number": "1563",
+        "integTip": "4059cdad",
         "installedAt": "2026-07-09"
       },
       "tier2PR": null,
@@ -917,7 +917,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack tip 038d4b67; build 1559 installed on CHM (D13+show-anyway+roster StoreError course-correct cherry-pick of 591c652e). Install OK; launch may need unlock. R/T/U/O2 Pass retained — do not ask retest. Y/Z still Pending (not judged). AA Pending retest @1559. Do NOT mark Merged / do NOT merge integ.",
+          "notes": "Local ORTU stack; build 1563 on CHM tip 4059cdad (feat 52353f5f show-anyway video unblur). Install OK; unlock to launch. R/T/U/O2 Pass retained — do not ask retest. Y/D13 Pass retained; AA Pass retained. Z Pending retest @1563. Do NOT mark Merged / do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1559",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
@@ -970,14 +970,14 @@
               "id": "R",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1562 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1563 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1562 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1563 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
           "build": "1562",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
@@ -994,14 +994,14 @@
               "id": "T",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1562 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1563 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1562 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1563 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
           "build": "1562"
         },
@@ -1017,7 +1017,7 @@
               "id": "U",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1562 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1563 — do not ask retest. NOT Merged."
             },
             {
               "id": "U5",
@@ -1042,7 +1042,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1562 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1563 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
           "build": "1562"
         },
@@ -1110,14 +1110,14 @@
               "id": "O2",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1562 — do not retest. NOT Merged."
+              "notes": "Pass retained @1563 — do not retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1562 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1563 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
           "build": "1562"
         },
@@ -1126,7 +1126,7 @@
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
           "intoInteg": "Not Merged",
-          "notes": "Y/D13 Pass retained @1562 tip e5bb3b22. AA Pass @1562 (leave/return quirk OK — do not retest unless he complains). Z Fail @1562 — course-correct feat/lt-show-anyway-video-unblur. R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "notes": "Y/D13 Pass retained @1563 tip 4059cdad. AA Pass retained @1563. Z Pending retest @1563 (show-anyway video unblur fix — feat 52353f5f). R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Y1",
@@ -1149,42 +1149,42 @@
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
           "intoInteg": "Fail @1562 — course-correct feat/lt-show-anyway-video-unblur; do NOT merge until Carl says go",
-          "notes": "Fail @1562 — video first frame obscured; unblur → \"Can't open that photo to change the blur. No one was recognized.\" Course-correct in progress: feat/lt-show-anyway-video-unblur. Product follow-ups (not Fail items yet): scrub for mid-clip faces; multi-person; frame-3 step-in. Do NOT merge integ.",
+          "notes": "Pending retest @1563 tip 4059cdad (feat 52353f5f). Root cause: strip Unblur used stills decrypt path on video. Fix: route video to showAnywayTrack (whole-clip). Install OK on CHM; unlock to launch. Product scrub/multi-person parked as #679 — not Fail. AA Pass retained; Y/D13 Pass retained; R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1562 — video first frame obscured; unblur → \"Can't open that photo to change the blur. No one was recognized.\" Course-correct: feat/lt-show-anyway-video-unblur. Product follow-ups noted (not Fail yet): scrub mid-clip faces; multi-person; frame-3 step-in."
+              "notes": "Pending retest @1563 tip 4059cdad (feat 52353f5f). Root cause: strip Unblur used stills decrypt path on video. Fix: route video to showAnywayTrack (whole-clip). Install OK; unlock to launch. Product scrub/multi-person parked as #679 — not Fail. Do NOT merge integ."
             },
             {
               "id": "Z2",
               "status": "Blocked",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Blocked on Z1 Fail @1562 — course-correct feat/lt-show-anyway-video-unblur first. Do NOT merge integ."
+              "notes": "Blocked on Z1 Pending retest @1563 — verify Z1 first. Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1562"
+          "build": "1563"
         },
         {
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
           "intoInteg": "Pass @1562 — unmerged; do NOT merge until Carl says go",
-          "notes": "Pass @1562 — recognized video worked; remove self → obscured. Had to leave LT and return for re-render (Carl: fine, not a Fail). Do NOT ask retest of leave/return quirk unless he complains later. Do NOT merge integ.",
+          "notes": "Pass retained @1563 — do not ask retest of leave/return quirk unless he complains. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
               "status": "Pass",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Pass @1562 — recognized video worked; remove self → obscured. Leave LT + return needed for re-render (Carl: fine, not a Fail). Do NOT ask retest of that quirk unless he complains later."
+              "notes": "Pass retained @1563 — recognized video worked; remove self → obscured. Leave LT + return needed for re-render (Carl: fine, not a Fail). Do NOT ask retest of that quirk unless he complains later."
             },
             {
               "id": "AA2",
               "status": "Pass",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Pass @1562 with AA1 — attention / Develop gate still honest after re-render. Do NOT ask retest of leave/return quirk unless he complains later."
+              "notes": "Pass retained @1563 with AA1 — attention / Develop gate still honest after re-render. Do NOT ask retest of leave/return quirk unless he complains later."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1222,7 +1222,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b87e0f6b",
+      "tip": "b9c8ec75",
       "deviceBuild": null
     }
   ],
