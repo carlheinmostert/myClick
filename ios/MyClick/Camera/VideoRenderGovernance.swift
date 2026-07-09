@@ -21,7 +21,7 @@ enum VideoRenderGovernance {
         var description: String {
             switch self {
             case .captureLive:        return "capture session / recording is live — camera always wins"
-            case .thermalSerious:     return "ProcessInfo thermalState is .serious — defer render"
+            case .thermalSerious:     return "ProcessInfo thermalState is .serious — soft band (may run; not a hard defer)"
             case .thermalCritical:    return "ProcessInfo thermalState is .critical — defer render"
             case .lowPowerOnBattery:  return "Low Power Mode on battery — defer render until charging or LPM off"
             case .memoryPressure:     return "memory pressure / low available memory — defer render"
@@ -46,10 +46,12 @@ enum VideoRenderGovernance {
     /// Pure total decision. Returns the highest-priority block reason, or `nil` when every gate is clear.
     static func blockReason(_ snapshot: Snapshot) -> BlockReason? {
         if snapshot.captureLive { return .captureLive }
+        // Hard-defer only at `.critical`. `.serious` commonly sticks after a short camera
+        // session on modern iPhones even when the device is not meaningfully hot — blocking
+        // there stranded brand-new clips behind "Waiting… phone is warm" (PROTOCOL §8.14).
         switch snapshot.thermalState {
-        case .serious:  return .thermalSerious
         case .critical: return .thermalCritical
-        case .nominal, .fair: break
+        case .nominal, .fair, .serious: break
         @unknown default: break
         }
         if snapshot.isLowPowerMode

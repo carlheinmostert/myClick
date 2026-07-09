@@ -35,8 +35,11 @@ final class VideoRenderGovernanceTests: XCTestCase {
         XCTAssertEqual(VideoRenderGovernance.blockReason(snap), .captureLive)
     }
 
-    func test_thermalSeriousAndCritical_block() {
-        XCTAssertEqual(VideoRenderGovernance.blockReason(clear(thermal: .serious)), .thermalSerious)
+    func test_thermalCritical_blocks_seriousMayRun() {
+        // `.serious` is allowed — it sticks after short camera use and must not strand clips.
+        XCTAssertNil(VideoRenderGovernance.blockReason(clear(thermal: .serious)),
+                     "serious must not hard-defer (PROTOCOL §8.14 — critical only)")
+        XCTAssertTrue(VideoRenderGovernance.mayRun(clear(thermal: .serious)))
         XCTAssertEqual(VideoRenderGovernance.blockReason(clear(thermal: .critical)), .thermalCritical)
     }
 
@@ -63,8 +66,22 @@ final class VideoRenderGovernanceTests: XCTestCase {
             VideoRenderGovernance.minimumAvailableMemoryBytes - 1))
     }
 
-    func test_gatePriority_thermalBeatsMemory() {
+    func test_gatePriority_thermalCriticalBeatsMemory() {
+        let snap = clear(thermal: .critical, memory: true)
+        XCTAssertEqual(VideoRenderGovernance.blockReason(snap), .thermalCritical)
+    }
+
+    func test_gatePriority_memoryBeatsSerious() {
+        // Serious no longer hard-defers, so memory pressure is the active block.
         let snap = clear(thermal: .serious, memory: true)
-        XCTAssertEqual(VideoRenderGovernance.blockReason(snap), .thermalSerious)
+        XCTAssertEqual(VideoRenderGovernance.blockReason(snap), .memoryPressure)
+    }
+
+    func test_waitingLabels_nameThermalStateAndThreshold_notFakeCelsius() {
+        XCTAssertEqual(VideoRenderGovernance.BlockReason.thermalSerious.userFacingLabel,
+                       "thermal: serious · defer at critical")
+        XCTAssertEqual(VideoRenderGovernance.BlockReason.thermalCritical.userFacingLabel,
+                       "thermal: critical · defer at critical")
+        XCTAssertFalse(VideoRenderGovernance.BlockReason.thermalCritical.userFacingLabel.contains("°"))
     }
 }

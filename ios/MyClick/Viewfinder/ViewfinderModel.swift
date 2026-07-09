@@ -746,6 +746,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // `setPauseDetectionDuringBurst` so an A/B flip applies without re-opening the camera.
         liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
         camera.configure(); camera.start()
+        // D13 recovery: re-enqueue any `.rendering` clips on foreground so a deferred / stuck
+        // worker pump resumes after thermal / LPM / memory clears (idempotent with launch drain).
+        resumePendingVideoRenders()
+    }
+
+    /// Re-queue every in-flight `.rendering` video so `VideoRenderWorker.kick` re-evaluates D13 gates.
+    /// Safe to call repeatedly — the worker de-dupes pending ids.
+    func resumePendingVideoRenders() {
+        guard let pending = lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty else { return }
+        videoRenderWorker?.enqueue(pending)
     }
     func stop() {
         camera.stop()
