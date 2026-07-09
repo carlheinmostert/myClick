@@ -913,7 +913,7 @@
           },
           "notes": "feat/video-audio-o2 DONE and pushed @ 7447698c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-audio-o2; Mic ON → AAC with video; muted stays silent; Pass 2 muxes original audio into obscured render (PROTOCOL §8.18); sim tests green; on ORTU 1545 local stack for T/U retest only; do NOT merge integ. O Pass retained.",
           "onDeviceBuild": "Not merged",
-          "build": "1542",
+          "build": "1545",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2253cebb",
+      "tip": "5ad9b40c",
       "deviceBuild": null
     }
   ],
