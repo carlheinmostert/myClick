@@ -1291,15 +1291,23 @@
           "featureBranch": "feat/video-audio-o2",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Pending retest @1551 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/video-audio-o2",
-          "tests": [],
+          "tests": [
+            {
+              "id": "O2",
+              "text": "",
+              "status": "Pending",
+              "notes": "Retest mic-on video → hear audio after render on build 1551. Prior silence was 1546 without O2. Fix tip 65bfc548."
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "Installed on CHM @1551 (stack tip 6c96a002 = O2@65bfc548 + sample-rate fix). Carl was on 1546 without O2 (silent expected). Fix: AAC now matches mic native rate (~48kHz); fail-loud if mic-on records zero audio samples. NOT Merged.",
+          "onDeviceBuild": "Not merged",
+          "build": "1551"
         }
       ]
     },
@@ -1318,7 +1326,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "99817004",
+      "tip": "c4f8fae8",
       "deviceBuild": null
     }
   ],
