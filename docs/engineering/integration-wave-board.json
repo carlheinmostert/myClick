@@ -1161,7 +1161,7 @@
               "id": "Z2",
               "status": "Blocked",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Blocked on Z1 Pending retest @1563 — verify Z1 first. Do NOT merge integ."
+              "notes": "Blocked on Z1 Fail / course-correct feat/lt-show-anyway-scrub (#679 day-one). Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e7ed87d3",
+      "tip": "a51f3612",
       "deviceBuild": null
     }
   ],
