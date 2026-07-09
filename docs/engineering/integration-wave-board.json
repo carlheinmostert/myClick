@@ -917,7 +917,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack; build 1563 on CHM tip 4059cdad (feat 52353f5f show-anyway video unblur). Install OK; unlock to launch. R/T/U/O2 Pass retained — do not ask retest. Y/D13 Pass retained; AA Pass retained. Z Pending retest @1563. Do NOT mark Merged / do NOT merge integ.",
+          "notes": "Local ORTU stack; build 1563 on CHM tip 4059cdad. R/T/U/O2 Pass retained — do not ask retest. Y/D13 Pass retained; AA Pass retained. Z Fail @1563 — course-correct feat/lt-show-anyway-scrub (#679 day-one mid-clip). Build still 1563 until new install. Do NOT mark Merged / do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1559",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3248d4ff",
+      "tip": "7fa7ad58",
       "deviceBuild": null
     }
   ],
