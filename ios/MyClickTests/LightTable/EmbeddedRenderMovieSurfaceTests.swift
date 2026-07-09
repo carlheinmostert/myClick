@@ -55,5 +55,27 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
         XCTAssertFalse(controller.isReady)
         XCTAssertFalse(controller.isPlaying)
         XCTAssertEqual(controller.currentSeconds, 0, accuracy: 0.001)
+        XCTAssertEqual(controller.durationSeconds, 1, accuracy: 0.001,
+                       "placeholder duration until async AVAsset load completes")
+        XCTAssertNil(controller.loadedFrameID)
+    }
+
+    @MainActor
+    func test_controller_load_setsLoadedFrameID() {
+        // Point at a non-existent file — player still constructs; duration stays placeholder
+        // until async load fails closed to 1s. Frame id must stick for strip plate matching.
+        let controller = EmbeddedRenderMovieController()
+        let id = UUID()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(id.uuidString).mov")
+        // Empty file is enough for AVPlayerItem construction; duration load will fail soft.
+        FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+        controller.load(url: url, frameID: id)
+        XCTAssertTrue(controller.isReady)
+        XCTAssertEqual(controller.loadedFrameID, id)
+        XCTAssertNotNil(controller.player)
+        controller.tearDown()
+        XCTAssertNil(controller.loadedFrameID)
+        XCTAssertFalse(controller.isReady)
     }
 }

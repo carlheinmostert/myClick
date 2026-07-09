@@ -4,10 +4,17 @@ import UIKit
 /// UIKit `UISlider` with `isExclusiveTouch = true` so a finger on the scrub thumb cannot also
 /// drive a sibling SwiftUI pan/slide (loupe photo drag). Used by Live Photo key-photo scrub and
 /// video Show-anyway mid-clip scrub — both sit above the loupe's high-priority drag host.
+///
+/// `onValueChanged` fires with the slider's live value on every tick (and on touch-up). Callers
+/// that seek an AVPlayer MUST use this — not `onEditingChanged` alone — because updating a
+/// `@Binding` and then reading it in the same coordinator turn still sees the stale value
+/// (ORTU 1566: scrub moved the label but never sought the visible frame).
 struct ExclusiveScrubSlider: UIViewRepresentable {
     @Binding var value: Double
     var range: ClosedRange<Double>
     var onEditingChanged: (Bool) -> Void
+    /// Live value from the UISlider (authoritative during drag). Prefer this for seek.
+    var onValueChanged: (Double) -> Void = { _ in }
 
     func makeUIView(context: Context) -> UISlider {
         let slider = Self.makeConfiguredSlider(value: value, range: range)
@@ -57,12 +64,20 @@ struct ExclusiveScrubSlider: UIViewRepresentable {
         }
 
         @objc func valueChanged(_ sender: UISlider) {
-            parent.value = Double(sender.value)
-            if isEditing { parent.onEditingChanged(true) }
+            let v = Double(sender.value)
+            parent.value = v
+            parent.onValueChanged(v)
+        }
+
+        /// Test seam — same as the @objc valueChanged target (ORTU 1566 seek wiring).
+        func applyValueForTest(_ sender: UISlider) {
+            valueChanged(sender)
         }
 
         @objc func touchUp(_ sender: UISlider) {
-            parent.value = Double(sender.value)
+            let v = Double(sender.value)
+            parent.value = v
+            parent.onValueChanged(v)
             isEditing = false
             parent.onEditingChanged(false)
         }

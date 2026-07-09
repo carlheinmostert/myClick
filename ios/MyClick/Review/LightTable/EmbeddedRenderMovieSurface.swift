@@ -1,23 +1,31 @@
 // MyClick/Review/LightTable/EmbeddedRenderMovieSurface.swift
 //
 // Chrome-free AVPlayerLayer surface for Light Table video — loupe Show-anyway scrub
-// and in-place play/pause. NEVER use SwiftUI `VideoPlayer` / AVPlayerViewController here:
-// that presents a detached full-screen transport surface (ORTU 1565) and orphans the
-// loupe scrubber + face markers. Same lesson as Live Photo strip peek (ORTU 1542).
+// and in-place play/pause (loupe + Film Strip). NEVER use SwiftUI `VideoPlayer` /
+// AVPlayerViewController here: that presents a detached full-screen transport surface
+// (ORTU 1565) and orphans the loupe scrubber + face markers. Same lesson as Live Photo
+// strip peek (ORTU 1542).
 
 import AVFoundation
 import Combine
 import SwiftUI
 import UIKit
 
-/// Owns a decrypted OBSCURED render-movie temp file + AVPlayer for in-loupe playback.
+/// Owns a decrypted OBSCURED render-movie temp file + AVPlayer for in-place playback.
 /// Scrub seeks the visible layer; play/pause toggles in place. Deletes the temp on teardown.
+///
+/// Duration is loaded asynchronously via `AVAsset.load(.duration)` — reading
+/// `item.asset.duration` synchronously often returns an invalid / zero CMTime before the
+/// asset is ready, which previously forced the scrubber max to the 1.0s placeholder
+/// (ORTU 1566 Carl device Fail).
 @MainActor
 final class EmbeddedRenderMovieController: ObservableObject {
     @Published private(set) var isReady = false
     @Published var isPlaying = false
     @Published private(set) var durationSeconds: Double = 1
     @Published private(set) var currentSeconds: Double = 0
+    /// Frame id whose render movie is currently loaded (nil when torn down).
+    @Published private(set) var loadedFrameID: UUID?
 
     private(set) var player: AVPlayer?
     private var tempURL: URL?
@@ -26,10 +34,12 @@ final class EmbeddedRenderMovieController: ObservableObject {
     private var isSeeking = false
     /// Suppress time-observer echoes while the loupe scrubber owns the playhead.
     private var scrubbing = false
+    private var durationLoadTask: Task<Void, Never>?
 
-    func load(url: URL) {
+    func load(url: URL, frameID: UUID? = nil) {
         tearDown(deleteTemp: true)
         tempURL = url
+        loadedFrameID = frameID
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.allowsExternalPlayback = false
@@ -37,10 +47,24 @@ final class EmbeddedRenderMovieController: ObservableObject {
         isReady = true
         isPlaying = false
         currentSeconds = 0
+        durationSeconds = 1
 
-        let duration = item.asset.duration
-        let seconds = CMTimeGetSeconds(duration)
-        durationSeconds = (seconds.isFinite && seconds > 0) ? seconds : 1
+        // Prefer async load — synchronous `asset.duration` is often invalid until ready.
+        durationLoadTask = Task { [weak self] in
+            guard let self else { return }
+            let seconds: Double
+            if let d = try? await item.asset.load(.duration) {
+                let s = CMTimeGetSeconds(d)
+                seconds = (s.isFinite && s > 0) ? s : 1
+            } else {
+                let fallback = CMTimeGetSeconds(item.asset.duration)
+                seconds = (fallback.isFinite && fallback > 0) ? fallback : 1
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.tempURL == url else { return }
+                self.durationSeconds = seconds
+            }
+        }
 
         let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
         timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
@@ -79,7 +103,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
 
     func seek(to seconds: Double, exact: Bool = true) {
         guard let player else { return }
-        let clamped = min(max(0, seconds), durationSeconds)
+        let maxDuration = max(durationSeconds, 0.01)
+        let clamped = min(max(0, seconds), maxDuration)
         currentSeconds = clamped
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         isSeeking = true
@@ -114,6 +139,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
     }
 
     func tearDown(deleteTemp: Bool = true) {
+        durationLoadTask?.cancel()
+        durationLoadTask = nil
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
         }
@@ -127,6 +154,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
         isReady = false
         isPlaying = false
         currentSeconds = 0
+        durationSeconds = 1
+        loadedFrameID = nil
         if deleteTemp, let tempURL {
             try? FileManager.default.removeItem(at: tempURL)
             self.tempURL = nil

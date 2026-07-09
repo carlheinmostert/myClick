@@ -717,10 +717,16 @@ struct LightTableInspectEditor: View {
                     frameID: frame.id,
                     session: session,
                     scrubSeconds: $videoScrubSeconds,
+                    knownDuration: videoSurface.durationSeconds,
                     onMovieMeta: { duration, native, transform in
-                        videoScrubDuration = duration
-                        videoNativeSize = native
-                        videoPreferredTransform = transform
+                        if duration > 0.01 {
+                            videoScrubDuration = duration
+                        }
+                        // Ignore zero-size identity meta from knownDuration echo — keep real track size.
+                        if native.width > 1, native.height > 1 {
+                            videoNativeSize = native
+                            videoPreferredTransform = transform
+                        }
                     },
                     onEditingChanged: { editing in
                         videoSurface.setScrubbing(editing)
@@ -2158,7 +2164,7 @@ struct LightTableInspectEditor: View {
         }
         do {
             let url = try session.renderMovieTempFileURL(for: frame.id)
-            videoSurface.load(url: url)
+            videoSurface.load(url: url, frameID: frame.id)
             videoSurface.seek(to: videoScrubSeconds, exact: true)
         } catch {
             videoSurface.tearDown()

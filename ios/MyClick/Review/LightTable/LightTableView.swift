@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 /// The Light Table surface — the darkroom "clothesline". A film-frame plate of UNDECIDED negatives floats
 /// over a frosted live viewfinder; 2-axis gestures cut (up), keep (down), or page (sideways). A KEPT
@@ -268,6 +269,9 @@ struct LightTableView: View {
     /// from `publishContext`). The holder is the stable `@StateObject`; `configureIfNeeded()` populates its
     /// `model` once. nil `model` before configuration (the rack simply renders empty until `onAppear` runs).
     @StateObject private var publishHost = PublishModelHolder()
+    /// Film-strip embedded obscured-movie player (ORTU 1566). Loupe has its own controller;
+    /// strip play/pause stays in-place on the centred plate — never a detached VideoPlayer sheet.
+    @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
 
     private enum DragAxis { case none, horizontal, vertical }
 
@@ -1233,18 +1237,20 @@ struct LightTableView: View {
                     renderingVideoBanner(count: session.renderingVideoFrames.count)
                 }
             }
-            // VIDEO (ORTU 1565) — play opens the loupe, which hosts an embedded AVPlayerLayer. Never present
-            // a detached `VideoPlayer` / sheet here: that orphans the scrubber + face markers (Carl device
-            // feedback on build 1565). Strip play is hidden while the loupe is already up.
+            // VIDEO (ORTU 1566) — Film Strip hosts its own embedded AVPlayerLayer on the centred plate.
+            // Play/pause stays in-place (no detached sheet, no auto-open loupe). Double-tap still opens
+            // the loupe for mid-clip Show-anyway scrub. Hidden while the loupe is already up.
             .overlay(alignment: .center) {
-                if roomLit, inspecting == nil, let videoFrame = centredPlayableVideoFrame {
-                    Button { openInspect(videoFrame) } label: {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 54))
-                            .foregroundStyle(.white.opacity(0.9))
+                if roomLit, inspecting == nil, centredPlayableVideoFrame != nil, stripVideoSurface.isReady {
+                    Button { stripVideoSurface.togglePlayPause() } label: {
+                        Image(systemName: stripVideoSurface.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: stripVideoSurface.isPlaying ? 44 : 54))
+                            .foregroundStyle(.white.opacity(stripVideoSurface.isPlaying ? 0.55 : 0.9))
                             .shadow(radius: 6)
                     }
-                    .accessibilityIdentifier("lighttable.video.play")
+                    .accessibilityIdentifier(stripVideoSurface.isPlaying
+                                            ? "lighttable.video.pause"
+                                            : "lighttable.video.play")
                 }
             }
             // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
@@ -1303,6 +1309,7 @@ struct LightTableView: View {
                                           healStripAfterDrain(frameID)
                                       })
                 publishHost.model?.setCurrentFrame(current)
+                syncStripEmbeddedVideo()
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
                 // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
@@ -1351,10 +1358,19 @@ struct LightTableView: View {
             // surface drops every in-memory full render back to O(0). `dismissWithoutDevelop` powers down via
             // `onPowerOff`; this disappear hook is belt-and-braces for any other dismissal (e.g. the view being
             // torn down by the host) so a closed table never holds full renders.
-            .onDisappear { session.setSurfaceActive(false) }
+            .onDisappear {
+                session.setSurfaceActive(false)
+                stripVideoSurface.tearDown()
+            }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
-            .onChange(of: session.currentIndex) { _, _ in publishHost.model?.setCurrentFrame(current) }
+            .onChange(of: session.currentIndex) { _, _ in
+                publishHost.model?.setCurrentFrame(current)
+                syncStripEmbeddedVideo()
+            }
+            .onChange(of: inspecting?.id) { _, _ in
+                syncStripEmbeddedVideo()
+            }
             .onChange(of: streamingClickIDs) { _, ids in
                 publishHost.syncStreamingDestinations(ids)
             }
@@ -1916,7 +1932,25 @@ struct LightTableView: View {
         let negs = session.negativeFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
-        return (frame.isVideo && !frame.isRendering) ? frame : nil
+        return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
+    }
+
+    /// Load / tear the Film Strip embedded obscured-movie player for the centred video (ORTU 1566).
+    private func syncStripEmbeddedVideo() {
+        guard inspecting == nil, let frame = centredPlayableVideoFrame else {
+            stripVideoSurface.tearDown()
+            return
+        }
+        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady {
+            return
+        }
+        do {
+            let url = try session.renderMovieTempFileURL(for: frame.id)
+            stripVideoSurface.load(url: url, frameID: frame.id)
+        } catch {
+            stripVideoSurface.tearDown()
+            print("[LightTable] strip embedded video: could not decrypt render movie for \(frame.id): \(error)")
+        }
     }
 
     /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
@@ -1935,7 +1969,16 @@ struct LightTableView: View {
         .accessibilityIdentifier("lighttable.video.rendering")
     }
 
+    @ViewBuilder
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
+        let isCurrent = (index == session.currentIndex)
+        let showStripVideo = isCurrent
+            && inspecting == nil
+            && frame.isVideo
+            && !frame.isLivePhoto
+            && !frame.isRendering
+            && stripVideoSurface.loadedFrameID == frame.id
+            && stripVideoSurface.isReady
         NegativeTrimFrame(frameNumber: positionTop(at: index),
                           positionLabel: positionBottom(at: index)) {
             // The strip plate draws the frame's DISPLAY image (wave-lazy-render): the hydrated full render when
@@ -1950,9 +1993,13 @@ struct LightTableView: View {
             // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
             // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
             // `markerLayer`; purely visual (never written into the saved photo).
+            //
+            // ORTU 1566 — centred video plates also host an embedded AVPlayerLayer (obscured render movie)
+            // so Film Strip play/pause is in-place, not a detached sheet / loupe-only path.
             StripPicture(image: frame.displayRender,
                          faces: frame.faces,
-                         showMarkers: session.showMarkers)
+                         showMarkers: session.showMarkers,
+                         embeddedPlayer: showStripVideo ? stripVideoSurface.player : nil)
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -2190,12 +2237,15 @@ struct LightTableView: View {
         // it here means the torn frame is gone by the time the loupe is up, so the inspect surface stands over a
         // settled model.
         commitPendingShred()
+        // Loupe owns its own embedded player — pause/tear the strip surface so we don't hold two decrypts.
+        stripVideoSurface.tearDown()
         inspecting = frame
     }
 
     private func closeInspect() {
         inspecting = nil
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
+        syncStripEmbeddedVideo()
         // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
         // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,
         // so its `.onChange(of: zoom)` can no longer drive the mirror down). The strip rack no longer reads
@@ -3728,6 +3778,8 @@ private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
     var showMarkers: Bool = false
+    /// When non-nil, paint the chrome-free AVPlayerLayer over the poster (Film Strip embedded video).
+    var embeddedPlayer: AVPlayer? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -3750,6 +3802,16 @@ private struct StripPicture: View {
                 }
                 .frame(width: picture.width, height: picture.height)
                 .clipped()   // the picture never crosses its cell — the overflow/overlap fix (item 9)
+                .opacity(embeddedPlayer != nil ? 0 : 1)
+                if let embeddedPlayer {
+                    EmbeddedRenderMovieLayer(
+                        player: embeddedPlayer,
+                        videoGravity: fit ? .resizeAspect : .resizeAspectFill)
+                        .frame(width: picture.width, height: picture.height)
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 if showMarkers {
                     StripMarkerLayer(faces: faces, imagePixelSize: imageSize)
                         .frame(width: picture.width, height: picture.height)

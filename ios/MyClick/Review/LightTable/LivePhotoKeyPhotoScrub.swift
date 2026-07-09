@@ -58,10 +58,11 @@ struct LivePhotoKeyPhotoScrub: View {
     }
 
     private func loadDuration() {
+        // Keep the temp file until AFTER async duration load (same ORTU 1566 race as video scrub).
         guard let url = try? session.renderMovieTempFileURL(for: frameID) else { return }
-        defer { try? FileManager.default.removeItem(at: url) }
         let asset = AVURLAsset(url: url)
         Task {
+            defer { try? FileManager.default.removeItem(at: url) }
             if let d = try? await asset.load(.duration) {
                 let seconds = CMTimeGetSeconds(d)
                 await MainActor.run {
