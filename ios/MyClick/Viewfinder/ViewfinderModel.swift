@@ -752,10 +752,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// Re-queue every in-flight `.rendering` video so `VideoRenderWorker.kick` re-evaluates D13 gates.
-    /// Safe to call repeatedly — the worker de-dupes pending ids.
+    /// Safe to call repeatedly — the worker de-dupes pending ids. Hops to MainActor because
+    /// `LightTableSession.renderingVideoFrames` is `@MainActor`-isolated.
     func resumePendingVideoRenders() {
-        guard let pending = lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty else { return }
-        videoRenderWorker?.enqueue(pending)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let pending = self.lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty else { return }
+            self.videoRenderWorker?.enqueue(pending)
+        }
     }
     func stop() {
         camera.stop()
