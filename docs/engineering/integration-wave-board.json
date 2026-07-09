@@ -1165,8 +1165,8 @@
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Fail — hang course-correct installing; Not Merged",
-          "notes": "Build 1559 hang: roster re-render stuck .rendering 2+ min (D13 defer silent + no resume poll). Course-correct feat/lt-roster-rerender-hang-fix @ a45052bc — Waiting… UI + 2s defer poll + bounded AV waits. Do NOT merge until Carl retests.",
+          "intoInteg": "Fail @1559 — hang (videos re-render >2min no error); course-correct in progress; do NOT merge",
+          "notes": "Build 1559 on CHM @ 038d4b67. Carl re-added self to roster; LT videos re-rendering but not completing after 2+ min (no error). AA Fail hang; course-correct in progress. Y/Z still Pending. R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f4eae2fc",
+      "tip": "1ad51285",
       "deviceBuild": null
     }
   ],
