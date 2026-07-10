@@ -1153,9 +1153,9 @@
           "tests": [
             {
               "id": "Z1",
-              "status": "Pending",
+              "status": "Pass",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Pending @1570 (CHM): verify blocking progress, corrected frame at the same scrub time, and play after Show anyway / Blur again."
+              "notes": "Pass @1570 (CHM): video loupe correction lifecycle passed — Show anyway reveals the selected face, and Blur again rerenders the protected clip at the same scrub time."
             },
             {
               "id": "Z2",
@@ -1216,8 +1216,8 @@
             {
               "id": "AC1",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending @1570 (CHM): retest mid-clip marker → Blur again → Updating protected video… → corrected mosaic at the same time; no black/stale player."
+              "status": "Pass",
+              "notes": "Pass @1570 (CHM): mid-clip marker → Blur again → Updating protected video… → corrected mosaic passed at the same time; replacement player showed no black or stale frame."
             }
           ],
           "stack": {
@@ -1239,14 +1239,14 @@
             {
               "id": "AD2",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending @1570 (CHM): verify Film Strip marker follows the face while playing and opens correction; after rerender it refreshes with the corrected clip."
+              "status": "Pass",
+              "notes": "Pass @1570 (CHM): Film Strip marker geometry followed the face during playback and opened correction; busy state showed while correcting, then the rerender refreshed the corrected clip."
             },
             {
               "id": "AD1",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending @1570 (CHM): verify loupe restores a clamped current scrub time after replacement, paints its corrected frame, and play/pause works without a false no-face message."
+              "status": "Pass",
+              "notes": "Pass @1570 (CHM): loupe restored the clamped current scrub time after player replacement, painted its corrected frame, and play/pause worked without a false no-face message or black frame."
             }
           ],
           "stack": {
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3512af19",
+      "tip": "75e30509",
       "deviceBuild": null
     }
   ],
