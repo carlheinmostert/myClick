@@ -894,6 +894,13 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertTrue(face.isHidden)
         XCTAssertNotEqual(face.editorialReveal, true)
         XCTAssertEqual(try s.videoTracks(for: id)?.tracks.first?.verdict, .obscure)
+
+        // A completed Pass-2 re-render must emit a distinct generation even though this is the
+        // same frame id. The embedded loupe uses it to replace its cached pre-correction movie.
+        XCTAssertEqual(session.videoRenderRevision(for: id), 0)
+        session.applyVideoRender(id: id, poster: img(16), faces: [face],
+                                 timeline: try s.videoTracks(for: id))
+        XCTAssertEqual(session.videoRenderRevision(for: id), 1)
     }
 
     func test_showAnywayTrack_lateBoundReRender_firesWhenNoExplicitCallback() throws {
