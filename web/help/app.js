@@ -15,6 +15,7 @@
 
   let packCache = null;
   let glossaryById = null;
+  let conceptIconById = null;
   let activePopup = null;
 
   async function fetchJson(url) {
@@ -37,12 +38,14 @@
           packCache._meta = latest;
           packCache._base = base;
           indexGlossary(packCache);
+          indexConceptIcons(packCache);
           return packCache;
         }
         packCache = await fetchJson(cand);
         packCache._meta = { version: packCache.version, url: cand };
         packCache._base = cand.replace(/[^/]+$/, "");
         indexGlossary(packCache);
+        indexConceptIcons(packCache);
         return packCache;
       } catch (_) {
         /* try next */
@@ -56,6 +59,40 @@
     (pack.glossary || []).forEach(function (t) {
       glossaryById[t.id] = t;
     });
+  }
+
+  function indexConceptIcons(pack) {
+    conceptIconById = {};
+    (pack.conceptIcons || []).forEach(function (icon) {
+      conceptIconById[icon.id] = icon;
+    });
+    if (document.getElementById("help-concept-icon-sprite")) return;
+    const host = document.createElement("div");
+    host.id = "help-concept-icon-sprite";
+    host.hidden = true;
+    host.setAttribute("aria-hidden", "true");
+    (pack.iconAssets || []).forEach(function (asset) {
+      if (asset.mediaType === "image/svg+xml" && asset.svg) {
+        host.insertAdjacentHTML("beforeend", asset.svg);
+      }
+    });
+    document.body.appendChild(host);
+  }
+
+  function conceptIconElement(iconId, className) {
+    const icon = conceptIconById && conceptIconById[iconId];
+    if (!icon || !icon.webAsset) return null;
+    const symbolId = icon.webAsset.split("#")[1];
+    if (!symbolId) return null;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", className || "concept-icon");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", icon.accessibleLabel);
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#" + symbolId);
+    svg.appendChild(use);
+    return svg;
   }
 
   function qs(name) {
@@ -189,7 +226,9 @@
 
     const title = document.createElement("p");
     title.className = "glossary-popup-term";
-    title.textContent = termEl.textContent;
+    const popupIcon = conceptIconElement(term.iconId, "concept-icon concept-icon-popup");
+    if (popupIcon) title.appendChild(popupIcon);
+    title.appendChild(document.createTextNode(termEl.textContent.trim()));
     pop.appendChild(title);
 
     const def = document.createElement("p");
@@ -241,6 +280,11 @@
       if (el.dataset.bound === "1") return;
       el.dataset.bound = "1";
       el.setAttribute("aria-expanded", "false");
+      const iconId = el.getAttribute("data-icon-id");
+      if (iconId && !el.querySelector(".concept-icon")) {
+        const icon = conceptIconElement(iconId, "concept-icon concept-icon-inline");
+        if (icon) el.insertBefore(icon, el.firstChild);
+      }
       el.addEventListener("click", function (ev) {
         ev.preventDefault();
         ev.stopPropagation();

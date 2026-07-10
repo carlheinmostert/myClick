@@ -56,7 +56,7 @@
 }
 
 html {
-  color-scheme: light;
+  color-scheme: light dark;
 }
 
 body {
@@ -154,6 +154,23 @@ button:focus-visible {
   color: inherit;
 }
 
+.concept-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  color: currentColor;
+  fill: none;
+  flex: 0 0 auto;
+}
+
+.concept-icon-inline {
+  width: 0.82em;
+  height: 0.82em;
+  margin-right: 0.22em;
+  vertical-align: -0.08em;
+  color: var(--help-accent);
+}
+
 .glossary-term.is-open {
   background: var(--help-accent-soft);
   border-radius: 0.15rem;
@@ -173,9 +190,18 @@ button:focus-visible {
 }
 
 .glossary-popup-term {
+  display: flex;
+  align-items: center;
+  gap: var(--help-space-2);
   margin: 0 0 var(--help-space-2);
   font-weight: 600;
   color: var(--help-ink);
+}
+
+.concept-icon-popup {
+  width: 1.3rem;
+  height: 1.3rem;
+  color: var(--help-accent);
 }
 
 .glossary-popup-def {
@@ -399,5 +425,29 @@ button:focus-visible {
 @media (max-width: 560px) {
   .help-shell {
     padding: var(--help-space-4) var(--help-space-3) var(--help-space-6);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --help-page: #171916;
+    --help-surface: #20231f;
+    --help-surface-muted: #2a2e28;
+    --help-board: #20231f;
+    --help-border: #3b4038;
+    --help-border-strong: #596055;
+    --help-ink: #f0eee7;
+    --help-ink-soft: #c3c0b7;
+    --help-ink-faint: #96998e;
+    --help-accent: #75b8af;
+    --help-accent-soft: rgba(117, 184, 175, 0.16);
+  }
+
+  body {
+    background: var(--help-page);
+  }
+
+  .glossary-popup {
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
   }
 }
