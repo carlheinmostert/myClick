@@ -1,0 +1,71 @@
+schema_version: 1
+id: stream-publish-receive
+title: Stream publish and receive
+wave: 5
+owns:
+- ios/MyClick/StreamingUI/**/*.swift
+implemented:
+  since_build: current
+  purpose: Publish protected results to Clicks and let authorized members receive the appropriate stream.
+  mental_model: The Light Table destination bands send per-Click encrypted copies; the Stream decrypts and caches
+    authorized inbound copies.
+  why_it_works_this_way: Per-Click encryption and receive scope support shared delivery without cloud-readable photos.
+  facts:
+  - id: publish-destination-bands
+    statement: The publish surface exposes eligible Click destinations and reports delivery failures instead of
+      silently claiming success.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Publish/PublishView.swift
+      - ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: receive-scope
+    statement: A member's receive scope controls whether they receive nothing, photos of their own people, or all
+      eligible photos subject to Click rules.
+    load_bearing: true
+    roles:
+    - receiver
+    - member
+    screens:
+    - stream-prefs
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamSettings.swift
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamWave2Tests.swift
+  - id: stream-local-cache
+    statement: Inbound stream media is decrypted on-device into a protected local display cache with retention handling.
+    load_bearing: true
+    roles:
+    - receiver
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamDisplayCacheStore.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamCrypto.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamViewModelCacheTests.swift
+      - ios/MyClickTests/Crypto/StreamCryptoTests.swift
+  honest_limits:
+  - A publisher cannot retract a copy after a receiver exports it.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - what-streaming-is
+  - receive-scope-dial
+  - what-you-see-when-receiving
+  - who-publishes
+  concepts: []
+  icons: []

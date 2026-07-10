@@ -1,0 +1,22 @@
+schema_version: 1
+id: normal-mode-help-vs-roadmap-only-code
+contract: viewfinder
+fact: normal-mode
+load_bearing: false
+state: resolved
+summary: Normal Mode remains planned in the app contract and roadmap, but is removed from the current Help corpus
+  until a control ships.
+code_behavior_evidence:
+- ios/MyClick/Viewfinder/ViewfinderView.swift
+tests: []
+claims:
+- source: myclick-help/atoms/normal-mode.md
+  claim: Normal Mode is described as a user-facing override.
+  observed_ref: myclick-help main at 1539b1d
+- source: ios/MyClick/Viewfinder/ViewfinderView.swift
+  claim: Normal Mode is the only other viewfinder tool on the roadmap.
+  observed_ref: feat/mobile-web-friendly-product-guide at 78a862d9
+resolution:
+  decision: Carl confirmed that Normal Mode is roadmap-only and not shipped. Keep it under planned in the
+    viewfinder contract, preserve internal product intent, and remove all current Help instructions and registrations.
+  linked_commit: myClick main 359e82d6; myclick-help b47a4aa (PR #25)

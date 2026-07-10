@@ -1,0 +1,993 @@
+{
+  "contracts": [
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "ef6dec0c1a3358625fd94ff9652309f6f1018b1ceebd8131c5efb1c88bc13c01",
+          "id": "bean-handles-and-floating-toolbar",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "home"
+          ],
+          "statement": "Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell."
+        },
+        {
+          "hash": "cdbbe595e745b24815425012f06045bc5b718d15df5e4e06a410fb3bdc512bc0",
+          "id": "orientation-aware-shell",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "Navigation chrome and camera controls adapt to device orientation."
+        },
+        {
+          "hash": "e2fad53ea694c1ef9c0f21fc3a81b6033d7d508447c6b48a0d6fa17aeef19dc4",
+          "id": "ring-depth-navigation",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "camera",
+            "home"
+          ],
+          "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "first-open",
+          "stuck-where-is-help"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Some development-only diagnostics are intentionally outside the user contract."
+      ],
+      "id": "app-shell",
+      "mental_model": "The ring, Bean handles, and floating tool pill are one depth-based navigation system.",
+      "purpose": "Give every primary surface a consistent camera-centred route.",
+      "title": "Navigation and app shell",
+      "wave": 1,
+      "why_it_works_this_way": "A single shell preserves camera continuity while people move between Clicks, Stream, Settings, Help and the Light Table."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "1d7077c0722e822b40bef79985059514671fd184562c63414b3dd6427ded8994",
+          "id": "click-creation",
+          "load_bearing": true,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "click-detail",
+            "clicks-list"
+          ],
+          "statement": "Creating a Click mints a named circle with a category and the creator as its initial administrator and photographer."
+        },
+        {
+          "hash": "a4f6d770e60100fe0858d9736e9b1c75c112ac0f2c06621eb0e96ee3699f775c",
+          "id": "invite-and-join",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "member",
+            "new"
+          ],
+          "screens": [
+            "click-invite",
+            "join"
+          ],
+          "statement": "People join through an invitation and may wait for admission before becoming active members."
+        },
+        {
+          "hash": "155414e4cd13823bc68fbf337c48c0ec11ce527249cc99abfce92039e26c3e6e",
+          "id": "my-clicks-hub",
+          "load_bearing": false,
+          "roles": [
+            "admin",
+            "guardian",
+            "member"
+          ],
+          "screens": [
+            "click-detail",
+            "clicks-list"
+          ],
+          "statement": "My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface."
+        },
+        {
+          "hash": "bce863904f93ef9e242eda26a5a80415a250b249bdab1a6c93328834b9dd7352",
+          "id": "photographer-request-approval",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "member",
+            "photographer"
+          ],
+          "screens": [
+            "click-members"
+          ],
+          "statement": "A member requests photographer permission and an administrator approves or declines it; admission alone does not grant capture."
+        },
+        {
+          "hash": "97b797bb099b0265bce440a5fa227d6d8fad9ec51c3db1836fb7cd0cf2a3239a",
+          "id": "premises-scope",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "photographer"
+          ],
+          "screens": [
+            "premises"
+          ],
+          "statement": "A Click can be unrestricted or scoped to permanent and time-bounded event premises evaluated on-device."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "capturer-acl-symmetric-vs-asymmetric",
+          "creating-a-click",
+          "inviting-people",
+          "photographer-approval-for-staff",
+          "premises-manage",
+          "what-is-a-click"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Member removal and opt-out are forward-only for copies already exported."
+      ],
+      "id": "clicks-membership-premises",
+      "mental_model": "Membership, photographer permission, administration and recognised-person opt-in are separate relationships.",
+      "purpose": "Let people form private recognition circles and govern who belongs, captures and is recognised.",
+      "title": "Clicks, roles, invitations and premises",
+      "wave": 4,
+      "why_it_works_this_way": "Separate approvals prevent joining a Click from silently granting photography or biometric-processing power."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "ba052e5af3da84a590a159cda48ac478158b3b69bb20e64e643276e4768522a8",
+          "id": "encrypted-at-rest",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Light Table working items are sealed in the local encrypted pocket and protected from backup."
+        },
+        {
+          "hash": "8f3d043fd4e6d064c4b4399beceeaaed21d5e599a8678b2410f8f1fa54454175",
+          "id": "shred-removes-item",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Discarding or completing the relevant lifecycle removes the pocket item and its key material."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "finished-photo-and-originals",
+          "where-photos-go"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Encrypted working items persist until their lifecycle completes or the user discards them."
+      ],
+      "id": "encrypted-pocket",
+      "mental_model": "Pocket items are encrypted local working copies with a durable journal and explicit shredding lifecycle.",
+      "purpose": "Keep undecided source material protected while the user reviews it.",
+      "title": "Encrypted pocket and retention",
+      "wave": 3,
+      "why_it_works_this_way": "Crash-safe reconciliation and per-item keys prevent an interrupted review from becoming a cleartext leak."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "ed75c6cd4e2310d1e59abba4b10b4faac9e448ece034f772eee3b8de1b99f1ca",
+          "id": "guided-enrolment",
+          "load_bearing": true,
+          "roles": [
+            "guardian"
+          ],
+          "screens": [
+            "enrolment"
+          ],
+          "statement": "Enrolment guides the user through required face poses and review before saving a person."
+        },
+        {
+          "hash": "f42f6d5ce4c213607cfdcde5ac8675f7079019790cfc308b6083ac7c80fea98d",
+          "id": "quality-gate",
+          "load_bearing": true,
+          "roles": [
+            "guardian"
+          ],
+          "screens": [
+            "enrolment"
+          ],
+          "statement": "Frames that do not meet face and pose quality requirements are not accepted into the enrolment set."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "enrolling-a-person",
+          "enrolment-frames-discarded",
+          "what-enrolment-stores"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Appearance changes can require deliberate re-enrolment."
+      ],
+      "id": "enrolment",
+      "mental_model": "Guided poses build a set of looks; review and responsibility acknowledgement precede persistence.",
+      "purpose": "Create a useful on-device recognition template for a person the account is entitled to manage.",
+      "title": "Enrolment",
+      "wave": 4,
+      "why_it_works_this_way": "A varied set improves matching while explicit consent keeps biometric creation deliberate."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "1cc4cf654fa5d8ba8c6a0413d732f296e797627a09a738ed30eaa3c3768c9c73",
+          "id": "apple-photos-destination",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "A reviewed photo can be saved to Apple Photos through the explicit save destination."
+        },
+        {
+          "hash": "c2baf479b8ab636cade0a2ab9b61ffae85a985589677c8560525baae34a1327b",
+          "id": "protected-light-table",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Captured and imported items appear in a persistent Light Table backed by encrypted pocket storage."
+        },
+        {
+          "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
+          "id": "undo-and-burn",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Photo edits can be undone while the item remains on the table; developing or publishing creates a rendered result."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "finished-photo-and-originals",
+          "post-shutter-review",
+          "where-photos-go"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Publishing cannot retract copies already delivered to another person's Photos."
+      ],
+      "id": "light-table-editing",
+      "mental_model": "Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.",
+      "purpose": "Provide one protected place to inspect, correct, edit, discard, develop and publish captures.",
+      "title": "Light Table, review and destinations",
+      "wave": 3,
+      "why_it_works_this_way": "Separating protected working state from destination output preserves undo and limits accidental disclosure."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "340b42d998a9a9183808018f98f649f843b4af64b67b261bcdee18d377ac65ab",
+          "id": "capture-orientation",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "Captured output is normalized for device and camera orientation."
+        },
+        {
+          "hash": "ef471e3d245a62fa91f99cce1890a3a43e111552866f2756b7ce6c55cd8a95b4",
+          "id": "capture-pipeline",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "Mode A still capture feeds the recognition and obscuring pipeline before a result is offered for saving or publishing."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "mode-a-capture",
+          "post-shutter-review",
+          "video-live-photo-expectations"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only path."
+      ],
+      "id": "mode-a-capture",
+      "mental_model": "The shutter creates a reviewable item; recognition and obscuring happen before a shareable result leaves the private working area.",
+      "purpose": "Capture photos and supported motion media through the myClick privacy pipeline.",
+      "title": "Mode A capture",
+      "wave": 2,
+      "why_it_works_this_way": "Camera ownership lets the app apply recognition, fail-closed obscuring and orientation handling consistently."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "369abb988fb377dce2416c18ae53e71dc83a06e9897c5b02eb862c84d2c5179a",
+          "id": "attended-cancellable-import",
+          "load_bearing": true,
+          "roles": [
+            "photographer",
+            "school-staff"
+          ],
+          "screens": [
+            "import",
+            "import-review"
+          ],
+          "statement": "A batch warms up visibly, fills the Light Table one item at a time, and cancellation keeps completed protected items."
+        },
+        {
+          "hash": "125e78975772b25e399f1bc5b27287001ef08723419154dde6c2bf62e5e5eaf2",
+          "id": "automatic-import-context",
+          "load_bearing": true,
+          "roles": [
+            "photographer",
+            "school-staff"
+          ],
+          "screens": [
+            "import",
+            "import-review"
+          ],
+          "statement": "At batch start, Mode B automatically resolves and freezes the signed-in photographer's accepted can-capture Click union through the same premises-scoped provider as Mode A, including unrestricted Clicks; there is no manual Click picker."
+        }
+      ],
+      "failures": [
+        "If a safe premises context or required roster snapshot cannot be established, the batch does not start."
+      ],
+      "help": {
+        "atoms": [
+          "mode-b-import",
+          "mode-b-school-workhorse"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "The source picker cannot be resumed after process death; already sealed items remain in the Light Table."
+      ],
+      "id": "mode-b-import",
+      "mental_model": "Import is an attended, cancellable filling grid using a recognition-context snapshot resolved automatically when the batch starts.",
+      "purpose": "Process externally captured batches through the same privacy decision used by the camera.",
+      "title": "Mode B import",
+      "wave": 2,
+      "why_it_works_this_way": "Reusing the signed-in photographer's accepted, premises-scoped capture union and freezing it for the batch avoids both a manual roster choice and context drift while imported photographs are processed."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "c02c453bd438f6e6d1b3a93a4dca3e7a46f0df6199991729874b1436a5394fda",
+          "id": "approval-deep-link",
+          "load_bearing": true,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "click-members"
+          ],
+          "statement": "Approval notifications can route an administrator to the relevant pending approval surface."
+        },
+        {
+          "hash": "9a5c36400da3b854610b060bf6b22864751c4441c10aec7006dcb7c677afb21a",
+          "id": "stream-poke",
+          "load_bearing": true,
+          "roles": [
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "A Stream notification carries an opaque or encrypted wake-up signal and the app fetches authorized media separately."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "approving-photographer-requests",
+          "what-streaming-is"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Notification delivery is best-effort and never substitutes for in-app state."
+      ],
+      "id": "notifications-live-activity",
+      "mental_model": "Encrypted or opaque pokes wake the app; the app resolves authorized content locally.",
+      "purpose": "Tell members about approvals and new Stream activity without putting photo content in notification payloads.",
+      "title": "Notifications and Live Activities",
+      "wave": 5,
+      "why_it_works_this_way": "Notifications remain hints rather than a second content channel."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "de288ffaf708a72adc48a996292dc988982e4dea0845680ca2c73562262bd3bc",
+          "id": "person-looks",
+          "load_bearing": true,
+          "roles": [
+            "guardian"
+          ],
+          "screens": [
+            "roster"
+          ],
+          "statement": "A guardian can inspect a person's enrolled looks and deliberately add or replace variants."
+        },
+        {
+          "hash": "399780b1e08eb9c55bdff3034429d49726345d87effb35d3c115fc721809fc55",
+          "id": "responsibility-gate",
+          "load_bearing": true,
+          "roles": [
+            "guardian"
+          ],
+          "screens": [
+            "enrolment",
+            "roster"
+          ],
+          "statement": "Creating or materially changing a managed person's biometric requires an explicit responsibility acknowledgement."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "co-guardians-honest",
+          "privacy-for-dependents",
+          "re-enrol-when-appearance-changes"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Co-guardian authorization is separate from simply sharing a Click."
+      ],
+      "id": "people-and-looks",
+      "mental_model": "A person has a base enrolment plus deliberate look variants; Click exposure is shown separately.",
+      "purpose": "Let guardians inspect and maintain the people and looks they manage.",
+      "title": "People, guardianship and looks",
+      "wave": 4,
+      "why_it_works_this_way": "Keeping person ownership separate from Click membership allows one child to be recognised in several circles."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "d4b4d615fe28086775d35931a87f8cdf4b1b9d94e3455a46b178f29456a63beb",
+          "id": "identity-free-stamp",
+          "load_bearing": true,
+          "roles": [
+            "photographer",
+            "receiver"
+          ],
+          "screens": [
+            "capture-review",
+            "settings"
+          ],
+          "statement": "Developed outputs can carry an identity-free provenance stamp describing the processing mode and obscuring style."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "finished-photo-and-originals"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "The stamp describes processing; it is not proof of the people depicted."
+      ],
+      "id": "photo-provenance",
+      "mental_model": "The processing stamp travels inside the finished file and can be inspected later.",
+      "purpose": "Attach an identity-free record of how a developed output was processed.",
+      "title": "Photo provenance",
+      "wave": 2,
+      "why_it_works_this_way": "A local in-file stamp gives recipients useful processing context without creating a cloud photo ledger."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "1bbc7906ce07dc61f2547459a8b2b623540dcb41f12ef5eb4534820231cedaf4",
+          "id": "group-key-wraps",
+          "load_bearing": true,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "click-detail"
+          ],
+          "statement": "A member receives a Click group key only as a wrap for that member's device identity."
+        },
+        {
+          "hash": "d4c31c273ddd39c7f9010bc27f81522660af8ef8ae94f946a208fe8cce5c2699",
+          "id": "rotation-forward-only",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "member"
+          ],
+          "screens": [
+            "click-members"
+          ],
+          "statement": "Removing access rotates future Click key material but cannot retract already exported photos."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "revocation-forward-only",
+          "what-we-never-do"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Authorized member devices necessarily decrypt the recognition roster they are allowed to use."
+      ],
+      "id": "private-key-boundaries",
+      "mental_model": "Device identity, vault, Click group and per-person content keys wrap the material needed by each authorized audience.",
+      "purpose": "Keep recognition material and private names unreadable to the service.",
+      "title": "Private key boundaries",
+      "wave": 4,
+      "why_it_works_this_way": "Reusing narrow keys lets membership and recognition change without sending plaintext biometrics to the server."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "e71009dd36e78c40a6c42d9c2a48154fb1dedb32feef4a24ebbcf7a9574b89c8",
+          "id": "premises-read-failure",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "import"
+          ],
+          "statement": "If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable state."
+        },
+        {
+          "hash": "d30b8f3967210acac137f27b69926a808b52c4d1486c8fdbd41443e17a9b7c71",
+          "id": "premises-scoped-union",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "import"
+          ],
+          "statement": "Recognition uses the union of active can-capture Clicks whose premises apply at the device's current location."
+        }
+      ],
+      "failures": [
+        "A premises read failure cannot be treated as an unrestricted Click."
+      ],
+      "help": {
+        "atoms": [
+          "fail-closed",
+          "premises-matter",
+          "recognition-set-from-identity"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [],
+      "id": "recognition-context",
+      "mental_model": "Active photographer memberships are filtered by premises, decrypted on-device and merged by person.",
+      "purpose": "Resolve the roster the device is allowed to use at the current place.",
+      "title": "Automatic recognition context",
+      "wave": 4,
+      "why_it_works_this_way": "The server cannot compute the plaintext recognition union; the device combines authorized ciphertext locally."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "5f2cdc01b531d7e8c7d1e489172ff7ca59eb084d93deab39a6816ffbe415b078",
+          "id": "fail-closed-obscuring",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A face that is not confidently matched to the active roster is obscured."
+        },
+        {
+          "hash": "c27d89dbd6e6425cbfaf90be428557a5c4a904da0dffc3392ba7d3e22c0a1ba6",
+          "id": "obscure-styles",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "settings"
+          ],
+          "statement": "The user can choose supported face-obscuring styles, which are rendered on-device."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "face-only-obscuring",
+          "fail-closed",
+          "recognition-plain-english"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Recognition can make mistakes; review remains part of the workflow."
+      ],
+      "id": "recognition-obscuring",
+      "mental_model": "Recognition is a local comparison against the resolved roster; uncertainty goes to obscuring.",
+      "purpose": "Keep recognised people visible and obscure every other detected face.",
+      "title": "Recognition and obscuring",
+      "wave": 2,
+      "why_it_works_this_way": "Fail-closed decisions protect strangers when detection, matching or rendering cannot establish a safe keep decision."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "912d301373d22e446a62dd50d854bd63a0ea08c75db67cdb1d1773df320ced71",
+          "id": "diagnostic-report",
+          "load_bearing": true,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "Support diagnostics are user-invoked and presented as a report rather than uploaded silently."
+        },
+        {
+          "hash": "1b3df76d0e10d3d7987f79d10a7046276bf1bd369fff2bc10b3f4f560d055d97",
+          "id": "obscure-style-setting",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The default obscuring style is selected in Settings and applied by the rendering pipeline."
+        },
+        {
+          "hash": "924b6a5b8900c989b8278e8a0f7c00270cedf8bea153d787df02e70463fd478a",
+          "id": "passkey-management",
+          "load_bearing": true,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "Signed-in users can inspect and manage passkey sign-in from Settings."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "stuck-where-is-help",
+          "what-we-never-do"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Some support information is technical and does not change product behavior."
+      ],
+      "id": "settings-auth-help",
+      "mental_model": "Settings change durable preferences and account credentials; diagnostics are explicit support surfaces.",
+      "purpose": "Expose account access, privacy-relevant defaults, diagnostics and Help entry points.",
+      "title": "Settings, account and support",
+      "wave": 5,
+      "why_it_works_this_way": "Centralizing durable choices makes current behavior inspectable and avoids hidden defaults."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "f93bd25cc53e14c5de805f7d3f5c40407ce2c3eab90559db44d504687ab41545",
+          "id": "publish-destination-bands",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "The publish surface exposes eligible Click destinations and reports delivery failures instead of silently claiming success."
+        },
+        {
+          "hash": "54a7572a71c0d78679fe953b3e0049d89d34a325d94c8c8308225896b07d8ce8",
+          "id": "receive-scope",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "stream-prefs"
+          ],
+          "statement": "A member's receive scope controls whether they receive nothing, photos of their own people, or all eligible photos subject to Click rules."
+        },
+        {
+          "hash": "7cd19642c1d2f4a66407e2a347bceaccb5bfd5f66fe9c3c6cbcc272e99f5661d",
+          "id": "stream-local-cache",
+          "load_bearing": true,
+          "roles": [
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "Inbound stream media is decrypted on-device into a protected local display cache with retention handling."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "receive-scope-dial",
+          "what-streaming-is",
+          "what-you-see-when-receiving",
+          "who-publishes"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "A publisher cannot retract a copy after a receiver exports it."
+      ],
+      "id": "stream-publish-receive",
+      "mental_model": "The Light Table destination bands send per-Click encrypted copies; the Stream decrypts and caches authorized inbound copies.",
+      "purpose": "Publish protected results to Clicks and let authorized members receive the appropriate stream.",
+      "title": "Stream publish and receive",
+      "wave": 5,
+      "why_it_works_this_way": "Per-Click encryption and receive scope support shared delivery without cloud-readable photos."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "90d2ea1ee0751f8f4949141013ea7a33174290f4bb8e9d94f5bccafe37c1657d",
+          "id": "contributing-click-chip",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "The viewfinder presents the Clicks currently contributing recognised people."
+        },
+        {
+          "hash": "3f0d5019b697b9ba63425cde6a8f816189522180cb9f37c5fbb089b29ec5f6e7",
+          "id": "offline-chrome",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "When required online context is unavailable, the camera shows an explicit offline banner instead of silently changing recognition behavior."
+        }
+      ],
+      "failures": [
+        "Unavailable premises or roster context is surfaced and recognition fails closed."
+      ],
+      "help": {
+        "atoms": [
+          "recognition-set-from-identity",
+          "viewfinder-chip"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [],
+      "id": "viewfinder",
+      "mental_model": "The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode picker.",
+      "purpose": "Show what the camera can recognise before the shutter is pressed.",
+      "title": "Viewfinder and capture context",
+      "wave": 1,
+      "why_it_works_this_way": "Visible context and loud offline states make privacy-relevant scope inspectable."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "c099bf7190b4990230daeade2c33495189ea6fb9dbd6092bdaea7a865d833bc4",
+          "id": "pack-rendering",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "help"
+          ],
+          "statement": "The Help web shell renders versioned atoms, hubs and articles from the published content pack."
+        },
+        {
+          "hash": "f88f4b30558f3f8ba70003acf2b411998cc523d5319d15fbb6f75479cbeac808",
+          "id": "review-is-private",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "help"
+          ],
+          "statement": "Review annotations are loaded separately and are not embedded in the public Help pack."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "stuck-where-is-help"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "Help prose remains human-authored and review-first."
+      ],
+      "id": "web-help-shell",
+      "mental_model": "The shell reads atoms, hubs and articles from a built pack; Review Mode remains private metadata.",
+      "purpose": "Render the versioned Help pack for web readers and private review.",
+      "title": "Web Help shell",
+      "wave": 5,
+      "why_it_works_this_way": "Keeping rendering separate from authoring lets one corpus serve web, app and Assistant consumers."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "53605cc71e0265f3000122001913efe6b8f971df727198ed87d6e34035f7bde7",
+          "id": "join-handoff",
+          "load_bearing": false,
+          "roles": [
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "The join page presents a myClick invitation handoff without exposing private Click contents."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "joining-a-click"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "The web handoff cannot complete membership without the app and account flow."
+      ],
+      "id": "web-join",
+      "mental_model": "The web page validates the visible link shape and directs the person to continue in myClick.",
+      "purpose": "Turn a shared Click invitation link into a clear handoff to the app.",
+      "title": "Web invitation handoff",
+      "wave": 5,
+      "why_it_works_this_way": "A lightweight web handoff works before universal-link app routing is available everywhere."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
+          "hash": "2371f9e02ebcb99d88fa4b51d2cdb2c8ba8f448ec3cf382644fb8d7ca817e965",
+          "id": "release-ledger",
+          "load_bearing": true,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "whats-new"
+          ],
+          "statement": "The app presents What's New entries that have not yet been acknowledged for the installed release."
+        }
+      ],
+      "failures": [],
+      "help": {
+        "atoms": [
+          "first-open"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "What's New is release guidance, not the canonical Help corpus."
+      ],
+      "id": "whats-new",
+      "mental_model": "A release ledger determines which entries are new for the installed build.",
+      "purpose": "Explain user-visible changes after an app update.",
+      "title": "What's New",
+      "wave": 5,
+      "why_it_works_this_way": "A durable ledger prevents repeated or missing update explanations."
+    }
+  ],
+  "generator": "myclick-help-contracts/v1",
+  "schema_version": 1
+}

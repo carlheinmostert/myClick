@@ -1,0 +1,72 @@
+name: Open Help projection PR
+
+on:
+  push:
+    branches: [main, staging, integ/light-table-wave-july]
+    paths:
+      - "**/help-contract.yaml"
+      - "help-contracts/**"
+      - "scripts/help_contracts.py"
+
+jobs:
+  open-help-pr:
+    name: Open visible Help projection PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: help-contracts/requirements.txt
+
+      - run: python -m pip install -r help-contracts/requirements.txt
+      - run: python scripts/help_contracts.py build
+
+      - name: Mint private cross-repo token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.HELP_PROJECTION_APP_ID }}
+          private-key: ${{ secrets.HELP_PROJECTION_PRIVATE_KEY }}
+          owner: carlheinmostert
+          repositories: myclick-help
+
+      - name: Update projection branch and open PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/carlheinmostert/myclick-help.git" /tmp/myclick-help
+          cd /tmp/myclick-help
+          branch="automation/app-contract-projection"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git checkout -B "$branch" "origin/$branch"
+            git rebase origin/main
+          else
+            git checkout -b "$branch" origin/main
+          fi
+          mkdir -p evidence
+          cp "${GITHUB_WORKSPACE}/help-contracts/generated/app-contracts.json" evidence/app-contracts.json
+          if git diff --quiet -- evidence/app-contracts.json; then
+            echo "Projection is unchanged; no PR update required."
+            exit 0
+          fi
+          git add evidence/app-contracts.json
+          git commit -m "Update app Help evidence from ${SOURCE_SHA}"
+          git push -u origin "$branch"
+          existing="$(gh pr list --repo carlheinmostert/myclick-help --head "$branch" --state open --json url --jq '.[0].url // empty')"
+          if [ -n "$existing" ]; then
+            echo "Updated visible projection PR: $existing"
+          else
+            gh pr create \
+              --repo carlheinmostert/myclick-help \
+              --base main \
+              --head "$branch" \
+              --title "Update app Help evidence" \
+              --body "Generated help-safe app contract evidence from \`${SOURCE_SHA}\`. This PR updates evidence only; it does not publish Help prose."
+          fi

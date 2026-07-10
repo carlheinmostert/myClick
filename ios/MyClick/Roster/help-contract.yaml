@@ -1,0 +1,54 @@
+schema_version: 1
+id: people-and-looks
+title: People, guardianship and looks
+wave: 4
+owns:
+- ios/MyClick/Roster/**/*.swift
+implemented:
+  since_build: current
+  purpose: Let guardians inspect and maintain the people and looks they manage.
+  mental_model: A person has a base enrolment plus deliberate look variants; Click exposure is shown separately.
+  why_it_works_this_way: Keeping person ownership separate from Click membership allows one child to be recognised
+    in several circles.
+  facts:
+  - id: person-looks
+    statement: A guardian can inspect a person's enrolled looks and deliberately add or replace variants.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Roster/PersonDetailView.swift
+      - ios/MyClick/Roster/ExpandedLookSheets.swift
+      tests:
+      - ios/MyClickTests/PersonCardModelTests.swift
+      - ios/MyClickTests/RosterStoreTests.swift
+  - id: responsibility-gate
+    statement: Creating or materially changing a managed person's biometric requires an explicit responsibility
+      acknowledgement.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - roster
+    - enrolment
+    evidence:
+      code:
+      - ios/MyClick/Roster/ResponsibilityAcknowledgmentSheet.swift
+      tests:
+      - ios/MyClickTests/RosterAuthorityTests.swift
+  honest_limits:
+  - Co-guardian authorization is separate from simply sharing a Click.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - privacy-for-dependents
+  - re-enrol-when-appearance-changes
+  - co-guardians-honest
+  concepts: []
+  icons: []

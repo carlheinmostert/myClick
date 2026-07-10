@@ -1,0 +1,52 @@
+schema_version: 1
+id: viewfinder
+title: Viewfinder and capture context
+wave: 1
+owns:
+- ios/MyClick/Viewfinder/**/*.swift
+implemented:
+  since_build: current
+  purpose: Show what the camera can recognise before the shutter is pressed.
+  mental_model: The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode
+    picker.
+  why_it_works_this_way: Visible context and loud offline states make privacy-relevant scope inspectable.
+  facts:
+  - id: contributing-click-chip
+    statement: The viewfinder presents the Clicks currently contributing recognised people.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/ContributingClicksPresentation.swift
+      - ios/MyClick/Viewfinder/ViewfinderView.swift
+      tests:
+      - ios/MyClickTests/ContributingClicksPresentationTests.swift
+  - id: offline-chrome
+    statement: When required online context is unavailable, the camera shows an explicit offline banner instead
+      of silently changing recognition behavior.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/OfflineModeBanner.swift
+      tests:
+      - ios/MyClickTests/ViewfinderModelTests.swift
+  honest_limits: []
+  failures:
+  - Unavailable premises or roster context is surfaced and recognition fails closed.
+planned:
+  status: proposed
+  references:
+  - Normal Mode is named as roadmap-only in ViewfinderView.swift; it is not projected as implemented Help truth.
+help:
+  atoms:
+  - viewfinder-chip
+  - recognition-set-from-identity
+  concepts: []
+  icons: []

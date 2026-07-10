@@ -1,0 +1,36 @@
+schema_version: 1
+id: whats-new
+title: What's New
+wave: 5
+owns:
+- ios/MyClick/VersionHistory/**/*.swift
+implemented:
+  since_build: current
+  purpose: Explain user-visible changes after an app update.
+  mental_model: A release ledger determines which entries are new for the installed build.
+  why_it_works_this_way: A durable ledger prevents repeated or missing update explanations.
+  facts:
+  - id: release-ledger
+    statement: The app presents What's New entries that have not yet been acknowledged for the installed release.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - whats-new
+    evidence:
+      code:
+      - ios/MyClick/VersionHistory/WhatsNewPresenter.swift
+      - ios/MyClick/VersionHistory/VersionHistoryView.swift
+      tests:
+      - ios/MyClickTests/VersionHistory/WhatsNewPresenterTests.swift
+  honest_limits:
+  - What's New is release guidance, not the canonical Help corpus.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - first-open
+  concepts: []
+  icons: []

@@ -1,0 +1,54 @@
+schema_version: 1
+id: private-key-boundaries
+title: Private key boundaries
+wave: 4
+owns:
+- ios/MyClick/Crypto/**/*.swift
+implemented:
+  since_build: current
+  purpose: Keep recognition material and private names unreadable to the service.
+  mental_model: Device identity, vault, Click group and per-person content keys wrap the material needed by each
+    authorized audience.
+  why_it_works_this_way: Reusing narrow keys lets membership and recognition change without sending plaintext biometrics
+    to the server.
+  facts:
+  - id: group-key-wraps
+    statement: A member receives a Click group key only as a wrap for that member's device identity.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Crypto/GroupKeyService.swift
+      - ios/MyClick/Crypto/KeyWrap.swift
+      tests:
+      - ios/MyClickTests/Crypto/GroupKeyTests.swift
+      - ios/MyClickTests/Crypto/KeyWrapTests.swift
+  - id: rotation-forward-only
+    statement: Removing access rotates future Click key material but cannot retract already exported photos.
+    load_bearing: true
+    roles:
+    - admin
+    - member
+    screens:
+    - click-members
+    evidence:
+      code:
+      - ios/MyClick/Crypto/GroupKeyService.swift
+      - ios/MyClick/Crypto/GroupKeyDurabilityService.swift
+      tests:
+      - ios/MyClickTests/Crypto/GroupKeyDurabilityServiceTests.swift
+  honest_limits:
+  - Authorized member devices necessarily decrypt the recognition roster they are allowed to use.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - what-we-never-do
+  - revocation-forward-only
+  concepts: []
+  icons: []

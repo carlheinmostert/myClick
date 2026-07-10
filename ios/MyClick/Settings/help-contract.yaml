@@ -1,0 +1,62 @@
+schema_version: 1
+id: settings-auth-help
+title: Settings, account and support
+wave: 5
+owns:
+- ios/MyClick/Settings/**/*.swift
+implemented:
+  since_build: current
+  purpose: Expose account access, privacy-relevant defaults, diagnostics and Help entry points.
+  mental_model: Settings change durable preferences and account credentials; diagnostics are explicit support surfaces.
+  why_it_works_this_way: Centralizing durable choices makes current behavior inspectable and avoids hidden defaults.
+  facts:
+  - id: passkey-management
+    statement: Signed-in users can inspect and manage passkey sign-in from Settings.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/PasskeyManagementView.swift
+      - ios/MyClick/Settings/SignInView.swift
+      tests:
+      - ios/MyClickTests/Backend/AuthServiceCallbackTests.swift
+  - id: obscure-style-setting
+    statement: The default obscuring style is selected in Settings and applied by the rendering pipeline.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/ObscureStyleSection.swift
+      tests:
+      - ios/MyClickTests/AppSettingsObscureStyleTests.swift
+  - id: diagnostic-report
+    statement: Support diagnostics are user-invoked and presented as a report rather than uploaded silently.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/ProvenanceReportView.swift
+      - ios/MyClick/Settings/SettingsView.swift
+      tests:
+      - ios/MyClickTests/Provenance/ProvenanceWriterReaderTests.swift
+  honest_limits:
+  - Some support information is technical and does not change product behavior.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - stuck-where-is-help
+  - what-we-never-do
+  concepts: []
+  icons: []
