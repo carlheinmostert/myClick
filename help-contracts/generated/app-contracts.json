@@ -4,6 +4,21 @@
       "build": "current",
       "facts": [
         {
+          "hash": "ef6dec0c1a3358625fd94ff9652309f6f1018b1ceebd8131c5efb1c88bc13c01",
+          "id": "bean-handles-and-floating-toolbar",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "home"
+          ],
+          "statement": "Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell."
+        },
+        {
           "hash": "cdbbe595e745b24815425012f06045bc5b718d15df5e4e06a410fb3bdc512bc0",
           "id": "orientation-aware-shell",
           "load_bearing": true,
@@ -79,6 +94,21 @@
             "join"
           ],
           "statement": "People join through an invitation and may wait for admission before becoming active members."
+        },
+        {
+          "hash": "155414e4cd13823bc68fbf337c48c0ec11ce527249cc99abfce92039e26c3e6e",
+          "id": "my-clicks-hub",
+          "load_bearing": false,
+          "roles": [
+            "admin",
+            "guardian",
+            "member"
+          ],
+          "screens": [
+            "click-detail",
+            "clicks-list"
+          ],
+          "statement": "My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface."
         },
         {
           "hash": "bce863904f93ef9e242eda26a5a80415a250b249bdab1a6c93328834b9dd7352",

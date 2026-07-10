@@ -28,6 +28,23 @@ implemented:
       - ios/MyClick/RingNavShell.swift
       tests:
       - ios/MyClickTests/Pill/PillNavTests.swift
+  - id: bean-handles-and-floating-toolbar
+    statement: Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/Review/LightTable/Pill/FloatingToolPill.swift
+      tests:
+      - ios/MyClickTests/Pill/PillNavTests.swift
+      - ios/MyClickTests/Pill/PillSurfaceTests.swift
   - id: orientation-aware-shell
     statement: Navigation chrome and camera controls adapt to device orientation.
     load_bearing: true

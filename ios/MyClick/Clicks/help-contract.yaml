@@ -26,6 +26,22 @@ implemented:
       - ios/MyClick/Clicks/ClicksListModel.swift
       tests:
       - ios/MyClickTests/Clicks/ClicksListModelTests.swift
+  - id: my-clicks-hub
+    statement: My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface.
+    load_bearing: false
+    roles:
+    - member
+    - admin
+    - guardian
+    screens:
+    - clicks-list
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Clicks/MyClicksHubView.swift
+      - ios/MyClick/Clicks/ClicksHubSyncCoordinator.swift
+      tests:
+      - ios/MyClickTests/Clicks/ClicksHubSyncCoordinatorTests.swift
   - id: invite-and-join
     statement: People join through an invitation and may wait for admission before becoming active members.
     load_bearing: true
