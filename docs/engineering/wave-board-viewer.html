@@ -1341,9 +1341,9 @@
           "tests": [
             {
               "id": "Z1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Retest @1568 — face-marker tap was dropped by original!=nil guard on video; play moved to scrub chrome. Scrub→tap green box→Show anyway."
+              "notes": "Fail @1568 (CHM): after scrubbing to an originally recognised face, Blur again persists the track correction but the same-id embedded player does not reload the rerendered movie, so the face remains clear. Fix underway; retest scrub → tap → Blur again."
             },
             {
               "id": "Z2",
@@ -1404,8 +1404,8 @@
             {
               "id": "AC1",
               "text": "",
-              "status": "Pending",
-              "notes": "Retest @1568 — mid-clip scrub + tap marker → Who-is-this / Show anyway (fix: video taps no longer require still original)."
+              "status": "Fail",
+              "notes": "Fail @1568 (CHM): mid-clip marker flow reaches Blur again, but the post-correction render is not visibly reloaded for the same video asset. Fix underway; retest scrub → tap → Blur again."
             }
           ],
           "stack": {
@@ -1427,14 +1427,14 @@
             {
               "id": "AD2",
               "text": "",
-              "status": "Pending",
-              "notes": "Retest @1568 — Film Strip play/pause still in-place (unchanged path)."
+              "status": "Fail",
+              "notes": "Fail @1568 (CHM): correction re-render is not surfaced through the cached video asset; Film Strip/reopen must show the new mosaicked render. Fix underway."
             },
             {
               "id": "AD1",
               "text": "",
-              "status": "Pending",
-              "notes": "Retest @1568 — loupe face taps + scrub chrome play/pause; center play no longer steals hits."
+              "status": "Fail",
+              "notes": "Fail @1568 (CHM): Blur again on a recognised video track does not visibly rerender/reload the embedded loupe player. Fix underway."
             }
           ],
           "stack": {
@@ -1462,7 +1462,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "18fface8",
+      "tip": "99e14cf9",
       "deviceBuild": null
     }
   ],
