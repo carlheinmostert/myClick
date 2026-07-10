@@ -2,7 +2,7 @@
 
 Branch `feat/floating-toolbar-designer` · build stamped at install · Debug (`camera.myclick.ios.dev`). Not merged to integ.
 
-Covers model v15 Tools Capsule collapse (item 7), Face / Face blur / Face markers **75%** disc fill (item 8; downgraded from ~90%), and expanded collapse-chevron **drag-to-reposition** (item 10).
+Covers model v15 Tools Capsule collapse, Face icons at **75%** disc fill, expanded collapse-chevron **drag-to-reposition**, and expanded chevron **frosted glass** (parity with Tools Capsule).
 
 ## A. Collapse / expand (Tools Capsule)
 
@@ -19,6 +19,7 @@ Covers model v15 Tools Capsule collapse (item 7), Face / Face blur / Face marker
 - [ ] 8. Light Table → Faces L1 chip: face glyph fills ~75% of the circle (smaller than build 1587’s ~90%; still larger than the old tiny inset).
 - [ ] 9. Open Faces L2 — Face blur (dashed ring) and Face markers (boxed face) likewise fill ~75% of their discs.
 
-## C. Expanded collapse chevron drag
+## C. Expanded collapse chevron (drag + glass)
 
-- [ ] 10. Expanded L1 — drag the trailing chevron-down (not a tiny tap): the whole floating toolbar moves with the finger; drop persists. A short tap still collapses (item 3).
+- [ ] 10. Expanded L1 — drag the trailing chevron-down: the whole floating toolbar moves; drop persists. A short tap still collapses (item 3).
+- [ ] 11. Expanded collapse chevron reads as **frosted glass** (same material look as the collapsed Tools Capsule), not a flat dark disc.

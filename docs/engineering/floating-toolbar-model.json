@@ -34,7 +34,7 @@
     },
     {
       "id": "handle-collapse",
-      "decision": "The trailing / handle / premium slot is collapse ↔ expand for the entire floating toolbar only — maximum glass when collapsed. It is not Settings, not myClick, and not any other durable nav. Expanded: tap collapses; drag on the chevron repositions the bar (same free-float as the collapsed Tools Capsule). Mock: floating-toolbar-collapse-mockup.html."
+      "decision": "The trailing / handle / premium slot is collapse ↔ expand for the entire floating toolbar only — maximum glass when collapsed. It is not Settings, not myClick, and not any other durable nav. Expanded: frosted-glass chevron disc (same material/gradient/stroke as Tools Capsule); tap collapses; drag repositions the bar. Mock: floating-toolbar-collapse-mockup.html."
     },
     {
       "id": "collapse-memory-per-surface",

@@ -476,34 +476,35 @@ struct FloatingToolPill: View {
         }
         .padding(.horizontal, 16)
         .frame(width: toolsCapsuleWidth, height: toolsCapsuleHeight)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.22),
-                                    Color.white.opacity(0.06),
-                                    Color.black.opacity(0.28)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                )
-                .overlay(
-                    Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
-        }
+        .background { toolsGlassChrome(Capsule(), shadowRadius: 18, shadowY: 8) }
         .contentShape(Capsule())
         .highPriorityGesture(toolsCapsuleGesture)
         .accessibilityIdentifier("toolbar.toolsCapsule")
         .accessibilityLabel("Tools")
         .accessibilityHint("Expands the floating toolbar")
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// Shared frosted-glass chrome for Tools Capsule + expanded collapse handle (visual parity).
+    @ViewBuilder
+    private func toolsGlassChrome<S: InsettableShape>(_ shape: S, shadowRadius: CGFloat, shadowY: CGFloat) -> some View {
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.22),
+                            Color.white.opacity(0.06),
+                            Color.black.opacity(0.28)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            )
+            .overlay(shape.stroke(Color.white.opacity(0.32), lineWidth: 1))
+            .shadow(color: .black.opacity(0.38), radius: shadowRadius, y: shadowY)
     }
 
     /// Whole-capsule drag to reposition; a tap (sub-threshold travel) expands.
@@ -600,24 +601,20 @@ struct FloatingToolPill: View {
         .frame(height: barHeight)
     }
 
-    /// Trailing L1 collapse control — chevron-down disc. Tap collapses to Tools Capsule; drag
-    /// repositions the bar (same free-float as the collapsed capsule / grip).
+    /// Trailing L1 collapse control — frosted-glass chevron-down disc (same chrome as Tools Capsule).
+    /// Tap collapses; drag repositions the bar.
     private var collapseHandleChip: some View {
-        ZStack {
-            Circle()
-                .fill(Color.white.opacity(0.12))
-                .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
-            Image(systemName: "chevron.down")
-                .font(.system(size: collapseHandleSize * 0.42, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: collapseHandleSize, height: collapseHandleSize)
-        .contentShape(Circle())
-        .highPriorityGesture(collapseHandleGesture)
-        .accessibilityIdentifier("toolbar.handle.collapse")
-        .accessibilityLabel("Collapse toolbar")
-        .accessibilityHint("Drag to move the toolbar")
-        .accessibilityAddTraits(.isButton)
+        Image(systemName: "chevron.down")
+            .font(.system(size: collapseHandleSize * 0.42, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.92))
+            .frame(width: collapseHandleSize, height: collapseHandleSize)
+            .background { toolsGlassChrome(Circle(), shadowRadius: 10, shadowY: 4) }
+            .contentShape(Circle())
+            .highPriorityGesture(collapseHandleGesture)
+            .accessibilityIdentifier("toolbar.handle.collapse")
+            .accessibilityLabel("Collapse toolbar")
+            .accessibilityHint("Drag to move the toolbar")
+            .accessibilityAddTraits(.isButton)
     }
 
     /// Collapse-handle drag to reposition; a tap (sub-threshold travel) collapses.
