@@ -457,6 +457,7 @@ struct StreamView: View {
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
+                model.discardTemporaryVideos()
                 backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
                 model.publishTimelineSpineRingNavState(shows: false, expanded: false)
