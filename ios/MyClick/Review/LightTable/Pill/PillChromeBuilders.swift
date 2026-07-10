@@ -2,53 +2,30 @@
 //
 // Host-facing builders that mirror floating-toolbar-model.json trees into `PillChrome`.
 // Closures capture live session / settings truth — the pill stays stateless about behaviour.
-// Misc is always slot 0 (far left). myClick + Settings are navigate chips under Misc L2 (v14/v15);
-// trailing L1 is the collapse/expand handle only (no durable nav on L1).
+// Misc is always slot 0 (far left). Settings stays under Misc L2; the reusable My Clicks Hub chip sits
+// immediately before the collapse handle on L1.
 
 import Foundation
 
 enum PillChromeBuilders {
 
-    /// Live nav closures for myClick + Settings under Misc (settings-to-misc).
+    /// Misc needs only the Settings route. The direct L1 Hub reads `PillSystemControls` in `FloatingToolPill`.
     struct NavInputs {
-        var isOffline: () -> Bool
-        var owedCount: () -> Int
-        var onMyClick: () -> Void
         var onSettings: () -> Void
 
         init(from controls: PillSystemControls) {
-            self.isOffline = { controls.isOffline }
-            self.owedCount = { controls.owedCount }
-            self.onMyClick = controls.onMyClick
             self.onSettings = controls.onSettings
         }
 
-        init(isOffline: @escaping () -> Bool = { false },
-             owedCount: @escaping () -> Int = { 0 },
-             onMyClick: @escaping () -> Void,
-             onSettings: @escaping () -> Void) {
-            self.isOffline = isOffline
-            self.owedCount = owedCount
-            self.onMyClick = onMyClick
+        init(onSettings: @escaping () -> Void) {
             self.onSettings = onSettings
         }
     }
 
-    /// myClick + Settings navigate chips prepended to every Misc L2 (model v14).
-    static func miscNavChildren(prefix: String, nav: NavInputs?) -> [PillNode] {
+    /// Settings remains the only system navigation chip in Misc L2. My Clicks is a direct L1 action.
+    static func miscSettingsChild(prefix: String, nav: NavInputs?) -> [PillNode] {
         guard let nav else { return [] }
         return [
-            PillNode(
-                id: "\(prefix).myClick",
-                kind: .navigate,
-                label: "myClick",
-                glyph: .sfSymbol(on: "person.line.dotted.person", off: "wifi.slash"),
-                statusKind: .none,
-                statusExample: "Open hub",
-                badge: { nav.owedCount() },
-                isOn: { !nav.isOffline() },
-                activate: nav.onMyClick
-            ),
             PillNode(
                 id: "\(prefix).settings",
                 kind: .navigate,
@@ -106,7 +83,7 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: miscNavChildren(prefix: miscPrefix, nav: nav) + [mic]
+            children: miscSettingsChild(prefix: miscPrefix, nav: nav) + [mic]
         )
         let capture = PillNode(
             id: "pill.surface.viewfinder.l1.captureMode",
@@ -118,7 +95,7 @@ enum PillChromeBuilders {
             children: captureChildren
         )
         _ = isRecording // reserved for L1 shutter recording cue via host env
-        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
+        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
         return PillChrome(nodes: [misc, capture])
     }
 
@@ -129,6 +106,8 @@ enum PillChromeBuilders {
         var toggleManualObscure: () -> Void
         var markersOn: () -> Bool
         var toggleMarkers: () -> Void
+        var provenanceOn: () -> Bool = { false }
+        var toggleProvenance: () -> Void = {}
         var stylesSelected: () -> ObscureStyle
         var appDefaultStyle: () -> ObscureStyle
         var applyStyle: (ObscureStyle) -> Void
@@ -254,7 +233,7 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: miscNavChildren(prefix: miscPrefix, nav: i.nav) + [
+            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav) + [
                 PillNode(
                     id: "\(miscPrefix).mic",
                     kind: .toggle,
@@ -263,6 +242,15 @@ enum PillChromeBuilders {
                     statusKind: .onOff,
                     isOn: i.micEnabled,
                     activate: i.onMicToggle
+                ),
+                PillNode(
+                    id: "\(miscPrefix).provenance",
+                    kind: .toggle,
+                    label: ToggleSpec.provenance.name,
+                    glyph: .sfSymbol(on: ToggleSpec.provenance.onGlyph, off: ToggleSpec.provenance.offGlyph),
+                    statusKind: .onOff,
+                    isOn: i.provenanceOn,
+                    activate: i.toggleProvenance
                 ),
                 PillNode(
                     id: "\(miscPrefix).shred",
@@ -286,7 +274,7 @@ enum PillChromeBuilders {
             ]
         )
 
-        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
+        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
         return PillChrome(nodes: [misc, faces, styles, dof, remove, undo])
     }
 
@@ -529,7 +517,7 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Download · Retract",
-            children: miscNavChildren(prefix: miscPrefix, nav: i.nav) + [
+            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav) + [
                 PillNode(
                     id: "\(miscPrefix).download",
                     kind: .action,
@@ -556,7 +544,7 @@ enum PillChromeBuilders {
                 ),
             ]
         )
-        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
+        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
         return PillChrome(nodes: [misc, direction, select, filters, clicks])
     }
 

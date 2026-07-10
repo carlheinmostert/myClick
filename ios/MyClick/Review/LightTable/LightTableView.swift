@@ -1569,6 +1569,8 @@ struct LightTableView: View {
             toggleManualObscure: { session.manualObscureMode.toggle() },
             markersOn: { session.showMarkers },
             toggleMarkers: { session.showMarkers.toggle() },
+            provenanceOn: { session.showProvenance },
+            toggleProvenance: { session.showProvenance.toggle() },
             stylesSelected: {
                 guard let id = styleTargetFrameID else { return AppSettings.storedObscureStyle() }
                 return session.effectiveStyle(for: id)
@@ -1600,6 +1602,24 @@ struct LightTableView: View {
             onImport: { showingImportSource = true },
             nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
         ))
+    }
+
+    /// A missing / fallback Click name is omitted: this presentation must never leak opaque ids just to fill a
+    /// label. Both surface helpers route through the shared pure gate tested in `SharedToggleStateTests`.
+    private func provenanceClickName(_ id: UUID) -> String? {
+        guard let publishContext else { return nil }
+        let name = publishContext.clickName(id)
+        return name == String(id.uuidString.prefix(8)) ? nil : name
+    }
+
+    private func stripProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
+        ProvenanceOverlayPresentation.strip(isVisible: session.showProvenance, frame: frame,
+                                            clickName: provenanceClickName)
+    }
+
+    private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
+        ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
+                                            clickName: provenanceClickName)
     }
 
     /// THE STYLE CASCADE — RETIRED as pill chrome (styles drill in L2). Kept for any harness that still
@@ -2080,7 +2100,8 @@ struct LightTableView: View {
                                             engine: publishModel.lensEngine,
                                             frame: frame,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
-                                            showMarkers: session.showMarkers)
+                                            showMarkers: session.showMarkers,
+                                            provenance: stripProvenance(for: frame))
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
                             // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
                             // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
@@ -2093,7 +2114,8 @@ struct LightTableView: View {
                 return AnyView(
                     StripPicture(image: frame.displayRender,
                                  faces: frame.faces,
-                                 showMarkers: session.showMarkers)
+                                 showMarkers: session.showMarkers,
+                                 provenance: stripProvenance(for: frame))
                 )
             }()
             // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
@@ -2479,7 +2501,10 @@ struct LightTableView: View {
                                 // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
                                 // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
                                 // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
-                                bottomBandRack: { AnyView(EmptyView()) })
+                                bottomBandRack: { AnyView(EmptyView()) },
+                                provenanceSummary: { current in
+                                    loupeProvenance(for: current)
+                                })
     }
 
     /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
@@ -4205,6 +4230,7 @@ private struct LensedCentrePicture: View {
     let frame: LightTableFrame
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
+    let provenance: ProvenanceOverlaySummary?
 
     /// The veil only appears once a pending render has outlived this threshold, so a cache-warm or trivially
     /// fast resolve never flickers the veil in and out.
@@ -4257,7 +4283,7 @@ private struct LensedCentrePicture: View {
         }
         ZStack {
             StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
-                         showMarkers: showMarkers, lensActive: lensImage != nil)
+                         showMarkers: showMarkers, provenance: provenance, lensActive: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
             // face with its LIVE verdict, computed from the CURRENT inputs by the same pure function the
@@ -4405,6 +4431,9 @@ private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
     var showMarkers: Bool = false
+    /// A presentation-only, identity-safe summary mounted inside the plate aperture. Nil means the global
+    /// Light Table toggle is off; it never reaches image processing or saving.
+    var provenance: ProvenanceOverlaySummary?
     /// True while a destination lens is presented on this plate — draws the animated liquid-glass specular
     /// SHEEN sweeping across the DRAWN photo (the "under glass" cue). Base view: false, no sheen.
     var lensActive: Bool = false
@@ -4435,6 +4464,11 @@ private struct StripPicture: View {
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)   // markers are purely visual on the strip
                 }
+                if let provenance {
+                    ProvenanceWatermark(summary: provenance)
+                        .frame(width: picture.width, height: picture.height, alignment: .bottomLeading)
+                        .allowsHitTesting(false)
+                }
                 if lensActive {
                     // The sheen rides the VISIBLE photo rect: the projection of the full image, clipped to
                     // the aperture (fill-mode overflow is cropped away; fit-mode letterboxing insets it).
@@ -4448,6 +4482,43 @@ private struct StripPicture: View {
             }
             .frame(width: picture.width, height: picture.height)
         }
+    }
+}
+
+/// A compact, non-interactive review watermark. It is rendered over the photo only in SwiftUI; no image
+/// renderer, pocket writer, seal path, or Photo Library saver receives it.
+struct ProvenanceWatermark: View {
+    let summary: ProvenanceOverlaySummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(primaryLine)
+            Text("Kept \(summary.kept)  Obscured \(summary.obscured)  Removed \(summary.removed)")
+            if !summary.clickNames.isEmpty {
+                Text(summary.clickNames.joined(separator: " · "))
+                    .lineLimit(1)
+            }
+            Text(summary.timestamp.formatted(date: .abbreviated, time: .shortened))
+        }
+        .font(.caption.weight(.semibold))
+        .monospacedDigit()
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 4)
+        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(.white.opacity(0.22), lineWidth: 0.5)
+        }
+        .padding(6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Photo provenance: \(summary.accessibilityLabel)")
+        .accessibilityIdentifier("lighttable.provenance.watermark")
+    }
+
+    private var primaryLine: String {
+        [summary.mode, summary.style].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

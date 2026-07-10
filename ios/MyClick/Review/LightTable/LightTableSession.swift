@@ -89,6 +89,12 @@ final class LightTableSession: ObservableObject {
         didSet { AppSettings.storeShowMarkers(showMarkers, defaults: settingsDefaults) }   // AH11
     }
 
+    /// Light Table provenance watermark visibility. This is shared by filmstrip and loupe and persists across
+    /// relaunches, but remains presentation-only: it never changes a render, face state, or develop output.
+    @Published var showProvenance: Bool = false {
+        didSet { AppSettings.storeShowProvenance(showProvenance, defaults: settingsDefaults) }
+    }
+
     /// PER-PHOTO obscure style (spec section 5 layer 4 — the Light Table override). Seeded from each
     /// frame's persisted sidecar token on `load()`, written by the style rack via `setStyleOverride`.
     /// A photo listed here is PINNED to that style (its render was produced in it); a photo absent
@@ -274,6 +280,7 @@ final class LightTableSession: ObservableObject {
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
         self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
         self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
+        self.showProvenance = AppSettings.storedShowProvenance(defaults: defaults)
         // Forward the removal-flow's change notifications up so `@ObservedObject session` surfaces refresh when
         // the guarded remove choreography (selection / undo window / countdown) changes state.
         self.removalFlowForwarder = removalFlow.objectWillChange.sink { [weak self] _ in
@@ -318,6 +325,14 @@ final class LightTableSession: ObservableObject {
     /// (issue #153 item 2), so the strip reads the same after a reopen.
     var negativeFrames: [LightTableFrame] {
         frames.filter { $0.state == .undecided && !pendingShred.contains($0.id) }
+    }
+
+    /// The negative currently addressed by `currentIndex`. Strip and loupe share this public session seam so a
+    /// page change rebinds every per-photo presentation (including provenance) to the same frame.
+    var currentNegativeFrame: LightTableFrame? {
+        let current = negativeFrames
+        guard current.indices.contains(currentIndex) else { return nil }
+        return current[currentIndex]
     }
 
     /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
@@ -370,21 +385,13 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
-    /// Append ONE just-persisted capture to the in-memory `frames` without re-reading the disk. The
-    /// store write (`putUndecided`) is the source of truth on disk; this keeps the open surface's
-    /// in-memory view in sync cheaply. Mirrors the in-place-patch discipline below — a single new
-    /// capture must NOT trigger a full `load()` (which re-decrypts + re-decodes the WHOLE pocket on the
-    /// main actor, O(table size); that heavy reload on the capture hot path is exactly the shutter
-    /// regression this method exists to avoid). The render passed is the obscured image the store
-    /// already wrote — never the raw original. `createdAt` orders the frame in the strip; on the next
-    /// real `load()` it reconciles to the store's exact value, so a best-effort capture-time stamp is
-    /// acceptable here. `state` is `.undecided` for a fresh capture (it lands in the negatives strip).
-    /// Re-clamps `currentIndex` against the grown strip. @MainActor: it mutates the @Published `frames`.
-    ///
-    /// `displayOrder` (issue #153 item 2) lands the new frame at the END of the strip order. When the caller
-    /// knows the store-assigned value it passes it; otherwise (the default) we mint an end-of-order key one
-    /// stride past the current in-memory maximum so the append lands last in the strip, exactly as the store's
-    /// own end-of-order assignment will on the next real `load()` (which reconciles to the store's exact value).
+    /// Append ONE just-persisted capture/import to the in-memory `frames` without re-reading the disk. The
+    /// store's commit receipt is the source of truth for id, time, order, mode, Click refs, and style; this keeps
+    /// the open surface in sync cheaply and prevents newly appended provenance from waiting for a reload.
+    /// A single new capture must NOT trigger a full `load()` (which re-decrypts + re-decodes the WHOLE pocket on
+    /// the main actor, O(table size); that heavy reload on the capture hot path is exactly the shutter regression
+    /// this method exists to avoid). The render passed is the obscured image the store already wrote — never the
+    /// raw original. The receipt only exists after the `.undecided` sidecar commit.
     ///
     /// THUMBNAIL-ONLY ON APPEND (wave-lazy-render — the burst-crash fix). The full obscured `render` the caller
     /// produced is downscaled to a thumbnail and the frame lands holding ONLY that — its full render is NOT kept
@@ -392,14 +399,11 @@ final class LightTableSession: ObservableObject {
     /// viewfinder), so no hydration runs and the captured frames pile up as thumbnails only — bounded memory,
     /// no accumulation of 48 MB full renders. The full render is already persisted to the pocket by the store
     /// write that preceded this call, so opening + scrolling the table hydrates it on demand from disk.
-    func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
-                         createdAt: Date = Date(), faces: [FaceRecord] = [],
-                         displayOrder: Double? = nil, styleToken: String? = nil) {
-        let order = displayOrder
-            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
-        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
-                              createdAt: createdAt, faces: faces, displayOrder: order,
-                              styleToken: styleToken)
+    func appendPersisted(_ receipt: PocketAppendReceipt, render: CGImage, faces: [FaceRecord] = []) {
+        let item = PocketItem(id: receipt.id, thumbnail: EncryptedPocketStore.thumbnail(of: render),
+                              state: .undecided, createdAt: receipt.createdAt, faces: faces,
+                              displayOrder: receipt.displayOrder, clickRefs: receipt.clickRefs,
+                              mode: receipt.mode, styleToken: receipt.styleToken)
         frames.append(LightTableFrame(item))
         frames.sort { $0.displayOrder < $1.displayOrder }
         // `clampIndex()` re-reconciles the window. A fresh append can shift which frames fall inside it if the
@@ -407,6 +411,23 @@ final class LightTableSession: ObservableObject {
         // inactive so this hydrates NOTHING — the burst frames stay thumbnail-only and memory stays flat.
         clampIndex()
     }
+
+    #if DEBUG
+    /// Test/rig-only synthetic append. Production capture/import must use the store-issued receipt above.
+    func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
+                         createdAt: Date = Date(), faces: [FaceRecord] = [],
+                         displayOrder: Double? = nil, mode: String? = nil,
+                         contributingClickIDs: [UUID] = [], styleToken: String? = nil) {
+        let order = displayOrder
+            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
+        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
+                              createdAt: createdAt, faces: faces, displayOrder: order,
+                              clickRefs: contributingClickIDs, mode: mode, styleToken: styleToken)
+        frames.append(LightTableFrame(item))
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        clampIndex()
+    }
+    #endif
 
     // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
     // calling `load()` — `load()` re-decrypts and re-decodes every frame on the main actor (O(table
@@ -564,12 +585,16 @@ final class LightTableSession: ObservableObject {
         let merged = FaceIdentityHydration.mergingLastKnownGoodIdentity(into: faces.map(FaceBridge.record),
                                                                         from: previous)
         let records = FaceIdentityHydration.hydrated(merged, roster: rosterMembersProvider()).faces
+        let persistedStyleToken = styleToken ?? effectiveStyle(for: id).token
         try store.update(id, render: render, faces: records,
-                         styleToken: styleToken ?? effectiveStyle(for: id).token,
+                         styleToken: persistedStyleToken,
                          dof: dof, dofTier: dofTier)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
+            // `styleToken` is part of the live per-photo provenance source. Patch it with the exact token just
+            // persisted so an already-mounted watermark rebinds immediately rather than waiting for `load()`.
+            frames[i].styleToken = persistedStyleToken
             if let dof { frames[i].dofApplied = dof }
             // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.

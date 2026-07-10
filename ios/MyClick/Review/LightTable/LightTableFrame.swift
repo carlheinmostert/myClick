@@ -34,6 +34,9 @@ struct LightTableFrame: Identifiable {
     /// not limited to this provenance set — blur handles missing keys at delivery.
     /// Empty for a legacy or a zero-Click (solo / Normal-Mode) capture.
     var contributingClickIDs: [UUID]
+    /// The persisted capture/import mode. Optional because legacy pocket records did not carry it; the
+    /// provenance presentation omits an unknown mode instead of making one up.
+    var mode: String?
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy). Surfaced from
     /// the sidecar so the session's per-photo style map survives a relaunch.
     var styleToken: String?
@@ -49,6 +52,7 @@ struct LightTableFrame: Identifiable {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
         contributingClickIDs = item.clickRefs ?? []
+        mode = item.mode
         styleToken = item.styleToken
         dofApplied = item.dof
         editOps = item.editOps
@@ -57,11 +61,13 @@ struct LightTableFrame: Identifiable {
     #if DEBUG
     /// DEV-ONLY memberwise init for the camera-less sim rigs (e.g. `-TeleportSimDemo`), which need a frame with
     /// a known thumbnail + contributing Clicks WITHOUT a backing `PocketItem`. Never used by production.
-    init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], faces: [FaceRecord] = []) {
+    init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], mode: String? = nil,
+         styleToken: String? = nil, faces: [FaceRecord] = [], createdAt: Date = Date()) {
         self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
-        self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
+        self.createdAt = createdAt; self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
-        self.styleToken = nil
+        self.mode = mode
+        self.styleToken = styleToken
         self.dofApplied = false
         self.editOps = []
     }
@@ -74,6 +80,89 @@ struct LightTableFrame: Identifiable {
     var displayRender: CGImage { render ?? thumbnail }
 
     var isKept: Bool { state == .stamped }
+}
+
+/// The identity-safe, local-only watermark content for one Light Table frame. It intentionally accepts only
+/// a name resolver for opaque Click ids; person ids, face names, embeddings, crops, and location never enter
+/// this value. The overlay is a view concern and does not participate in develop, sealing, or photo saving.
+struct ProvenanceOverlaySummary: Equatable {
+    /// Exactly one disposition can win for a face. Removal wins first because an erased person is no longer
+    /// visible or obscured; then a still-present hidden face is obscured; then a visible match is kept.
+    private enum FaceDisposition { case kept, obscured, removed, uncounted }
+
+    let mode: String?
+    let style: String
+    let kept: Int
+    let obscured: Int
+    let removed: Int
+    let clickNames: [String]
+    let timestamp: Date
+
+    init(frame: LightTableFrame, clickName: (UUID) -> String?) {
+        switch frame.mode {
+        case ProvenanceStamp.Mode.capture.rawValue: mode = "Capture"
+        case ProvenanceStamp.Mode.import.rawValue: mode = "Import"
+        default: mode = nil
+        }
+        style = ObscureStyle.displayName(forToken: frame.styleToken ?? ProvenanceStamp.legacyStyleToken)
+        var keptCount = 0
+        var obscuredCount = 0
+        var removedCount = 0
+        for face in frame.faces {
+            switch Self.disposition(of: face) {
+            case .kept: keptCount += 1
+            case .obscured: obscuredCount += 1
+            case .removed: removedCount += 1
+            case .uncounted: break
+            }
+        }
+        kept = keptCount
+        obscured = obscuredCount
+        removed = removedCount
+        var seen = Set<UUID>()
+        clickNames = frame.contributingClickIDs.compactMap { id in
+            guard seen.insert(id).inserted else { return nil }
+            return clickName(id)
+        }
+        timestamp = frame.createdAt
+    }
+
+    private static func disposition(of face: FaceRecord) -> FaceDisposition {
+        if face.isRemoved == true { return .removed }
+        if face.isHidden { return .obscured }
+        if face.isMatch { return .kept }
+        return .uncounted
+    }
+
+    var accessibilityLabel: String {
+        var parts = [String]()
+        if let mode { parts.append(mode) }
+        parts += [style, "\(kept) kept", "\(obscured) obscured", "\(removed) removed"]
+        if !clickNames.isEmpty { parts.append(clickNames.joined(separator: ", ")) }
+        parts.append(timestamp.formatted(date: .abbreviated, time: .shortened))
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// The shared presentation gate used by both photo surfaces. Keeping the OFF decision and current-frame
+/// binding in a pure seam makes it impossible for strip and loupe to drift while remaining straightforward
+/// to test without inspecting SwiftUI implementation text.
+enum ProvenanceOverlayPresentation {
+    static func strip(isVisible: Bool, frame: LightTableFrame,
+                      clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+        summary(isVisible: isVisible, frame: frame, clickName: clickName)
+    }
+
+    static func loupe(isVisible: Bool, currentFrame: LightTableFrame,
+                      clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+        summary(isVisible: isVisible, frame: currentFrame, clickName: clickName)
+    }
+
+    private static func summary(isVisible: Bool, frame: LightTableFrame,
+                                clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+        guard isVisible else { return nil }
+        return ProvenanceOverlaySummary(frame: frame, clickName: clickName)
+    }
 }
 
 /// Bridges the store's string-typed FaceRecord and the UI's enum-typed ReviewFace. The recognised person's

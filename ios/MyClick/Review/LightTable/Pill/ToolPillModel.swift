@@ -243,6 +243,24 @@ enum PillFloat {
         return CGPoint(x: x, y: y)
     }
 
+    /// Clamp using the full rendered size, then return the corresponding top-leading frame. Keeping the centre
+    /// and origin conversion together prevents a multi-row toolbar from being clamped as 86pt tall but positioned
+    /// as though it were still the original 46pt single row.
+    static func clampedFrame(
+        around desiredCentre: CGPoint,
+        in safe: CGRect,
+        size: CGSize,
+        margin: CGFloat
+    ) -> CGRect {
+        let centre = clampCentre(desiredCentre, in: safe, size: size, margin: margin)
+        return CGRect(
+            x: centre.x - size.width / 2,
+            y: centre.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
     /// Normalize a clamped centre to 0...1 of the safe frame for persistence (BOTH axes — free float).
     static func normalize(centre c: CGPoint, in safe: CGRect) -> CGPoint {
         guard safe.width > 0, safe.height > 0 else { return .zero }
@@ -255,6 +273,17 @@ enum PillFloat {
         guard safe.width > 0, safe.height > 0 else { return CGPoint(x: safe.midX, y: safe.midY) }
         let raw = CGPoint(x: safe.minX + u.x * safe.width, y: safe.minY + u.y * safe.height)
         return clampCentre(raw, in: safe, size: size, margin: margin)
+    }
+
+    /// Resolve a persisted centre fraction and return its full, safely clamped rendered frame.
+    static func resolveFrame(anchorUnit u: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGRect {
+        let centre = resolve(anchorUnit: u, in: safe, size: size, margin: margin)
+        return CGRect(
+            x: centre.x - size.width / 2,
+            y: centre.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 }
 
@@ -373,6 +402,16 @@ struct ToggleSpec: Equatable {
         offMeaning: "Markers hidden",
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 
+    /// The Light Table's local, presentation-only provenance watermark. It is deliberately in Misc rather
+    /// than Faces: it describes the reviewed photo; it neither changes face visibility nor writes pixels.
+    static let provenance = ToggleSpec(
+        id: "provenance",
+        name: "Provenance",
+        onGlyph: "checkmark.seal.fill",
+        offGlyph: "checkmark.seal",
+        onMeaning: "Photo provenance shown",
+        offMeaning: "Provenance hidden")
+
     /// The Light Table STYLES rack toggle (Obscure Styles v2). ON = the style rack is open, grown
     /// from the pill; the rack restyles the CURRENT photo's strangers live, pre-develop.
     static let styles = ToggleSpec(
@@ -423,15 +462,12 @@ struct ToggleSpec: Equatable {
     // sub-menu button, so no spec catalogue entry is needed for it any more.
 }
 
-/// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that
-/// now ride the FAR LEFT of the floating toolbar so they are reachable on every surface the pill spans, not
-/// just the viewfinder's old top menu. Ordered left-to-right on the bar: myClick, then Settings, then (across
-/// the divider / left zone) the surface's own toggles and the chevron-down anchor on the right.
+/// System routes shared by every floating-toolbar surface. Redesigned chrome renders My Clicks directly on L1
+/// immediately before collapse and places Settings under Misc L2. Reachable legacy bars may still render both.
 ///
 /// A pure value type carrying only display state + closures, so the pill stays decoupled from the viewfinder
-/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. Left nil on
-/// surfaces that don't vend these controls (the Light Table / Stream pills), where the bar renders exactly as
-/// before. The myClick button preserves ALL four behaviours the viewfinder button carried: the member/contributing
+/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. The myClick
+/// button preserves ALL four behaviours the viewfinder button carried: the member/contributing
 /// COUNT, opening the Clicks hub, the K14 OFFLINE indicator (a `wifi.slash` glyph), and the tap-to-reconnect
 /// route (a tap while offline offers reconnect instead of opening the hub — the host wires `onMyClick` to branch).
 struct PillSystemControls {

@@ -83,6 +83,18 @@ final class EncryptedPocketStore: @unchecked Sendable {
                       mode: String? = nil, clickRefs: [UUID]? = nil,
                       styleToken: String? = nil,
                       depthPayload: Data? = nil) throws -> UUID {
+        try putUndecidedWithReceipt(original: original, render: render, faces: faces,
+                                    mode: mode, clickRefs: clickRefs, styleToken: styleToken,
+                                    depthPayload: depthPayload).id
+    }
+
+    /// The capture/import hot path needs the exact metadata just committed to the sidecar so an already-open
+    /// Light Table can append without a full reload and without re-inventing mode, Click refs, time, or order.
+    /// The receipt is built from the same local values as `PocketRecord`, after the sidecar commit succeeds.
+    func putUndecidedWithReceipt(original: CGImage, render: CGImage, faces: [FaceRecord],
+                                 mode: String? = nil, clickRefs: [UUID]? = nil,
+                                 styleToken: String? = nil,
+                                 depthPayload: Data? = nil) throws -> PocketAppendReceipt {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -121,7 +133,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
             faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs,
             styleToken: styleToken, depthBlob: depthName)
         try journal.upsert(record)     // commit marker, written LAST
-        return id
+        return PocketAppendReceipt(id: record.id, createdAt: record.createdAt,
+                                   displayOrder: record.effectiveOrder, mode: record.mode,
+                                   clickRefs: record.clickRefs ?? [], styleToken: record.styleToken)
     }
 
     /// Every item, decrypting only the SMALL THUMBNAIL for display (wave-lazy-render — never the full render,
@@ -151,6 +165,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
+                                  mode: record.mode,
                                   styleToken: record.styleToken, dof: record.dof ?? false,
                                   hasDepth: record.depthBlob != nil,
                                   dofTier: record.dofTier,
@@ -437,6 +452,17 @@ final class EncryptedPocketStore: @unchecked Sendable {
     }
 }
 
+/// Exact non-pixel metadata returned only after a new pocket sidecar commits. The open Light Table consumes
+/// this receipt immediately, avoiding both a full reload and a second, guessed reconstruction of record truth.
+struct PocketAppendReceipt: Sendable {
+    let id: UUID
+    let createdAt: Date
+    let displayOrder: Double
+    let mode: String?
+    let clickRefs: [UUID]
+    let styleToken: String?
+}
+
 /// A pocket item as the UI consumes it: the decrypted SMALL THUMBNAIL for display (wave-lazy-render — never the
 /// full render, which is hydrated on demand via `decryptRender`), plus the metadata needed to re-review. The
 /// original AND the full render are decrypted on demand, never eagerly. `displayOrder` is the resolved
@@ -455,6 +481,9 @@ struct PocketItem: Identifiable {
     /// never auto-fan" rule the streaming model enforces at the gesture. nil/empty for a legacy or a
     /// zero-Click (solo / Normal-Mode) capture, which is publishable only to the My Photos band.
     var clickRefs: [UUID]? = nil
+    /// The persisted capture/import mode, surfaced only for the local Light Table provenance presentation.
+    /// Nil remains honest for legacy sidecars.
+    var mode: String? = nil
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy), surfaced from
     /// the sidecar so the Light Table session can seed its per-photo style map across relaunches.
     var styleToken: String? = nil

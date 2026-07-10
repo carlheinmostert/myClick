@@ -31,6 +31,185 @@ extension Color {
 /// the value. DO NOT reintroduce as a UI colour.
 let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
 
+// MARK: - Floating tools glass (toolbar + ring navigation)
+
+/// The two accessibility-aware appearances shared by every floating tool surface. Keeping the choice
+/// independent of SwiftUI lets tests cover the Reduce Transparency contract without rendering a view.
+enum FloatingToolsGlassStyle: Equatable {
+    case frosted
+    case opaque
+}
+
+/// Render recipes are intentionally fewer than call sites: panels share one shadow scale; compact controls
+/// share another. `FloatingToolsGlassWiring` is the production mapping between the two.
+enum FloatingToolsGlassRole: Equatable {
+    case panel
+    case compactControl
+}
+
+/// Every production call site selects one of these concrete surfaces.
+enum FloatingToolsGlassSurface: String, CaseIterable, Hashable {
+    case expandedToolbar
+    case toolsCapsule
+    case collapseChevron
+    case ringBean
+}
+
+/// One production-consumed wiring table for every supported floating-glass surface.
+enum FloatingToolsGlassWiring {
+    static func role(for surface: FloatingToolsGlassSurface) -> FloatingToolsGlassRole {
+        switch surface {
+        case .expandedToolbar, .toolsCapsule:
+            return .panel
+        case .collapseChevron, .ringBean:
+            return .compactControl
+        }
+    }
+}
+
+/// Resolved visual recipe. The modifier below reads Reduce Transparency itself, so callers cannot forget to
+/// forward the accessibility value. Tests cover every role through this same resolver.
+struct FloatingToolsGlassAppearance: Equatable {
+    let style: FloatingToolsGlassStyle
+    let hasOpaqueBase: Bool
+    let strokeOpacity: Double
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
+
+    static func resolve(surface: FloatingToolsGlassSurface, reduceTransparency: Bool) -> Self {
+        let role = FloatingToolsGlassWiring.role(for: surface)
+        let shadow: (radius: CGFloat, y: CGFloat)
+        switch role {
+        case .panel:
+            shadow = (18, 8)
+        case .compactControl:
+            shadow = (10, 4)
+        }
+        return Self(
+            style: reduceTransparency ? .opaque : .frosted,
+            hasOpaqueBase: reduceTransparency,
+            strokeOpacity: reduceTransparency ? 0.46 : 0.32,
+            shadowRadius: shadow.radius,
+            shadowY: shadow.y
+        )
+    }
+}
+
+/// Injectable production seam for shared floating-tools glass. Every call site goes through
+/// `View.floatingToolsGlassChrome`, which reads this applicator from the environment. Production
+/// uses the default (real modifier only). Host/integration tests install a recording applicator so
+/// removing a production `.floatingToolsGlassChrome` call fails the suite — without source-text asserts.
+struct FloatingToolsGlassChromeApplicator {
+    /// Optional probe fired once per applied surface when the modifier body evaluates.
+    var onApply: ((FloatingToolsGlassSurface) -> Void)?
+
+    /// App default — applies real glass chrome and does not record.
+    static let production = FloatingToolsGlassChromeApplicator(onApply: nil)
+
+    /// Test helper — applies the same production modifier while recording each surface.
+    static func recording(_ onApply: @escaping (FloatingToolsGlassSurface) -> Void) -> Self {
+        FloatingToolsGlassChromeApplicator(onApply: onApply)
+    }
+
+    @ViewBuilder
+    func apply<V: View, S: InsettableShape>(
+        _ content: V,
+        shape: S,
+        surface: FloatingToolsGlassSurface
+    ) -> some View {
+        content.modifier(FloatingToolsGlassModifier(shape: shape, surface: surface, onApply: onApply))
+    }
+}
+
+private struct FloatingToolsGlassChromeApplicatorKey: EnvironmentKey {
+    static let defaultValue = FloatingToolsGlassChromeApplicator.production
+}
+
+extension EnvironmentValues {
+    /// Override in host tests with `FloatingToolsGlassChromeApplicator.recording(...)`.
+    var floatingToolsGlassChromeApplicator: FloatingToolsGlassChromeApplicator {
+        get { self[FloatingToolsGlassChromeApplicatorKey.self] }
+        set { self[FloatingToolsGlassChromeApplicatorKey.self] = newValue }
+    }
+}
+
+/// Bridges `View.floatingToolsGlassChrome` to the environment applicator so production and tests
+/// share one call path.
+private struct FloatingToolsGlassChromeBridge<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let surface: FloatingToolsGlassSurface
+    @Environment(\.floatingToolsGlassChromeApplicator) private var applicator
+
+    func body(content: Content) -> some View {
+        applicator.apply(content, shape: shape, surface: surface)
+    }
+}
+
+/// App-level glass modifier used by the expanded toolbar, collapsed Tools capsule, collapse chevron, and ring
+/// beans. Fill is clipped first; exactly one outer shadow is then applied to the clipped result.
+private struct FloatingToolsGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let surface: FloatingToolsGlassSurface
+    let onApply: ((FloatingToolsGlassSurface) -> Void)?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let appearance = FloatingToolsGlassAppearance.resolve(
+            surface: surface,
+            reduceTransparency: reduceTransparency
+        )
+        // Record during body evaluation so UIHostingController layout sees the surface without
+        // waiting on appear timing. Production passes nil.
+        onApply?(surface)
+        return content
+            .background {
+                shape
+                    .fill(
+                        appearance.style == .frosted
+                            ? AnyShapeStyle(.ultraThinMaterial)
+                            : AnyShapeStyle(Color(white: 0.10))
+                    )
+                    .overlay(
+                        shape.fill(
+                            LinearGradient(
+                                colors: appearance.style == .frosted
+                                    ? [
+                                        Color.white.opacity(0.22),
+                                        Color.white.opacity(0.06),
+                                        Color.black.opacity(0.28),
+                                    ]
+                                    : [
+                                        Color.white.opacity(0.11),
+                                        Color.black.opacity(0.16),
+                                    ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    )
+                    .overlay(shape.stroke(Color.white.opacity(appearance.strokeOpacity), lineWidth: 1))
+            }
+            .clipShape(shape)
+            .shadow(
+                color: .black.opacity(0.38),
+                radius: appearance.shadowRadius,
+                y: appearance.shadowY
+            )
+    }
+}
+
+extension View {
+    /// Shared floating-tools glass. Production call sites: expanded toolbar, Tools capsule, collapse
+    /// chevron (`FloatingToolPill`), ring bean (`PeanutHandle`). Always routes through the injectable
+    /// `floatingToolsGlassChromeApplicator` environment value.
+    func floatingToolsGlassChrome<S: InsettableShape>(
+        _ shape: S,
+        surface: FloatingToolsGlassSurface
+    ) -> some View {
+        modifier(FloatingToolsGlassChromeBridge(shape: shape, surface: surface))
+    }
+}
+
 // MARK: - Solid dark card surface (legibility-first, app-wide)
 
 /// The solid dark surfaces every card screen uses instead of frosting the live camera feed. The earlier

@@ -103,6 +103,9 @@ struct LightTableInspectEditor: View {
     /// compile unchanged. At full zoom (pixel-peek) the loupe SUPPRESSES the decision swipe (§13 full-zoom rule),
     /// so Publish there is via the bands / Action toolbar, never an accidental flick.
     var bottomBandRack: () -> AnyView = { AnyView(EmptyView()) }
+    /// Local-only provenance watermark content for the currently displayed frame. The host returns nil while
+    /// disabled; this editor mounts it in the transformed photo layer so it rides every zoom and pan.
+    var provenanceSummary: (LightTableFrame) -> ProvenanceOverlaySummary? = { _ in nil }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -110,9 +113,7 @@ struct LightTableInspectEditor: View {
     /// `session.currentIndex` pages the NEGATIVES strip (undecided frames), which is where inspect is
     /// entered from. Falls back to the frame the editor opened on if the index is somehow out of range.
     private var frame: LightTableFrame {
-        let f = session.negativeFrames
-        if session.currentIndex >= 0, session.currentIndex < f.count { return f[session.currentIndex] }
-        return initialFrame
+        session.currentNegativeFrame ?? initialFrame
     }
     private var frameNumber: String { frameNumberFor(frame) }
     private var positionLabel: String { positionLabelFor(frame) }
@@ -894,6 +895,11 @@ struct LightTableInspectEditor: View {
                     // the drag ends (`activeHandle` back to nil), and `applyHandleDrag(.end)` re-obscures against
                     // the released rect — so the blur reappears on release with no per-tick re-render cost.
                     revealLayer(fit: fit)
+                    if let provenance = provenanceSummary(frame) {
+                        ProvenanceWatermark(summary: provenance)
+                            .frame(width: fit.width, height: fit.height, alignment: .bottomLeading)
+                            .allowsHitTesting(false)
+                    }
                     // The SwiftUI marker layer, in the photo's display space. Interactive only once the
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)

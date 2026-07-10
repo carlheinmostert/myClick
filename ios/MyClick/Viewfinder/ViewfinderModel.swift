@@ -1663,22 +1663,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // NOT release the original (so the tray fallback can still render/save it, and reconcile can recover), and
         // the caller's permit is released exactly once on its own path regardless — no permit leak.
         // Optional Mode A depthPayload seals as `<id>.depth.enc` under the same content key (PROTOCOL §8.8).
-        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+        let receipt: PocketAppendReceipt? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: render, faces: faces,
-                                              mode: ProvenanceStamp.Mode.capture.rawValue,
-                                              clickRefs: clickIDs, styleToken: styleToken,
-                                              depthPayload: depthPayload)
+                return try store.putUndecidedWithReceipt(
+                    original: original, render: render, faces: faces,
+                    mode: ProvenanceStamp.Mode.capture.rawValue,
+                    clickRefs: clickIDs, styleToken: styleToken, depthPayload: depthPayload)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))
                 return nil
             }
         }.value
-        guard let writtenID else { return }   // write failed (logged loud above); do NOT release — keep the original
+        guard let receipt else { return }   // write failed (logged loud above); do NOT release — keep the original
         // Resumed on the main actor (this func is @MainActor; the await hopped to the detached task and back).
-        session.appendPersisted(id: writtenID, render: render, faces: faces, styleToken: styleToken)
+        session.appendPersisted(receipt, render: render, faces: faces)
         // The pocket now durably holds the obscured render AND the encrypted original for this capture, so the
         // tray's in-RAM decoded original is redundant — drop it. Keeps the item `.ready` + its faces + the
         // ring/badge counts (releaseOriginal touches neither count nor readyCount); the Light Table re-fetches

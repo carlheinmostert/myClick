@@ -380,21 +380,21 @@ final class ModeBImporter {
     private func persist(_ sealable: Sealable, original: CGImage, clickIDs: [UUID],
                          styleToken: String) async -> Bool {
         let store = self.store   // Sendable (all-immutable members); captured by value into the detached write
-        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+        let receipt: PocketAppendReceipt? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: sealable.render,
-                                              faces: sealable.faces,
-                                              mode: ProvenanceStamp.Mode.import.rawValue,
-                                              clickRefs: clickIDs, styleToken: styleToken)
+                return try store.putUndecidedWithReceipt(
+                    original: original, render: sealable.render, faces: sealable.faces,
+                    mode: ProvenanceStamp.Mode.import.rawValue,
+                    clickRefs: clickIDs, styleToken: styleToken)
             } catch {
                 Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
                 return nil
             }
         }.value
-        guard let id = writtenID else { return false }
-        session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces,
-                                styleToken: styleToken)   // back on the main actor
+        guard let receipt else { return false }
+        session.appendPersisted(receipt, render: sealable.render,
+                                faces: sealable.faces)   // back on the main actor
         return true
     }
 }

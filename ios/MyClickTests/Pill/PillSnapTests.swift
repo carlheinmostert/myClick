@@ -73,6 +73,80 @@ final class PillSnapTests: XCTestCase {
         XCTAssertLessThanOrEqual(resolved.y, bigger.maxY)
     }
 
+    func test_twoRowChrome_bottomClamp_keepsFullFrameInsideNarrowSafeAreas() {
+        for screenWidth in [375.0, 390.0, 402.0] {
+            let safe = CGRect(x: 8, y: 47, width: screenWidth - 16, height: 700)
+            let layout = PillChromeL1Layout.resolve(
+                toolIDs: (0..<6).map { "tool.\($0)" },
+                availableWidth: safe.width,
+                navigationWidth: PillChromeL1Layout.navigationWidth(
+                    showsOutHandle: true,
+                    showsDepthBreadcrumb: true
+                ),
+                showsHub: true,
+                showsCollapse: true
+            )
+            XCTAssertEqual(layout.rowCount, 2)
+            let size = CGSize(
+                width: layout.totalWidth,
+                height: layout.chromeHeight(barHeight: 46, toolHeight: 34, lineSpacing: 6)
+            )
+            let frame = PillFloat.clampedFrame(
+                around: CGPoint(x: safe.maxX + 500, y: safe.maxY + 500),
+                in: safe,
+                size: size,
+                margin: 4
+            )
+
+            XCTAssertGreaterThanOrEqual(frame.minX, safe.minX + 4 - 0.001)
+            XCTAssertLessThanOrEqual(frame.maxX, safe.maxX - 4 + 0.001)
+            XCTAssertLessThanOrEqual(frame.maxY, safe.maxY - 4 + 0.001)
+            XCTAssertGreaterThanOrEqual(frame.minY, safe.minY + 4 - 0.001)
+        }
+    }
+
+    func test_twoRowChrome_topResolve_keepsFullFrameInsideNarrowSafeAreas() {
+        for screenWidth in [375.0, 390.0, 402.0] {
+            let safe = CGRect(x: 8, y: 47, width: screenWidth - 16, height: 700)
+            let layout = PillChromeL1Layout.resolve(
+                toolIDs: (0..<6).map { "tool.\($0)" },
+                availableWidth: safe.width,
+                navigationWidth: PillChromeL1Layout.navigationWidth(
+                    showsOutHandle: true,
+                    showsDepthBreadcrumb: true
+                ),
+                showsHub: true,
+                showsCollapse: true
+            )
+            XCTAssertEqual(layout.rowCount, 2)
+            let size = CGSize(
+                width: layout.totalWidth,
+                height: layout.chromeHeight(barHeight: 46, toolHeight: 34, lineSpacing: 6)
+            )
+            let frame = PillFloat.resolveFrame(
+                anchorUnit: CGPoint(x: 0, y: 0),
+                in: safe,
+                size: size,
+                margin: 4
+            )
+
+            XCTAssertGreaterThanOrEqual(frame.minX, safe.minX + 4 - 0.001)
+            XCTAssertLessThanOrEqual(frame.maxX, safe.maxX - 4 + 0.001)
+            XCTAssertGreaterThanOrEqual(frame.minY, safe.minY + 4 - 0.001)
+            XCTAssertLessThanOrEqual(frame.maxY, safe.maxY - 4 + 0.001)
+        }
+    }
+
+    func test_singleRowFrame_preservesExistingCentrePlacement() {
+        let size = CGSize(width: 300, height: 46)
+        let desired = CGPoint(x: 200, y: 300)
+        let frame = PillFloat.clampedFrame(around: desired, in: safe, size: size, margin: 4)
+
+        XCTAssertEqual(frame.midX, desired.x, accuracy: 0.001)
+        XCTAssertEqual(frame.midY, desired.y, accuracy: 0.001)
+        XCTAssertEqual(frame.minY, desired.y - 23, accuracy: 0.001)
+    }
+
     func test_defaultRest_isLayoutSafe_forEverySurface() {
         for surface in PillSurface.allCases {
             let rest = PillRest.defaultRest(for: surface)

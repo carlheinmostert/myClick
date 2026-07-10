@@ -118,10 +118,10 @@ struct MyClicksHubView: View {
     /// The footer's ALWAYS-shown "last updated" line — renders regardless of staleness, so a successful
     /// manual refresh visibly advances to "just now" instead of the footer disappearing (the old
     /// `hubIsStale`-gated behaviour made a successful sync look like nothing happened).
-    static func lastUpdatedCopy(lastSynced: Date) -> String {
+    static func lastUpdatedCopy(lastSynced: Date, relativeTo now: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        let relative = formatter.localizedString(for: lastSynced, relativeTo: Date())
+        let relative = formatter.localizedString(for: lastSynced, relativeTo: now)
         return "Clicks list last updated \(relative)."
     }
 
@@ -263,10 +263,7 @@ struct MyClicksHubView: View {
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         Task { await manualRefresh() }
                     } label: {
@@ -274,7 +271,7 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-refresh")
                     .accessibilityLabel("Refresh Clicks list")
-                    // The "+ Add a Click" labelled button, pinned to the title bar top-right (item 19).
+                    // The "+ Add a Click" labelled button, pinned beside Refresh on the title bar's left.
                     Button {
                         showCreate = true
                     } label: {
@@ -282,6 +279,9 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-add-click")
                     .accessibilityLabel("Add a Click")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
@@ -622,16 +622,11 @@ private struct HubRowList: View, Equatable {
         "No Clicks are set to recognise people everywhere. Only your family will be recognised in photos until you add or enable one."
 
     var body: some View {
-        // ONE shared TimelineView clock for every streaming row's Matrix rain (MED-2 hub variant) — avoids N
-        // independent animation drivers while scrolling.
-        TimelineView(.animation) { timeline in
-            let rainNow = timeline.date.timeIntervalSinceReferenceDate
-            listBody(rainNow: rainNow)
-        }
+        listBody()
     }
 
     @ViewBuilder
-    private func listBody(rainNow: TimeInterval) -> some View {
+    private func listBody() -> some View {
         List {
             if hubNeedsConnect {
                 Section {
@@ -651,7 +646,7 @@ private struct HubRowList: View, Equatable {
 
             Section {
                 ForEach(everywhereClicks) { row in
-                    clickRow(row, unavailableReason: nil, rainNow: rainNow)
+                    clickRow(row, unavailableReason: nil)
                 }
                 if everywhereClicks.isEmpty {
                     Text(Self.everywhereEmptyCopy)
@@ -668,7 +663,7 @@ private struct HubRowList: View, Equatable {
                 // manual refresh are secondary cues stacked underneath, not gates on visibility.
                 VStack(alignment: .leading, spacing: 2) {
                     if let synced = hubLastSyncedAt {
-                        Text(MyClicksHubView.lastUpdatedCopy(lastSynced: synced)).onFrostedBackdrop()
+                        HubLastUpdatedText(lastSynced: synced)
                     }
                     if hubRefreshFailed {
                         Text(MyClicksHubView.refreshFailedCopy)
@@ -686,7 +681,7 @@ private struct HubRowList: View, Equatable {
             ForEach(placeSections) { section in
                 Section {
                     ForEach(section.clicks) { row in
-                        clickRow(row, unavailableReason: nil, rainNow: rainNow)
+                        clickRow(row, unavailableReason: nil)
                     }
                 } header: {
                     Text(section.label)
@@ -698,7 +693,7 @@ private struct HubRowList: View, Equatable {
             if !unavailableEntries.isEmpty {
                 Section {
                     ForEach(unavailableEntries) { entry in
-                        clickRow(entry.row, unavailableReason: entry.reason, rainNow: rainNow)
+                        clickRow(entry.row, unavailableReason: entry.reason)
                     }
                 } header: {
                     Text("Unavailable")
@@ -727,11 +722,9 @@ private struct HubRowList: View, Equatable {
     // MARK: - Rows
 
     @ViewBuilder private func clickRow(_ row: MyClickRow,
-                                       unavailableReason: String?,
-                                       rainNow: TimeInterval) -> some View {
+                                       unavailableReason: String?) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
-                                  seed: MatrixFlowView.clickSeed(for: row.clickID),
-                                  rainNow: rainNow) {
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
             HStack(spacing: 12) {
                 actionRail(for: row)
 
@@ -884,6 +877,19 @@ private struct HubRowList: View, Equatable {
             return "\(mine)"
         }
         return "\(mine)/\(total)"
+    }
+}
+
+/// Refreshes only the relative-time footer once per minute. The Hub's `List` and rows remain outside this
+/// timeline so scrolling never inherits an animation-rate invalidation clock.
+private struct HubLastUpdatedText: View {
+    let lastSynced: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            Text(MyClicksHubView.lastUpdatedCopy(lastSynced: lastSynced, relativeTo: timeline.date))
+                .onFrostedBackdrop()
+        }
     }
 }
 

@@ -36,6 +36,23 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(items.first?.thumbnail.width, 16)
     }
 
+    func test_putUndecidedReceipt_matchesCommittedItemMetadata() throws {
+        let store = try makeStore()
+        let clickIDs = [UUID(), UUID()]
+        let receipt = try store.putUndecidedWithReceipt(
+            original: solid(16, 50), render: solid(16, 200), faces: [],
+            mode: ProvenanceStamp.Mode.import.rawValue, clickRefs: clickIDs,
+            styleToken: ObscureStyle.sticker(.heart).token)
+
+        let committed = try XCTUnwrap(store.loadAll().first)
+        XCTAssertEqual(receipt.id, committed.id)
+        XCTAssertEqual(receipt.createdAt, committed.createdAt)
+        XCTAssertEqual(receipt.displayOrder, committed.displayOrder)
+        XCTAssertEqual(receipt.mode, committed.mode)
+        XCTAssertEqual(receipt.clickRefs, committed.clickRefs)
+        XCTAssertEqual(receipt.styleToken, committed.styleToken)
+    }
+
     func test_loadAll_bringsThumbnailsNotFullRenders_forLargeImages() throws {
         // The burst-crash fix (wave-lazy-render): loadAll must NOT decode the full render into memory — it brings
         // a small thumbnail (longest side <= the cap) regardless of how large the render is. decryptRender brings

@@ -132,6 +132,14 @@ final class StreamHolder: ObservableObject {
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
 }
 
+/// Camera edge peanuts are only useful while the camera occupies a portrait-oriented screen. Keeping this
+/// predicate separate from the shell makes the visibility contract testable and lets hidden glyph clocks stop.
+enum RingCameraPeanutVisibility {
+    static func isVisible(onCamera: Bool, orientation: ViewfinderPhysicalOrientation) -> Bool {
+        onCamera && orientation == .portrait
+    }
+}
+
 struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
@@ -245,6 +253,12 @@ struct RingNavShell: View {
     /// chips or `StreamGridCellMetadataBean`.
     private var streamPeanutHandlesVisible: Bool {
         surface == .stream && !streamHolder.model.streamBeansHidden
+    }
+
+    private var cameraPeanutHandlesVisible: Bool {
+        RingCameraPeanutVisibility.isVisible(
+            onCamera: surface == .camera,
+            orientation: model.physicalOrientation)
     }
 
     var body: some View {
@@ -618,18 +632,18 @@ struct RingNavShell: View {
                              count: inboundUnseenCount,
                              label: "Open the Stream",
                              identifier: "ring-handle-camera-to-stream",
-                             active: surface == .camera) { cross(to: .stream) },
+                             active: cameraPeanutHandlesVisible) { cross(to: .stream) },
                 alignment: .leading,
-                visible: surface == .camera
+                visible: cameraPeanutHandlesVisible
             )
             handleOnly(
                 PeanutHandle(edge: .trailing, destination: .lightTable,
                              count: lightTableReviewCount,
                              label: "Open the Light Table",
                              identifier: "ring-handle-camera-to-lighttable",
-                             active: surface == .camera) { cross(to: .lightTable) },
+                             active: cameraPeanutHandlesVisible) { cross(to: .lightTable) },
                 alignment: .trailing,
-                visible: surface == .camera
+                visible: cameraPeanutHandlesVisible
             )
 
             handleOnly(
@@ -768,10 +782,10 @@ struct RingNavShell: View {
 // SHAPE (founder's pick, replacing the peanut): a vertical HALF-ROUNDED TAB. WIDENED ~50% (#15) to W = 3R
 // (≈60pt) by H = 4.8R (≈96pt) so it fits a THREE-DIGIT notification count AND a slightly bigger destination
 // icon. Rounded (radius `cornerRadius` = 21pt, scaled with the widen) ONLY on the VISIBLE (inner) corners; the
-// screen-edge corners stay square so the tab sits flush against the edge. A thin hairline stroke, filled with
-// translucent neutral chrome that reads over the live camera (monochrome, matching CameraStreamShell's
-// EdgeHandle: ~black 0.34 fill + white 0.28 hairline, white glyph). The legacy `PeanutShape` (below) is
-// retained for comparison but no longer mounted.
+// screen-edge corners stay square so the tab sits flush against the edge. The shared floating-tools glass
+// modifier supplies the same accessibility-aware material/wash/stroke as the toolbar, including its opaque
+// Reduce Transparency fallback and compact-control shadow. The legacy `PeanutShape` (below) is retained for
+// comparison but no longer mounted.
 //
 // CONTENTS:
 //   - TOP lobe: a DESTINATION glyph (camera = SF "camera", light table = SF "rectangle.stack"), at 18pt
@@ -864,10 +878,6 @@ struct PeanutHandle: View {
     /// corners are rounded; the screen-edge corners stay square so the tab sits flush to the edge. Scaled with
     /// the ~50% widen (#15: was 14pt) so the rounding stays proportional to the bigger tab.
     static let cornerRadius: CGFloat = 21
-    /// Fill + hairline chrome (monochrome, matched to EdgeHandle).
-    static let fillOpacity: Double = 0.34
-    static let hairlineOpacity: Double = 0.28
-    static let hairlineWidth: CGFloat = 1
 
     /// REVEAL: the fraction of the handle width that is pushed OFF the screen edge at rest. 0.45 off => 55%
     /// visible (the founder's tuned reveal). The SAME magnitude is used on both edges (mirrored sign), so the
@@ -985,13 +995,9 @@ struct PeanutHandle: View {
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .topLeading) {
-                tabShape()
-                    .fill(Color.black.opacity(Self.fillOpacity))
-                    .overlay(
-                        tabShape()
-                            .stroke(Color.white.opacity(Self.hairlineOpacity), lineWidth: Self.hairlineWidth)
-                    )
+                Color.clear
                     .frame(width: shapeWidth, height: shapeHeight)
+                    .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
 
                 // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
                 // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
