@@ -45,8 +45,8 @@ struct PillL1Chip: View {
     @ViewBuilder
     private func glyphContent(on: Bool, accent: Bool) -> some View {
         let tint: Color = on ? (accent ? .white : .black) : .white
-        // Face / Face blur / Face markers fill ~90% of the disc; other glyphs keep the tighter 0.82 inset.
-        let scale: CGFloat = isFaceCustomGlyph ? 0.90 : 0.82
+        // Face / Face blur / Face markers fill ~75% of the disc; other glyphs keep the tighter 0.82 inset.
+        let scale: CGFloat = isFaceCustomGlyph ? 0.75 : 0.82
         PillGlyphView(glyph: node.glyph, on: on, tint: tint, size: size * scale, isRecording: isRecording)
     }
 
@@ -201,11 +201,11 @@ struct PillL2Tile: View {
         .accessibilityLabel("\(node.label), \(node.statusLine(armed: armed))")
     }
 
-    /// Face custom glyphs fill ~90% of the L2 disc; swatches fill 100%; other glyphs keep 0.60.
+    /// Face custom glyphs fill ~75% of the L2 disc; swatches fill 100%; other glyphs keep 0.60.
     private var glyphScale: CGFloat {
         if isSwatchGlyph { return 1.0 }
         switch node.glyph {
-        case .custom(.faces), .custom(.manualObscure), .custom(.faceMarkers): return 0.90
+        case .custom(.faces), .custom(.manualObscure), .custom(.faceMarkers): return 0.75
         default: return 0.60
         }
     }

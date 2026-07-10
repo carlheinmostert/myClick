@@ -53,7 +53,7 @@ struct ToolIconView: View {
 // MARK: - the shared face (AH19)
 
 /// A small neutral face — head outline, two eyes, a gentle smile — drawn in `tint` and CENTRED in `size`.
-/// Authored so the head fills ~90% of `size` (chip-disc fill target for Faces / Face blur / Face markers).
+/// Authored so the head fills most of `size`; chip-disc fill is set by PillChromeViews (~75%).
 /// Nested callers (blur/markers frames) pass a reduced `size` so the face sits inside their outer ring/box.
 private struct FaceGlyph: View {
     let tint: Color
@@ -62,7 +62,7 @@ private struct FaceGlyph: View {
     var body: some View {
         let u = size / 40
         let c = size / 2
-        // Head diameter 36/40 ≈ 90% of the glyph frame.
+        // Head diameter 36/40 of the glyph frame (disc fill is the outer scale in PillChromeViews).
         ZStack {
             Circle()
                 .stroke(tint, lineWidth: 2.2 * u)
@@ -90,7 +90,7 @@ private struct ManualObscureGlyph: View {
     var body: some View {
         let u = size / 40
         ZStack {
-            // Outer dashed ring fills ~90% of the disc.
+            // Outer dashed ring fills most of the glyph frame (disc fill via PillChromeViews).
             Circle()
                 .stroke(tint, style: StrokeStyle(lineWidth: 2.2 * u, lineCap: .round, dash: [3.4 * u, 2.8 * u]))
                 .frame(width: 36 * u, height: 36 * u)
@@ -110,7 +110,7 @@ private struct FaceMarkersGlyph: View {
     var body: some View {
         let u = size / 40
         ZStack {
-            // Outer marker box fills ~90% of the disc.
+            // Outer marker box fills most of the glyph frame (disc fill via PillChromeViews).
             RoundedRectangle(cornerRadius: 6 * u)
                 .stroke(tint, lineWidth: 2.2 * u)
                 .frame(width: 36 * u, height: 36 * u)

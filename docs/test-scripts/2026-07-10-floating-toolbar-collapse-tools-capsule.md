@@ -2,7 +2,7 @@
 
 Branch `feat/floating-toolbar-designer` · build stamped at install · Debug (`camera.myclick.ios.dev`). Not merged to integ.
 
-Covers model v15 Tools Capsule collapse (item 7) and Face / Face blur / Face markers ~90% disc fill (item 8).
+Covers model v15 Tools Capsule collapse (item 7) and Face / Face blur / Face markers **75%** disc fill (item 8; downgraded from ~90% after device feedback).
 
 ## A. Collapse / expand (Tools Capsule)
 
@@ -14,7 +14,7 @@ Covers model v15 Tools Capsule collapse (item 7) and Face / Face blur / Face mar
 - [ ] 6. Open an L2 (e.g. Faces or Misc), then collapse — L2 is discarded. Expand returns to L1 only (no restored branch).
 - [ ] 7. Collapse on Viewfinder, switch to Light Table (or Stream) — that surface’s own expand/collapse memory is independent. Return to Viewfinder — still collapsed.
 
-## B. Face icons (~90% disc fill)
+## B. Face icons (~75% disc fill)
 
-- [ ] 8. Light Table → Faces L1 chip: face glyph fills most of the circle (~90%), not a tiny face in the middle.
-- [ ] 9. Open Faces L2 — Face blur (dashed ring) and Face markers (boxed face) likewise fill ~90% of their discs.
+- [ ] 8. Light Table → Faces L1 chip: face glyph fills ~75% of the circle (smaller than build 1587’s ~90%; still larger than the old tiny inset).
+- [ ] 9. Open Faces L2 — Face blur (dashed ring) and Face markers (boxed face) likewise fill ~75% of their discs.
