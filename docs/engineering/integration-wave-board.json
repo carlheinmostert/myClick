@@ -916,7 +916,7 @@
               "id": "O3",
               "text": "Publish the same rendered video to My Photos and a Click: My Photos may use its local rendition; the Click must receive a playable recipient-correct obscured movie with audio, never the poster still.",
               "status": "Fail",
-              "notes": "Device report on ORTU build 1570: Click publish sent the poster/still although recipient-specific blur was correct. Fix in progress on fix/click-video-publish; do not merge integ."
+              "notes": "Device report on ORTU build 1570: Click publish sent the poster/still although recipient-specific blur was correct. Fix is in ORTU; build 1576 installed on CHM. Retest required; do not merge integ."
             }
           ],
           "stack": {
@@ -1280,7 +1280,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b65443b3",
+      "tip": "3d39c16d",
       "deviceBuild": null
     }
   ],
