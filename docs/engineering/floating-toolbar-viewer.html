@@ -336,8 +336,134 @@
     }
     .flag.durable { color: #c4a574; border-color: #5a4a28; }
     .flag.conditional { color: var(--warn); border-color: #5a4a18; }
+    .flag.gated { color: #9b7ed8; border-color: #4a3a68; }
     .flag.confirm { color: #e07070; border-color: #5a3030; }
     .flag.discuss { color: #f0c14a; border-color: #5a4a18; background: #2a2410; }
+    .node-row.env-hidden {
+      opacity: 0.28;
+      text-decoration: line-through;
+      text-decoration-color: #5a6068;
+    }
+    .sim-env {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .sim-env select { min-width: 110px; }
+    .pres-badge {
+      font-size: 9px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid #3a4550;
+      color: #9aa8b8;
+      letter-spacing: 0.02em;
+      flex-shrink: 0;
+      font-variant: normal;
+      text-transform: none;
+    }
+    .pres-badge.caption-status { color: #8eb4d8; border-color: #3a5570; }
+    .pres-mock {
+      margin-top: 12px;
+      padding: 12px;
+      background: rgba(0,0,0,0.35);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .pres-mock .pres-title {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .pres-mock .l2-tile-preview {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      min-width: 72px;
+      max-width: 96px;
+      padding: 8px 6px 7px;
+      border-radius: 14px;
+      background: rgba(255,255,255,0.10);
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+    .pres-mock .l2-tile-preview .glyph {
+      width: 28px;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pres-mock .l2-tile-preview .glyph img {
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+    }
+    .pres-mock .l2-tile-preview .glyph .fallback {
+      font-size: 11px;
+      font-weight: 700;
+      color: rgba(255,255,255,0.7);
+    }
+    .pres-mock .l2-tile-preview .labels {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1px;
+      width: 100%;
+    }
+    .pres-mock .l2-tile-preview .caption {
+      font-size: 11px;
+      font-weight: 500;
+      color: rgba(255,255,255,0.92);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pres-mock .l2-tile-preview .status-line {
+      font-size: 10px;
+      font-weight: 400;
+      color: rgba(255,255,255,0.55);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+    }
+    .pres-mock .l1-chip-preview {
+      display: inline-flex;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255,255,255,0.10);
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+    .pres-mock .l1-chip-preview img {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+    }
+    .pres-mock .row-label {
+      font-size: 10px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .pres-mock .pres-rows {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: flex-end;
+    }
     .label { font-weight: 500; }
     .status-dot {
       width: 7px;
@@ -416,6 +542,21 @@
         Jump
         <select id="jump"></select>
       </label>
+      <div class="sim-env" title="Dims gated chips that would not compose for this env">
+        Simulate env
+        <select id="simSurface" aria-label="Simulate surface">
+          <option value="">—</option>
+          <option value="viewfinder">viewfinder</option>
+          <option value="lightTable">lightTable</option>
+          <option value="stream">stream</option>
+        </select>
+        <select id="simMode" aria-label="Simulate mode" disabled>
+          <option value="">mode —</option>
+          <option value="photo">photo</option>
+          <option value="video">video</option>
+          <option value="livePhoto">livePhoto</option>
+        </select>
+      </div>
     </div>
   </header>
 
@@ -464,6 +605,7 @@
     let model = null;
     let selectedId = null;
     let kindFilter = null;
+    let simEnv = { surface: "", mode: "" };
     const expanded = new Set();
     const nodeIndex = new Map();
     const parentIndex = new Map();
@@ -480,6 +622,48 @@
         .replace(/>/g, "&gt;");
     }
 
+    function hasVisibilityGate(node) {
+      const v = node.visibility;
+      if (!v) return false;
+      if (v.default === "hidden") return true;
+      return Array.isArray(v.when) && v.when.length > 0;
+    }
+
+    function predicateMatches(pred, env) {
+      if (!pred || !env) return false;
+      if (pred.surface != null && pred.surface !== env.surface) return false;
+      if (pred.context != null && pred.context !== env.context) return false;
+      if (pred.mode != null) {
+        const modes = Array.isArray(pred.mode) ? pred.mode : [pred.mode];
+        if (!modes.includes(env.mode)) return false;
+      }
+      if (pred.selectionMin != null) {
+        const sel = env.selectionCount != null ? env.selectionCount : 0;
+        if (sel < pred.selectionMin) return false;
+      }
+      if (pred.undoStackNonEmpty != null) {
+        const nonEmpty = !!env.undoStackNonEmpty;
+        if (pred.undoStackNonEmpty !== nonEmpty) return false;
+      }
+      return true;
+    }
+
+    /** Host rule: default + OR(when). Match flips opposite of default. */
+    function isVisibleInEnv(node, env) {
+      const v = node.visibility;
+      if (!v) return true;
+      const def = v.default === "hidden" ? "hidden" : "visible";
+      const when = Array.isArray(v.when) ? v.when : [];
+      if (!env || !env.surface) return def === "visible";
+      const matched = when.some(p => predicateMatches(p, env));
+      if (def === "hidden") return matched;
+      return !matched;
+    }
+
+    function simEnvActive() {
+      return !!(simEnv.surface);
+    }
+
     function kindPill(kindId) {
       const k = kindById(kindId);
       if (!k) return "";
@@ -490,11 +674,130 @@
       const bits = [];
       if (node.durable) bits.push(`<span class="flag durable">durable</span>`);
       if (node.conditional) bits.push(`<span class="flag conditional" title="${escapeAttr(node.conditional)}">conditional</span>`);
+      if (hasVisibilityGate(node)) {
+        const tip = escapeAttr(visibilityTip(node));
+        bits.push(`<span class="flag gated" title="${tip}">gated</span>`);
+      }
       if (node.requiresConfirm) bits.push(`<span class="flag confirm">arm-confirm</span>`);
       if (node.badge) bits.push(`<span class="flag" title="badge: ${escapeAttr(node.badge)}">badge</span>`);
       if (node.status === "discuss") bits.push(`<span class="flag discuss">discuss</span>`);
       if (node.inherits) bits.push(`<span class="flag" title="inherits ${escapeAttr(node.inherits)}">inherits</span>`);
       return bits.join("");
+    }
+
+    function visibilityTip(node) {
+      const v = node.visibility;
+      if (!v) return "";
+      const lines = [`default: ${v.default || "visible"}`];
+      (v.when || []).forEach((p, i) => {
+        const parts = Object.keys(p).map(k => {
+          const val = Array.isArray(p[k]) ? p[k].join("|") : p[k];
+          return `${k}=${val}`;
+        });
+        lines.push(`when[${i}]: ${parts.join(" ∧ ")}`);
+      });
+      return lines.join("\n");
+    }
+
+    function visibilityDetailHtml(node) {
+      const v = node.visibility;
+      if (!v && !hasVisibilityGate(node)) return "";
+      if (!v) return `<dt>Visibility</dt><dd>always visible</dd>`;
+      const when = Array.isArray(v.when) ? v.when : [];
+      let whenHtml = "—";
+      if (when.length) {
+        whenHtml = `<ul style="margin:0;padding-left:16px">${when.map(p => {
+          const parts = Object.keys(p).map(k => {
+            const val = Array.isArray(p[k]) ? `[${p[k].join(", ")}]` : String(p[k]);
+            return `<code>${k}</code>=${val}`;
+          });
+          return `<li>${parts.join(" ∧ ")}</li>`;
+        }).join("")}</ul>`;
+      }
+      const composed = simEnvActive()
+        ? (isVisibleInEnv(node, simEnv) ? "would compose" : "filtered out")
+        : "— (set Simulate env)";
+      return `
+          <dt>Visibility</dt>
+          <dd>
+            default <code>${v.default || "visible"}</code>
+            ${when.length ? ` · when (OR): ${whenHtml}` : " · no when (always default)"}
+            ${simEnvActive() ? `<div style="margin-top:4px;color:var(--muted)">Sim: ${composed}</div>` : ""}
+          </dd>`;
+    }
+
+    function presentationBadge(node) {
+      const p = node.presentation;
+      if (!p || !p.l2) return "";
+      if (p.l2.chrome !== "captionStatus") return "";
+      const kind = (p.l2.status && p.l2.status.kind) || "?";
+      const tip = escapeAttr(
+        `L2 chrome: captionStatus\ncaption: ${p.l2.caption || node.label}\nstatus: ${kind}` +
+        (p.l2.status && p.l2.status.example ? `\nexample: ${p.l2.status.example}` : "")
+      );
+      return `<span class="pres-badge caption-status" title="${tip}">cap+${kind}</span>`;
+    }
+
+    function statusLineExample(status) {
+      if (!status) return "—";
+      switch (status.kind) {
+        case "onOff": return "On / Off";
+        case "branch": return status.example || "Tap to open";
+        case "action": return status.example || "Idle";
+        case "none": return "—";
+        default: return status.kind || "—";
+      }
+    }
+
+    function presentationDetailHtml(node) {
+      const p = node.presentation;
+      if (!p) return "";
+      const l1 = p.l1 || {};
+      const l2 = p.l2 || {};
+      const caption = l2.caption || node.label;
+      const status = l2.status || {};
+      const statusText = statusLineExample(status);
+      const ic = node.icon;
+      let glyphInner = `<span class="fallback">?</span>`;
+      if (ic && (ic.kind === "custom" || ic.kind === "sfSymbol") && ic.file) {
+        glyphInner = `<img src="${iconSrc(ic.file)}" alt="">`;
+      } else if (ic && ic.kind === "textLabel") {
+        glyphInner = `<span class="fallback">Aa</span>`;
+      } else if (ic && ic.kind === "unset") {
+        glyphInner = `<span class="fallback">…</span>`;
+      }
+
+      const l1Block = l1.chrome === "iconOnly"
+        ? `<div>
+            <div class="row-label">L1 · iconOnly</div>
+            <div class="l1-chip-preview">${glyphInner}</div>
+          </div>`
+        : "";
+
+      const l2Block = l2.chrome === "captionStatus"
+        ? `<div>
+            <div class="row-label">L2 · captionStatus · ${escapeAttr(status.kind || "")}</div>
+            <div class="l2-tile-preview">
+              <span class="glyph">${glyphInner}</span>
+              <span class="labels">
+                <span class="caption">${escapeAttr(caption)}</span>
+                <span class="status-line">${escapeAttr(statusText)}</span>
+              </span>
+            </div>
+          </div>`
+        : "";
+
+      return `
+        <div class="pres-mock">
+          <div class="pres-title">Presentation chrome</div>
+          <div class="pres-rows">${l1Block}${l2Block}</div>
+        </div>
+        <dl style="margin-top:12px">
+          <dt>L1 chrome</dt><dd><code>${escapeAttr(l1.chrome || "—")}</code></dd>
+          <dt>L2 chrome</dt><dd><code>${escapeAttr(l2.chrome || "—")}</code></dd>
+          <dt>L2 caption</dt><dd>${escapeAttr(caption)}</dd>
+          <dt>L2 status</dt><dd><code>${escapeAttr(status.kind || "—")}</code>${status.example ? ` · example: <code>${escapeAttr(status.example)}</code>` : ""}</dd>
+        </dl>`;
     }
 
     function iconDir() {
@@ -682,7 +985,7 @@
 
     function renderSurfaceMap() {
       const surfaces = [
-        { id: "pill.surface.viewfinder", name: "Viewfinder", sub: "Anchors + Misc (Mic)" },
+        { id: "pill.surface.viewfinder", name: "Viewfinder", sub: "Anchors + Misc (Mic when video/livePhoto)" },
         { id: "pill.surface.lightTable", name: "Light Table", sub: "Shared + 3 contexts" },
         { id: "pill.surface.stream", name: "Stream", sub: "Direction · Select · Filters · Clicks · Misc" }
       ];
@@ -708,6 +1011,9 @@
       const isOpen = expanded.has(node.id);
       const match = nodeMatchesFilter(node);
       const dim = kindFilter && !match ? " dim" : "";
+      const envHidden = simEnvActive() && hasVisibilityGate(node) && !isVisibleInEnv(node, simEnv)
+        ? " env-hidden"
+        : "";
       const sel = selectedId === node.id ? " selected" : "";
       const twist = hasKids
         ? `<span class="twist">${isOpen ? "▼" : "▶"}</span>`
@@ -719,13 +1025,14 @@
       const icon = iconHtml(node);
 
       let html = `<li class="node" data-id="${node.id}">
-        <div class="node-row${sel}${dim}">
+        <div class="node-row${sel}${dim}${envHidden}">
           ${twist}
           ${ref}
           ${icon}
           <span class="role">${node.role || "node"}</span>
           <span class="label">${node.label}</span>
           ${kind}
+          ${presentationBadge(node)}
           ${flagsHtml(node)}
           <span class="status-dot ${node.status || "planned"}" title="${node.status || "planned"}"></span>
         </div>`;
@@ -774,6 +1081,7 @@
         <h2>${node.ref != null ? `<span class="ref-num">#${node.ref}</span> ` : ""}${node.label}</h2>
         <div class="id">${node.id}</div>
         ${iconDetailHtml(node)}
+        ${presentationDetailHtml(node)}
         <dl>
           <dt>Ref</dt><dd>${refLabel}</dd>
           <dt>Role</dt><dd>${node.role || "—"}</dd>
@@ -781,6 +1089,7 @@
           <dt>Status</dt><dd>${node.status || "planned"}</dd>
           <dt>Durable</dt><dd>${node.durable ? "yes" : "no"}</dd>
           <dt>Conditional</dt><dd>${node.conditional ? `<code>${node.conditional}</code>` : "—"}</dd>
+          ${visibilityDetailHtml(node)}
           <dt>Badge</dt><dd>${node.badge ? `<code>${node.badge}</code>` : "—"}</dd>
           <dt>Arm-confirm</dt><dd>${node.requiresConfirm ? "yes" : "no"}</dd>
           <dt>Inherits</dt><dd>${node.inherits ? `<code>${node.inherits}</code>` : "—"}</dd>
@@ -851,6 +1160,21 @@
       });
     }
 
+    function wireSimEnv() {
+      const surf = document.getElementById("simSurface");
+      const mode = document.getElementById("simMode");
+      const sync = () => {
+        simEnv = { surface: surf.value, mode: mode.value };
+        mode.disabled = surf.value !== "viewfinder";
+        if (surf.value !== "viewfinder") mode.value = "";
+        simEnv.mode = mode.value;
+        renderTree();
+        renderDetail();
+      };
+      surf.addEventListener("change", sync);
+      mode.addEventListener("change", sync);
+    }
+
     async function boot() {
       const res = await fetch(MODEL_URL);
       model = await res.json();
@@ -864,6 +1188,7 @@
       renderTree();
       renderCompTable();
       fillJump();
+      wireSimEnv();
 
       document.getElementById("btnExpand").addEventListener("click", expandAll);
       document.getElementById("btnCollapse").addEventListener("click", collapseToSurfaces);

@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — L2 labeled-tile mockup</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --surface2: #22262e;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --caption: rgba(255, 255, 255, 0.92);
+      --status: rgba(255, 255, 255, 0.55);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #14171c;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--muted); font-size: 13px; max-width: 720px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c8ced6;
+      max-width: 720px;
+    }
+    .callout strong { color: var(--text); font-weight: 600; }
+    .stage {
+      padding: 28px 20px 60px;
+      display: flex;
+      flex-direction: column;
+      gap: 48px;
+      align-items: center;
+    }
+    .scenario {
+      width: 100%;
+      max-width: 420px;
+    }
+    .scenario-label {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .scenario-note {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 10px;
+      line-height: 1.4;
+    }
+
+    /* Floating pill — stacked two rows, not a bottom sheet */
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+    .pill-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 6px;
+    }
+    .pill-row + .pill-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    /* L1 — icon-only chips (compact bar) */
+    .l1-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 44px;
+      gap: 0;
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: default;
+      color: inherit;
+    }
+    .l1-chip .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l1-chip .glyph img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l1-chip.open .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.open .glyph img {
+      filter: none;
+      opacity: 1;
+    }
+    .l1-chip.nav .glyph {
+      background: transparent;
+      border-color: transparent;
+    }
+    .l1-chip .badge {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3px;
+      border-radius: 7px;
+      background: #fff;
+      color: #000;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 14px;
+      text-align: center;
+    }
+    .l1-chip .glyph-wrap { position: relative; }
+
+    /* L2 — ToolCard-style labeled tiles: icon + caption + status */
+    .l2-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 88px;
+      gap: 8px;
+      background: none;
+      border: none;
+      padding: 0 2px;
+      cursor: default;
+      color: inherit;
+    }
+    .l2-tile .glyph {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+      flex-shrink: 0;
+    }
+    .l2-tile .glyph img {
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l2-tile.on .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l2-tile.on .glyph img {
+      filter: none;
+      opacity: 1;
+    }
+    .l2-tile .labels {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      width: 100%;
+    }
+    .l2-tile .caption {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--caption);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .l2-tile .status {
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--status);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    .phone-frame {
+      background:
+        radial-gradient(ellipse 80% 50% at 50% 20%, #1a2230 0%, transparent 60%),
+        linear-gradient(180deg, #12151a 0%, #0a0c0f 100%);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 48px 16px 28px;
+      min-height: 220px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      position: relative;
+    }
+    .phone-frame::before {
+      content: "Light Table · strip";
+      position: absolute;
+      top: 14px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin: 14px 20px 0;
+      font-size: 12px;
+      color: var(--muted);
+      max-width: 720px;
+    }
+    .legend-row span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1px solid var(--chip-ring);
+      background: var(--chip-hollow);
+    }
+    .dot.on { background: #fff; border-color: transparent; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Floating toolbar — L2 labeled tiles</h1>
+    <p class="meta">Design confirmation mock. Not production. Matches ToolCard ToggleTile: caption + On/Off status under icon. L1 stays icon-only.</p>
+  </header>
+
+  <div class="callout">
+    <strong>Mock</strong> — L2 tiles mirror old ToolCard: caption + status under icon. L1 remains icon-only.
+  </div>
+
+  <div class="legend-row">
+    <span><i class="dot"></i> Off / idle (hollow)</span>
+    <span><i class="dot on"></i> On / open (filled, monochrome invert)</span>
+  </div>
+
+  <div class="stage">
+
+    <!-- Scenario 1: Faces L2 -->
+    <section class="scenario">
+      <div class="scenario-label">1 · Faces expanded (Light Table)</div>
+      <div class="phone-frame">
+        <div class="pill" aria-label="Floating tool pill, Faces open">
+          <!-- L1 -->
+          <div class="pill-row" aria-label="L1 icon-only">
+            <button class="l1-chip open" type="button" title="Faces (open)">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Styles">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/paintpalette.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Undo">
+              <span class="glyph-wrap">
+                <span class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></span>
+                <span class="badge">2</span>
+              </span>
+            </button>
+            <button class="l1-chip" type="button" title="Misc">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip nav" type="button" title="myClick">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip nav" type="button" title="Settings">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/gearshape.png" alt=""></span></span>
+            </button>
+          </div>
+          <!-- L2: ToolCard-style labeled toggles -->
+          <div class="pill-row" aria-label="L2 labeled tiles under Faces">
+            <button class="l2-tile on" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/custom_manualObscure.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Face blur</span>
+                <span class="status">On</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/custom_faceMarkers.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Face markers</span>
+                <span class="status">Off</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="scenario-note">L2 matches AH17 ToggleTile: name + compact “On” / “Off”. Chip fill inverts when on. Meaning line stays as transient hint (not permanent on the tile).</p>
+    </section>
+
+    <!-- Scenario 2: Styles L2 -->
+    <section class="scenario">
+      <div class="scenario-label">2 · Styles expanded (branch tiles)</div>
+      <div class="phone-frame">
+        <div class="pill" aria-label="Floating tool pill, Styles open">
+          <div class="pill-row" aria-label="L1 icon-only">
+            <button class="l1-chip" type="button" title="Faces">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip open" type="button" title="Styles (open)">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/paintpalette_fill.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Undo">
+              <span class="glyph-wrap">
+                <span class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></span>
+                <span class="badge">2</span>
+              </span>
+            </button>
+            <button class="l1-chip" type="button" title="Misc">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip nav" type="button" title="myClick">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip nav" type="button" title="Settings">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/gearshape.png" alt=""></span></span>
+            </button>
+          </div>
+          <div class="pill-row" aria-label="L2 Styles family tiles">
+            <button class="l2-tile" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Mosaic</span>
+                <span class="status">3 variants</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/paintpalette.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Painterly</span>
+                <span class="status">2 variants</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/heart.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Sticker</span>
+                <span class="status">Tap to open</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="scenario-note">Branch chips on L2 still get caption + a short status (variant count / affordance), same two-line rhythm as ToolCard — not icon-only.</p>
+    </section>
+
+    <!-- Scenario 3: Filters L2 -->
+    <section class="scenario">
+      <div class="scenario-label">3 · Filters expanded (Stream)</div>
+      <div class="phone-frame">
+        <div class="pill" aria-label="Floating tool pill, Filters open">
+          <div class="pill-row" aria-label="L1 icon-only">
+            <button class="l1-chip" type="button" title="Direction">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/arrow_up_arrow_down.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Select">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/checkmark_circle.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip open" type="button" title="Filters (open)">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/line_3_horizontal_decrease_circle.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Misc">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip nav" type="button" title="myClick">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip nav" type="button" title="Settings">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/gearshape.png" alt=""></span></span>
+            </button>
+          </div>
+          <div class="pill-row" aria-label="L2 Filters toggles">
+            <button class="l2-tile on" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/heart_fill.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Heart</span>
+                <span class="status">On</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/eye_slash.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Show hidden</span>
+                <span class="status">Off</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="glyph"><img src="floating-toolbar-icons/circle_dotted.png" alt=""></span>
+              <span class="labels">
+                <span class="caption">Unseen</span>
+                <span class="status">Off</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="scenario-note">Same AH17 pattern as Faces: caption + On/Off. Unseen would keep its count badge on the glyph in production.</p>
+    </section>
+
+  </div>
+</body>
+</html>

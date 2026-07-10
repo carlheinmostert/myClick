@@ -1,8 +1,8 @@
 {
-  "version": 6,
+  "version": 9,
   "title": "myClick floating toolbar model",
-  "updated": "2026-07-09",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory.",
+  "updated": "2026-07-10",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill \u2014 surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v9: inventory after rebase onto integ/light-table-wave-july \u2014 adds Depth of field + Remove (with brush L2) from live ToggleSpec / BrushSubMenu.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -30,7 +30,7 @@
     },
     {
       "id": "no-duplication",
-      "decision": "Anything already on L1 as its own chip must not reappear under Misc or any deeper bucket. Face blur / Face markers live under Faces — not as separate L1 chips and not under Misc. Heart / Show hidden / Unseen live under Filters — not as separate L1 chips."
+      "decision": "Anything already on L1 as its own chip must not reappear under Misc or any deeper bucket. Face blur / Face markers live under Faces \u2014 not as separate L1 chips and not under Misc. Heart / Show hidden / Unseen live under Filters \u2014 not as separate L1 chips."
     },
     {
       "id": "misc-orphans",
@@ -50,11 +50,11 @@
     },
     {
       "id": "styles-in-tree",
-      "decision": "Styles is an L1 branch. L2 = Mosaic · Painterly · Sticker · App default (conditional). Mosaic/Painterly/Sticker drill the same L2 row into variants. StyleRackView as a sibling overlay goes away."
+      "decision": "Styles is an L1 branch. L2 = Mosaic \u00b7 Painterly \u00b7 Sticker \u00b7 App default (conditional). Mosaic/Painterly/Sticker drill the same L2 row into variants. StyleRackView as a sibling overlay goes away."
     },
     {
       "id": "stream-direction-branch",
-      "decision": "Stream Direction is an L1 branch. L2 = Both · In · Out (StreamSide). Not a cycling action chip."
+      "decision": "Stream Direction is an L1 branch. L2 = Both \u00b7 In \u00b7 Out (StreamSide). Not a cycling action chip."
     },
     {
       "id": "stream-filters-l1",
@@ -62,15 +62,31 @@
     },
     {
       "id": "stream-single-download",
-      "decision": "Stream Misc has one Download action (arm-confirm, selectionCount ≥ 1) — not separate single vs batch. Icon square.and.arrow.down. Retract stays; glyph is arrow.uturn.up (distinct from Undo's arrow.uturn.backward)."
+      "decision": "Stream Misc has one Download action (arm-confirm, selectionCount \u2265 1) \u2014 not separate single vs batch. Icon square.and.arrow.down. Retract stays; glyph is arrow.uturn.up (distinct from Undo's arrow.uturn.backward)."
     },
     {
       "id": "arm-confirm",
       "decision": "Destructive actions keep ActionGate arm-confirm on the chip (first tap arms, second confirms within the window)."
+    },
+    {
+      "id": "l1-icon-l2-caption-status",
+      "decision": "L1 chips are icon-only. L2 (and in-place drill on that row) uses captionStatus chrome \u2014 icon + caption + status line \u2014 mirroring old ToolCard tiles. Mock: floating-toolbar-l2-mockup.html."
+    },
+    {
+      "id": "conditional-visibility",
+      "decision": "Chips may declare optional visibility predicates (visibility.default + visibility.when). Hidden \u2260 removed from the tree \u2014 the node stays in the model for discussion and host wiring. Visibility is orthogonal to badges and to the existing conditional string (e.g. undoStackCount > 0 / selectionCount \u2265 1): those still govern when a chip is relevant or badged; visibility governs whether the host composes it onto L1/L2 at all for the current environment. Host evaluates env (surface, context, mode, \u2026) and filters before composing."
+    },
+    {
+      "id": "dof-remove-modes",
+      "decision": "Depth of field (#61) and Remove (#63) are L1 branches on Light Table. Opening the branch enters the mode (applies DoF / remove-mode) and shows the touch-up brush on L2 (#62 Refine focus / #64 Erase brush). Untoggle tears the mode down. They are mutually exclusive \u2014 exclusive-expand already allows only one L1 branch open. Replaces today's flat ToggleSpec chips + BrushSubMenu cascade under FloatingToolPill.cascade."
+    },
+    {
+      "id": "brush-not-flat-l1",
+      "decision": "The touch-up brush is never a flat always-visible L1 chip. It lives only as L2 under Depth of field or Remove (BrushSubMenu today; L2 captionStatus in the redesign). The retired flat refineFocus ToggleSpec stays in pill.removed."
     }
   ],
   "conventions": {
-    "ref": "Integer #N on every tree node. Prefer citing #N in discussion (e.g. #26). Keep stable once assigned; new nodes take the next free number — never renumber.",
+    "ref": "Integer #N on every tree node. Prefer citing #N in discussion (e.g. #26). Keep stable once assigned; new nodes take the next free number \u2014 never renumber.",
     "id": "Dot-path stable IDs (e.g. pill.surface.lightTable.context.strip.l1.styles). Machine-stable companion to #N.",
     "nodeRoles": {
       "root": "The shared Floating Tool Pill.",
@@ -79,7 +95,7 @@
       "context": "A subview within a surface (strip / loupeAtFit / loupeZoomed) that can delta the tool set.",
       "row": "An L1 or L2 presentation row.",
       "chip": "A single control on a row.",
-      "folder": "Children of a branch chip — shown on L2 (and drilled further in-place)."
+      "folder": "Children of a branch chip \u2014 shown on L2 (and drilled further in-place)."
     },
     "chipKinds": {
       "toggle": "Tap flips state immediately. No L2.",
@@ -87,10 +103,58 @@
       "action": "Tap fires (or arm-confirms) on this row. May be conditional (e.g. Undo only when stack > 0).",
       "navigate": "Tap leaves/covers the current surface (hub, settings). Not part of exclusive expand."
     },
-    "composition": "Effective L1 for a surface = durable.chips + surface.l1 (+ context.overrides). Misc never duplicates an L1 chip id.",
-    "status": "implemented = ships today in some form · partial = exists but wrong chrome · planned = redesign target · discuss = seeded for viewer debate, not locked",
-    "icon": "Every node has an icon object. kind=custom → ToolIconView glyph rendered from ToolIcons.swift geometry (the bar uses these when cardIcon is set); kind=sfSymbol → real SF Symbol PNG; kind=textLabel → Text-only; kind=unset → planned, no glyph yet; kind=none → structural."
+    "composition": "Effective L1 for a surface = durable.chips + surface.l1 (+ context.overrides), after visibility filtering. Misc never duplicates an L1 chip id.",
+    "visibility": {
+      "summary": "Optional on chip nodes. Controls whether the host composes the chip for the current environment. Omit visibility, or default visible with empty/absent when = always visible (legacy behavior).",
+      "shape": {
+        "default": "visible | hidden \u2014 baseline when no when-entry matches",
+        "when": "Array of predicate objects. Entries are OR'd; fields within an entry are AND'd. A match flips the chip to the opposite of default (hidden\u2192visible, visible\u2192hidden)."
+      },
+      "example": {
+        "default": "hidden",
+        "when": [
+          {
+            "surface": "viewfinder",
+            "mode": [
+              "video",
+              "livePhoto"
+            ]
+          }
+        ]
+      },
+      "environmentDimensions": {
+        "surface": "viewfinder | lightTable | stream \u2014 which surface pack is active",
+        "context": "Surface subview when applicable (e.g. strip | loupeAtFit | loupeZoomed on lightTable)",
+        "mode": "Capture / media mode from the modes catalog (viewfinder: photo | video | livePhoto). Extend as needed.",
+        "selectionMin": "Integer \u2014 chip composes only when selectionCount \u2265 this value (aligns with selectionCount conditionals)",
+        "undoStackNonEmpty": "Boolean \u2014 chip composes only when the undo stack is non-empty (aligns with undoStackCount > 0)"
+      },
+      "vsConditional": "The legacy conditional string (and badge) remain for count/relevance semantics. visibility is the generalized env gate used before L1/L2 composition."
+    },
+    "status": "implemented = ships today in some form \u00b7 partial = exists but wrong chrome \u00b7 planned = redesign target \u00b7 discuss = seeded for viewer debate, not locked",
+    "icon": "Every node has an icon object. kind=custom \u2192 ToolIconView glyph rendered from ToolIcons.swift geometry (the bar uses these when cardIcon is set); kind=sfSymbol \u2192 real SF Symbol PNG; kind=textLabel \u2192 Text-only; kind=unset \u2192 planned, no glyph yet; kind=none \u2192 structural.",
+    "presentation": "Optional on chip nodes. Declares chrome per row depth. l1.chrome is always iconOnly (glyph only). l2.chrome is captionStatus (icon + caption + status), matching ToolCard tiles. caption defaults to the chip label when omitted. l2.status.kind: onOff (toggles) | branch (short line e.g. '3 variants' / 'Tap to open'; may include example) | action (idle/armed cue) | none (navigate etc.). See locked decision l1-icon-l2-caption-status."
   },
+  "modes": [
+    {
+      "id": "photo",
+      "label": "Photo",
+      "surface": "viewfinder",
+      "notes": "Still capture. No CaptureMode enum in ViewfinderModel yet \u2014 catalog ids are forward-looking; align with app when the mode switch ships."
+    },
+    {
+      "id": "video",
+      "label": "Video",
+      "surface": "viewfinder",
+      "notes": "Video capture. Mic is relevant."
+    },
+    {
+      "id": "livePhoto",
+      "label": "Live Photo",
+      "surface": "viewfinder",
+      "notes": "Live Photo capture. Mic is relevant (paired movie). camelCase id matches typical Swift case naming."
+    }
+  ],
   "chipKinds": [
     {
       "id": "toggle",
@@ -126,7 +190,7 @@
     "label": "Floating Tool Pill",
     "role": "root",
     "status": "partial",
-    "notes": "One shared pill at ring level — sibling of Stream / Camera / Light Table, not nested under any surface. Chevron + bottom card are REMOVED in this redesign. Max two visible rows.",
+    "notes": "One shared pill at ring level \u2014 sibling of Stream / Camera / Light Table, not nested under any surface. Chevron + bottom card are REMOVED in this redesign. Max two visible rows.",
     "children": [
       {
         "id": "pill.durable",
@@ -152,6 +216,18 @@
               "fileOff": "wifi_slash.png",
               "source": "FloatingToolPill.MyClickBarButton",
               "notes": "Offline swaps to wifi.slash (off field used for offline variant)."
+            },
+            "presentation": {
+              "l1": {
+                "chrome": "iconOnly"
+              },
+              "l2": {
+                "chrome": "captionStatus",
+                "caption": "myClick",
+                "status": {
+                  "kind": "none"
+                }
+              }
             }
           },
           {
@@ -168,13 +244,25 @@
               "on": "gearshape",
               "file": "gearshape.png",
               "source": "FloatingToolPill.SettingsBarButton"
+            },
+            "presentation": {
+              "l1": {
+                "chrome": "iconOnly"
+              },
+              "l2": {
+                "chrome": "captionStatus",
+                "caption": "Settings",
+                "status": {
+                  "kind": "none"
+                }
+              }
             }
           }
         ],
         "ref": 2,
         "icon": {
           "kind": "none",
-          "notes": "Cluster — no chip glyph."
+          "notes": "Cluster \u2014 no chip glyph."
         }
       },
       {
@@ -211,8 +299,20 @@
                         "role": "chip",
                         "kind": "toggle",
                         "status": "partial",
-                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO.",
+                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO. Visible only in video / livePhoto \u2014 irrelevant for still photo.",
                         "ref": 9,
+                        "visibility": {
+                          "default": "hidden",
+                          "when": [
+                            {
+                              "surface": "viewfinder",
+                              "mode": [
+                                "video",
+                                "livePhoto"
+                              ]
+                            }
+                          ]
+                        },
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "mic.fill",
@@ -220,6 +320,18 @@
                           "off": "mic.slash.fill",
                           "fileOff": "mic_slash_fill.png",
                           "source": "ToggleSpec.mic"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Microphone",
+                            "status": {
+                              "kind": "onOff"
+                            }
+                          }
                         }
                       }
                     ],
@@ -227,20 +339,33 @@
                     "icon": {
                       "kind": "unset",
                       "notes": "Misc is planned; no bar glyph assigned yet."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Misc",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
                     }
                   }
                 ],
                 "ref": 7,
                 "icon": {
                   "kind": "none",
-                  "notes": "Row — no chip glyph."
+                  "notes": "Row \u2014 no chip glyph."
                 }
               }
             ],
             "ref": 6,
             "icon": {
               "kind": "none",
-              "notes": "Surface — no chip glyph."
+              "notes": "Surface \u2014 no chip glyph."
             }
           },
           {
@@ -248,7 +373,7 @@
             "label": "Light Table",
             "role": "surface",
             "status": "partial",
-            "notes": "Shared defaults below. Contexts may override/add/hide. Today all three LT surfaces vend the same tool array — contexts exist so loupe can diverge later.",
+            "notes": "Shared defaults below. Contexts may override/add/hide. Today all three LT surfaces vend the same tool array \u2014 contexts exist so loupe can diverge later.",
             "children": [
               {
                 "id": "pill.surface.lightTable.shared",
@@ -282,11 +407,23 @@
                               "kind": "custom",
                               "toolIconKind": "manualObscure",
                               "file": "custom_manualObscure.png",
-                              "source": "ToolIconView / ToggleSpec.manualObscure.cardIcon — BarToggle uses ToolIconView when cardIcon is set",
+                              "source": "ToolIconView / ToggleSpec.manualObscure.cardIcon \u2014 BarToggle uses ToolIconView when cardIcon is set",
                               "notes": "Bar shows the custom face-in-dashed-circle glyph (AH19), NOT hand.draw SF Symbol.",
                               "sfFallback": {
                                 "on": "hand.draw.fill",
                                 "off": "hand.draw"
+                              }
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Face blur",
+                                "status": {
+                                  "kind": "onOff"
+                                }
                               }
                             }
                           },
@@ -302,11 +439,23 @@
                               "kind": "custom",
                               "toolIconKind": "faceMarkers",
                               "file": "custom_faceMarkers.png",
-                              "source": "ToolIconView / ToggleSpec.markers.cardIcon — BarToggle uses ToolIconView when cardIcon is set",
+                              "source": "ToolIconView / ToggleSpec.markers.cardIcon \u2014 BarToggle uses ToolIconView when cardIcon is set",
                               "notes": "Bar shows the custom face-in-rounded-square glyph (AH19), NOT rectangle.dashed SF Symbol.",
                               "sfFallback": {
                                 "on": "rectangle.dashed",
                                 "off": "rectangle.slash"
+                              }
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Face markers",
+                                "status": {
+                                  "kind": "onOff"
+                                }
                               }
                             }
                           }
@@ -317,7 +466,20 @@
                           "toolIconKind": "faces",
                           "file": "custom_faces.png",
                           "source": "FaceGlyph in ToolIcons.swift (shared head+eyes+smile used by manualObscure + faceMarkers)",
-                          "notes": "Larger FaceGlyph only — no dashed circle, no rounded square frame."
+                          "notes": "Larger FaceGlyph only \u2014 no dashed circle, no rounded square frame."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Faces",
+                            "status": {
+                              "kind": "branch",
+                              "example": "Tap to open"
+                            }
+                          }
                         }
                       },
                       {
@@ -326,7 +488,7 @@
                         "role": "chip",
                         "kind": "branch",
                         "status": "planned",
-                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away. L2 = Mosaic · Painterly · Sticker · App default (conditional). Watercolor/Dots live under Painterly, not as Styles L2 siblings.",
+                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away. L2 = Mosaic \u00b7 Painterly \u00b7 Sticker \u00b7 App default (conditional). Watercolor/Dots live under Painterly, not as Styles L2 siblings.",
                         "children": [
                           {
                             "id": "pill.surface.lightTable.shared.l1.styles.mosaic",
@@ -342,12 +504,24 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.square — CIPixellate. StyleRackView subStrip Text(rawValue.capitalized).",
+                                "notes": "ObscureStyle.MosaicVariant.square \u2014 CIPixellate. StyleRackView subStrip Text(rawValue.capitalized).",
                                 "ref": 50,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.square",
-                                  "notes": "Text('Square') — no SF Symbol in the rack."
+                                  "notes": "Text('Square') \u2014 no SF Symbol in the rack."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Square",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               },
                               {
@@ -356,12 +530,24 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.hex — CIHexagonalPixellate. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.MosaicVariant.hex \u2014 CIHexagonalPixellate. StyleRackView subStrip Text.",
                                 "ref": 51,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.hex",
-                                  "notes": "Text('Hex') — no SF Symbol in the rack."
+                                  "notes": "Text('Hex') \u2014 no SF Symbol in the rack."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Hex",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               },
                               {
@@ -370,12 +556,24 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.crystal — CICrystallize. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.MosaicVariant.crystal \u2014 CICrystallize. StyleRackView subStrip Text.",
                                 "ref": 52,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.crystal",
-                                  "notes": "Text('Crystal') — no SF Symbol in the rack."
+                                  "notes": "Text('Crystal') \u2014 no SF Symbol in the rack."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Crystal",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               }
                             ],
@@ -383,7 +581,20 @@
                             "icon": {
                               "kind": "textLabel",
                               "source": "StyleRackView.familyChip",
-                              "notes": "Family chip is Text('Mosaic') — no SF Symbol in the rack today."
+                              "notes": "Family chip is Text('Mosaic') \u2014 no SF Symbol in the rack today."
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Mosaic",
+                                "status": {
+                                  "kind": "branch",
+                                  "example": "3 variants"
+                                }
+                              }
                             }
                           },
                           {
@@ -392,7 +603,7 @@
                             "role": "chip",
                             "kind": "branch",
                             "status": "planned",
-                            "notes": "L2 family grouping ObscureStyle.PainterlyVariant (watercolor + dots). Watercolor (#18) and Dots (#19) are children — not Styles L2 siblings. Drills L2 row into painterly variants.",
+                            "notes": "L2 family grouping ObscureStyle.PainterlyVariant (watercolor + dots). Watercolor (#18) and Dots (#19) are children \u2014 not Styles L2 siblings. Drills L2 row into painterly variants.",
                             "children": [
                               {
                                 "id": "pill.surface.lightTable.shared.l1.styles.painterly.watercolor",
@@ -400,12 +611,24 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.painterly(.watercolor). L3 under Painterly (#56) — not a Styles L2 sibling. Ref #18 kept from former Styles L2 position.",
+                                "notes": "ObscureStyle.painterly(.watercolor). L3 under Painterly (#56) \u2014 not a Styles L2 sibling. Ref #18 kept from former Styles L2 position.",
                                 "ref": 18,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.familyChip / ObscureStyle.PainterlyVariant.watercolor",
-                                  "notes": "Text('Watercolor') — no SF Symbol."
+                                  "notes": "Text('Watercolor') \u2014 no SF Symbol."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Watercolor",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               },
                               {
@@ -414,12 +637,24 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.painterly(.dots) — displayName 'Paint dots' in code; rack chip label is 'Dots'. L3 under Painterly (#56) — not a Styles L2 sibling. Ref #19 kept from former Styles L2 position.",
+                                "notes": "ObscureStyle.painterly(.dots) \u2014 displayName 'Paint dots' in code; rack chip label is 'Dots'. L3 under Painterly (#56) \u2014 not a Styles L2 sibling. Ref #19 kept from former Styles L2 position.",
                                 "ref": 19,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.familyChip / ObscureStyle.PainterlyVariant.dots",
-                                  "notes": "Text('Dots') — no SF Symbol."
+                                  "notes": "Text('Dots') \u2014 no SF Symbol."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Dots",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               }
                             ],
@@ -428,8 +663,21 @@
                               "kind": "sfSymbol",
                               "on": "paintbrush.pointed.fill",
                               "file": "paintbrush_pointed_fill.png",
-                              "source": "Chosen for redesign (Painterly branch) — StyleRackView has no family glyph today",
+                              "source": "Chosen for redesign (Painterly branch) \u2014 StyleRackView has no family glyph today",
                               "notes": "Not drawn in StyleRackView today (families are Text). Candidate bar/L2 glyph for the new branch."
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Painterly",
+                                "status": {
+                                  "kind": "branch",
+                                  "example": "2 variants"
+                                }
+                              }
                             }
                           },
                           {
@@ -451,7 +699,19 @@
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.smiley",
-                                  "notes": "Text('Smiley') — rack is text; asset sticker_smiley exists for fill, not the chip."
+                                  "notes": "Text('Smiley') \u2014 rack is text; asset sticker_smiley exists for fill, not the chip."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Smiley",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               },
                               {
@@ -465,7 +725,19 @@
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.star",
-                                  "notes": "Text('Star') — no SF Symbol on the rack."
+                                  "notes": "Text('Star') \u2014 no SF Symbol on the rack."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Star",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               },
                               {
@@ -479,7 +751,19 @@
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.heart",
-                                  "notes": "Text('Heart') — no SF Symbol on the rack."
+                                  "notes": "Text('Heart') \u2014 no SF Symbol on the rack."
+                                },
+                                "presentation": {
+                                  "l1": {
+                                    "chrome": "iconOnly"
+                                  },
+                                  "l2": {
+                                    "chrome": "captionStatus",
+                                    "caption": "Heart",
+                                    "status": {
+                                      "kind": "action"
+                                    }
+                                  }
                                 }
                               }
                             ],
@@ -487,7 +771,20 @@
                             "icon": {
                               "kind": "textLabel",
                               "source": "StyleRackView.familyChip",
-                              "notes": "Family chip is Text('Sticker') — no SF Symbol."
+                              "notes": "Family chip is Text('Sticker') \u2014 no SF Symbol."
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Sticker",
+                                "status": {
+                                  "kind": "branch",
+                                  "example": "Tap to open"
+                                }
+                              }
                             }
                           },
                           {
@@ -501,9 +798,21 @@
                             "icon": {
                               "kind": "textLabel",
                               "source": "StyleRackView clear button",
-                              "notes": "Text('App default') capsule — no SF Symbol."
+                              "notes": "Text('App default') capsule \u2014 no SF Symbol."
                             },
-                            "conditional": "isOverridden"
+                            "conditional": "isOverridden",
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "App default",
+                                "status": {
+                                  "kind": "action"
+                                }
+                              }
+                            }
                           }
                         ],
                         "ref": 15,
@@ -514,6 +823,140 @@
                           "off": "paintpalette",
                           "fileOff": "paintpalette.png",
                           "source": "ToggleSpec.styles"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Styles",
+                            "status": {
+                              "kind": "branch",
+                              "example": "Tap to open"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.depthOfField",
+                        "label": "Depth of field",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "partial",
+                        "notes": "Live today as ToggleSpec.depthOfField bar chip (camera.aperture, accentWhenOn) that applies per-photo DoF and raises BrushSubMenu cascade (Refine focus). Redesign: L1 branch \u2014 open = mode on + L2 brush; untoggle = tear down. Mutually exclusive with Remove (#63). Source: lightTableTools + session.toggleDepthOfFieldMode + activeCascade.",
+                        "children": [
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.depthOfField.refineFocus",
+                            "label": "Refine focus",
+                            "role": "chip",
+                            "kind": "toggle",
+                            "status": "partial",
+                            "notes": "BrushSubMenu under DoF \u2014 paintbrush.pointed.fill; tap arms/disarms session.dofBrushMode. Never auto-arms when DoF opens. L2 captionStatus in redesign.",
+                            "ref": 62,
+                            "icon": {
+                              "kind": "sfSymbol",
+                              "on": "paintbrush.pointed.fill",
+                              "file": "paintbrush_pointed_fill.png",
+                              "source": "BrushSubMenu (modeID dof)",
+                              "notes": "Same SF Symbol as Painterly (#56) candidate glyph \u2014 context distinguishes."
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Refine focus",
+                                "status": {
+                                  "kind": "onOff"
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "ref": 61,
+                        "icon": {
+                          "kind": "sfSymbol",
+                          "on": "camera.aperture",
+                          "file": "camera_aperture.png",
+                          "off": "camera.aperture",
+                          "fileOff": "camera_aperture.png",
+                          "source": "ToggleSpec.depthOfField",
+                          "notes": "No filled variant \u2014 accent/fill carries ON state today."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Depth of field",
+                            "status": {
+                              "kind": "branch",
+                              "example": "Refine focus"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.remove",
+                        "label": "Remove",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "partial",
+                        "notes": "Live today as ToggleSpec.remove bar chip (person.slash, accentWhenOn) that enters remove-mode and raises BrushSubMenu cascade (Erase brush). Redesign: L1 branch \u2014 open = mode on + L2 brush; untoggle = tear down. Mutually exclusive with Depth of field (#61). Source: lightTableTools + session.toggleRemoveMode + activeCascade.",
+                        "children": [
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.remove.eraseBrush",
+                            "label": "Erase brush",
+                            "role": "chip",
+                            "kind": "toggle",
+                            "status": "partial",
+                            "notes": "BrushSubMenu under Remove \u2014 paintbrush.pointed.fill; tap arms/disarms session.removeBrushMode. Never auto-arms when Remove opens. L2 captionStatus in redesign.",
+                            "ref": 64,
+                            "icon": {
+                              "kind": "sfSymbol",
+                              "on": "paintbrush.pointed.fill",
+                              "file": "paintbrush_pointed_fill.png",
+                              "source": "BrushSubMenu (modeID remove)"
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Erase brush",
+                                "status": {
+                                  "kind": "onOff"
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "ref": 63,
+                        "icon": {
+                          "kind": "sfSymbol",
+                          "on": "person.slash",
+                          "file": "person_slash.png",
+                          "off": "person.slash",
+                          "fileOff": "person_slash.png",
+                          "source": "ToggleSpec.remove",
+                          "notes": "No distinct filled variant \u2014 accent/fill carries ON state today."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Remove",
+                            "status": {
+                              "kind": "branch",
+                              "example": "Erase brush"
+                            }
+                          }
                         }
                       },
                       {
@@ -525,14 +968,26 @@
                         "conditional": "undoStackCount > 0",
                         "badge": "undoStackCount",
                         "requiresConfirm": false,
-                        "status": "planned",
-                        "notes": "L1 when relevant, with stack-count badge. NOT under Misc. Replaces today's transient undo chip + card Undo mirror.",
+                        "status": "partial",
+                        "notes": "L1 when relevant, with stack-count badge. NOT under Misc. Replaces today's transient undo chip + card Undo mirror. Live: shred undo window OR ADR-0035 photo edit-stack (editUndoDepth badge on FloatingToolPill). Develop remains non-undoable (leak boundary).",
                         "ref": 23,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "arrow.uturn.backward",
                           "file": "arrow_uturn_backward.png",
                           "source": "FloatingToolPill UndoBarChip / PillTool undo"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Undo",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
                         }
                       },
                       {
@@ -549,7 +1004,7 @@
                             "role": "chip",
                             "kind": "toggle",
                             "status": "partial",
-                            "notes": "Was card-only.",
+                            "notes": "Was card-only. Always visible for now (Light Table mute / playback). TODO: split capture-mute vs playback-mute and gate if needed \u2014 Carl's visibility example was viewfinder-only.",
                             "ref": 25,
                             "icon": {
                               "kind": "sfSymbol",
@@ -558,6 +1013,18 @@
                               "off": "mic.slash.fill",
                               "fileOff": "mic_slash_fill.png",
                               "source": "ToggleSpec.mic"
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Microphone",
+                                "status": {
+                                  "kind": "onOff"
+                                }
+                              }
                             }
                           },
                           {
@@ -573,10 +1040,22 @@
                               "kind": "custom",
                               "toolIconKind": "shredAll",
                               "file": "custom_shredAll.png",
-                              "source": "ToolIconView / PillTool shred cardIcon: .shredAll — ActionTile (and future L2) uses ToolIconView",
+                              "source": "ToolIconView / PillTool shred cardIcon: .shredAll \u2014 ActionTile (and future L2) uses ToolIconView",
                               "notes": "Custom photo-through-laser shred glyph. SF Symbol trash is only the staticGlyph fallback.",
                               "sfFallback": {
                                 "on": "trash"
+                              }
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Shred",
+                                "status": {
+                                  "kind": "action"
+                                }
                               }
                             }
                           },
@@ -594,6 +1073,18 @@
                               "on": "tray.and.arrow.down",
                               "file": "tray_and_arrow_down.png",
                               "source": "PillTool import staticGlyph"
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Import",
+                                "status": {
+                                  "kind": "action"
+                                }
+                              }
                             }
                           }
                         ],
@@ -601,20 +1092,33 @@
                         "icon": {
                           "kind": "unset",
                           "notes": "Misc is planned; no bar glyph assigned yet."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Misc",
+                            "status": {
+                              "kind": "branch",
+                              "example": "Tap to open"
+                            }
+                          }
                         }
                       }
                     ],
                     "ref": 12,
                     "icon": {
                       "kind": "none",
-                      "notes": "Row — no chip glyph."
+                      "notes": "Row \u2014 no chip glyph."
                     }
                   }
                 ],
                 "ref": 11,
                 "icon": {
                   "kind": "none",
-                  "notes": "Cluster — no chip glyph."
+                  "notes": "Cluster \u2014 no chip glyph."
                 }
               },
               {
@@ -622,7 +1126,7 @@
                 "label": "Contexts",
                 "role": "cluster",
                 "status": "planned",
-                "notes": "Inherit shared.l1. Override / add / hide per context. Today deltas are empty (same tools everywhere) — nodes exist so double-tap-into-photo can diverge.",
+                "notes": "Inherit shared.l1. Override / add / hide per context. Today deltas are empty (same tools everywhere) \u2014 nodes exist so double-tap-into-photo can diverge.",
                 "children": [
                   {
                     "id": "pill.surface.lightTable.context.strip",
@@ -636,7 +1140,7 @@
                     "ref": 29,
                     "icon": {
                       "kind": "none",
-                      "notes": "Context — no chip glyph."
+                      "notes": "Context \u2014 no chip glyph."
                     }
                   },
                   {
@@ -645,13 +1149,13 @@
                     "role": "context",
                     "inherits": "pill.surface.lightTable.shared.l1",
                     "status": "planned",
-                    "notes": "Double-tap into photo, zoom ≤ fit. Persist key: loupeAtFit.<orientation>. Ready for action deltas.",
+                    "notes": "Double-tap into photo, zoom \u2264 fit. Persist key: loupeAtFit.<orientation>. Ready for action deltas.",
                     "overrides": [],
                     "children": [],
                     "ref": 30,
                     "icon": {
                       "kind": "none",
-                      "notes": "Context — no chip glyph."
+                      "notes": "Context \u2014 no chip glyph."
                     }
                   },
                   {
@@ -666,21 +1170,21 @@
                     "ref": 31,
                     "icon": {
                       "kind": "none",
-                      "notes": "Context — no chip glyph."
+                      "notes": "Context \u2014 no chip glyph."
                     }
                   }
                 ],
                 "ref": 28,
                 "icon": {
                   "kind": "none",
-                  "notes": "Cluster — no chip glyph."
+                  "notes": "Cluster \u2014 no chip glyph."
                 }
               }
             ],
             "ref": 10,
             "icon": {
               "kind": "none",
-              "notes": "Surface — no chip glyph."
+              "notes": "Surface \u2014 no chip glyph."
             }
           },
           {
@@ -688,7 +1192,7 @@
             "label": "Stream",
             "role": "surface",
             "status": "planned",
-            "notes": "L1 = Direction · Select · Filters · Clicks · Misc. Heart/Show hidden/Unseen under Filters; Direction is a branch (Both/In/Out); Misc has one Download + Retract.",
+            "notes": "L1 = Direction \u00b7 Select \u00b7 Filters \u00b7 Clicks \u00b7 Misc. Heart/Show hidden/Unseen under Filters; Direction is a branch (Both/In/Out); Misc has one Download + Retract.",
             "children": [
               {
                 "id": "pill.surface.stream.l1",
@@ -702,7 +1206,7 @@
                     "role": "chip",
                     "kind": "branch",
                     "status": "planned",
-                    "notes": "Was a cycling action chip. Now an L1 branch. L2 = Both · In · Out (StreamSide). Parent icon defaults to Both glyph; selecting a child sets side.",
+                    "notes": "Was a cycling action chip. Now an L1 branch. L2 = Both \u00b7 In \u00b7 Out (StreamSide). Parent icon defaults to Both glyph; selecting a child sets side.",
                     "children": [
                       {
                         "id": "pill.surface.stream.l1.direction.both",
@@ -710,13 +1214,25 @@
                         "role": "chip",
                         "kind": "action",
                         "status": "planned",
-                        "notes": "StreamSide.both — merged feed. Glyph from StreamSide.directionGlyph.",
+                        "notes": "StreamSide.both \u2014 merged feed. Glyph from StreamSide.directionGlyph.",
                         "ref": 57,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "arrow.up.arrow.down",
                           "file": "arrow_up_arrow_down.png",
                           "source": "StreamSide.both.directionGlyph"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Both",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
                         }
                       },
                       {
@@ -725,13 +1241,25 @@
                         "role": "chip",
                         "kind": "action",
                         "status": "planned",
-                        "notes": "StreamSide.inbound — what you receive.",
+                        "notes": "StreamSide.inbound \u2014 what you receive.",
                         "ref": 58,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "arrow.down",
                           "file": "arrow_down.png",
                           "source": "StreamSide.inbound.directionGlyph"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "In",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
                         }
                       },
                       {
@@ -740,13 +1268,25 @@
                         "role": "chip",
                         "kind": "action",
                         "status": "planned",
-                        "notes": "StreamSide.outbound — what you publish.",
+                        "notes": "StreamSide.outbound \u2014 what you publish.",
                         "ref": 59,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "arrow.up",
                           "file": "arrow_up.png",
                           "source": "StreamSide.outbound.directionGlyph"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Out",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
                         }
                       }
                     ],
@@ -757,6 +1297,19 @@
                       "file": "arrow_up_arrow_down.png",
                       "source": "StreamSide.directionGlyph (Both default on parent)",
                       "notes": "Parent shows current side glyph; default Both = arrow.up.arrow.down."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Direction",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
                     }
                   },
                   {
@@ -774,6 +1327,18 @@
                       "off": "checkmark.circle",
                       "fileOff": "checkmark_circle.png",
                       "source": "StreamToolPillContent select toggle"
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Select",
+                        "status": {
+                          "kind": "onOff"
+                        }
+                      }
                     }
                   },
                   {
@@ -799,6 +1364,18 @@
                           "off": "heart",
                           "fileOff": "heart.png",
                           "source": "StreamHeartFilterToggle / bar heart chip"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Heart",
+                            "status": {
+                              "kind": "onOff"
+                            }
+                          }
                         }
                       },
                       {
@@ -817,6 +1394,18 @@
                           "fileOff": "eye_slash.png",
                           "source": "StreamToolPillContent show-hidden toggle",
                           "notes": "ON (showing hidden)=eye; OFF=eye.slash."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Show hidden",
+                            "status": {
+                              "kind": "onOff"
+                            }
+                          }
                         }
                       },
                       {
@@ -833,6 +1422,18 @@
                           "on": "circle.dotted",
                           "file": "circle_dotted.png",
                           "source": "StreamToolPillContent unseen filter chip"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Unseen",
+                            "status": {
+                              "kind": "onOff"
+                            }
+                          }
                         }
                       }
                     ],
@@ -842,7 +1443,20 @@
                       "on": "line.3.horizontal.decrease.circle",
                       "file": "line_3_horizontal_decrease_circle.png",
                       "source": "Chosen for redesign (Filters branch)",
-                      "notes": "Filter funnel-in-circle — groups Heart / Show hidden / Unseen."
+                      "notes": "Filter funnel-in-circle \u2014 groups Heart / Show hidden / Unseen."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Filters",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
                     }
                   },
                   {
@@ -863,14 +1477,27 @@
                         "icon": {
                           "kind": "textLabel",
                           "source": "StreamFilterPills",
-                          "notes": "Each Click is a Text(name) capsule — no SF Symbol."
+                          "notes": "Each Click is a Text(name) capsule \u2014 no SF Symbol."
                         }
                       }
                     ],
                     "ref": 39,
                     "icon": {
                       "kind": "unset",
-                      "notes": "Proposed Clicks branch — no bar glyph assigned yet. Children are text capsules today."
+                      "notes": "Proposed Clicks branch \u2014 no bar glyph assigned yet. Children are text capsules today."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Clicks",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
                     }
                   },
                   {
@@ -879,7 +1506,7 @@
                     "role": "chip",
                     "kind": "branch",
                     "status": "planned",
-                    "notes": "Transfer orphans: one Download (selectionCount ≥ 1) + Retract. Batch download (#43) retired — merged into Download.",
+                    "notes": "Transfer orphans: one Download (selectionCount \u2265 1) + Retract. Batch download (#43) retired \u2014 merged into Download.",
                     "children": [
                       {
                         "id": "pill.surface.stream.l1.misc.download",
@@ -889,13 +1516,25 @@
                         "requiresConfirm": true,
                         "conditional": "selectionCount >= 1",
                         "status": "planned",
-                        "notes": "Selected photo(s) → Photos. One chip for single or batch (selectionCount ≥ 1). Arm-confirm (leak boundary). Replaces former single (#42) + batch (#43) pair.",
+                        "notes": "Selected photo(s) \u2192 Photos. One chip for single or batch (selectionCount \u2265 1). Arm-confirm (leak boundary). Replaces former single (#42) + batch (#43) pair.",
                         "ref": 42,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "square.and.arrow.down",
                           "file": "square_and_arrow_down.png",
-                          "source": "StreamActionTile Download — unified single/batch"
+                          "source": "StreamActionTile Download \u2014 unified single/batch"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Download",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
                         }
                       },
                       {
@@ -905,14 +1544,26 @@
                         "kind": "action",
                         "requiresConfirm": true,
                         "status": "planned",
-                        "notes": "Pull back own outbound publish. Arm-confirm. Glyph arrow.uturn.up — must NOT match Undo's arrow.uturn.backward.",
+                        "notes": "Pull back own outbound publish. Arm-confirm. Glyph arrow.uturn.up \u2014 must NOT match Undo's arrow.uturn.backward.",
                         "ref": 44,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "arrow.uturn.up",
                           "file": "arrow_uturn_up.png",
-                          "source": "Chosen for redesign — distinct from Undo (arrow.uturn.backward)",
+                          "source": "Chosen for redesign \u2014 distinct from Undo (arrow.uturn.backward)",
                           "notes": "Was arrow.uturn.backward (collided with Undo). Now arrow.uturn.up."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Retract",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
                         }
                       }
                     ],
@@ -920,27 +1571,40 @@
                     "icon": {
                       "kind": "unset",
                       "notes": "Misc is planned; no bar glyph assigned yet."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Misc",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
                     }
                   }
                 ],
                 "ref": 33,
                 "icon": {
                   "kind": "none",
-                  "notes": "Row — no chip glyph."
+                  "notes": "Row \u2014 no chip glyph."
                 }
               }
             ],
             "ref": 32,
             "icon": {
               "kind": "none",
-              "notes": "Surface — no chip glyph."
+              "notes": "Surface \u2014 no chip glyph."
             }
           }
         ],
         "ref": 5,
         "icon": {
           "kind": "none",
-          "notes": "Cluster — no chip glyph."
+          "notes": "Cluster \u2014 no chip glyph."
         }
       },
       {
@@ -973,7 +1637,7 @@
             "ref": 47,
             "icon": {
               "kind": "none",
-              "notes": "Sheet chrome — not a single chip glyph."
+              "notes": "Sheet chrome \u2014 not a single chip glyph."
             }
           },
           {
@@ -985,7 +1649,7 @@
             "ref": 48,
             "icon": {
               "kind": "none",
-              "notes": "Overlay chrome — family chips are text labels."
+              "notes": "Overlay chrome \u2014 family chips are text labels."
             }
           },
           {
@@ -993,11 +1657,11 @@
             "label": "Mosaic variants folder (#17)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE. Was a folder placeholder under Mosaic. Replaced by explicit Square (#50) / Hex (#51) / Crystal (#52) chips. Ref #17 retired — do not reuse.",
+            "notes": "GONE. Was a folder placeholder under Mosaic. Replaced by explicit Square (#50) / Hex (#51) / Crystal (#52) chips. Ref #17 retired \u2014 do not reuse.",
             "ref": 17,
             "icon": {
               "kind": "none",
-              "notes": "Retired placeholder — not a chip glyph."
+              "notes": "Retired placeholder \u2014 not a chip glyph."
             }
           },
           {
@@ -1005,11 +1669,11 @@
             "label": "Sticker glyphs folder (#21)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE. Was a folder placeholder under Sticker. Replaced by explicit Smiley (#53) / Star (#54) / Heart (#55) chips. Ref #21 retired — do not reuse.",
+            "notes": "GONE. Was a folder placeholder under Sticker. Replaced by explicit Smiley (#53) / Star (#54) / Heart (#55) chips. Ref #21 retired \u2014 do not reuse.",
             "ref": 21,
             "icon": {
               "kind": "none",
-              "notes": "Retired placeholder — not a chip glyph."
+              "notes": "Retired placeholder \u2014 not a chip glyph."
             }
           },
           {
@@ -1017,28 +1681,54 @@
             "label": "Batch download (#43)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE. Merged into single Download (#42) under Stream Misc — one chip for selectionCount ≥ 1. Ref #43 retired — do not reuse.",
+            "notes": "GONE. Merged into single Download (#42) under Stream Misc \u2014 one chip for selectionCount \u2265 1. Ref #43 retired \u2014 do not reuse.",
             "ref": 43,
             "icon": {
               "kind": "sfSymbol",
               "on": "square.and.arrow.down.on.square",
               "file": "square_and_arrow_down_on_square.png",
               "source": "Former StreamActionTile Batch download",
-              "notes": "Retired — Download (#42) uses square.and.arrow.down only."
+              "notes": "Retired \u2014 Download (#42) uses square.and.arrow.down only."
+            }
+          },
+          {
+            "id": "pill.removed.refineFocusFlat",
+            "label": "Flat Refine focus chip (#65)",
+            "role": "chip",
+            "status": "planned",
+            "notes": "GONE as a flat always-visible pill toggle (retired 2026-07-08 redesign item 3). Brush now lives only under DoF (#62) / Remove (#64). Ref #65 retired \u2014 do not reuse.",
+            "ref": 65,
+            "icon": {
+              "kind": "sfSymbol",
+              "on": "paintbrush.pointed.fill",
+              "file": "paintbrush_pointed_fill.png",
+              "source": "Former ToggleSpec.refineFocus (retired)"
+            }
+          },
+          {
+            "id": "pill.removed.keepAllDevelopAll",
+            "label": "Keep all / Develop all (#66)",
+            "role": "chip",
+            "status": "planned",
+            "notes": "GONE from lightTableTools (#20). Bulk keep/develop removed \u2014 per-print flick is the leak gate. Custom ToolIconKind.keepAll / developAll glyphs remain in ToolIcons.swift but are unwired. Ref #66 retired \u2014 do not reuse.",
+            "ref": 66,
+            "icon": {
+              "kind": "none",
+              "notes": "Retired bulk actions \u2014 custom keepAll/developAll glyphs unused on the bar."
             }
           }
         ],
         "ref": 45,
         "icon": {
           "kind": "none",
-          "notes": "Cluster — no chip glyph."
+          "notes": "Cluster \u2014 no chip glyph."
         }
       }
     ],
     "ref": 1,
     "icon": {
       "kind": "none",
-      "notes": "Container — no chip glyph."
+      "notes": "Container \u2014 no chip glyph."
     }
   },
   "compositionExamples": [
@@ -1051,7 +1741,7 @@
         "pill.durable.settings",
         "pill.surface.viewfinder.l1.misc"
       ],
-      "note": "Bare camera bar: anchors + Misc (Mic inside)."
+      "note": "Bare camera bar: anchors + Misc. Mic (#9) composes only when mode is video or livePhoto (visibility gate); hidden for photo."
     },
     {
       "id": "lightTable-strip",
@@ -1062,10 +1752,12 @@
         "pill.durable.settings",
         "pill.surface.lightTable.shared.l1.faces",
         "pill.surface.lightTable.shared.l1.styles",
+        "pill.surface.lightTable.shared.l1.depthOfField",
+        "pill.surface.lightTable.shared.l1.remove",
         "pill.surface.lightTable.shared.l1.undo",
         "pill.surface.lightTable.shared.l1.misc"
       ],
-      "note": "Faces (#49) branches to Face blur (#13) / Face markers (#14). Undo only when undoStackCount > 0. Misc holds Mic / Shred / Import."
+      "note": "Faces (#49) \u2192 Face blur/markers. Styles (#15) \u2192 Mosaic/Painterly/Sticker/App default. DoF (#61) \u2192 Refine focus (#62). Remove (#63) \u2192 Erase brush (#64). Undo (#23) when stack > 0. Misc \u2192 Mic/Shred/Import. Loupe contexts inherit the same shared L1."
     },
     {
       "id": "stream-default",
@@ -1080,7 +1772,7 @@
         "pill.surface.stream.l1.clicks",
         "pill.surface.stream.l1.misc"
       ],
-      "note": "Direction (#34) → Both/In/Out. Filters (#60) → Heart/Show hidden/Unseen. Misc → Download (#42, selectionCount ≥ 1) + Retract (#44, arrow.uturn.up)."
+      "note": "Direction (#34) \u2192 Both/In/Out. Filters (#60) \u2192 Heart/Show hidden/Unseen. Misc \u2192 Download (#42, selectionCount \u2265 1) + Retract (#44, arrow.uturn.up)."
     }
   ],
   "iconAssets": {
