@@ -75,13 +75,28 @@ enum PillStatusKind: Equatable {
     case branch
     case action
     case none
+    /// multiSelectCloud — filled invert vs hollow; no On/Off text.
+    case contrastOnly
 }
 
-/// Glyph source for a chip — SF Symbol pair, custom ToolIconView kind, shutter miniature, or unset.
+/// L2 presentation chrome (model `presentation.l2.chrome`).
+enum PillL2Chrome: Equatable {
+    /// Default — icon + caption + status line (ToolCard-style tiles).
+    case captionStatus
+    /// Wrapping name-only chip cloud (Stream Click filters). Contrast-only On/Off.
+    case multiSelectCloud
+}
+
+/// Glyph source for a chip — SF Symbol pair, custom ToolIconView kind, shutter miniature,
+/// Settings-equivalent effect swatch, sticker glyph, or unset.
 enum PillGlyph: Equatable {
     case sfSymbol(on: String, off: String?)
     case custom(ToolIconKind)
     case shutter(CaptureMode)
+    /// Live Settings-equivalent obscure preview (`SyntheticFace.swatch` / `StyleSwatchCache`).
+    case effectSwatch(ObscureStyle)
+    /// Bundled sticker glyph asset (`StickerGlyphDisc`).
+    case stickerGlyph(ObscureStyle.StickerGlyph)
     case unset
 }
 
@@ -94,6 +109,8 @@ struct PillNode: Identifiable {
     var statusKind: PillStatusKind
     /// Optional L2 status override (e.g. branch example "3 variants"). When nil, derived from kind/state.
     var statusExample: String? = nil
+    /// L2 chrome for this branch (children inherit the parent's chrome when rendering the open row).
+    var l2Chrome: PillL2Chrome = .captionStatus
     var badge: (() -> Int)? = nil
     var requiresConfirm: Bool = false
     var visibility: PillVisibility? = nil
@@ -106,14 +123,15 @@ struct PillNode: Identifiable {
     var onBranchOpen: (() -> Void)? = nil
     var onBranchClose: (() -> Void)? = nil
 
-    /// L2 status line for captionStatus chrome.
+    /// L2 status line for captionStatus chrome. Empty for contrastOnly (cloud uses fill, not text).
     func statusLine(armed: Bool = false) -> String {
         if let statusExample { return statusExample }
         switch statusKind {
-        case .onOff:  return isOn() ? "On" : "Off"
-        case .branch: return "Tap to open"
-        case .action: return armed ? "Tap again" : "Tap"
-        case .none:   return ""
+        case .onOff:         return isOn() ? "On" : "Off"
+        case .branch:        return "Tap to open"
+        case .action:        return armed ? "Tap again" : "Tap"
+        case .none:          return ""
+        case .contrastOnly:  return ""
         }
     }
 }

@@ -371,6 +371,7 @@
       text-transform: none;
     }
     .pres-badge.caption-status { color: #8eb4d8; border-color: #3a5570; }
+    .pres-badge.multi-select-cloud { color: #a8c99a; border-color: #4a6340; }
     .pres-mock {
       margin-top: 12px;
       padding: 12px;
@@ -441,6 +442,34 @@
       line-height: 1.15;
       text-align: center;
       white-space: nowrap;
+    }
+    .pres-mock .l2-cloud-preview {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-width: 200px;
+    }
+    .pres-mock .cloud-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid rgba(255,255,255,0.40);
+      background: rgba(255,255,255,0.10);
+      color: rgba(255,255,255,0.92);
+    }
+    .pres-mock .cloud-chip.on {
+      background: #fff;
+      border-color: transparent;
+      color: #111;
+      font-weight: 600;
+    }
+    .pres-mock .cloud-hint {
+      margin-top: 6px;
+      font-size: 10px;
+      color: var(--muted);
     }
     .pres-mock .l1-chip-preview {
       display: inline-flex;
@@ -796,7 +825,17 @@
     function presentationBadge(node) {
       const p = node.presentation;
       if (!p || !p.l2) return "";
-      if (p.l2.chrome !== "captionStatus") return "";
+      const chrome = p.l2.chrome;
+      if (chrome === "multiSelectCloud") {
+        const kind = (p.l2.status && p.l2.status.kind) || "contrastOnly";
+        const tip = escapeAttr(
+          `L2 chrome: multiSelectCloud (wrapping chip cloud)\ncaption: ${p.l2.caption || node.label}\nstatus: ${kind}` +
+          (p.l2.status && p.l2.status.example ? `\nexample: ${p.l2.status.example}` : "") +
+          "\nOn = black-on-white · Off = white-on-black (no On/Off text)"
+        );
+        return `<span class="pres-badge multi-select-cloud" title="${tip}">cloud</span>`;
+      }
+      if (chrome !== "captionStatus") return "";
       const kind = (p.l2.status && p.l2.status.kind) || "?";
       const tip = escapeAttr(
         `L2 chrome: captionStatus\ncaption: ${p.l2.caption || node.label}\nstatus: ${kind}` +
@@ -809,6 +848,7 @@
       if (!status) return "—";
       switch (status.kind) {
         case "onOff": return "On / Off";
+        case "contrastOnly": return "contrast only (no text)";
         case "branch": return status.example || "Tap to open";
         case "action": return status.example || "Idle";
         case "none": return "—";
@@ -841,8 +881,9 @@
           </div>`
         : "";
 
-      const l2Block = l2.chrome === "captionStatus"
-        ? `<div>
+      let l2Block = "";
+      if (l2.chrome === "captionStatus") {
+        l2Block = `<div>
             <div class="row-label">L2 · captionStatus · ${escapeAttr(status.kind || "")}</div>
             <div class="l2-tile-preview">
               <span class="glyph">${glyphInner}</span>
@@ -851,8 +892,18 @@
                 <span class="status-line">${escapeAttr(statusText)}</span>
               </span>
             </div>
-          </div>`
-        : "";
+          </div>`;
+      } else if (l2.chrome === "multiSelectCloud") {
+        const on = status.kind !== "branch";
+        l2Block = `<div>
+            <div class="row-label">L2 · multiSelectCloud · ${escapeAttr(status.kind || "contrastOnly")}</div>
+            <div class="l2-cloud-preview">
+              <span class="cloud-chip${on ? " on" : ""}">${escapeAttr(caption)}</span>
+              <span class="cloud-chip">Other…</span>
+            </div>
+            <div class="cloud-hint">Wrapping cloud · contrast only · no On/Off text</div>
+          </div>`;
+      }
 
       return `
         <div class="pres-mock">

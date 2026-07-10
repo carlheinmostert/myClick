@@ -1,7 +1,8 @@
 // MyClick/Review/LightTable/Pill/PillChromeViews.swift
 //
-// L1 icon-only chips and L2 captionStatus tiles for the redesigned Floating Tool Pill.
-// Mirrors floating-toolbar-l2-mockup.html / ToolCard tile chrome. No bottom card.
+// L1 icon-only chips and L2 captionStatus / multiSelectCloud for the redesigned Floating Tool Pill.
+// Mirrors floating-toolbar-l2-mockup.html / clicks-pills mock / styles-effects mock. No bottom card.
+// L2 never widens past L1 (l2-no-widen) — content wraps and grows vertically inside a fixed width.
 
 import SwiftUI
 
@@ -44,20 +45,7 @@ struct PillL1Chip: View {
     @ViewBuilder
     private func glyphContent(on: Bool, accent: Bool) -> some View {
         let tint: Color = on ? (accent ? .white : .black) : .white
-        switch node.glyph {
-        case .custom(let kind):
-            ToolIconView(kind: kind, on: on, tint: tint, size: size * 0.82)
-        case .sfSymbol(let onName, let offName):
-            Image(systemName: on ? onName : (offName ?? onName))
-                .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(tint)
-        case .shutter(let mode):
-            ShutterModeIcon(mode: mode, size: size * 0.72, isRecording: isRecording)
-        case .unset:
-            Image(systemName: "ellipsis")
-                .font(.system(size: size * 0.42, weight: .semibold))
-                .foregroundStyle(tint)
-        }
+        PillGlyphView(glyph: node.glyph, on: on, tint: tint, size: size * 0.82, isRecording: isRecording)
     }
 
     private func a11yLabel(on: Bool) -> String {
@@ -66,6 +54,63 @@ struct PillL1Chip: View {
         case .branch: return "\(node.label), \(branchOpen ? "open" : "closed")"
         case .action: return node.label
         case .navigate: return node.label
+        }
+    }
+}
+
+/// Shared glyph renderer for L1 / L2 — SF Symbol, custom, shutter, effect swatch, sticker, or ellipsis (Misc only).
+struct PillGlyphView: View {
+    let glyph: PillGlyph
+    var on: Bool = false
+    var tint: Color = .white
+    var size: CGFloat
+    var isRecording: Bool = false
+
+    var body: some View {
+        switch glyph {
+        case .custom(let kind):
+            ToolIconView(kind: kind, on: on, tint: tint, size: size)
+        case .sfSymbol(let onName, let offName):
+            Image(systemName: on ? onName : (offName ?? onName))
+                .font(.system(size: size * 0.56, weight: .semibold))
+                .foregroundStyle(tint)
+        case .shutter(let mode):
+            ShutterModeIcon(mode: mode, size: size * 0.88, isRecording: isRecording)
+        case .effectSwatch(let style):
+            effectSwatch(style)
+        case .stickerGlyph(let sticker):
+            ZStack {
+                Color(red: 0.24, green: 0.24, blue: 0.255)
+                StickerGlyphDisc(glyph: sticker).padding(size * 0.18)
+            }
+            .clipShape(Circle())
+            .frame(width: size, height: size)
+        case .unset:
+            Image(systemName: "ellipsis")
+                .font(.system(size: size * 0.51, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+    }
+
+    @ViewBuilder
+    private func effectSwatch(_ style: ObscureStyle) -> some View {
+        if case .sticker(let sticker) = style {
+            ZStack {
+                Color(red: 0.24, green: 0.24, blue: 0.255)
+                StickerGlyphDisc(glyph: sticker).padding(size * 0.18)
+            }
+            .clipShape(Circle())
+            .frame(width: size, height: size)
+        } else if let cg = StyleSwatchCache.shared.swatch(for: style) {
+            Image(decorative: cg, scale: 1)
+                .resizable()
+                .interpolation(.none)
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else {
+            Circle().fill(Color(red: 0.23, green: 0.23, blue: 0.24))
+                .frame(width: size, height: size)
         }
     }
 }
@@ -82,15 +127,21 @@ struct PillL2Tile: View {
     private let tileWidth: CGFloat = 88
 
     var body: some View {
-        let on = node.isOn() || armed || (node.kind == .branch && false)
+        let on = node.isOn() || armed
         Button(action: onTap) {
             VStack(spacing: 8) {
                 ZStack {
-                    Circle()
-                        .fill(on || armed ? Color.white : Color.white.opacity(0.10))
-                        .overlay(
-                            Circle().stroke(.white.opacity(on || armed ? 0 : 0.40), lineWidth: 1)
-                        )
+                    // Effect / sticker swatches fill the circle themselves — no hollow well behind them.
+                    if !isSwatchGlyph {
+                        Circle()
+                            .fill(on || armed ? Color.white : Color.white.opacity(0.10))
+                            .overlay(
+                                Circle().stroke(.white.opacity(on || armed ? 0 : 0.40), lineWidth: 1)
+                            )
+                    } else {
+                        Circle()
+                            .stroke(.white.opacity(on || armed ? 0.85 : 0.35), lineWidth: on || armed ? 2 : 1)
+                    }
                     if armed {
                         Circle()
                             .trim(from: 0, to: armProgress)
@@ -98,9 +149,16 @@ struct PillL2Tile: View {
                             .rotationEffect(.degrees(-90))
                             .padding(2)
                     }
-                    glyphContent(on: on || armed)
+                    PillGlyphView(
+                        glyph: node.glyph,
+                        on: on || armed,
+                        tint: on || armed ? .black : .white,
+                        size: glyphSize * (isSwatchGlyph ? 1.0 : 0.60),
+                        isRecording: isRecording
+                    )
                 }
                 .frame(width: glyphSize, height: glyphSize)
+                .clipShape(Circle())
 
                 VStack(spacing: 2) {
                     Text(node.label)
@@ -123,30 +181,65 @@ struct PillL2Tile: View {
         .accessibilityLabel("\(node.label), \(node.statusLine(armed: armed))")
     }
 
-    @ViewBuilder
-    private func glyphContent(on: Bool) -> some View {
-        let tint: Color = on ? .black : .white
+    private var isSwatchGlyph: Bool {
         switch node.glyph {
-        case .custom(let kind):
-            ToolIconView(kind: kind, on: on, tint: tint, size: glyphSize * 0.60)
-        case .sfSymbol(let onName, let offName):
-            Image(systemName: on ? onName : (offName ?? onName))
-                .font(.system(size: glyphSize * 0.42, weight: .semibold))
-                .foregroundStyle(tint)
-        case .shutter(let mode):
-            ShutterModeIcon(mode: mode, size: glyphSize * 0.72, isRecording: isRecording)
-        case .unset:
-            Image(systemName: "ellipsis")
-                .font(.system(size: glyphSize * 0.38, weight: .semibold))
-                .foregroundStyle(tint)
+        case .effectSwatch, .stickerGlyph: return true
+        default: return false
         }
     }
 }
 
-/// L2 row: optional back chevron + captionStatus tiles.
+/// Name-only contrast capsule for multiSelectCloud (black-on-white = on, white-on-black = off).
+struct PillL2CloudChip: View {
+    let node: PillNode
+    let onTap: () -> Void
+
+    var body: some View {
+        let on = node.isOn()
+        Button(action: onTap) {
+            Text(node.label)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(on ? Color.black : Color.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule().fill(on ? Color.white : Color.white.opacity(0.10))
+                )
+                .overlay(
+                    Capsule().stroke(.white.opacity(on ? 0 : 0.40), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.l2.cloud.\(node.id)")
+        .accessibilityLabel("\(node.label), \(on ? "on" : "off")")
+    }
+}
+
+/// L2 multiSelectCloud — wrapping chip cloud capped to `maxWidth` (l2-no-widen).
+struct PillL2MultiSelectCloud: View {
+    let nodes: [PillNode]
+    var maxWidth: CGFloat
+    let onTap: (PillNode) -> Void
+
+    var body: some View {
+        PillFlowLayout(spacing: 8, lineSpacing: 8) {
+            ForEach(nodes) { node in
+                PillL2CloudChip(node: node, onTap: { onTap(node) })
+            }
+        }
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+    }
+}
+
+/// L2 row: optional back chevron + captionStatus tiles OR multiSelectCloud.
+/// Width is capped to `maxWidth` — content wraps / stacks vertically (l2-no-widen).
 struct PillL2Row: View {
     let nodes: [PillNode]
     var canGoBack: Bool
+    var chrome: PillL2Chrome = .captionStatus
+    var maxWidth: CGFloat
     var armedActionID: String?
     var armProgress: CGFloat
     var isRecording: Bool = false
@@ -154,30 +247,122 @@ struct PillL2Row: View {
     let onTap: (PillNode) -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            if canGoBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(.white.opacity(0.12)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("toolbar.l2.back")
-                .accessibilityLabel("Back")
-            }
-            ForEach(nodes) { node in
-                PillL2Tile(
-                    node: node,
-                    armed: armedActionID == node.id,
-                    armProgress: armProgress,
-                    isRecording: isRecording,
-                    onTap: { onTap(node) }
-                )
+        Group {
+            switch chrome {
+            case .multiSelectCloud:
+                cloudBody
+            case .captionStatus:
+                captionBody
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
+        .frame(width: maxWidth, alignment: .topLeading)
+    }
+
+    private var cloudBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if canGoBack { backButton.padding(.leading, 10).padding(.top, 8) }
+            PillL2MultiSelectCloud(nodes: nodes, maxWidth: maxWidth, onTap: onTap)
+        }
+    }
+
+    private var captionBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if canGoBack {
+                backButton
+                    .padding(.leading, 10)
+                    .padding(.top, 8)
+            }
+            PillFlowLayout(spacing: 6, lineSpacing: 10) {
+                ForEach(nodes) { node in
+                    PillL2Tile(
+                        node: node,
+                        armed: armedActionID == node.id,
+                        armProgress: armProgress,
+                        isRecording: isRecording,
+                        onTap: { onTap(node) }
+                    )
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var backButton: some View {
+        Button(action: onBack) {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(.white.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.l2.back")
+        .accessibilityLabel("Back")
+    }
+}
+
+/// Wrapping flow layout — children left-to-right, wrap when exceeding proposed width.
+/// Used by multiSelectCloud and captionStatus L2 so the pill grows vertically, never sideways.
+struct PillFlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = rowsThatFit(maxWidth: maxWidth, subviews: subviews)
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        var isFirstRow = true
+        for row in rows {
+            var rowWidth: CGFloat = 0
+            var rowHeight: CGFloat = 0
+            for subview in row {
+                let size = subview.sizeThatFits(.unspecified)
+                rowWidth += size.width
+                if size.height > rowHeight { rowHeight = size.height }
+            }
+            rowWidth += spacing * CGFloat(max(row.count - 1, 0))
+            if rowWidth > width { width = rowWidth }
+            if !isFirstRow { height += lineSpacing }
+            height += rowHeight
+            isFirstRow = false
+        }
+        return CGSize(width: min(width, maxWidth.isFinite ? maxWidth : width), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = rowsThatFit(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            let rowHeight = row.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+            var x = bounds.minX
+            for subview in row {
+                let size = subview.sizeThatFits(.unspecified)
+                subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += rowHeight + lineSpacing
+        }
+    }
+
+    private func rowsThatFit(maxWidth: CGFloat, subviews: Subviews) -> [[LayoutSubviews.Element]] {
+        var rows: [[LayoutSubviews.Element]] = []
+        var currentRow: [LayoutSubviews.Element] = []
+        var currentWidth: CGFloat = 0
+        for subview in subviews {
+            let width = subview.sizeThatFits(.unspecified).width
+            let needed = currentRow.isEmpty ? width : currentWidth + spacing + width
+            if !currentRow.isEmpty && needed > maxWidth {
+                rows.append(currentRow)
+                currentRow = [subview]
+                currentWidth = width
+            } else {
+                currentRow.append(subview)
+                currentWidth = needed
+            }
+        }
+        if !currentRow.isEmpty { rows.append(currentRow) }
+        return rows
     }
 }

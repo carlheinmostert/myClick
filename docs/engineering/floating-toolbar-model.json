@@ -1,8 +1,8 @@
 {
-  "version": 11,
+  "version": 13,
   "title": "myClick floating toolbar model",
   "updated": "2026-07-10",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v11: placement.promoteToL1When (promotion ≠ visibility) — Mic (#9) homes under Misc L2 always, promotes to L1 when CaptureMode is video|live. v10 carry-forward: Capture mode #67–#70; custom icons #13/#14/#26/#49; #27 tray.and.arrow.down.",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v13: Misc far left (slot 0) on every surface — durable nav stays trailing.  Styles family/variant chips lock Settings-equivalent effect previews (SyntheticFace.swatch) — no ellipsis/solid-color placeholders; sticker L2 = glyph assets. v12 carry-forward: L2 multi-select cloud (Clicks filters); l2-no-widen. v11 carry-forward: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -37,6 +37,10 @@
       "decision": "A Misc L1 branch holds true orphans only (tools with no natural L1 home). Undo is NOT an orphan."
     },
     {
+      "id": "misc-far-left",
+      "decision": "Misc (ellipsis) is L1 slot 0 — far left on every surface. Durable nav (myClick / Settings) stays trailing on the right. Supersedes any earlier trailing-Misc layout. Surface L1 arrays and compositionExamples list Misc first among surface chips."
+    },
+    {
       "id": "undo-l1",
       "decision": "When the undo stack is non-empty, Undo appears on L1 with a stack-count badge. When empty, it leaves the bar."
     },
@@ -51,6 +55,10 @@
     {
       "id": "styles-in-tree",
       "decision": "Styles is an L1 branch. L2 = Mosaic · Painterly · Sticker · App default (conditional). Mosaic/Painterly/Sticker drill the same L2 row into variants. StyleRackView as a sibling overlay goes away."
+    },
+    {
+      "id": "styles-effect-previews",
+      "decision": "Styles chips on the L2 row (families and in-place variants) show real effect previews — not ellipsis, not solid-color placeholders, not plain textLabel discs. Family chips (Mosaic · Painterly · Sticker · App default) use a derived group visual from the family's representative effect (Mosaic → square pixellate; Painterly → watercolor; Sticker → smiley glyph on blur; App default → factory watercolor reset). Variant chips use Settings-equivalent swatches: mosaic/painterly via SyntheticFace.swatch (same live obscure path as ObscureStyleSection / StyleSwatchCache); sticker variants use sticker glyph assets (StickerGlyphDisc). Production reuses SyntheticFace.swatch for family tiles and non-sticker variant swatches. Mock: floating-toolbar-styles-effects-mockup.html."
     },
     {
       "id": "stream-direction-branch",
@@ -91,6 +99,14 @@
     {
       "id": "viewfinder-capture-mode",
       "decision": "Viewfinder L1 includes Capture mode (#67) — a branch whose L2 children are the three CaptureMode cases Photo · Video · Live (radio actions). Icons are ShutterModeIcon miniatures (custom shutter drawings), not SF Symbols. Selecting a mode collapses the row. Mic (#9) uses placement.promoteToL1When with the same mode ids (video | live) — always on Misc L2; also on L1 when those modes are active."
+    },
+    {
+      "id": "l2-no-widen",
+      "decision": "L2 never widens the floating toolbar past L1 width. Content may wrap and grow vertically (stack rows downward) but must not force a wider pill or a sideways-scrolling L2 that stretches the chrome. Applies to all L2 presentations, including captionStatus tiles and multiSelectCloud."
+    },
+    {
+      "id": "l2-multiselect-cloud",
+      "decision": "Multi-select lists on L2 (Stream Click filters under #39) use multiSelectCloud chrome — a wrapping chip cloud capped to L1 width, growing vertically only (see l2-no-widen). No On/Off text: On = black-on-white (filled invert), Off = white-on-black (hollow) — contrast only. Slot 0 = All (#71) toggles select-all / deselect-all; remaining slots = one chip per Click (dynamic). Exception to the default L2 captionStatus chrome. Mock: floating-toolbar-clicks-pills-mockup.html."
     }
   ],
   "conventions": {
@@ -140,8 +156,17 @@
       "vsConditional": "The legacy conditional string (and badge) remain for count/relevance semantics. visibility is the generalized env gate used before L1/L2 composition. placement.promoteToL1When is a separate axis — see conventions.placement."
     },
     "status": "implemented = ships today in some form · partial = exists but wrong chrome · planned = redesign target · discuss = seeded for viewer debate, not locked",
-    "icon": "Every node has an icon object. kind=custom → ToolIconView glyph rendered from ToolIcons.swift geometry (the bar uses these when cardIcon is set); kind=sfSymbol → real SF Symbol PNG; kind=textLabel → Text-only; kind=unset → planned, no glyph yet; kind=none → structural.",
-    "presentation": "Optional on chip nodes. Declares chrome per row depth. l1.chrome is always iconOnly (glyph only). l2.chrome is captionStatus (icon + caption + status), matching ToolCard tiles. caption defaults to the chip label when omitted. l2.status.kind: onOff (toggles) | branch (short line e.g. '3 variants' / 'Tap to open'; may include example) | action (idle/armed cue) | none (navigate etc.). See locked decision l1-icon-l2-caption-status.",
+    "icon": "Every node has an icon object. kind=custom → ToolIconView glyph rendered from ToolIcons.swift geometry (the bar uses these when cardIcon is set); kind=sfSymbol → real SF Symbol PNG; kind=textLabel → Text-only; kind=effectSwatch → live Settings-equivalent obscure preview via SyntheticFace.swatch (Styles family tiles + mosaic/painterly variants; App default); kind=stickerGlyph → bundled sticker glyph asset (Styles sticker variants; family may composite glyph onto blur); kind=unset → planned, no glyph yet; kind=none → structural. Styles chips must not use ellipsis or solid-color placeholders — see locked decision styles-effect-previews.",
+    "presentation": {
+      "summary": "Optional on chip nodes. Declares chrome per row depth. l1.chrome is always iconOnly (glyph only). l2.chrome is captionStatus by default, or multiSelectCloud for multi-select filter lists.",
+      "l1": {
+        "chrome": "iconOnly — glyph only (locked)"
+      },
+      "l2": {
+        "captionStatus": "Default L2 chrome — icon + caption + status line, matching ToolCard tiles. caption defaults to the chip label when omitted. status.kind: onOff (toggles) | branch (short line e.g. '3 variants' / 'Tap to open'; may include example) | action (idle/armed cue) | none (navigate etc.). See locked decision l1-icon-l2-caption-status.",
+        "multiSelectCloud": "Wrapping chip cloud for multi-select lists (Click filters). Chips are name-only capsules; On/Off is contrast only (black-on-white vs white-on-black) — no status text. Layout wraps within L1 width and grows vertically (l2-no-widen). Slot 0 is typically an All select-all/deselect-all chip. status.kind: contrastOnly. See locked decision l2-multiselect-cloud. Mock: floating-toolbar-clicks-pills-mockup.html."
+      }
+    },
     "placement": {
       "summary": "Optional on chip nodes whose home is L2. Declares L1 promotion when relevant. Orthogonal to visibility: a promoted chip is always composed under its L2 parent; promotion only adds an L1 appearance.",
       "shape": {
@@ -163,6 +188,13 @@
         ]
       },
       "vsVisibility": "visibility hides/shows the chip entirely. placement keeps it at home (L2) and optionally mirrors it onto L1. Do not use visibility.default:hidden for promote-style tools."
+    },
+    "stylesChipVisual": {
+      "summary": "How Styles L2 family tiles and in-place variant chips fill their captionStatus circle. Locked by styles-effect-previews; mock floating-toolbar-styles-effects-mockup.html.",
+      "familyTiles": "Derived group visual from the family's representative effect (Mosaic→square, Painterly→watercolor, Sticker→smiley-on-blur, App default→factory watercolor). Production: SyntheticFace.swatch for the representative look (sticker family may composite glyph on blur).",
+      "variantSwatches": "Mosaic/Painterly leaves: SyntheticFace.swatch(style:) — same renderer as ObscureStyleSection / StyleSwatchCache. Sticker leaves: sticker glyph assets (StickerGlyphDisc), not a face swatch.",
+      "forbidden": "ellipsis placeholders · solid-color discs · plain textLabel-only chips for Styles family/variant visuals",
+      "production": "Reuse SyntheticFace.swatch for L1-of-Styles family tiles and L2 variant swatches (non-sticker); sticker L2 = glyph assets."
     }
   },
   "modes": [
@@ -316,6 +348,76 @@
                 "status": "planned",
                 "children": [
                   {
+                    "id": "pill.surface.viewfinder.l1.misc",
+                    "label": "Misc",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "planned",
+                    "notes": "Orphans only. No duplication of L1 tools.",
+                    "children": [
+                      {
+                        "id": "pill.surface.viewfinder.l1.misc.mic",
+                        "label": "Microphone",
+                        "role": "chip",
+                        "kind": "toggle",
+                        "status": "partial",
+                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO. Home is Misc L2 (always). Promotes to L1 when CaptureMode is video or live — not on L1 in photo mode. Uses placement.promoteToL1When (not visibility gating).",
+                        "ref": 9,
+                        "icon": {
+                          "kind": "sfSymbol",
+                          "on": "mic.fill",
+                          "file": "mic_fill.png",
+                          "off": "mic.slash.fill",
+                          "fileOff": "mic_slash_fill.png",
+                          "source": "ToggleSpec.mic"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Microphone",
+                            "status": {
+                              "kind": "onOff"
+                            }
+                          }
+                        },
+                        "placement": {
+                          "home": "l2",
+                          "parent": "pill.surface.viewfinder.l1.misc",
+                          "promoteToL1When": [
+                            {
+                              "surface": "viewfinder",
+                              "mode": [
+                                "video",
+                                "live"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ],
+                    "ref": 8,
+                    "icon": {
+                      "kind": "unset",
+                      "notes": "Misc is planned; no bar glyph assigned yet."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Misc",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
+                    }
+                  },
+                  {
                     "id": "pill.surface.viewfinder.l1.captureMode",
                     "label": "Capture mode",
                     "role": "chip",
@@ -432,76 +534,6 @@
                         }
                       }
                     }
-                  },
-                  {
-                    "id": "pill.surface.viewfinder.l1.misc",
-                    "label": "Misc",
-                    "role": "chip",
-                    "kind": "branch",
-                    "status": "planned",
-                    "notes": "Orphans only. No duplication of L1 tools.",
-                    "children": [
-                      {
-                        "id": "pill.surface.viewfinder.l1.misc.mic",
-                        "label": "Microphone",
-                        "role": "chip",
-                        "kind": "toggle",
-                        "status": "partial",
-                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO. Home is Misc L2 (always). Promotes to L1 when CaptureMode is video or live — not on L1 in photo mode. Uses placement.promoteToL1When (not visibility gating).",
-                        "ref": 9,
-                        "icon": {
-                          "kind": "sfSymbol",
-                          "on": "mic.fill",
-                          "file": "mic_fill.png",
-                          "off": "mic.slash.fill",
-                          "fileOff": "mic_slash_fill.png",
-                          "source": "ToggleSpec.mic"
-                        },
-                        "presentation": {
-                          "l1": {
-                            "chrome": "iconOnly"
-                          },
-                          "l2": {
-                            "chrome": "captionStatus",
-                            "caption": "Microphone",
-                            "status": {
-                              "kind": "onOff"
-                            }
-                          }
-                        },
-                        "placement": {
-                          "home": "l2",
-                          "parent": "pill.surface.viewfinder.l1.misc",
-                          "promoteToL1When": [
-                            {
-                              "surface": "viewfinder",
-                              "mode": [
-                                "video",
-                                "live"
-                              ]
-                            }
-                          ]
-                        }
-                      }
-                    ],
-                    "ref": 8,
-                    "icon": {
-                      "kind": "unset",
-                      "notes": "Misc is planned; no bar glyph assigned yet."
-                    },
-                    "presentation": {
-                      "l1": {
-                        "chrome": "iconOnly"
-                      },
-                      "l2": {
-                        "chrome": "captionStatus",
-                        "caption": "Misc",
-                        "status": {
-                          "kind": "branch",
-                          "example": "Tap to open"
-                        }
-                      }
-                    }
                   }
                 ],
                 "ref": 7,
@@ -536,6 +568,123 @@
                     "role": "row",
                     "status": "planned",
                     "children": [
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.misc",
+                        "label": "Misc",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "planned",
+                        "notes": "True orphans only. No Faces / Styles / Undo copies.",
+                        "children": [
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.misc.mic",
+                            "label": "Microphone",
+                            "role": "chip",
+                            "kind": "toggle",
+                            "status": "partial",
+                            "notes": "Was card-only. Always visible for now (Light Table mute / playback). TODO: split capture-mute vs playback-mute and gate if needed — Carl's visibility example was viewfinder-only.",
+                            "ref": 25,
+                            "icon": {
+                              "kind": "sfSymbol",
+                              "on": "mic.fill",
+                              "file": "mic_fill.png",
+                              "off": "mic.slash.fill",
+                              "fileOff": "mic_slash_fill.png",
+                              "source": "ToggleSpec.mic"
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Microphone",
+                                "status": {
+                                  "kind": "onOff"
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.misc.shred",
+                            "label": "Shred all",
+                            "role": "chip",
+                            "kind": "action",
+                            "requiresConfirm": true,
+                            "status": "partial",
+                            "notes": "Was card action with ActionGate. Arm-confirm stays on the chip.",
+                            "ref": 26,
+                            "icon": {
+                              "kind": "custom",
+                              "toolIconKind": "shredAll",
+                              "file": "custom_shredAll.png",
+                              "source": "ToolIconView / PillTool shred cardIcon: .shredAll — ActionTile uses ToolIconView",
+                              "notes": "Custom photo-through-laser shred glyph (ShredAllGlyph). SF Symbol trash is only the staticGlyph fallback.",
+                              "sfFallback": {
+                                "on": "trash"
+                              }
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Shred",
+                                "status": {
+                                  "kind": "action"
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.misc.import",
+                            "label": "Import",
+                            "role": "chip",
+                            "kind": "action",
+                            "requiresConfirm": false,
+                            "status": "partial",
+                            "notes": "Was card action, single-tap. Mode B import source picker. Glyph is SF Symbol tray.and.arrow.down (not custom).",
+                            "ref": 27,
+                            "icon": {
+                              "kind": "sfSymbol",
+                              "on": "tray.and.arrow.down",
+                              "file": "tray_and_arrow_down.png",
+                              "source": "PillTool import glyph — LightTableView lightTableTools (no cardIcon; SF Symbol on card + bar)"
+                            },
+                            "presentation": {
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
+                              "l2": {
+                                "chrome": "captionStatus",
+                                "caption": "Import",
+                                "status": {
+                                  "kind": "action"
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "ref": 24,
+                        "icon": {
+                          "kind": "unset",
+                          "notes": "Misc is planned; no bar glyph assigned yet."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Misc",
+                            "status": {
+                              "kind": "branch",
+                              "example": "Tap to open"
+                            }
+                          }
+                        }
+                      },
                       {
                         "id": "pill.surface.lightTable.shared.l1.faces",
                         "label": "Faces",
@@ -637,7 +786,7 @@
                         "role": "chip",
                         "kind": "branch",
                         "status": "planned",
-                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away. L2 = Mosaic · Painterly · Sticker · App default (conditional). Watercolor/Dots live under Painterly, not as Styles L2 siblings.",
+                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away. L2 = Mosaic · Painterly · Sticker · App default (conditional). Watercolor/Dots live under Painterly, not as Styles L2 siblings. Family + variant chip circles use effect previews (SyntheticFace.swatch / sticker glyphs) — see styles-effect-previews. Mock: floating-toolbar-styles-effects-mockup.html.",
                         "children": [
                           {
                             "id": "pill.surface.lightTable.shared.l1.styles.mosaic",
@@ -645,7 +794,7 @@
                             "role": "chip",
                             "kind": "branch",
                             "status": "partial",
-                            "notes": "L2 family. Selecting drills the L2 row into mosaic variants (back arrow returns to families). Children are ObscureStyle.MosaicVariant cases (square/hex/crystal). Retired folder placeholder #17 'Mosaic variants'.",
+                            "notes": "L2 family. Selecting drills the L2 row into mosaic variants (back arrow returns to families). Children are ObscureStyle.MosaicVariant cases (square/hex/crystal). Retired folder placeholder #17 'Mosaic variants'. Family tile = derived group visual from representative square pixellate (SyntheticFace.swatch).",
                             "children": [
                               {
                                 "id": "pill.surface.lightTable.shared.l1.styles.mosaic.square",
@@ -653,12 +802,13 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.square — CIPixellate. StyleRackView subStrip Text(rawValue.capitalized).",
+                                "notes": "ObscureStyle.MosaicVariant.square — CIPixellate. L2 variant chip = Settings-equivalent effect swatch (SyntheticFace.swatch).",
                                 "ref": 50,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.square",
-                                  "notes": "Text('Square') — no SF Symbol in the rack."
+                                  "kind": "effectSwatch",
+                                  "style": "mosaic.square",
+                                  "source": "SyntheticFace.swatch / StyleSwatchCache (mosaic.square)",
+                                  "notes": "Settings-equivalent live obscure swatch. Not textLabel / ellipsis / solid-color."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -679,12 +829,13 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.hex — CIHexagonalPixellate. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.MosaicVariant.hex — CIHexagonalPixellate. L2 variant chip = Settings-equivalent effect swatch (SyntheticFace.swatch).",
                                 "ref": 51,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.hex",
-                                  "notes": "Text('Hex') — no SF Symbol in the rack."
+                                  "kind": "effectSwatch",
+                                  "style": "mosaic.hex",
+                                  "source": "SyntheticFace.swatch / StyleSwatchCache (mosaic.hex)",
+                                  "notes": "Settings-equivalent live obscure swatch. Not textLabel / ellipsis / solid-color."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -705,12 +856,13 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.crystal — CICrystallize. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.MosaicVariant.crystal — CICrystallize. L2 variant chip = Settings-equivalent effect swatch (SyntheticFace.swatch).",
                                 "ref": 52,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.crystal",
-                                  "notes": "Text('Crystal') — no SF Symbol in the rack."
+                                  "kind": "effectSwatch",
+                                  "style": "mosaic.crystal",
+                                  "source": "SyntheticFace.swatch / StyleSwatchCache (mosaic.crystal)",
+                                  "notes": "Settings-equivalent live obscure swatch. Not textLabel / ellipsis / solid-color."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -728,9 +880,10 @@
                             ],
                             "ref": 16,
                             "icon": {
-                              "kind": "textLabel",
-                              "source": "StyleRackView.familyChip",
-                              "notes": "Family chip is Text('Mosaic') — no SF Symbol in the rack today."
+                              "kind": "effectSwatch",
+                              "representative": "mosaic.square",
+                              "source": "SyntheticFace.swatch / StyleChipDisc.previewStyle(mosaic)",
+                              "notes": "Derived group visual (square sample). Production: SyntheticFace.swatch(.mosaic(.square)). Not textLabel / ellipsis / solid-color."
                             },
                             "presentation": {
                               "l1": {
@@ -752,7 +905,7 @@
                             "role": "chip",
                             "kind": "branch",
                             "status": "planned",
-                            "notes": "L2 family grouping ObscureStyle.PainterlyVariant (watercolor + dots). Watercolor (#18) and Dots (#19) are children — not Styles L2 siblings. Drills L2 row into painterly variants.",
+                            "notes": "L2 family grouping ObscureStyle.PainterlyVariant (watercolor + dots). Watercolor (#18) and Dots (#19) are children — not Styles L2 siblings. Drills L2 row into painterly variants. Family tile = derived group visual from representative watercolor (SyntheticFace.swatch).",
                             "children": [
                               {
                                 "id": "pill.surface.lightTable.shared.l1.styles.painterly.watercolor",
@@ -760,12 +913,13 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.painterly(.watercolor). L3 under Painterly (#56) — not a Styles L2 sibling. Ref #18 kept from former Styles L2 position.",
+                                "notes": "ObscureStyle.painterly(.watercolor). L3 under Painterly (#56) — not a Styles L2 sibling. Ref #18 kept from former Styles L2 position. L2 variant chip = Settings-equivalent effect swatch (SyntheticFace.swatch).",
                                 "ref": 18,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.familyChip / ObscureStyle.PainterlyVariant.watercolor",
-                                  "notes": "Text('Watercolor') — no SF Symbol."
+                                  "kind": "effectSwatch",
+                                  "style": "painterly.watercolor",
+                                  "source": "SyntheticFace.swatch / StyleSwatchCache (painterly.watercolor)",
+                                  "notes": "Settings-equivalent live obscure swatch. Not textLabel / ellipsis / solid-color."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -786,12 +940,13 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.painterly(.dots) — displayName 'Paint dots' in code; rack chip label is 'Dots'. L3 under Painterly (#56) — not a Styles L2 sibling. Ref #19 kept from former Styles L2 position.",
+                                "notes": "ObscureStyle.painterly(.dots) — displayName 'Paint dots' in code; rack chip label is 'Dots'. L3 under Painterly (#56) — not a Styles L2 sibling. Ref #19 kept from former Styles L2 position. L2 variant chip = Settings-equivalent effect swatch (SyntheticFace.swatch).",
                                 "ref": 19,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.familyChip / ObscureStyle.PainterlyVariant.dots",
-                                  "notes": "Text('Dots') — no SF Symbol."
+                                  "kind": "effectSwatch",
+                                  "style": "painterly.dots",
+                                  "source": "SyntheticFace.swatch / StyleSwatchCache (painterly.dots)",
+                                  "notes": "Settings-equivalent live obscure swatch. Not textLabel / ellipsis / solid-color."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -809,11 +964,10 @@
                             ],
                             "ref": 56,
                             "icon": {
-                              "kind": "sfSymbol",
-                              "on": "paintbrush.pointed.fill",
-                              "file": "paintbrush_pointed_fill.png",
-                              "source": "Chosen for redesign (Painterly branch) — StyleRackView has no family glyph today",
-                              "notes": "Not drawn in StyleRackView today (families are Text). Candidate bar/L2 glyph for the new branch."
+                              "kind": "effectSwatch",
+                              "representative": "painterly.watercolor",
+                              "source": "SyntheticFace.swatch / StyleChipDisc.previewStyle(painterly)",
+                              "notes": "Derived group visual (watercolor wash). Production: SyntheticFace.swatch(.painterly(.watercolor)). Not SF Symbol / textLabel / ellipsis / solid-color."
                             },
                             "presentation": {
                               "l1": {
@@ -835,7 +989,7 @@
                             "role": "chip",
                             "kind": "branch",
                             "status": "partial",
-                            "notes": "L2 family. Selecting drills the L2 row into sticker glyphs. Children are ObscureStyle.StickerGlyph cases (smiley/star/heart). Retired folder placeholder #21 'Sticker glyphs'.",
+                            "notes": "L2 family. Selecting drills the L2 row into sticker glyphs. Children are ObscureStyle.StickerGlyph cases (smiley/star/heart). Retired folder placeholder #21 'Sticker glyphs'. Family tile = derived group visual (smiley glyph on blur in approved mock); production reuses SyntheticFace.swatch language + glyph.",
                             "children": [
                               {
                                 "id": "pill.surface.lightTable.shared.l1.styles.sticker.smiley",
@@ -843,12 +997,14 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.StickerGlyph.smiley. StyleRackView subStrip Text(rawValue.capitalized).",
+                                "notes": "ObscureStyle.StickerGlyph.smiley. L2 variant chip uses sticker glyph asset (StickerGlyphDisc) — not a face swatch, not textLabel.",
                                 "ref": 53,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.smiley",
-                                  "notes": "Text('Smiley') — rack is text; asset sticker_smiley exists for fill, not the chip."
+                                  "kind": "stickerGlyph",
+                                  "glyph": "smiley",
+                                  "asset": "sticker_smiley",
+                                  "source": "StickerGlyphDisc / asset catalog",
+                                  "notes": "Sticker L2 = glyph asset. Not SyntheticFace.swatch, not ellipsis, not solid-color, not textLabel."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -869,12 +1025,14 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.StickerGlyph.star. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.StickerGlyph.star. L2 variant chip uses sticker glyph asset (StickerGlyphDisc) — not a face swatch, not textLabel.",
                                 "ref": 54,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.star",
-                                  "notes": "Text('Star') — no SF Symbol on the rack."
+                                  "kind": "stickerGlyph",
+                                  "glyph": "star",
+                                  "asset": "sticker_star",
+                                  "source": "StickerGlyphDisc / asset catalog",
+                                  "notes": "Sticker L2 = glyph asset. Not SyntheticFace.swatch, not ellipsis, not solid-color, not textLabel."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -895,12 +1053,14 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.StickerGlyph.heart. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.StickerGlyph.heart. L2 variant chip uses sticker glyph asset (StickerGlyphDisc) — not a face swatch, not textLabel.",
                                 "ref": 55,
                                 "icon": {
-                                  "kind": "textLabel",
-                                  "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.heart",
-                                  "notes": "Text('Heart') — no SF Symbol on the rack."
+                                  "kind": "stickerGlyph",
+                                  "glyph": "heart",
+                                  "asset": "sticker_heart",
+                                  "source": "StickerGlyphDisc / asset catalog",
+                                  "notes": "Sticker L2 = glyph asset. Not SyntheticFace.swatch, not ellipsis, not solid-color, not textLabel."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -918,9 +1078,10 @@
                             ],
                             "ref": 20,
                             "icon": {
-                              "kind": "textLabel",
-                              "source": "StyleRackView.familyChip",
-                              "notes": "Family chip is Text('Sticker') — no SF Symbol."
+                              "kind": "effectSwatch",
+                              "representative": "sticker.smiley",
+                              "source": "SyntheticFace.swatch + sticker glyph overlay (approved mock) / StyleChipDisc",
+                              "notes": "Derived group visual (smiley-on-blur). Not textLabel / ellipsis / solid-color. Sticker leaf chips use stickerGlyph assets."
                             },
                             "presentation": {
                               "l1": {
@@ -942,12 +1103,13 @@
                             "role": "chip",
                             "kind": "action",
                             "status": "partial",
-                            "notes": "Reset when a per-photo override is active. Conditional on L2 (StyleRackView shows only when isOverridden).",
+                            "notes": "Reset when a per-photo override is active. Conditional on L2 (StyleRackView shows only when isOverridden). Chip circle = factory-default effect swatch (watercolor) via SyntheticFace.swatch — reset affordance, not a blank disc.",
                             "ref": 22,
                             "icon": {
-                              "kind": "textLabel",
-                              "source": "StyleRackView clear button",
-                              "notes": "Text('App default') capsule — no SF Symbol."
+                              "kind": "effectSwatch",
+                              "representative": "painterly.watercolor",
+                              "source": "SyntheticFace.swatch(appDefault) / StylePickerBar appDefault",
+                              "notes": "Factory watercolor swatch (App default reset). Production: SyntheticFace.swatch of current app default. Not textLabel / ellipsis / solid-color."
                             },
                             "conditional": "isOverridden",
                             "presentation": {
@@ -1138,123 +1300,6 @@
                             }
                           }
                         }
-                      },
-                      {
-                        "id": "pill.surface.lightTable.shared.l1.misc",
-                        "label": "Misc",
-                        "role": "chip",
-                        "kind": "branch",
-                        "status": "planned",
-                        "notes": "True orphans only. No Faces / Styles / Undo copies.",
-                        "children": [
-                          {
-                            "id": "pill.surface.lightTable.shared.l1.misc.mic",
-                            "label": "Microphone",
-                            "role": "chip",
-                            "kind": "toggle",
-                            "status": "partial",
-                            "notes": "Was card-only. Always visible for now (Light Table mute / playback). TODO: split capture-mute vs playback-mute and gate if needed — Carl's visibility example was viewfinder-only.",
-                            "ref": 25,
-                            "icon": {
-                              "kind": "sfSymbol",
-                              "on": "mic.fill",
-                              "file": "mic_fill.png",
-                              "off": "mic.slash.fill",
-                              "fileOff": "mic_slash_fill.png",
-                              "source": "ToggleSpec.mic"
-                            },
-                            "presentation": {
-                              "l1": {
-                                "chrome": "iconOnly"
-                              },
-                              "l2": {
-                                "chrome": "captionStatus",
-                                "caption": "Microphone",
-                                "status": {
-                                  "kind": "onOff"
-                                }
-                              }
-                            }
-                          },
-                          {
-                            "id": "pill.surface.lightTable.shared.l1.misc.shred",
-                            "label": "Shred all",
-                            "role": "chip",
-                            "kind": "action",
-                            "requiresConfirm": true,
-                            "status": "partial",
-                            "notes": "Was card action with ActionGate. Arm-confirm stays on the chip.",
-                            "ref": 26,
-                            "icon": {
-                              "kind": "custom",
-                              "toolIconKind": "shredAll",
-                              "file": "custom_shredAll.png",
-                              "source": "ToolIconView / PillTool shred cardIcon: .shredAll — ActionTile uses ToolIconView",
-                              "notes": "Custom photo-through-laser shred glyph (ShredAllGlyph). SF Symbol trash is only the staticGlyph fallback.",
-                              "sfFallback": {
-                                "on": "trash"
-                              }
-                            },
-                            "presentation": {
-                              "l1": {
-                                "chrome": "iconOnly"
-                              },
-                              "l2": {
-                                "chrome": "captionStatus",
-                                "caption": "Shred",
-                                "status": {
-                                  "kind": "action"
-                                }
-                              }
-                            }
-                          },
-                          {
-                            "id": "pill.surface.lightTable.shared.l1.misc.import",
-                            "label": "Import",
-                            "role": "chip",
-                            "kind": "action",
-                            "requiresConfirm": false,
-                            "status": "partial",
-                            "notes": "Was card action, single-tap. Mode B import source picker. Glyph is SF Symbol tray.and.arrow.down (not custom).",
-                            "ref": 27,
-                            "icon": {
-                              "kind": "sfSymbol",
-                              "on": "tray.and.arrow.down",
-                              "file": "tray_and_arrow_down.png",
-                              "source": "PillTool import glyph — LightTableView lightTableTools (no cardIcon; SF Symbol on card + bar)"
-                            },
-                            "presentation": {
-                              "l1": {
-                                "chrome": "iconOnly"
-                              },
-                              "l2": {
-                                "chrome": "captionStatus",
-                                "caption": "Import",
-                                "status": {
-                                  "kind": "action"
-                                }
-                              }
-                            }
-                          }
-                        ],
-                        "ref": 24,
-                        "icon": {
-                          "kind": "unset",
-                          "notes": "Misc is planned; no bar glyph assigned yet."
-                        },
-                        "presentation": {
-                          "l1": {
-                            "chrome": "iconOnly"
-                          },
-                          "l2": {
-                            "chrome": "captionStatus",
-                            "caption": "Misc",
-                            "status": {
-                              "kind": "branch",
-                              "example": "Tap to open"
-                            }
-                          }
-                        }
                       }
                     ],
                     "ref": 12,
@@ -1349,6 +1394,92 @@
                 "role": "row",
                 "status": "planned",
                 "children": [
+                  {
+                    "id": "pill.surface.stream.l1.misc",
+                    "label": "Misc",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "planned",
+                    "notes": "Transfer orphans: one Download (selectionCount ≥ 1) + Retract. Batch download (#43) retired — merged into Download.",
+                    "children": [
+                      {
+                        "id": "pill.surface.stream.l1.misc.download",
+                        "label": "Download",
+                        "role": "chip",
+                        "kind": "action",
+                        "requiresConfirm": true,
+                        "conditional": "selectionCount >= 1",
+                        "status": "planned",
+                        "notes": "Selected photo(s) → Photos. One chip for single or batch (selectionCount ≥ 1). Arm-confirm (leak boundary). Replaces former single (#42) + batch (#43) pair.",
+                        "ref": 42,
+                        "icon": {
+                          "kind": "sfSymbol",
+                          "on": "square.and.arrow.down",
+                          "file": "square_and_arrow_down.png",
+                          "source": "StreamActionTile Download — unified single/batch"
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Download",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.stream.l1.misc.retract",
+                        "label": "Retract",
+                        "role": "chip",
+                        "kind": "action",
+                        "requiresConfirm": true,
+                        "status": "planned",
+                        "notes": "Pull back own outbound publish. Arm-confirm. Glyph arrow.uturn.up — must NOT match Undo's arrow.uturn.backward.",
+                        "ref": 44,
+                        "icon": {
+                          "kind": "sfSymbol",
+                          "on": "arrow.uturn.up",
+                          "file": "arrow_uturn_up.png",
+                          "source": "Chosen for redesign — distinct from Undo (arrow.uturn.backward)",
+                          "notes": "Was arrow.uturn.backward (collided with Undo). Now arrow.uturn.up."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Retract",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "ref": 41,
+                    "icon": {
+                      "kind": "unset",
+                      "notes": "Misc is planned; no bar glyph assigned yet."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Misc",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Tap to open"
+                        }
+                      }
+                    }
+                  },
                   {
                     "id": "pill.surface.stream.l1.direction",
                     "label": "Direction",
@@ -1613,124 +1744,78 @@
                     "label": "Clicks",
                     "role": "chip",
                     "kind": "branch",
-                    "status": "discuss",
-                    "notes": "PROPOSED home for per-Click display filters (today buried in the card as a horizontal scroll). Debate in viewer.",
+                    "status": "planned",
+                    "notes": "L1 branch for per-Click display filters. L2 = multiSelectCloud (wrapping chip cloud, contrast-only On/Off). Slot 0 = All (#71); remaining slots = one chip per Click (#40 template). Mock: floating-toolbar-clicks-pills-mockup.html.",
                     "children": [
+                      {
+                        "id": "pill.surface.stream.l1.clicks.all",
+                        "label": "All",
+                        "role": "chip",
+                        "kind": "toggle",
+                        "slot": 0,
+                        "status": "planned",
+                        "notes": "Slot 0 of the multi-select cloud. Tap toggles select-all / deselect-all for every per-Click chip. On only when every Click chip is on; otherwise off. Contrast-only chrome (no On/Off text).",
+                        "ref": 71,
+                        "icon": {
+                          "kind": "textLabel",
+                          "source": "multiSelectCloud All chip",
+                          "notes": "Name-only capsule 'All' — no SF Symbol. State via contrast (black-on-white / white-on-black)."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "multiSelectCloud",
+                            "caption": "All",
+                            "status": {
+                              "kind": "contrastOnly"
+                            }
+                          }
+                        }
+                      },
                       {
                         "id": "pill.surface.stream.l1.clicks.filters",
                         "label": "Click filter chips",
-                        "role": "folder",
-                        "status": "partial",
-                        "notes": "One chip per Click; toggle show/hide that Click's photos. Dynamic set.",
+                        "role": "chip",
+                        "kind": "toggle",
+                        "status": "planned",
+                        "notes": "Dynamic template — one multiSelectCloud chip per Click (slots 1…n). Toggle show/hide that Click's photos. Multi-select, not radio. Name-only capsule; contrast-only On/Off. Replaces former textLabel folder approach.",
                         "ref": 40,
                         "icon": {
                           "kind": "textLabel",
-                          "source": "StreamFilterPills",
-                          "notes": "Each Click is a Text(name) capsule — no SF Symbol."
+                          "source": "StreamFilterPills → multiSelectCloud",
+                          "notes": "Each Click is a name-only capsule — no SF Symbol. State via contrast only."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "multiSelectCloud",
+                            "caption": "(Click name)",
+                            "status": {
+                              "kind": "contrastOnly"
+                            }
+                          }
                         }
                       }
                     ],
                     "ref": 39,
                     "icon": {
                       "kind": "unset",
-                      "notes": "Proposed Clicks branch — no bar glyph assigned yet. Children are text capsules today."
+                      "notes": "Clicks branch — no bar glyph assigned yet. L2 children are multiSelectCloud name capsules."
                     },
                     "presentation": {
                       "l1": {
                         "chrome": "iconOnly"
                       },
                       "l2": {
-                        "chrome": "captionStatus",
+                        "chrome": "multiSelectCloud",
                         "caption": "Clicks",
                         "status": {
-                          "kind": "branch",
-                          "example": "Tap to open"
-                        }
-                      }
-                    }
-                  },
-                  {
-                    "id": "pill.surface.stream.l1.misc",
-                    "label": "Misc",
-                    "role": "chip",
-                    "kind": "branch",
-                    "status": "planned",
-                    "notes": "Transfer orphans: one Download (selectionCount ≥ 1) + Retract. Batch download (#43) retired — merged into Download.",
-                    "children": [
-                      {
-                        "id": "pill.surface.stream.l1.misc.download",
-                        "label": "Download",
-                        "role": "chip",
-                        "kind": "action",
-                        "requiresConfirm": true,
-                        "conditional": "selectionCount >= 1",
-                        "status": "planned",
-                        "notes": "Selected photo(s) → Photos. One chip for single or batch (selectionCount ≥ 1). Arm-confirm (leak boundary). Replaces former single (#42) + batch (#43) pair.",
-                        "ref": 42,
-                        "icon": {
-                          "kind": "sfSymbol",
-                          "on": "square.and.arrow.down",
-                          "file": "square_and_arrow_down.png",
-                          "source": "StreamActionTile Download — unified single/batch"
-                        },
-                        "presentation": {
-                          "l1": {
-                            "chrome": "iconOnly"
-                          },
-                          "l2": {
-                            "chrome": "captionStatus",
-                            "caption": "Download",
-                            "status": {
-                              "kind": "action"
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "id": "pill.surface.stream.l1.misc.retract",
-                        "label": "Retract",
-                        "role": "chip",
-                        "kind": "action",
-                        "requiresConfirm": true,
-                        "status": "planned",
-                        "notes": "Pull back own outbound publish. Arm-confirm. Glyph arrow.uturn.up — must NOT match Undo's arrow.uturn.backward.",
-                        "ref": 44,
-                        "icon": {
-                          "kind": "sfSymbol",
-                          "on": "arrow.uturn.up",
-                          "file": "arrow_uturn_up.png",
-                          "source": "Chosen for redesign — distinct from Undo (arrow.uturn.backward)",
-                          "notes": "Was arrow.uturn.backward (collided with Undo). Now arrow.uturn.up."
-                        },
-                        "presentation": {
-                          "l1": {
-                            "chrome": "iconOnly"
-                          },
-                          "l2": {
-                            "chrome": "captionStatus",
-                            "caption": "Retract",
-                            "status": {
-                              "kind": "action"
-                            }
-                          }
-                        }
-                      }
-                    ],
-                    "ref": 41,
-                    "icon": {
-                      "kind": "unset",
-                      "notes": "Misc is planned; no bar glyph assigned yet."
-                    },
-                    "presentation": {
-                      "l1": {
-                        "chrome": "iconOnly"
-                      },
-                      "l2": {
-                        "chrome": "captionStatus",
-                        "caption": "Misc",
-                        "status": {
-                          "kind": "branch",
-                          "example": "Tap to open"
+                          "kind": "contrastOnly",
+                          "example": "Wrapping cloud · All + per-Click"
                         }
                       }
                     }
@@ -1886,12 +1971,12 @@
       "surface": "viewfinder",
       "context": null,
       "l1": [
-        "pill.durable.myClick",
-        "pill.durable.settings",
+        "pill.surface.viewfinder.l1.misc",
         "pill.surface.viewfinder.l1.captureMode",
-        "pill.surface.viewfinder.l1.misc"
+        "pill.durable.myClick",
+        "pill.durable.settings"
       ],
-      "note": "Photo mode: anchors + Capture mode (#67) + Misc. Mic (#9) stays under Misc L2 only (placement — not promoted).",
+      "note": "Photo mode: Misc far left + Capture mode (#67); durable myClick/Settings trailing. Mic (#9) stays under Misc L2 only (placement — not promoted).",
       "mode": "photo"
     },
     {
@@ -1900,44 +1985,44 @@
       "context": null,
       "mode": "video",
       "l1": [
-        "pill.durable.myClick",
-        "pill.durable.settings",
+        "pill.surface.viewfinder.l1.misc",
         "pill.surface.viewfinder.l1.captureMode",
         "pill.surface.viewfinder.l1.misc.mic",
-        "pill.surface.viewfinder.l1.misc"
+        "pill.durable.myClick",
+        "pill.durable.settings"
       ],
-      "note": "Video (or live) mode: Mic (#9) is promoted onto L1 via placement.promoteToL1When, and still appears under Misc L2 when Misc is open."
+      "note": "Video (or live) mode: Misc far left; Mic (#9) promoted onto L1 via placement.promoteToL1When; durable trailing. Mic still appears under Misc L2 when Misc is open."
     },
     {
       "id": "lightTable-strip",
       "surface": "lightTable",
       "context": "strip",
       "l1": [
-        "pill.durable.myClick",
-        "pill.durable.settings",
+        "pill.surface.lightTable.shared.l1.misc",
         "pill.surface.lightTable.shared.l1.faces",
         "pill.surface.lightTable.shared.l1.styles",
         "pill.surface.lightTable.shared.l1.depthOfField",
         "pill.surface.lightTable.shared.l1.remove",
         "pill.surface.lightTable.shared.l1.undo",
-        "pill.surface.lightTable.shared.l1.misc"
+        "pill.durable.myClick",
+        "pill.durable.settings"
       ],
-      "note": "Faces (#49) → Face blur/markers. Styles (#15) → Mosaic/Painterly/Sticker/App default. DoF (#61) → Refine focus (#62). Remove (#63) → Erase brush (#64). Undo (#23) when stack > 0. Misc → Mic/Shred/Import. Loupe contexts inherit the same shared L1."
+      "note": "Misc far left. Faces (#49) → Face blur/markers. Styles (#15) → Mosaic/Painterly/Sticker/App default. DoF (#61) → Refine focus (#62). Remove (#63) → Erase brush (#64). Undo (#23) when stack > 0. Misc → Mic/Shred/Import. Durable trailing. Loupe contexts inherit the same shared L1."
     },
     {
       "id": "stream-default",
       "surface": "stream",
       "context": null,
       "l1": [
-        "pill.durable.myClick",
-        "pill.durable.settings",
+        "pill.surface.stream.l1.misc",
         "pill.surface.stream.l1.direction",
         "pill.surface.stream.l1.select",
         "pill.surface.stream.l1.filters",
         "pill.surface.stream.l1.clicks",
-        "pill.surface.stream.l1.misc"
+        "pill.durable.myClick",
+        "pill.durable.settings"
       ],
-      "note": "Direction (#34) → Both/In/Out. Filters (#60) → Heart/Show hidden/Unseen. Misc → Download (#42, selectionCount ≥ 1) + Retract (#44, arrow.uturn.up)."
+      "note": "Misc far left. Direction (#34) → Both/In/Out. Filters (#60) → Heart/Show hidden/Unseen. Clicks (#39) → multiSelectCloud: All (#71) + per-Click chips (#40). Misc → Download (#42, selectionCount ≥ 1) + Retract (#44, arrow.uturn.up). Durable trailing."
     }
   ],
   "iconAssets": {

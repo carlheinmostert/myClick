@@ -6,6 +6,7 @@
 - [How to talk about nodes](#how-to-talk-about-nodes)
 - [Icons](#icons)
 - [Presentation chrome](#presentation-chrome)
+- [Styles chip visuals](#styles-chip-visuals)
 - [Conditional visibility](#conditional-visibility)
 - [L1 promotion](#l1-promotion)
 - [Locked interaction model](#locked-interaction-model)
@@ -21,6 +22,8 @@ Interactive specification of the shared **Floating Tool Pill** — surfaces, con
 | [`floating-toolbar-model.json`](./floating-toolbar-model.json) | **Source of truth** — hierarchy, locked decisions, composition examples, per-node icons + presentation |
 | [`floating-toolbar-viewer.html`](./floating-toolbar-viewer.html) | Interactive expandable tree (open in Cursor) |
 | [`floating-toolbar-l2-mockup.html`](./floating-toolbar-l2-mockup.html) | L2 captionStatus mock (ToolCard-style tiles; L1 stays icon-only) |
+| [`floating-toolbar-clicks-pills-mockup.html`](./floating-toolbar-clicks-pills-mockup.html) | L2 multiSelectCloud mock (wrapping Click filter chips; All slot 0; contrast-only On/Off) |
+| [`floating-toolbar-styles-effects-mockup.html`](./floating-toolbar-styles-effects-mockup.html) | Styles L2 family/variant effect-preview mock (`SyntheticFace.swatch` language; no ellipsis) |
 | [`floating-toolbar-icons/`](./floating-toolbar-icons/) | Real SF Symbol PNGs exported from the Mac catalog (`NSImage(systemSymbolName:)`) — same names the iOS bar uses |
 
 Open the viewer from the same folder (or via the local docs server) so it can `fetch` the JSON and icon PNGs.
@@ -44,11 +47,12 @@ Cite a node by its yellow **`#N`** ref (preferred in discussion) or its stable *
 #67  →  pill.surface.viewfinder.l1.captureMode (→ #68 Photo / #69 Video / #70 Live)
 #34  →  pill.surface.stream.l1.direction
 #60  →  pill.surface.stream.l1.filters
+#39  →  pill.surface.stream.l1.clicks (→ #71 All · #40 per-Click cloud)
 #42  →  …misc.download (single Download, selectionCount ≥ 1)
 #44  →  …misc.retract (arrow.uturn.up)
 ```
 
-Example: *“#49 Faces opens #13/#14; #67 Capture mode opens #68/#69/#70; #15 Styles L2 is Mosaic · Painterly · Sticker · App default; Stream L1 is Direction · Select · Filters · Clicks · Misc.”*
+Example: *“#49 Faces opens #13/#14; #67 Capture mode opens #68/#69/#70; #15 Styles L2 is Mosaic · Painterly · Sticker · App default; Stream L1 is Misc · Direction · Select · Filters · Clicks; #39 Clicks L2 is multiSelectCloud (All + per-Click).”*
 
 Keep `#N` stable once cited. New nodes get the next free number; do not renumber existing refs.
 
@@ -60,7 +64,9 @@ Every node has an `icon` object:
 |---|---|
 | `custom` | `ToolIconView` geometry from `ToolIcons.swift` — `#49` Faces, `#13` Face blur (`manualObscure`), `#14` Face markers, `#26` Shred all (`shredAll`); also `ShutterModeIcon` for `#67`–`#70` Capture mode |
 | `sfSymbol` | Real SF Symbol — `on` / optional `off` names from code, PNG under `floating-toolbar-icons/` |
-| `textLabel` | Control is `Text(...)` in code today (Style rack families, Click filter capsules) — no glyph |
+| `textLabel` | Control is `Text(...)` in code today (Click filter capsules, etc.) — no glyph |
+| `effectSwatch` | Live Settings-equivalent obscure preview via `SyntheticFace.swatch` — Styles family tiles + mosaic/painterly variants + App default |
+| `stickerGlyph` | Bundled sticker glyph asset (`StickerGlyphDisc`) — Styles sticker variants |
 | `unset` | Planned chip; glyph not chosen yet (e.g. Misc) |
 | `none` | Structural node (surface / row / cluster), not a chip |
 
@@ -68,16 +74,30 @@ When a tool has `cardIcon`, **both bar and card** draw `ToolIconView` (`BarToggl
 
 ## Presentation chrome
 
-Locked: **L1 = icon-only**; **L2 (and in-place drill on that row) = captionStatus** — icon + caption + status, mirroring old ToolCard tiles. See the mock and `presentation` on chip nodes in the JSON.
+Locked defaults: **L1 = icon-only**; **L2 (and in-place drill on that row) = captionStatus** — icon + caption + status, mirroring old ToolCard tiles. See the L2 mock and `presentation` on chip nodes in the JSON.
+
+**Exception — multi-select lists:** L2 may use **`multiSelectCloud`** instead (wrapping name-only chips, contrast-only On/Off, no status text). Locked for Stream Click filters (`#39` → `#71` All + `#40` per-Click). See `l2-multiselect-cloud` / `l2-no-widen` and the Clicks pills mock.
 
 | Field | Meaning |
 |---|---|
 | `presentation.l1.chrome` | Always `iconOnly` |
-| `presentation.l2.chrome` | `captionStatus` |
+| `presentation.l2.chrome` | `captionStatus` (default) · `multiSelectCloud` (multi-select filter lists) |
 | `presentation.l2.caption` | Defaults to `label` when omitted |
-| `presentation.l2.status.kind` | `onOff` · `branch` · `action` · `none` |
+| `presentation.l2.status.kind` | `onOff` · `branch` · `action` · `none` · `contrastOnly` (cloud) |
 
-Status kinds: `onOff` (toggles), `branch` (short line; may include `example`), `action` (idle/armed cue), `none` (navigate etc.). The viewer shows a `cap+…` badge on tree rows and a L2 tile preview in the detail pane.
+Status kinds: `onOff` (toggles), `branch` (short line; may include `example`), `action` (idle/armed cue), `none` (navigate etc.), `contrastOnly` (cloud — filled invert vs hollow, no On/Off text). The viewer shows a `cap+…` badge for captionStatus and a `cloud` badge for multiSelectCloud; detail pane previews both.
+
+## Styles chip visuals
+
+Locked (`styles-effect-previews`): Styles L2 family tiles and in-place variant chips show **real effect previews** — not ellipsis, not solid-color placeholders, not plain text-only discs.
+
+| Row | Visual |
+|---|---|
+| Family tiles (Mosaic · Painterly · Sticker · App default) | Derived group visual from the family's representative effect (square / watercolor / smiley-on-blur / factory watercolor) |
+| Mosaic / Painterly variants | Settings-equivalent `SyntheticFace.swatch` (same path as `ObscureStyleSection` / `StyleSwatchCache`) |
+| Sticker variants | Sticker glyph assets (`StickerGlyphDisc`) |
+
+Production reuses `SyntheticFace.swatch` for family tiles and non-sticker variant swatches. See the styles-effects mock and `conventions.stylesChipVisual` in the JSON.
 
 ## Conditional visibility
 
@@ -118,18 +138,20 @@ Seeded: `#9` Microphone — always under Viewfinder Misc L2; promotes to L1 when
 - **Max two rows:** L1 always visible; one exclusive L2 row.
 - **Depth beyond L2** drills in-place on the L2 row (back arrow). Untoggle the L1 parent to collapse.
 - **Chip kinds:** `toggle` · `branch` · `action` · `navigate`.
-- **Presentation:** L1 icon-only; L2 caption + status (`captionStatus`).
+- **Presentation:** L1 icon-only; L2 caption + status (`captionStatus`) by default; multi-select lists use `multiSelectCloud` (wrapping cloud, contrast-only). L2 never widens the FT.
 - **Conditional visibility:** optional env predicates; host filters before compose (see above).
 - **L1 promotion:** optional `placement` — L2 home + promote to L1 when relevant (Mic #9).
-- **Durable spine:** myClick + Settings on every surface (`navigate`, outside exclusive expand).
+- **Durable spine:** myClick + Settings on every surface (`navigate`, outside exclusive expand) — **trailing / right**.
+- **Misc far left:** ellipsis Misc is L1 slot 0 on every surface (`misc-far-left`). Supersedes trailing Misc.
 - **No duplication:** L1 tools never reappear under Misc — except placement-promoted chips.
 - **Misc** = true orphans only. **Undo** is L1 + stack badge when relevant — not Misc.
 - **DoF (#61) / Remove (#63)** = L1 branches; brush is L2 only (`#62` / `#64`). Mutually exclusive via exclusive-expand. Flat `refineFocus` chip is retired (`#65`).
 - **Light Table** = one surface with `strip` / `loupeAtFit` / `loupeZoomed` contexts that inherit shared defaults.
 - **Faces** = L1 branch → Face blur + Face markers on L2 (shared FaceGlyph icon on the parent).
-- **Styles** = L1 branch → L2 = Mosaic · Painterly · Sticker · App default → variants/glyphs drill the same L2 row.
+- **Styles** = L1 branch → L2 = Mosaic · Painterly · Sticker · App default → variants/glyphs drill the same L2 row; chip circles = effect swatches / sticker glyphs (`styles-effect-previews`).
 - **Stream Direction** = L1 branch → Both · In · Out.
 - **Stream Filters** = L1 branch → Heart · Show hidden · Unseen (badge retained).
+- **Stream Clicks** = L1 branch `#39` → L2 multiSelectCloud: All (`#71`, slot 0) + per-Click chips (`#40`).
 - **Stream Download** = one Misc action (`selectionCount ≥ 1`); Retract uses `arrow.uturn.up`.
 - **Viewfinder Capture mode** = L1 branch `#67` → Photo · Video · Live (`CaptureMode` / `ShutterModeIcon`).
 - **Destructive** = existing ActionGate arm-confirm on the chip.

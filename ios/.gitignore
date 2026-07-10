@@ -38,3 +38,5 @@ fastlane/Preview.html
 fastlane/test_output/
 fastlane/*.mobileprovision
 *.ipa
+DerivedDataDevice/
+DerivedDataSim/

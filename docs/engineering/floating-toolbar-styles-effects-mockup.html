@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Styles L1/L2 effect previews</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --surface2: #22262e;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --caption: rgba(255, 255, 255, 0.92);
+      --status: rgba(255, 255, 255, 0.55);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #14171c;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--muted); font-size: 13px; max-width: 760px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c8ced6;
+      max-width: 760px;
+    }
+    .callout strong { color: var(--text); font-weight: 600; }
+    .callout .sub {
+      display: block;
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .stage {
+      padding: 28px 20px 60px;
+      display: flex;
+      flex-direction: column;
+      gap: 48px;
+      align-items: center;
+    }
+    .scenario {
+      width: 100%;
+      max-width: 440px;
+    }
+    .scenario-label {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .scenario-note {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 10px;
+      line-height: 1.4;
+    }
+
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+    .pill-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-row + .pill-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .l1-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 44px;
+      gap: 0;
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: default;
+      color: inherit;
+    }
+    .l1-chip .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l1-chip .glyph img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l1-chip.open .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.open .glyph img {
+      filter: none;
+      opacity: 1;
+    }
+    .l1-chip .glyph-wrap { position: relative; }
+
+    /* L2 captionStatus tiles — circle holds effect preview, not SF Symbol / ellipsis */
+    .l2-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 88px;
+      gap: 8px;
+      background: none;
+      border: none;
+      padding: 0 2px;
+      cursor: default;
+      color: inherit;
+    }
+    .l2-tile .preview {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 1px solid var(--chip-ring);
+      background: #2a3038;
+      position: relative;
+    }
+    .l2-tile .preview canvas,
+    .l2-tile .preview img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+    }
+    .l2-tile.on .preview {
+      border-color: #fff;
+      box-shadow: 0 0 0 2px #fff;
+    }
+    .l2-tile .labels {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      width: 100%;
+    }
+    .l2-tile .caption {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--caption);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .l2-tile .status {
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--status);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    .l2-nav {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 36px;
+      padding-top: 4px;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .l2-nav .back {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: transparent;
+      border: 1px solid transparent;
+    }
+    .l2-nav .back img {
+      width: 16px;
+      height: 16px;
+      filter: brightness(0) invert(1);
+      opacity: 0.7;
+    }
+
+    .phone-frame {
+      background:
+        radial-gradient(ellipse 80% 50% at 50% 20%, #1a2230 0%, transparent 60%),
+        linear-gradient(180deg, #12151a 0%, #0a0c0f 100%);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 48px 12px 28px;
+      min-height: 240px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      position: relative;
+    }
+    .phone-frame::before {
+      content: "Light Table · strip";
+      position: absolute;
+      top: 14px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+
+    .swatch-key {
+      margin: 14px 20px 0;
+      max-width: 760px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+      gap: 12px;
+    }
+    .swatch-key .cell {
+      text-align: center;
+    }
+    .swatch-key .cell canvas,
+    .swatch-key .cell img {
+      width: 72px;
+      height: 72px;
+      border-radius: 12px;
+      display: block;
+      margin: 0 auto 6px;
+      border: 1px solid rgba(255,255,255,0.2);
+    }
+    .swatch-key .cell span {
+      font-size: 11px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Floating toolbar — Styles effect previews</h1>
+    <p class="meta">Design mock. L2 family tiles show mini obscure-style effect previews (Settings swatch language), not ellipsis placeholders. Production will reuse the Settings <code>SyntheticFace.swatch</code> renderer.</p>
+  </header>
+
+  <div class="callout">
+    <strong>Styles L1/L2 use Settings effect mockups; family tile = derived group visual.</strong>
+    <span class="sub">Settings builds each swatch by running the real obscure path on a synthetic face (no photo in the bundle). This HTML approximates those looks in canvas; sticker glyphs are the app’s asset-catalog PDFs. Production FT should call the same swatch renderer as ObscureStyleSection.</span>
+  </div>
+
+  <div class="swatch-key" id="swatch-key" aria-label="Effect preview key"></div>
+
+  <div class="stage">
+
+    <!-- 1 · Families L2 -->
+    <section class="scenario">
+      <div class="scenario-label">1 · Styles open — L2 families</div>
+      <div class="phone-frame">
+        <div class="pill" aria-label="Floating tool pill, Styles open, families">
+          <div class="pill-row" aria-label="L1 icon-only">
+            <button class="l1-chip" type="button" title="Misc">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Faces">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip open" type="button" title="Styles (open)">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/paintpalette_fill.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Depth of field">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Remove">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Undo">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></span></span>
+            </button>
+          </div>
+          <div class="pill-row" aria-label="L2 Styles family tiles with effect previews">
+            <button class="l2-tile on" type="button" title="Mosaic family">
+              <span class="preview" data-effect="mosaic-group"></span>
+              <span class="labels">
+                <span class="caption">Mosaic</span>
+                <span class="status">3 variants</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button" title="Painterly family">
+              <span class="preview" data-effect="painterly-group"></span>
+              <span class="labels">
+                <span class="caption">Painterly</span>
+                <span class="status">2 variants</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button" title="Sticker family">
+              <span class="preview" data-effect="sticker-group"></span>
+              <span class="labels">
+                <span class="caption">Sticker</span>
+                <span class="status">Tap to open</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button" title="App default">
+              <span class="preview" data-effect="app-default"></span>
+              <span class="labels">
+                <span class="caption">App default</span>
+                <span class="status">Reset</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="scenario-note">Family circle = derived group visual from Settings looks: Mosaic → square pixellate sample; Painterly → watercolor wash; Sticker → glyph on blur; App default → factory watercolor (reset affordance).</p>
+    </section>
+
+    <!-- 2 · Mosaic drill -->
+    <section class="scenario">
+      <div class="scenario-label">2 · Mosaic drilled — Square / Hex / Crystal</div>
+      <div class="phone-frame">
+        <div class="pill" aria-label="Floating tool pill, Styles open, Mosaic variants">
+          <div class="pill-row" aria-label="L1 icon-only">
+            <button class="l1-chip" type="button" title="Misc">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Faces">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip open" type="button" title="Styles (open)">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/paintpalette_fill.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Depth of field">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Remove">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></span></span>
+            </button>
+            <button class="l1-chip" type="button" title="Undo">
+              <span class="glyph-wrap"><span class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></span></span>
+            </button>
+          </div>
+          <div class="pill-row" aria-label="L2 Mosaic variants in place">
+            <div class="l2-nav" title="Back to families">
+              <span class="back"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></span>
+            </div>
+            <button class="l2-tile on" type="button">
+              <span class="preview" data-effect="mosaic-square"></span>
+              <span class="labels">
+                <span class="caption">Square</span>
+                <span class="status">On</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="preview" data-effect="mosaic-hex"></span>
+              <span class="labels">
+                <span class="caption">Hex</span>
+                <span class="status">Off</span>
+              </span>
+            </button>
+            <button class="l2-tile" type="button">
+              <span class="preview" data-effect="mosaic-crystal"></span>
+              <span class="labels">
+                <span class="caption">Crystal</span>
+                <span class="status">Off</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="scenario-note">Same L2 row drills in place. Each variant shows its specific effect preview (CIPixellate / CIHexagonalPixellate / CICrystallize stand-ins).</p>
+    </section>
+
+  </div>
+
+  <script>
+  (function () {
+    // Synthetic face palette mirrors ios/MyClick/Settings/ObscureStyleSection.swift SyntheticFace
+    const C = {
+      backdrop: [71, 82, 97],
+      shoulder: [115, 133, 153],
+      skin: [222, 184, 153],
+      hair: [82, 61, 46],
+      eye: [38, 33, 31],
+      mouth: [140, 77, 71],
+    };
+
+    function drawSyntheticFace(ctx, side) {
+      const s = side;
+      ctx.fillStyle = rgb(C.backdrop);
+      ctx.fillRect(0, 0, s, s);
+      ctx.fillStyle = rgb(C.shoulder);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.5, s * 0.95, s * 0.35, s * 0.22, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rgb(C.skin);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.5, s * 0.48, s * 0.22, s * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rgb(C.hair);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.5, s * 0.30, s * 0.23, s * 0.14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rgb(C.eye);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.40, s * 0.46, s * 0.03, s * 0.035, 0, 0, Math.PI * 2);
+      ctx.ellipse(s * 0.60, s * 0.46, s * 0.03, s * 0.035, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = rgb(C.mouth);
+      ctx.lineWidth = Math.max(1, s * 0.02);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(s * 0.42, s * 0.58);
+      ctx.quadraticCurveTo(s * 0.5, s * 0.64, s * 0.58, s * 0.58);
+      ctx.stroke();
+    }
+
+    function rgb(c) { return `rgb(${c[0]},${c[1]},${c[2]})`; }
+
+    function faceBox(side) {
+      return { x: side * 0.25, y: side * 0.22, w: side * 0.5, h: side * 0.56 };
+    }
+
+    function getFaceImage(side) {
+      const c = document.createElement("canvas");
+      c.width = c.height = side;
+      drawSyntheticFace(c.getContext("2d"), side);
+      return c;
+    }
+
+    function clipEllipse(ctx, box) {
+      ctx.beginPath();
+      ctx.ellipse(box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2, 0, 0, Math.PI * 2);
+      ctx.clip();
+    }
+
+    function pixelateRegion(ctx, src, box, block) {
+      const tmp = document.createElement("canvas");
+      tmp.width = tmp.height = src.width;
+      const t = tmp.getContext("2d");
+      t.drawImage(src, 0, 0);
+      const img = t.getImageData(0, 0, src.width, src.height);
+      const out = t.createImageData(src.width, src.height);
+      out.data.set(img.data);
+      for (let y = Math.floor(box.y); y < box.y + box.h; y += block) {
+        for (let x = Math.floor(box.x); x < box.x + box.w; x += block) {
+          const cx = Math.min(src.width - 1, x + Math.floor(block / 2));
+          const cy = Math.min(src.height - 1, y + Math.floor(block / 2));
+          const i = (cy * src.width + cx) * 4;
+          const r = img.data[i], g = img.data[i + 1], b = img.data[i + 2];
+          for (let dy = 0; dy < block; dy++) {
+            for (let dx = 0; dx < block; dx++) {
+              const px = x + dx, py = y + dy;
+              if (px >= src.width || py >= src.height) continue;
+              // only inside ellipse
+              const nx = (px - (box.x + box.w / 2)) / (box.w / 2);
+              const ny = (py - (box.y + box.h / 2)) / (box.h / 2);
+              if (nx * nx + ny * ny > 1) continue;
+              const o = (py * src.width + px) * 4;
+              out.data[o] = r; out.data[o + 1] = g; out.data[o + 2] = b;
+            }
+          }
+        }
+      }
+      t.putImageData(out, 0, 0);
+      ctx.drawImage(tmp, 0, 0);
+    }
+
+    function hexMosaic(ctx, src, box, block) {
+      // Approximate hexagonal pixellate: staggered square cells with hex-ish sampling
+      const tmp = document.createElement("canvas");
+      tmp.width = tmp.height = src.width;
+      const t = tmp.getContext("2d");
+      t.drawImage(src, 0, 0);
+      const img = t.getImageData(0, 0, src.width, src.height);
+      ctx.drawImage(src, 0, 0);
+      const h = block * 0.866;
+      for (let row = 0, y = box.y; y < box.y + box.h + h; row++, y += h) {
+        const xOff = (row % 2) * (block * 0.5);
+        for (let x = box.x - block + xOff; x < box.x + box.w + block; x += block) {
+          const cx = Math.min(src.width - 1, Math.max(0, Math.floor(x + block / 2)));
+          const cy = Math.min(src.height - 1, Math.max(0, Math.floor(y + h / 2)));
+          const i = (cy * src.width + cx) * 4;
+          ctx.fillStyle = `rgb(${img.data[i]},${img.data[i+1]},${img.data[i+2]})`;
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = Math.PI / 6 + k * Math.PI / 3;
+            const px = x + block / 2 + Math.cos(a) * (block * 0.55);
+            const py = y + h / 2 + Math.sin(a) * (block * 0.55);
+            if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          // only paint hexes that intersect face ellipse
+          const nx = (cx - (box.x + box.w / 2)) / (box.w / 2);
+          const ny = (cy - (box.y + box.h / 2)) / (box.h / 2);
+          if (nx * nx + ny * ny <= 1.15) ctx.fill();
+        }
+      }
+    }
+
+    function crystalMosaic(ctx, src, box, cell) {
+      ctx.drawImage(src, 0, 0);
+      const t = document.createElement("canvas");
+      t.width = t.height = src.width;
+      const tc = t.getContext("2d");
+      tc.drawImage(src, 0, 0);
+      const img = tc.getImageData(0, 0, src.width, src.height);
+      // Seed points in face box → irregular stained-glass cells
+      const seeds = [];
+      const cols = 4, rows = 5;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          seeds.push({
+            x: box.x + (c + 0.3 + ((r * 7) % 5) * 0.08) * (box.w / cols),
+            y: box.y + (r + 0.35 + ((c * 3) % 4) * 0.1) * (box.h / rows),
+          });
+        }
+      }
+      for (let y = Math.floor(box.y); y < box.y + box.h; y++) {
+        for (let x = Math.floor(box.x); x < box.x + box.w; x++) {
+          const nx = (x - (box.x + box.w / 2)) / (box.w / 2);
+          const ny = (y - (box.y + box.h / 2)) / (box.h / 2);
+          if (nx * nx + ny * ny > 1) continue;
+          let best = 0, bestD = 1e9;
+          for (let i = 0; i < seeds.length; i++) {
+            const dx = x - seeds[i].x, dy = y - seeds[i].y;
+            const d = dx * dx + dy * dy;
+            if (d < bestD) { bestD = d; best = i; }
+          }
+          const sx = Math.min(src.width - 1, Math.max(0, Math.floor(seeds[best].x)));
+          const sy = Math.min(src.height - 1, Math.max(0, Math.floor(seeds[best].y)));
+          const i = (sy * src.width + sx) * 4;
+          const o = (y * src.width + x) * 4;
+          img.data[o] = img.data[i];
+          img.data[o + 1] = img.data[i + 1];
+          img.data[o + 2] = img.data[i + 2];
+        }
+      }
+      tc.putImageData(img, 0, 0);
+      ctx.drawImage(t, 0, 0);
+    }
+
+    function watercolor(ctx, src, box) {
+      ctx.drawImage(src, 0, 0);
+      // Soft blur + posterize inside face ellipse
+      const tmp = document.createElement("canvas");
+      tmp.width = tmp.height = src.width;
+      const t = tmp.getContext("2d");
+      t.filter = "blur(3.5px)";
+      t.drawImage(src, 0, 0);
+      t.filter = "none";
+      const img = t.getImageData(0, 0, src.width, src.height);
+      const levels = 8;
+      const step = 255 / (levels - 1);
+      for (let y = Math.floor(box.y); y < box.y + box.h; y++) {
+        for (let x = Math.floor(box.x); x < box.x + box.w; x++) {
+          const nx = (x - (box.x + box.w / 2)) / (box.w / 2);
+          const ny = (y - (box.y + box.h / 2)) / (box.h / 2);
+          if (nx * nx + ny * ny > 1) continue;
+          const i = (y * src.width + x) * 4;
+          img.data[i] = Math.round(img.data[i] / step) * step;
+          img.data[i + 1] = Math.round(img.data[i + 1] / step) * step;
+          img.data[i + 2] = Math.round(img.data[i + 2] / step) * step;
+          // slight bloom lift
+          img.data[i] = Math.min(255, img.data[i] + 12);
+          img.data[i + 1] = Math.min(255, img.data[i + 1] + 10);
+          img.data[i + 2] = Math.min(255, img.data[i + 2] + 8);
+        }
+      }
+      t.putImageData(img, 0, 0);
+      ctx.save();
+      clipEllipse(ctx, box);
+      ctx.drawImage(tmp, 0, 0);
+      ctx.restore();
+    }
+
+    function paintDots(ctx, src, box, radius) {
+      ctx.drawImage(src, 0, 0);
+      const t = document.createElement("canvas");
+      t.width = t.height = src.width;
+      const tc = t.getContext("2d");
+      tc.drawImage(src, 0, 0);
+      const img = tc.getImageData(0, 0, src.width, src.height);
+      ctx.save();
+      clipEllipse(ctx, box);
+      // fill ellipse with soft base first
+      ctx.filter = "blur(2px)";
+      ctx.drawImage(src, 0, 0);
+      ctx.filter = "none";
+      const step = radius * 1.6;
+      for (let y = box.y; y < box.y + box.h; y += step) {
+        for (let x = box.x; x < box.x + box.w; x += step) {
+          const cx = Math.min(src.width - 1, Math.floor(x + radius * 0.3));
+          const cy = Math.min(src.height - 1, Math.floor(y + radius * 0.3));
+          const i = (cy * src.width + cx) * 4;
+          ctx.fillStyle = `rgb(${img.data[i]},${img.data[i+1]},${img.data[i+2]})`;
+          ctx.beginPath();
+          ctx.arc(x + radius * 0.2, y + radius * 0.2, radius * 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    function stickerBlur(ctx, src, box, glyphUrl, done) {
+      ctx.drawImage(src, 0, 0);
+      const tmp = document.createElement("canvas");
+      tmp.width = tmp.height = src.width;
+      const t = tmp.getContext("2d");
+      t.filter = "blur(4px)";
+      t.drawImage(src, 0, 0);
+      ctx.save();
+      clipEllipse(ctx, box);
+      ctx.drawImage(tmp, 0, 0);
+      ctx.restore();
+      const img = new Image();
+      img.onload = function () {
+        const side = Math.max(box.w, box.h) * 0.9;
+        const x = box.x + (box.w - side) / 2;
+        const y = box.y + (box.h - side) / 2;
+        ctx.save();
+        ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
+        ctx.rotate(-8 * Math.PI / 180);
+        ctx.drawImage(img, -side / 2, -side / 2, side, side);
+        ctx.restore();
+        if (done) done();
+      };
+      img.onerror = function () { if (done) done(); };
+      img.src = glyphUrl;
+    }
+
+    const EFFECTS = {
+      "mosaic-square": (ctx, src, box) => pixelateRegion(ctx, src, box, Math.max(8, box.w / 9)),
+      "mosaic-hex": (ctx, src, box) => hexMosaic(ctx, src, box, Math.max(8, box.w / 8)),
+      "mosaic-crystal": (ctx, src, box) => crystalMosaic(ctx, src, box, Math.max(8, box.w / 9)),
+      "mosaic-group": (ctx, src, box) => pixelateRegion(ctx, src, box, Math.max(8, box.w / 9)),
+      "painterly-group": (ctx, src, box) => watercolor(ctx, src, box),
+      "watercolor": (ctx, src, box) => watercolor(ctx, src, box),
+      "dots": (ctx, src, box) => paintDots(ctx, src, box, Math.max(6, box.w / 16)),
+      "app-default": (ctx, src, box) => watercolor(ctx, src, box),
+      "sticker-group": null, // async
+    };
+
+    function renderInto(el, effect, side) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = side;
+      const ctx = canvas.getContext("2d");
+      const src = getFaceImage(side);
+      const box = faceBox(side);
+      if (effect === "sticker-group") {
+        stickerBlur(ctx, src, box, "floating-toolbar-style-previews/sticker-smiley.png", function () {
+          el.innerHTML = "";
+          el.appendChild(canvas);
+        });
+        return;
+      }
+      const fn = EFFECTS[effect];
+      if (fn) fn(ctx, src, box);
+      else ctx.drawImage(src, 0, 0);
+      el.innerHTML = "";
+      el.appendChild(canvas);
+    }
+
+    // Fill all preview slots
+    document.querySelectorAll("[data-effect]").forEach(function (el) {
+      renderInto(el, el.getAttribute("data-effect"), 92);
+    });
+
+    // Key row under callout
+    const key = document.getElementById("swatch-key");
+    const keyItems = [
+      ["mosaic-square", "Square"],
+      ["mosaic-hex", "Hex"],
+      ["mosaic-crystal", "Crystal"],
+      ["watercolor", "Watercolor"],
+      ["dots", "Dots"],
+      ["sticker-group", "Sticker"],
+    ];
+    keyItems.forEach(function ([effect, label]) {
+      const cell = document.createElement("div");
+      cell.className = "cell";
+      const holder = document.createElement("div");
+      renderInto(holder, effect, 88);
+      // move canvas/img out
+      const node = holder.firstChild;
+      if (node) cell.appendChild(node);
+      const span = document.createElement("span");
+      span.textContent = label;
+      cell.appendChild(span);
+      key.appendChild(cell);
+    });
+  })();
+  </script>
+</body>
+</html>

@@ -2,6 +2,7 @@
 //
 // Host-facing builders that mirror floating-toolbar-model.json trees into `PillChrome`.
 // Closures capture live session / settings truth — the pill stays stateless about behaviour.
+// Misc is always slot 0 (far left); durable myClick/Settings stay trailing via systemControls.
 
 import Foundation
 
@@ -62,7 +63,8 @@ enum PillChromeBuilders {
             children: captureChildren
         )
         _ = isRecording // reserved for L1 shutter recording cue via host env
-        return PillChrome(nodes: [capture, misc])
+        // Misc far left (slot 0); durable nav stays trailing via systemControls.
+        return PillChrome(nodes: [misc, capture])
     }
 
     // MARK: - Light Table shared L1
@@ -227,16 +229,44 @@ enum PillChromeBuilders {
             ]
         )
 
-        return PillChrome(nodes: [faces, styles, dof, remove, undo, misc])
+        // Misc far left (slot 0); durable nav stays trailing via systemControls.
+        return PillChrome(nodes: [misc, faces, styles, dof, remove, undo])
     }
 
     private static func styleBranch(_ i: LightTableInputs) -> PillNode {
-        func leaf(_ style: ObscureStyle, id: String, label: String) -> PillNode {
-            PillNode(
+        func mosaicLeaf(_ variant: ObscureStyle.MosaicVariant, id: String, label: String) -> PillNode {
+            let style = ObscureStyle.mosaic(variant)
+            return PillNode(
                 id: id,
                 kind: .action,
                 label: label,
-                glyph: .unset,
+                glyph: .effectSwatch(style),
+                statusKind: .action,
+                statusExample: i.stylesSelected() == style ? "Selected" : "Tap",
+                isOn: { i.stylesSelected() == style },
+                activate: { i.applyStyle(style) }
+            )
+        }
+        func painterlyLeaf(_ variant: ObscureStyle.PainterlyVariant, id: String, label: String) -> PillNode {
+            let style = ObscureStyle.painterly(variant)
+            return PillNode(
+                id: id,
+                kind: .action,
+                label: label,
+                glyph: .effectSwatch(style),
+                statusKind: .action,
+                statusExample: i.stylesSelected() == style ? "Selected" : "Tap",
+                isOn: { i.stylesSelected() == style },
+                activate: { i.applyStyle(style) }
+            )
+        }
+        func stickerLeaf(_ glyph: ObscureStyle.StickerGlyph, id: String, label: String) -> PillNode {
+            let style = ObscureStyle.sticker(glyph)
+            return PillNode(
+                id: id,
+                kind: .action,
+                label: label,
+                glyph: .stickerGlyph(glyph),
                 statusKind: .action,
                 statusExample: i.stylesSelected() == style ? "Selected" : "Tap",
                 isOn: { i.stylesSelected() == style },
@@ -247,45 +277,45 @@ enum PillChromeBuilders {
             id: "pill.surface.lightTable.shared.l1.styles.mosaic",
             kind: .branch,
             label: "Mosaic",
-            glyph: .unset,
+            glyph: .effectSwatch(.mosaic(.square)),
             statusKind: .branch,
             statusExample: "3 variants",
             children: [
-                leaf(.mosaic(.square), id: "pill.surface.lightTable.shared.l1.styles.mosaic.square", label: "Square"),
-                leaf(.mosaic(.hex), id: "pill.surface.lightTable.shared.l1.styles.mosaic.hex", label: "Hex"),
-                leaf(.mosaic(.crystal), id: "pill.surface.lightTable.shared.l1.styles.mosaic.crystal", label: "Crystal"),
+                mosaicLeaf(.square, id: "pill.surface.lightTable.shared.l1.styles.mosaic.square", label: "Square"),
+                mosaicLeaf(.hex, id: "pill.surface.lightTable.shared.l1.styles.mosaic.hex", label: "Hex"),
+                mosaicLeaf(.crystal, id: "pill.surface.lightTable.shared.l1.styles.mosaic.crystal", label: "Crystal"),
             ]
         )
         let painterly = PillNode(
             id: "pill.surface.lightTable.shared.l1.styles.painterly",
             kind: .branch,
             label: "Painterly",
-            glyph: .unset,
+            glyph: .effectSwatch(.painterly(.watercolor)),
             statusKind: .branch,
             statusExample: "Watercolor · Dots",
             children: [
-                leaf(.painterly(.watercolor), id: "pill.surface.lightTable.shared.l1.styles.painterly.watercolor", label: "Watercolor"),
-                leaf(.painterly(.dots), id: "pill.surface.lightTable.shared.l1.styles.painterly.dots", label: "Dots"),
+                painterlyLeaf(.watercolor, id: "pill.surface.lightTable.shared.l1.styles.painterly.watercolor", label: "Watercolor"),
+                painterlyLeaf(.dots, id: "pill.surface.lightTable.shared.l1.styles.painterly.dots", label: "Dots"),
             ]
         )
         let sticker = PillNode(
             id: "pill.surface.lightTable.shared.l1.styles.sticker",
             kind: .branch,
             label: "Sticker",
-            glyph: .unset,
+            glyph: .stickerGlyph(.smiley),
             statusKind: .branch,
             statusExample: "3 glyphs",
             children: [
-                leaf(.sticker(.smiley), id: "pill.surface.lightTable.shared.l1.styles.sticker.smiley", label: "Smiley"),
-                leaf(.sticker(.star), id: "pill.surface.lightTable.shared.l1.styles.sticker.star", label: "Star"),
-                leaf(.sticker(.heart), id: "pill.surface.lightTable.shared.l1.styles.sticker.heart", label: "Heart"),
+                stickerLeaf(.smiley, id: "pill.surface.lightTable.shared.l1.styles.sticker.smiley", label: "Smiley"),
+                stickerLeaf(.star, id: "pill.surface.lightTable.shared.l1.styles.sticker.star", label: "Star"),
+                stickerLeaf(.heart, id: "pill.surface.lightTable.shared.l1.styles.sticker.heart", label: "Heart"),
             ]
         )
         let appDefault = PillNode(
             id: "pill.surface.lightTable.shared.l1.styles.appDefault",
             kind: .action,
             label: "App default",
-            glyph: .unset,
+            glyph: .effectSwatch(ObscureStyle.factoryDefault),
             statusKind: .action,
             isOn: { i.stylesSelected() == i.appDefaultStyle() },
             activate: { i.applyStyle(i.appDefaultStyle()) }
@@ -387,14 +417,39 @@ enum PillChromeBuilders {
                 ),
             ]
         )
-        let clickChildren = i.clickChips().map { chip in
+        // multiSelectCloud: All (#71) slot 0 + per-Click chips. Contrast-only On/Off.
+        let allChip = PillNode(
+            id: "pill.surface.stream.l1.clicks.all",
+            kind: .toggle,
+            label: "All",
+            glyph: .unset,
+            statusKind: .contrastOnly,
+            l2Chrome: .multiSelectCloud,
+            isOn: {
+                let chips = i.clickChips()
+                return !chips.isEmpty && chips.allSatisfy(\.on)
+            },
+            activate: {
+                let chips = i.clickChips()
+                let allOn = !chips.isEmpty && chips.allSatisfy(\.on)
+                if allOn {
+                    for chip in chips where chip.on { i.toggleClick(chip.id) }
+                } else {
+                    for chip in chips where !chip.on { i.toggleClick(chip.id) }
+                }
+            }
+        )
+        let clickChildren: [PillNode] = [allChip] + i.clickChips().map { chip in
             PillNode(
                 id: "pill.surface.stream.l1.clicks.\(chip.id)",
                 kind: .toggle,
                 label: chip.name,
                 glyph: .unset,
-                statusKind: .onOff,
-                isOn: { chip.on },
+                statusKind: .contrastOnly,
+                l2Chrome: .multiSelectCloud,
+                isOn: {
+                    i.clickChips().first(where: { $0.id == chip.id })?.on ?? chip.on
+                },
                 activate: { i.toggleClick(chip.id) }
             )
         }
@@ -404,7 +459,8 @@ enum PillChromeBuilders {
             label: "Clicks",
             glyph: .sfSymbol(on: "person.2", off: nil),
             statusKind: .branch,
-            statusExample: "Tap to filter",
+            statusExample: "Wrapping cloud · All + per-Click",
+            l2Chrome: .multiSelectCloud,
             children: clickChildren
         )
         let misc = PillNode(
@@ -441,7 +497,8 @@ enum PillChromeBuilders {
                 ),
             ]
         )
-        return PillChrome(nodes: [direction, select, filters, clicks, misc])
+        // Misc far left (slot 0); durable nav stays trailing via systemControls.
+        return PillChrome(nodes: [misc, direction, select, filters, clicks])
     }
 
     private static func dirChild(_ id: String, _ label: String, _ glyph: String, _ i: StreamInputs) -> PillNode {

@@ -211,6 +211,8 @@ struct FloatingToolPill: View {
     @State private var openBranchID: String?
     /// In-place L2 drill stack (branch ids under the open L1 parent). Empty = show that branch's children.
     @State private var drillPath: [String] = []
+    /// Measured chrome capsule height (L1 + optional L2). Drives clamp math when L2 wraps vertically.
+    @State private var measuredChromeHeight: CGFloat = 46
 
     /// K38 — the transient hint shown briefly when a toggle is flipped DIRECTLY on the bar (card closed). Mirrors
     /// the card's own flip-time hint (AH17 in ToolCard.swift) so a bar tap and a card tap explain the same "what
@@ -291,29 +293,36 @@ struct FloatingToolPill: View {
         return myClickChipWidth + systemControlSize
     }
 
-    /// L2 row height when a branch is open (captionStatus tiles). 0 when collapsed.
-    private var l2RowHeight: CGFloat {
-        guard usesChrome, openBranchID != nil else { return 0 }
-        return 96
+    /// L1 capsule width (no grip). L2 is capped to this — never widens the FT (`l2-no-widen`).
+    private var l1CapsuleWidth: CGFloat {
+        let n = CGFloat(chromeL1.count)
+        let chipsW = n * toggleChip
+        let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
+        let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
+        let dividerW: CGFloat = hasLeftZone && (showsNavCluster || showsSystemControls) ? 1 : 0
+        var children = Int(n)
+        if showsSystemControls { children += 2 }
+        if showsNavCluster { children += 1 }
+        if dividerW > 0 { children += 1 }
+        let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
+        return max(hPad + chipsW + sysW + navW + dividerW + interChildSpacing + cornerTuck, 100)
     }
 
-    /// The bar's on-screen size — width grows with L1 chips; height grows when L2 is open.
+    /// L2 chrome for the currently open branch (captionStatus default; multiSelectCloud for Clicks).
+    private var openBranchL2Chrome: PillL2Chrome {
+        guard let id = openBranchID,
+              let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }) else {
+            return .captionStatus
+        }
+        return node.l2Chrome
+    }
+
+    /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
     private var barSize: CGSize {
         if usesChrome {
-            let n = CGFloat(chromeL1.count)
-            let chipsW = n * toggleChip
-            let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
-            let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
-            let dividerW: CGFloat = hasLeftZone && (showsNavCluster || showsSystemControls) ? 1 : 0
-            var children = Int(n)
-            if showsSystemControls { children += 2 }
-            if showsNavCluster { children += 1 }
-            if dividerW > 0 { children += 1 }
-            let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
-            // No tool button / chevron in chrome path — grip still outside.
-            let capsuleW = hPad + chipsW + sysW + navW + dividerW + interChildSpacing + cornerTuck
-            let w = max(capsuleW + gripGap + gripReach, 120)
-            return CGSize(width: w, height: barHeight + l2RowHeight)
+            let w = l1CapsuleWidth + gripGap + gripReach
+            let h = max(barHeight, measuredChromeHeight)
+            return CGSize(width: w, height: h)
         }
         // STREAM bar (legacy additive): compact capsule + tool button — only when chrome is unset.
         if streamChrome != nil {
@@ -373,6 +382,16 @@ struct FloatingToolPill: View {
 
     private var chromeBarBody: some View {
         ZStack(alignment: .topLeading) {
+            // Host-level scrim — tap outside an expanded L2 retracts to L1 (ToolCard parity).
+            if openBranchID != nil {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { collapseChromeBranch() }
+                    .accessibilityIdentifier("toolbar.chrome.scrim")
+                    .accessibilityLabel("Dismiss tools")
+            }
+
             chromeBarWithGrip
                 .offset(x: barTopLeading.x, y: barTopLeading.y)
 
@@ -395,29 +414,37 @@ struct FloatingToolPill: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: openBranchID)
         .animation(.spring(response: 0.28, dampingFraction: 0.88), value: drillPath)
+        .onPreferenceChange(ChromeCapsuleHeightKey.self) { measuredChromeHeight = $0 }
     }
 
     private var chromeBarWithGrip: some View {
         HStack(alignment: .top, spacing: gripGap) {
             VStack(spacing: 0) {
                 chromeL1Row
-                    .frame(height: barHeight)
+                    .frame(width: l1CapsuleWidth, height: barHeight)
                 if let l2 = chromeL2, openBranchID != nil {
                     PillL2Row(
                         nodes: l2.nodes,
                         canGoBack: l2.canGoBack,
+                        chrome: openBranchL2Chrome,
+                        maxWidth: l1CapsuleWidth,
                         armedActionID: armedActionID,
                         armProgress: armProgress,
                         isRecording: isRecording,
                         onBack: { drillPath = PillComposition.drillBack(drillPath); disarm() },
                         onTap: { handleChromeL2Tap($0) }
                     )
-                    .frame(minHeight: l2RowHeight)
                 }
             }
+            .frame(width: l1CapsuleWidth)
             .background(pillShape.fill(.black.opacity(0.62)))
             .overlay(pillShape.stroke(.white.opacity(0.18), lineWidth: 1))
             .clipShape(pillShape)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: ChromeCapsuleHeightKey.self, value: geo.size.height)
+                }
+            )
             .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: openBranchID)
 
             dragGrip
@@ -475,15 +502,32 @@ struct FloatingToolPill: View {
             disarm()
             Haptics.tap()
         case .toggle:
+            // Any L1 toggle collapses an open L2/N first (not only branch re-tap).
+            collapseChromeBranch()
             Haptics.tap()
             node.activate()
             showBarTransientText(node.statusLine())
         case .action:
+            collapseChromeBranch()
             handleChromeAction(node, collapseOnFire: false)
         case .navigate:
+            collapseChromeBranch()
             Haptics.tap()
             node.activate()
         }
+    }
+
+    /// Collapse open L2/N + fire onBranchClose. Used by scrim tap and non-branch L1 taps.
+    private func collapseChromeBranch() {
+        guard let prev = openBranchID else {
+            drillPath = []
+            disarm()
+            return
+        }
+        chrome.flatMap { PillComposition.find(id: prev, in: $0.nodes) }?.onBranchClose?()
+        openBranchID = nil
+        drillPath = []
+        disarm()
     }
 
     private func handleChromeL2Tap(_ node: PillNode) {
@@ -1317,4 +1361,12 @@ private struct GripBars: Shape {
 private struct BarTransientHint: Equatable {
     let id: Int
     let text: String
+}
+
+/// Preference key for the chrome capsule's measured height (L1 + wrapped L2).
+private struct ChromeCapsuleHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 46
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
