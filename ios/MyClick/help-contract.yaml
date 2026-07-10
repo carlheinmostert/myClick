@@ -45,6 +45,21 @@ implemented:
       tests:
       - ios/MyClickTests/Pill/PillNavTests.swift
       - ios/MyClickTests/Pill/PillSurfaceTests.swift
+  - id: tap-only-ring-handles
+    statement: Each primary surface has tap-only Bean edge handles that route directly to the destination shown, including
+      wrapping between Stream and Light Table.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      tests: []
   - id: orientation-aware-shell
     statement: Navigation chrome and camera controls adapt to device orientation.
     load_bearing: true
