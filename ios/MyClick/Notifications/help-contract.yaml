@@ -1,0 +1,52 @@
+schema_version: 1
+id: notifications-live-activity
+title: Notifications and Live Activities
+wave: 5
+owns:
+- ios/MyClick/Notifications/**/*.swift
+implemented:
+  since_build: current
+  purpose: Tell members about approvals and new Stream activity without putting photo content in notification payloads.
+  mental_model: Encrypted or opaque pokes wake the app; the app resolves authorized content locally.
+  why_it_works_this_way: Notifications remain hints rather than a second content channel.
+  facts:
+  - id: stream-poke
+    statement: A Stream notification carries an opaque or encrypted wake-up signal and the app fetches authorized
+      media separately.
+    load_bearing: true
+    roles:
+    - receiver
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/Notifications/StreamPokePrefetcher.swift
+      - ios/MyClick/Notifications/NotifKeyCacheRefresher.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamLivePokeTests.swift
+      - ios/NotificationCryptoKit/Tests/NotificationCryptoKitTests/NotificationCryptoKitTests.swift
+  - id: approval-deep-link
+    statement: Approval notifications can route an administrator to the relevant pending approval surface.
+    load_bearing: true
+    roles:
+    - admin
+    screens:
+    - click-members
+    evidence:
+      code:
+      - ios/MyClick/Notifications/ApprovalDeepLink.swift
+      - ios/MyClick/Notifications/ApprovalNotificationDestinationView.swift
+      tests:
+      - ios/MyClickTests/Notifications/ApprovalDeepLinkTests.swift
+  honest_limits:
+  - Notification delivery is best-effort and never substitutes for in-app state.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - what-streaming-is
+  - approving-photographer-requests
+  concepts: []
+  icons: []

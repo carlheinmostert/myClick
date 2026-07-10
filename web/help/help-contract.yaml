@@ -1,0 +1,51 @@
+schema_version: 1
+id: web-help-shell
+title: Web Help shell
+wave: 5
+owns:
+- web/help/**/*.html
+- web/help/**/*.js
+- web/help/**/*.css
+implemented:
+  since_build: current
+  purpose: Render the versioned Help pack for web readers and private review.
+  mental_model: The shell reads atoms, hubs and articles from a built pack; Review Mode remains private metadata.
+  why_it_works_this_way: Keeping rendering separate from authoring lets one corpus serve web, app and Assistant
+    consumers.
+  facts:
+  - id: pack-rendering
+    statement: The Help web shell renders versioned atoms, hubs and articles from the published content pack.
+    load_bearing: false
+    roles:
+    - new
+    - member
+    screens:
+    - help
+    evidence:
+      code:
+      - web/help/app.js
+      - web/help/index.html
+      tests: []
+  - id: review-is-private
+    statement: Review annotations are loaded separately and are not embedded in the public Help pack.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - help
+    evidence:
+      code:
+      - web/help/review.js
+      - web/help/review-core.js
+      tests: []
+  honest_limits:
+  - Help prose remains human-authored and review-first.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - stuck-where-is-help
+  concepts: []
+  icons: []

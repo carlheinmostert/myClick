@@ -1,0 +1,34 @@
+schema_version: 1
+id: web-join
+title: Web invitation handoff
+wave: 5
+owns:
+- web/join/**/*
+implemented:
+  since_build: current
+  purpose: Turn a shared Click invitation link into a clear handoff to the app.
+  mental_model: The web page validates the visible link shape and directs the person to continue in myClick.
+  why_it_works_this_way: A lightweight web handoff works before universal-link app routing is available everywhere.
+  facts:
+  - id: join-handoff
+    statement: The join page presents a myClick invitation handoff without exposing private Click contents.
+    load_bearing: false
+    roles:
+    - new
+    screens:
+    - join
+    evidence:
+      code:
+      - web/join/index.html
+      tests: []
+  honest_limits:
+  - The web handoff cannot complete membership without the app and account flow.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - joining-a-click
+  concepts: []
+  icons: []
