@@ -456,20 +456,18 @@ struct LightTableInspectEditor: View {
                 .frame(width: screen.width, height: screen.height)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
 
-                // In-loupe play/pause (ORTU 1565) — sibling above the tap catcher so it is not starved, and
-                // NEVER a `.sheet` / `VideoPlayer` modal. Visible when paused; while playing, tap the glyph
-                // (or scrub) to pause. Markers + scrubber stay on this same surface.
-                if isVideoTrackCorrection && !frame.isLivePhoto, videoSurface.isReady {
-                    Button {
-                        videoSurface.togglePlayPause()
-                    } label: {
-                        Image(systemName: videoSurface.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: videoSurface.isPlaying ? 44 : 54))
-                            .foregroundStyle(.white.opacity(videoSurface.isPlaying ? 0.55 : 0.9))
-                            .shadow(radius: 6)
-                    }
-                    .accessibilityIdentifier(videoSurface.isPlaying ? "loupe.video.pause" : "loupe.video.play")
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                // In-loupe play glyph (ORTU 1565 / 1567) — VISUAL ONLY. A real Button here sat above the
+                // face markers and competed with mid-clip Show-anyway taps (Carl @1567: scrub OK, marker
+                // tap dead). Play/pause lives on the scrub chrome (`VideoShowAnywayScrub`); this glyph
+                // only hints that the clip can play. NEVER a `.sheet` / `VideoPlayer` modal.
+                if isVideoTrackCorrection && !frame.isLivePhoto, videoSurface.isReady, !videoSurface.isPlaying {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 54))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .shadow(radius: 6)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 }
             }
         }
@@ -718,6 +716,8 @@ struct LightTableInspectEditor: View {
                     session: session,
                     scrubSeconds: $videoScrubSeconds,
                     knownDuration: videoSurface.durationSeconds,
+                    isPlaying: videoSurface.isPlaying,
+                    onTogglePlayPause: { videoSurface.togglePlayPause() },
                     onMovieMeta: { duration, native, transform in
                         if duration > 0.01 {
                             videoScrubDuration = duration
@@ -1846,7 +1846,14 @@ struct LightTableInspectEditor: View {
     /// detected region TOGGLES hide/show. A new blur is added ONLY when the tap genuinely hits no existing
     /// region. Only acts while editable.
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        guard editable, original != nil else {
+        // VIDEO (#669 / #679 / ORTU 1567): track correction is editable WITHOUT a still `original`
+        // (`seed()` leaves original nil on purpose). The old `original != nil` guard silently dropped
+        // every loupe face-marker tap on video — scrub worked, Show-anyway menu never opened.
+        guard editable else {
+            LoupeTapDiag.log("route DROPPED view-only loc=\(LoupeTapDiag.p(location))")
+            return
+        }
+        guard original != nil || isVideoTrackCorrection else {
             LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
             return
         }
