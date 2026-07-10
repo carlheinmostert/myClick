@@ -219,7 +219,39 @@
     });
   }
 
+  function normalizeGlossaryLabel(value) {
+    return String(value || "").replace(/\s+/g, " ").trim();
+  }
+
+  function resolveGlossaryLabel(termEl, term) {
+    if (!termEl || !term) return "";
+    const existing = normalizeGlossaryLabel(termEl.getAttribute("data-glossary-label"));
+    if (existing) return existing;
+
+    const directText = Array.prototype.filter
+      .call(termEl.childNodes || [], function (node) {
+        return node.nodeType === 3;
+      })
+      .map(function (node) {
+        return node.nodeValue || "";
+      })
+      .join("");
+    const candidate = normalizeGlossaryLabel(directText);
+    if (!candidate) return "";
+
+    const candidateFolded = candidate.toLocaleLowerCase();
+    const matchesForm = (term.forms || []).some(function (form) {
+      return normalizeGlossaryLabel(form).toLocaleLowerCase() === candidateFolded;
+    });
+    return matchesForm ? candidate : "";
+  }
+
   function openGlossaryPopup(termEl, term) {
+    const label = normalizeGlossaryLabel(
+      termEl && termEl.getAttribute("data-glossary-label")
+    );
+    if (!termEl || !term || !label) return;
+
     closeGlossaryPopup();
     termEl.classList.add("is-open");
     termEl.setAttribute("aria-expanded", "true");
@@ -227,13 +259,13 @@
     const pop = document.createElement("div");
     pop.className = "glossary-popup";
     pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "Definition");
+    pop.setAttribute("aria-label", label + " definition");
 
     const title = document.createElement("p");
     title.className = "glossary-popup-term";
     const popupIcon = conceptIconElement(term.iconId, "concept-icon concept-icon-popup");
     if (popupIcon) title.appendChild(popupIcon);
-    title.appendChild(document.createTextNode(termEl.textContent.trim()));
+    title.appendChild(document.createTextNode(label));
     pop.appendChild(title);
 
     const def = document.createElement("p");
@@ -283,8 +315,20 @@
     if (!root || !glossaryById) return;
     root.querySelectorAll(".glossary-term").forEach(function (el) {
       if (el.dataset.bound === "1") return;
+      const id = el.getAttribute("data-glossary-id");
+      const term = glossaryById[id];
+      const label = resolveGlossaryLabel(el, term);
+      if (!term || !label) {
+        el.removeAttribute("role");
+        el.removeAttribute("tabindex");
+        el.removeAttribute("aria-expanded");
+        el.removeAttribute("aria-label");
+        return;
+      }
+      el.setAttribute("data-glossary-label", label);
       el.dataset.bound = "1";
       el.setAttribute("aria-expanded", "false");
+      el.setAttribute("aria-label", label + " definition");
       const iconId = el.getAttribute("data-icon-id");
       if (iconId && !el.querySelector(".concept-icon")) {
         const icon = conceptIconElement(iconId, "concept-icon concept-icon-inline");
@@ -293,9 +337,6 @@
       el.addEventListener("click", function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        const id = el.getAttribute("data-glossary-id");
-        const term = glossaryById[id];
-        if (!term) return;
         if (el.classList.contains("is-open")) {
           closeGlossaryPopup();
           return;
@@ -602,6 +643,13 @@
     mountAtom,
     mountArticle,
     loadPack,
+    _test: {
+      bindGlossary,
+      closeGlossaryPopup,
+      indexGlossary,
+      openGlossaryPopup,
+      resolveGlossaryLabel,
+    },
   };
 
   const originalMounts = {
