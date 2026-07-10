@@ -2,11 +2,64 @@
 //
 // Host-facing builders that mirror floating-toolbar-model.json trees into `PillChrome`.
 // Closures capture live session / settings truth — the pill stays stateless about behaviour.
-// Misc is always slot 0 (far left); durable myClick/Settings stay trailing via systemControls.
+// Misc is always slot 0 (far left). myClick + Settings are navigate chips under Misc L2 (v14/v15);
+// trailing L1 is the collapse/expand handle only (no durable nav on L1).
 
 import Foundation
 
 enum PillChromeBuilders {
+
+    /// Live nav closures for myClick + Settings under Misc (settings-to-misc).
+    struct NavInputs {
+        var isOffline: () -> Bool
+        var owedCount: () -> Int
+        var onMyClick: () -> Void
+        var onSettings: () -> Void
+
+        init(from controls: PillSystemControls) {
+            self.isOffline = { controls.isOffline }
+            self.owedCount = { controls.owedCount }
+            self.onMyClick = controls.onMyClick
+            self.onSettings = controls.onSettings
+        }
+
+        init(isOffline: @escaping () -> Bool = { false },
+             owedCount: @escaping () -> Int = { 0 },
+             onMyClick: @escaping () -> Void,
+             onSettings: @escaping () -> Void) {
+            self.isOffline = isOffline
+            self.owedCount = owedCount
+            self.onMyClick = onMyClick
+            self.onSettings = onSettings
+        }
+    }
+
+    /// myClick + Settings navigate chips prepended to every Misc L2 (model v14).
+    static func miscNavChildren(prefix: String, nav: NavInputs?) -> [PillNode] {
+        guard let nav else { return [] }
+        return [
+            PillNode(
+                id: "\(prefix).myClick",
+                kind: .navigate,
+                label: "myClick",
+                glyph: .sfSymbol(on: "person.line.dotted.person", off: "wifi.slash"),
+                statusKind: .none,
+                statusExample: "Open hub",
+                badge: { nav.owedCount() },
+                isOn: { !nav.isOffline() },
+                activate: nav.onMyClick
+            ),
+            PillNode(
+                id: "\(prefix).settings",
+                kind: .navigate,
+                label: "Settings",
+                glyph: .sfSymbol(on: "gearshape", off: nil),
+                statusKind: .none,
+                statusExample: "Open",
+                activate: nav.onSettings
+            ),
+        ]
+    }
 
     // MARK: - Viewfinder (#67 Capture mode · #8 Misc · #9 Mic promote)
 
@@ -15,7 +68,8 @@ enum PillChromeBuilders {
         isRecording: Bool = false,
         micEnabled: @escaping () -> Bool,
         onMicToggle: @escaping () -> Void,
-        onSelectMode: @escaping (CaptureMode) -> Void
+        onSelectMode: @escaping (CaptureMode) -> Void,
+        nav: NavInputs? = nil
     ) -> PillChrome {
         let captureChildren: [PillNode] = CaptureMode.allCases.map { mode in
             PillNode(
@@ -44,14 +98,15 @@ enum PillChromeBuilders {
             isOn: micEnabled,
             activate: onMicToggle
         )
+        let miscPrefix = "pill.surface.viewfinder.l1.misc"
         let misc = PillNode(
-            id: "pill.surface.viewfinder.l1.misc",
+            id: miscPrefix,
             kind: .branch,
             label: "Misc",
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: [mic]
+            children: miscNavChildren(prefix: miscPrefix, nav: nav) + [mic]
         )
         let capture = PillNode(
             id: "pill.surface.viewfinder.l1.captureMode",
@@ -63,7 +118,7 @@ enum PillChromeBuilders {
             children: captureChildren
         )
         _ = isRecording // reserved for L1 shutter recording cue via host env
-        // Misc far left (slot 0); durable nav stays trailing via systemControls.
+        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
         return PillChrome(nodes: [misc, capture])
     }
 
@@ -94,6 +149,7 @@ enum PillChromeBuilders {
         var shredCount: () -> Int
         var onShred: () -> Void
         var onImport: () -> Void
+        var nav: NavInputs? = nil
     }
 
     static func lightTable(_ i: LightTableInputs) -> PillChrome {
@@ -190,16 +246,17 @@ enum PillChromeBuilders {
             activate: i.onUndo
         )
 
+        let miscPrefix = "pill.surface.lightTable.shared.l1.misc"
         let misc = PillNode(
-            id: "pill.surface.lightTable.shared.l1.misc",
+            id: miscPrefix,
             kind: .branch,
             label: "Misc",
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: [
+            children: miscNavChildren(prefix: miscPrefix, nav: i.nav) + [
                 PillNode(
-                    id: "pill.surface.lightTable.shared.l1.misc.mic",
+                    id: "\(miscPrefix).mic",
                     kind: .toggle,
                     label: "Microphone",
                     glyph: .sfSymbol(on: ToggleSpec.mic.onGlyph, off: ToggleSpec.mic.offGlyph),
@@ -208,7 +265,7 @@ enum PillChromeBuilders {
                     activate: i.onMicToggle
                 ),
                 PillNode(
-                    id: "pill.surface.lightTable.shared.l1.misc.shred",
+                    id: "\(miscPrefix).shred",
                     kind: .action,
                     label: "Shred all",
                     glyph: .custom(.shredAll),
@@ -218,7 +275,7 @@ enum PillChromeBuilders {
                     activate: i.onShred
                 ),
                 PillNode(
-                    id: "pill.surface.lightTable.shared.l1.misc.import",
+                    id: "\(miscPrefix).import",
                     kind: .action,
                     label: "Import",
                     glyph: .sfSymbol(on: "tray.and.arrow.down", off: nil),
@@ -229,7 +286,7 @@ enum PillChromeBuilders {
             ]
         )
 
-        // Misc far left (slot 0); durable nav stays trailing via systemControls.
+        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
         return PillChrome(nodes: [misc, faces, styles, dof, remove, undo])
     }
 
@@ -354,6 +411,7 @@ enum PillChromeBuilders {
         var onDownload: () -> Void
         var canRetract: () -> Bool
         var onRetract: () -> Void
+        var nav: NavInputs? = nil
     }
 
     static func stream(_ i: StreamInputs) -> PillChrome {
@@ -463,16 +521,17 @@ enum PillChromeBuilders {
             l2Chrome: .multiSelectCloud,
             children: clickChildren
         )
+        let miscPrefix = "pill.surface.stream.l1.misc"
         let misc = PillNode(
-            id: "pill.surface.stream.l1.misc",
+            id: miscPrefix,
             kind: .branch,
             label: "Misc",
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Download · Retract",
-            children: [
+            children: miscNavChildren(prefix: miscPrefix, nav: i.nav) + [
                 PillNode(
-                    id: "pill.surface.stream.l1.misc.download",
+                    id: "\(miscPrefix).download",
                     kind: .action,
                     label: "Download",
                     glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
@@ -486,7 +545,7 @@ enum PillChromeBuilders {
                     activate: i.onDownload
                 ),
                 PillNode(
-                    id: "pill.surface.stream.l1.misc.retract",
+                    id: "\(miscPrefix).retract",
                     kind: .action,
                     label: "Retract",
                     glyph: .sfSymbol(on: "arrow.uturn.up", off: nil),
@@ -497,7 +556,7 @@ enum PillChromeBuilders {
                 ),
             ]
         )
-        // Misc far left (slot 0); durable nav stays trailing via systemControls.
+        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
         return PillChrome(nodes: [misc, direction, select, filters, clicks])
     }
 

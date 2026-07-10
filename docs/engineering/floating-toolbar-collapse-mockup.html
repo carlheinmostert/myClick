@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — floating toolbar collapse mockup</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --surface2: #22262e;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --warn: #e6a23c;
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --glass: rgba(18, 22, 28, 0.72);
+      --glass-hi: rgba(255, 255, 255, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #14171c;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--muted); font-size: 13px; max-width: 820px; }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 320px;
+      gap: 0;
+      min-height: calc(100vh - 88px);
+    }
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      .side {
+        border-left: none !important;
+        border-top: 1px solid var(--border);
+      }
+    }
+
+    .main { padding: 16px 20px 48px; }
+    .side {
+      border-left: 1px solid var(--border);
+      background: #14171c;
+      padding: 16px 18px 40px;
+    }
+    .side h2 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .side section + section { margin-top: 22px; }
+
+    .callout {
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .callout strong { color: var(--text); font-weight: 600; }
+    .callout ol {
+      margin: 10px 0 0;
+      padding-left: 18px;
+    }
+    .callout li { margin: 6px 0; }
+    .callout .pending {
+      color: var(--warn);
+      font-weight: 600;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+      align-items: center;
+    }
+    .controls .label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-right: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-weight: 600;
+    }
+    button.seg, button.opt {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button.seg:hover, button.opt:hover { border-color: var(--accent); }
+    button.seg.active, button.opt.active {
+      border-color: var(--accent);
+      background: #1e2a3a;
+    }
+    .opt-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    @media (max-width: 980px) {
+      .opt-grid { grid-template-columns: 1fr 1fr 1fr; }
+    }
+    button.opt {
+      text-align: left;
+      padding: 10px 11px;
+      line-height: 1.25;
+    }
+    button.opt .name { display: block; font-weight: 600; font-size: 12.5px; }
+    button.opt .hint { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
+
+    .memory {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .memory .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .memory .row.on { border-color: var(--accent); color: var(--text); }
+    .memory .state-collapsed { color: var(--warn); }
+    .memory .state-expanded { color: #8fbf8f; }
+
+    .stage-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .phone {
+      position: relative;
+      background:
+        radial-gradient(ellipse 70% 45% at 50% 18%, #1a2230 0%, transparent 58%),
+        linear-gradient(180deg, #12151a 0%, #080a0c 100%);
+      border: 1px solid var(--border);
+      border-radius: 28px;
+      min-height: 520px;
+      max-width: 390px;
+      width: 100%;
+      margin: 0 auto;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .phone-chrome {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      padding: 14px 18px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .phone-chrome .surface-name {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .phone-chrome .hint {
+      font-size: 11px;
+      color: rgba(154, 163, 173, 0.75);
+    }
+    .scene {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(160deg, rgba(40, 52, 68, 0.35), transparent 40%),
+        radial-gradient(circle at 30% 40%, rgba(90, 110, 130, 0.18), transparent 45%),
+        radial-gradient(circle at 70% 55%, rgba(60, 70, 80, 0.2), transparent 40%);
+    }
+    .scene-grid {
+      position: absolute;
+      inset: 72px 18px 110px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      opacity: 0.35;
+    }
+    .scene-grid .tile {
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .dock {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 120px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0 16px 28px;
+      z-index: 3;
+    }
+
+    /* Expanded pill */
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease;
+    }
+    .pill-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .pill-row + .pill-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .l1-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 44px;
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      color: inherit;
+    }
+    .l1-chip .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+      transition: background 0.15s, border-color 0.15s, transform 0.15s;
+    }
+    .l1-chip:hover .glyph { transform: scale(1.05); }
+    .l1-chip .glyph img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l1-chip.open .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.open .glyph img {
+      filter: none;
+      opacity: 1;
+    }
+    .l1-chip.collapse-ctl .glyph {
+      background: rgba(107, 155, 209, 0.18);
+      border-color: rgba(107, 155, 209, 0.45);
+    }
+    .l1-chip.collapse-ctl .glyph svg {
+      width: 16px;
+      height: 16px;
+      stroke: #c5d8ef;
+      fill: none;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .l1-chip .badge {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3px;
+      border-radius: 7px;
+      background: #fff;
+      color: #000;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 14px;
+      text-align: center;
+    }
+    .l1-chip .glyph-wrap { position: relative; }
+
+    .l2-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 78px;
+      gap: 6px;
+      background: none;
+      border: none;
+      padding: 0 2px;
+      cursor: default;
+      color: inherit;
+    }
+    .l2-tile .glyph {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l2-tile .glyph img {
+      width: 22px;
+      height: 22px;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l2-tile .caption {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.92);
+      text-align: center;
+    }
+    .l2-tile .status {
+      font-size: 10.5px;
+      color: rgba(255, 255, 255, 0.55);
+    }
+
+    .annot {
+      position: absolute;
+      left: 50%;
+      bottom: 118px;
+      transform: translateX(-50%);
+      max-width: 300px;
+      width: calc(100% - 32px);
+      padding: 8px 11px;
+      background: rgba(20, 24, 30, 0.92);
+      border: 1px solid rgba(107, 155, 209, 0.35);
+      border-radius: 8px;
+      font-size: 11.5px;
+      color: #c8ced6;
+      line-height: 1.35;
+      z-index: 4;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    .annot.show { opacity: 1; }
+    .annot strong { color: var(--text); }
+
+    /* Collapsed affordances */
+    .collapsed-host {
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      width: 100%;
+      min-height: 56px;
+      position: relative;
+    }
+    .collapsed-host.free-drag {
+      position: absolute;
+      inset: 56px 0 0;
+      align-items: stretch;
+      justify-content: stretch;
+      min-height: 0;
+      pointer-events: none;
+    }
+    .collapsed-host button {
+      cursor: pointer;
+      color: inherit;
+      font: inherit;
+      /* Do not reset background/border/padding — .aff-* owns those. */
+    }
+    .collapsed-host button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 4px;
+    }
+    .collapsed-host .aff-capsule.draggable {
+      position: absolute;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%);
+      pointer-events: auto;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .collapsed-host .aff-capsule.draggable.dragging {
+      cursor: grabbing;
+      transition: none;
+    }
+    .collapsed-host .aff-capsule.draggable:hover {
+      transform: translateX(-50%) translateY(-2px);
+    }
+    .collapsed-host .aff-capsule.draggable.dragging:hover,
+    .collapsed-host .aff-capsule.draggable.is-offset:hover {
+      transform: none;
+    }
+    .collapsed-host .aff-capsule.draggable.is-offset {
+      /* left/top set by JS; drop centering transform */
+      transform: none;
+      bottom: auto;
+    }
+
+    /* 1 · Edge Chevron */
+    .aff-edge {
+      width: 52px;
+      height: 28px;
+      border-radius: 14px 14px 0 0;
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-bottom: none;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.4);
+      backdrop-filter: blur(16px);
+      margin-bottom: -28px;
+      transition: transform 0.2s;
+    }
+    .aff-edge:hover { transform: translateY(-2px); }
+    .aff-edge svg {
+      width: 14px; height: 14px;
+      stroke: rgba(255,255,255,0.85);
+      fill: none; stroke-width: 2.4;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+
+    /* 2 · Tools Capsule (Carl's pick — refined) */
+    .aff-capsule {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 22px;
+      /* Clear frosted glass — visible over content without heavy chrome */
+      background:
+        linear-gradient(165deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 42%, rgba(18, 22, 28, 0.28) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      box-shadow:
+        0 10px 36px rgba(0, 0, 0, 0.38),
+        0 1px 0 rgba(255, 255, 255, 0.28) inset,
+        0 -1px 0 rgba(0, 0, 0, 0.18) inset;
+      backdrop-filter: blur(28px) saturate(1.55);
+      -webkit-backdrop-filter: blur(28px) saturate(1.55);
+      transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
+    }
+    .aff-capsule:hover {
+      border-color: rgba(255, 255, 255, 0.45);
+      box-shadow:
+        0 12px 40px rgba(0, 0, 0, 0.42),
+        0 1px 0 rgba(255, 255, 255, 0.36) inset,
+        0 -1px 0 rgba(0, 0, 0, 0.16) inset;
+    }
+    .aff-capsule .label {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.92);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+    .aff-capsule .chev {
+      width: 12px; height: 12px;
+      stroke: rgba(255, 255, 255, 0.88);
+      fill: none; stroke-width: 2.2;
+      stroke-linecap: round; stroke-linejoin: round;
+      filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+    }
+    button.opt.pick,
+    .compare-card.pick.selected {
+      border-color: #8fbf8f;
+    }
+    button.opt.pick.active {
+      border-color: #8fbf8f;
+      background: #1a2a22;
+    }
+    button.opt .pick-badge,
+    .compare-card .pick-badge {
+      display: inline-block;
+      margin-top: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #8fbf8f;
+    }
+
+    /* 3 · Arc Notch */
+    .aff-arc {
+      width: 88px;
+      height: 36px;
+      position: relative;
+      margin-bottom: -28px;
+      filter: drop-shadow(0 -4px 16px rgba(0,0,0,0.45));
+      transition: transform 0.2s;
+    }
+    .aff-arc:hover { transform: translateY(-3px); }
+    .aff-arc svg.plate {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .aff-arc .mark {
+      position: absolute;
+      left: 50%;
+      top: 10px;
+      transform: translateX(-50%);
+      width: 14px; height: 14px;
+      stroke: rgba(255,255,255,0.88);
+      fill: none; stroke-width: 2.3;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+
+    /* 4 · Glass Orb */
+    .aff-orb {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 32% 28%, rgba(255,255,255,0.35), transparent 42%),
+        radial-gradient(circle at 70% 70%, rgba(107,155,209,0.25), transparent 55%),
+        linear-gradient(145deg, rgba(40,48,58,0.95), rgba(8,10,14,0.92));
+      border: 1px solid rgba(255,255,255,0.22);
+      box-shadow:
+        0 10px 28px rgba(0,0,0,0.55),
+        inset 0 1px 0 rgba(255,255,255,0.2);
+      display: grid;
+      place-items: center;
+      position: relative;
+      transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.25s;
+    }
+    .aff-orb::after {
+      content: "";
+      position: absolute;
+      inset: 6px;
+      border-radius: 50%;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    .aff-orb:hover {
+      transform: scale(1.08);
+      box-shadow:
+        0 14px 36px rgba(0,0,0,0.6),
+        0 0 24px rgba(107,155,209,0.2),
+        inset 0 1px 0 rgba(255,255,255,0.25);
+    }
+    .aff-orb svg {
+      width: 16px; height: 16px;
+      stroke: rgba(255,255,255,0.9);
+      fill: none; stroke-width: 2.2;
+      stroke-linecap: round; stroke-linejoin: round;
+      position: relative;
+      z-index: 1;
+    }
+    .aff-orb .spark {
+      position: absolute;
+      width: 4px; height: 4px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.7);
+      top: 10px; right: 11px;
+      box-shadow: 0 0 8px rgba(255,255,255,0.5);
+    }
+
+    /* 5 · Thin Glass Bar */
+    .aff-thin {
+      width: 120px;
+      height: 22px;
+      border-radius: 11px;
+      background: rgba(12, 14, 18, 0.55);
+      border: 1px solid rgba(255,255,255,0.14);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: width 0.2s, border-color 0.2s, transform 0.2s;
+    }
+    .aff-thin:hover {
+      width: 132px;
+      border-color: rgba(255,255,255,0.28);
+      transform: translateY(-1px);
+    }
+    .aff-thin .hair {
+      width: 28px;
+      height: 2px;
+      border-radius: 1px;
+      background: rgba(255,255,255,0.28);
+    }
+    .aff-thin svg {
+      width: 11px; height: 11px;
+      stroke: rgba(255,255,255,0.8);
+      fill: none; stroke-width: 2.2;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+
+    /* 6 · Corner Fold */
+    .aff-fold-wrap {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      width: 64px;
+      height: 64px;
+    }
+    .aff-fold {
+      width: 64px;
+      height: 64px;
+      position: relative;
+      filter: drop-shadow(0 8px 20px rgba(0,0,0,0.5));
+      transition: transform 0.2s;
+    }
+    .aff-fold:hover { transform: scale(1.04); }
+    .aff-fold .sheet {
+      position: absolute;
+      inset: 0;
+      background: var(--pill-bg);
+      clip-path: polygon(100% 0, 100% 100%, 0 100%);
+      border-radius: 0 0 18px 0;
+    }
+    .aff-fold .crease {
+      position: absolute;
+      right: 0; bottom: 0;
+      width: 28px; height: 28px;
+      background:
+        linear-gradient(225deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.04) 45%, transparent 46%);
+      clip-path: polygon(100% 0, 100% 100%, 0 100%);
+    }
+    .aff-fold svg {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      width: 14px; height: 14px;
+      stroke: rgba(255,255,255,0.85);
+      fill: none; stroke-width: 2.2;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+
+    /* 7 · Ghost Peek */
+    .aff-peek {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 7px 10px 7px 8px;
+      border-radius: 24px;
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      box-shadow: 0 10px 32px rgba(0,0,0,0.5);
+      backdrop-filter: blur(18px);
+      transition: transform 0.2s, padding 0.2s;
+    }
+    .aff-peek:hover { transform: translateY(-2px); }
+    .aff-peek .ghost {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(255,255,255,0.06);
+      border: 1px dashed rgba(255,255,255,0.22);
+      opacity: 0.55;
+    }
+    .aff-peek .ghost img {
+      width: 14px; height: 14px;
+      filter: brightness(0) invert(1);
+      opacity: 0.7;
+    }
+    .aff-peek .divider {
+      width: 1px;
+      height: 18px;
+      background: rgba(255,255,255,0.12);
+      margin: 0 2px;
+    }
+    .aff-peek .expand {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(107,155,209,0.2);
+      border: 1px solid rgba(107,155,209,0.4);
+    }
+    .aff-peek .expand svg {
+      width: 12px; height: 12px;
+      stroke: #c5d8ef;
+      fill: none; stroke-width: 2.2;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+
+    .compare {
+      margin-top: 8px;
+    }
+    .compare h3 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 10px;
+    }
+    .compare-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      text-align: center;
+    }
+    .compare-card:hover { border-color: var(--accent); }
+    .compare-card.selected {
+      border-color: var(--accent);
+      background: #1e2a3a;
+    }
+    .compare-card .mini {
+      height: 72px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      background:
+        radial-gradient(ellipse 80% 60% at 50% 30%, #1a2230 0%, transparent 70%),
+        #0c0e12;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      padding-bottom: 10px;
+      position: relative;
+      overflow: hidden;
+    }
+    .compare-card .mini .aff-fold-wrap {
+      right: 8px;
+      bottom: 8px;
+      width: 40px;
+      height: 40px;
+      position: absolute;
+    }
+    .compare-card .mini .aff-fold { width: 40px; height: 40px; }
+    .compare-card .mini .aff-fold svg { right: 8px; bottom: 8px; width: 11px; height: 11px; }
+    .compare-card .mini .aff-edge { margin-bottom: -10px; transform: scale(0.9); }
+    .compare-card .mini .aff-arc { margin-bottom: -10px; transform: scale(0.85); }
+    .compare-card .title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .compare-card .sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: #1e2a3a;
+      border: 1px solid var(--accent);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 50;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Floating toolbar — collapse / expand</h1>
+    <p class="meta">Interactive mock for Carl’s pick. Expanded L1 has no durable nav — Misc (ellipsis) holds myClick + Settings; trailing slot is collapse only. Collapsed affordance locked: <strong>Tools Capsule</strong> (glass, no grip, full-surface drag + tap-to-expand). Other options remain in compare for history.</p>
+  </header>
+
+  <div class="layout">
+    <div class="main">
+      <div class="controls">
+        <span class="label">Surface</span>
+        <button type="button" class="seg active" data-surface="viewfinder">Viewfinder</button>
+        <button type="button" class="seg" data-surface="lightTable">Light Table</button>
+        <button type="button" class="seg" data-surface="stream">Stream</button>
+      </div>
+
+      <div class="stage-wrap">
+        <div class="phone" id="phone">
+          <div class="scene" aria-hidden="true">
+            <div class="scene-grid">
+              <div class="tile"></div><div class="tile"></div>
+              <div class="tile"></div><div class="tile"></div>
+            </div>
+          </div>
+          <div class="phone-chrome">
+            <span class="surface-name" id="surfaceLabel">Viewfinder</span>
+            <span class="hint" id="stateHint">Expanded · L1</span>
+          </div>
+
+          <div class="annot show" id="annot">
+            <strong>Misc</strong> (far left) opens myClick + Settings.
+            Trailing control collapses the whole FT — maximum glass.
+          </div>
+
+          <div class="dock" id="dock">
+            <!-- filled by JS -->
+          </div>
+        </div>
+
+        <div class="compare">
+          <h3>Collapsed options — side-by-side</h3>
+          <div class="compare-grid" id="compareGrid"></div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="side">
+      <section>
+        <h2>Locked decisions</h2>
+        <div class="callout">
+          <ol>
+            <li><strong>myClick → Misc.</strong> myClick moves into the Misc (ellipsis) overflow with Settings. No durable nav on L1.</li>
+            <li><strong>Handle = collapse only.</strong> Trailing / premium slot is solely collapse ↔ expand. Maximum glass when collapsed.</li>
+            <li><strong>Memory per surface.</strong> Collapsed/expanded is remembered separately for Viewfinder, Light Table, and Stream. Switch surfaces in this mock to demo.</li>
+            <li><strong>L2 discarded on collapse.</strong> Any open L2 / drill is always discarded. Expand returns to L1 only.</li>
+            <li><strong>Collapsed = Tools Capsule.</strong> Carl’s pick (refined): frosted glass capsule, no grip dots, whole surface draggable, whole surface taps to expand.</li>
+          </ol>
+        </div>
+      </section>
+
+      <section>
+        <h2>Collapsed style</h2>
+        <div class="opt-grid" id="optGrid"></div>
+      </section>
+
+      <section>
+        <h2>Per-surface memory</h2>
+        <div class="memory" id="memoryPanel"></div>
+      </section>
+
+      <section>
+        <h2>Try it</h2>
+        <div class="callout">
+          Tap the trailing collapse control on the expanded bar, or tap anywhere on the collapsed Tools Capsule to expand (drag the capsule to reposition). Open Misc (or Faces on Light Table) to show L2, then collapse — L2 is discarded.
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const ICONS = "floating-toolbar-icons";
+
+    const OPTIONS = [
+      {
+        id: "tools-capsule",
+        name: "Tools Capsule",
+        hint: "Glass capsule · no grip · full-surface drag + tap",
+        pick: true,
+      },
+      {
+        id: "edge-chevron",
+        name: "Edge Chevron",
+        hint: "Minimal pill hugging the bottom edge",
+      },
+      {
+        id: "arc-notch",
+        name: "Arc Notch",
+        hint: "Notch tab peeking from the bottom",
+      },
+      {
+        id: "glass-orb",
+        name: "Glass Orb",
+        hint: "Floating gem that morphs on expand",
+      },
+      {
+        id: "thin-bar",
+        name: "Thin Glass Bar",
+        hint: "Hairline glass strip + expand glyph",
+      },
+      {
+        id: "corner-fold",
+        name: "Corner Fold",
+        hint: "Dog-ear fold in the bottom-right",
+      },
+      {
+        id: "ghost-peek",
+        name: "Ghost Peek",
+        hint: "1–2 ghost tool icons + expand",
+      },
+    ];
+
+    const SURFACES = {
+      viewfinder: {
+        label: "Viewfinder",
+        tools: [
+          { id: "misc", title: "Misc", icon: "ellipsis.png", branch: true },
+          { id: "capture", title: "Capture mode", icon: "custom_shutter_photo.png" },
+        ],
+        l2: [
+          { caption: "myClick", status: "Open hub", icon: "person_line_dotted_person.png" },
+          { caption: "Settings", status: "Open", icon: "gearshape.png" },
+          { caption: "Mic", status: "Off", icon: "mic_slash_fill.png" },
+        ],
+        peekIcons: ["custom_shutter_photo.png", "ellipsis.png"],
+      },
+      lightTable: {
+        label: "Light Table",
+        tools: [
+          { id: "misc", title: "Misc", icon: "ellipsis.png", branch: true },
+          { id: "faces", title: "Faces", icon: "custom_faces.png", branch: true, l2Key: "faces" },
+          { id: "styles", title: "Styles", icon: "paintpalette.png" },
+          { id: "dof", title: "Depth of field", icon: "camera_aperture.png" },
+          { id: "undo", title: "Undo", icon: "arrow_uturn_backward.png", badge: "2" },
+        ],
+        l2: [
+          { caption: "myClick", status: "Open hub", icon: "person_line_dotted_person.png" },
+          { caption: "Settings", status: "Open", icon: "gearshape.png" },
+          { caption: "Shred", status: "Arm", icon: "custom_shredAll.png" },
+        ],
+        facesL2: [
+          { caption: "Face blur", status: "On", icon: "custom_manualObscure.png" },
+          { caption: "Face markers", status: "Off", icon: "custom_faceMarkers.png" },
+        ],
+        peekIcons: ["custom_faces.png", "paintpalette.png"],
+      },
+      stream: {
+        label: "Stream",
+        tools: [
+          { id: "misc", title: "Misc", icon: "ellipsis.png", branch: true },
+          { id: "direction", title: "Direction", icon: "arrow_up_arrow_down.png" },
+          { id: "select", title: "Select", icon: "checkmark_circle.png" },
+          { id: "filters", title: "Filters", icon: "line_3_horizontal_decrease_circle.png" },
+          { id: "clicks", title: "Clicks", icon: "person_2.png" },
+        ],
+        l2: [
+          { caption: "myClick", status: "Open hub", icon: "person_line_dotted_person.png" },
+          { caption: "Settings", status: "Open", icon: "gearshape.png" },
+          { caption: "Download", status: "Arm", icon: "square_and_arrow_down.png" },
+        ],
+        peekIcons: ["arrow_up_arrow_down.png", "line_3_horizontal_decrease_circle.png"],
+      },
+    };
+
+    const state = {
+      surface: "viewfinder",
+      option: "tools-capsule",
+      openL2: null, // 'misc' | 'faces' | null
+      memory: {
+        viewfinder: { collapsed: false },
+        lightTable: { collapsed: false },
+        stream: { collapsed: false },
+      },
+      // Demo drag offset for Tools Capsule (phone preview only)
+      capsulePos: null, // { left, top } in collapsed-host coords, or null = default bottom-center
+    };
+
+    const chevronSvg = (cls = "") =>
+      `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg>`;
+    const chevronDownSvg = (cls = "") =>
+      `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>`;
+    const chevronUp = chevronSvg();
+    const chevronDown = chevronDownSvg();
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.classList.remove("show"), 1600);
+    }
+
+    function currentMem() {
+      return state.memory[state.surface];
+    }
+
+    function setCollapsed(collapsed) {
+      const mem = currentMem();
+      const wasOpen = state.openL2;
+      mem.collapsed = collapsed;
+      if (collapsed && wasOpen) {
+        state.openL2 = null;
+        toast("L2 discarded — expand returns to L1 only");
+      }
+      render();
+    }
+
+    function renderCollapsedHTML(optionId, surfaceId, { interactive = true } = {}) {
+      const surf = SURFACES[surfaceId];
+      const tag = interactive ? "button" : "div";
+      const typeAttr = interactive ? ` type="button"` : "";
+      const tap = interactive ? ` data-action="expand"` : "";
+      const title = interactive ? ` title="Expand tools" aria-label="Expand floating toolbar"` : ` aria-hidden="true"`;
+      switch (optionId) {
+        case "edge-chevron":
+          return `<${tag}${typeAttr} class="aff-edge"${tap}${title}>${chevronUp}</${tag}>`;
+        case "tools-capsule":
+          return `<${tag}${typeAttr} class="aff-capsule${interactive ? " draggable" : ""}"${tap}${title} data-drag="capsule">
+            <span class="label">Tools</span>
+            ${chevronSvg("chev")}
+          </${tag}>`;
+        case "arc-notch":
+          return `<${tag}${typeAttr} class="aff-arc"${tap}${title}>
+            <svg class="plate" viewBox="0 0 88 36" aria-hidden="true">
+              <path d="M0 36 C18 36 22 4 44 4 C66 4 70 36 88 36 Z" fill="rgba(0,0,0,0.88)" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+            </svg>
+            ${chevronSvg("mark")}
+          </${tag}>`;
+        case "glass-orb":
+          return `<${tag}${typeAttr} class="aff-orb"${tap}${title}>
+            <span class="spark" aria-hidden="true"></span>
+            ${chevronUp}
+          </${tag}>`;
+        case "thin-bar":
+          return `<${tag}${typeAttr} class="aff-thin"${tap}${title}>
+            <span class="hair" aria-hidden="true"></span>
+            ${chevronUp}
+            <span class="hair" aria-hidden="true"></span>
+          </${tag}>`;
+        case "corner-fold":
+          return `<div class="aff-fold-wrap">
+            <${tag}${typeAttr} class="aff-fold"${tap}${title}>
+              <span class="sheet" aria-hidden="true"></span>
+              <span class="crease" aria-hidden="true"></span>
+              ${chevronUp}
+            </${tag}>
+          </div>`;
+        case "ghost-peek":
+          return `<${tag}${typeAttr} class="aff-peek"${tap}${title}>
+            <span class="ghost"><img src="${ICONS}/${surf.peekIcons[0]}" alt=""></span>
+            <span class="ghost"><img src="${ICONS}/${surf.peekIcons[1]}" alt=""></span>
+            <span class="divider" aria-hidden="true"></span>
+            <span class="expand">${chevronUp}</span>
+          </${tag}>`;
+        default:
+          return "";
+      }
+    }
+
+    function selectOption(optionId) {
+      if (!OPTIONS.some((o) => o.id === optionId)) return;
+      state.option = optionId;
+      // Always show the chosen collapsed affordance in the phone preview.
+      // Expand/collapse via the handle still owns durable per-surface memory after that.
+      const mem = currentMem();
+      if (!mem.collapsed) {
+        mem.collapsed = true;
+        state.openL2 = null;
+      }
+      render();
+    }
+
+    function renderExpanded() {
+      const surf = SURFACES[state.surface];
+      const open = state.openL2;
+      let tools = surf.tools.map((t) => {
+        const isOpen = open && (t.id === open || (open === "misc" && t.id === "misc") || (open === "faces" && t.id === "faces"));
+        const badge = t.badge ? `<span class="badge">${t.badge}</span>` : "";
+        const action = t.branch ? `data-action="toggle-l2" data-l2="${t.l2Key || t.id}"` : "";
+        return `<button class="l1-chip${isOpen ? " open" : ""}" type="button" title="${t.title}" ${action}>
+          <span class="glyph-wrap"><span class="glyph"><img src="${ICONS}/${t.icon}" alt=""></span>${badge}</span>
+        </button>`;
+      }).join("");
+
+      tools += `<button class="l1-chip collapse-ctl" type="button" title="Collapse toolbar" data-action="collapse" aria-label="Collapse floating toolbar">
+        <span class="glyph-wrap"><span class="glyph">${chevronDown}</span></span>
+      </button>`;
+
+      let l2 = "";
+      if (open === "misc") {
+        l2 = `<div class="pill-row" aria-label="L2 Misc — myClick and Settings live here">
+          ${surf.l2.map((t) => `<button class="l2-tile" type="button">
+            <span class="glyph"><img src="${ICONS}/${t.icon}" alt=""></span>
+            <span class="caption">${t.caption}</span>
+            <span class="status">${t.status}</span>
+          </button>`).join("")}
+        </div>`;
+      } else if (open === "faces" && surf.facesL2) {
+        l2 = `<div class="pill-row" aria-label="L2 Faces">
+          ${surf.facesL2.map((t) => `<button class="l2-tile" type="button">
+            <span class="glyph"><img src="${ICONS}/${t.icon}" alt=""></span>
+            <span class="caption">${t.caption}</span>
+            <span class="status">${t.status}</span>
+          </button>`).join("")}
+        </div>`;
+      }
+
+      return `<div class="pill" aria-label="Floating tool pill expanded">
+        <div class="pill-row" aria-label="L1 icon-only">${tools}</div>
+        ${l2}
+      </div>`;
+    }
+
+    function renderDock() {
+      const dock = document.getElementById("dock");
+      const mem = currentMem();
+      const annot = document.getElementById("annot");
+      const hint = document.getElementById("stateHint");
+      const phone = document.getElementById("phone");
+
+      // Clear any prior free-drag host attached to the phone
+      phone.querySelectorAll(".collapsed-host.free-drag").forEach((el) => el.remove());
+
+      if (mem.collapsed) {
+        const isCapsule = state.option === "tools-capsule";
+        const html = renderCollapsedHTML(state.option, state.surface);
+        if (isCapsule) {
+          dock.innerHTML = "";
+          const host = document.createElement("div");
+          host.className = "collapsed-host free-drag";
+          host.innerHTML = html;
+          phone.appendChild(host);
+          const cap = host.querySelector(".aff-capsule");
+          if (cap && state.capsulePos) {
+            cap.classList.add("is-offset");
+            cap.style.left = `${state.capsulePos.left}px`;
+            cap.style.top = `${state.capsulePos.top}px`;
+          }
+          bindCapsuleDrag(cap, host);
+        } else {
+          dock.innerHTML = `<div class="collapsed-host">${html}</div>`;
+        }
+        annot.classList.remove("show");
+        const opt = OPTIONS.find((o) => o.id === state.option);
+        hint.textContent = `Collapsed · ${opt.name}${opt.pick ? " (pick)" : ""}`;
+      } else {
+        dock.innerHTML = renderExpanded();
+        annot.classList.toggle("show", !state.openL2);
+        if (state.openL2 === "misc") {
+          annot.classList.add("show");
+          annot.innerHTML = `<strong>Under Misc:</strong> myClick + Settings (and surface orphans). Not on L1.`;
+        } else if (state.openL2 === "faces") {
+          annot.classList.add("show");
+          annot.innerHTML = `<strong>L2 open.</strong> Collapse discards this row — expand returns to L1 only.`;
+        } else {
+          annot.innerHTML = `<strong>Misc</strong> (far left) opens myClick + Settings. Trailing control collapses the whole FT — maximum glass.`;
+        }
+        hint.textContent = state.openL2 ? `Expanded · L1 + L2 (${state.openL2})` : "Expanded · L1";
+      }
+    }
+
+    function renderOptions() {
+      const grid = document.getElementById("optGrid");
+      grid.innerHTML = OPTIONS.map((o) => `
+        <button type="button" class="opt${state.option === o.id ? " active" : ""}${o.pick ? " pick" : ""}" data-option="${o.id}">
+          <span class="name">${o.name}</span>
+          <span class="hint">${o.hint}</span>
+          ${o.pick ? `<span class="pick-badge">Carl's pick · refined</span>` : ""}
+        </button>
+      `).join("");
+    }
+
+    function renderCompare() {
+      const grid = document.getElementById("compareGrid");
+      grid.innerHTML = OPTIONS.map((o) => `
+        <div class="compare-card${state.option === o.id ? " selected" : ""}${o.pick ? " pick" : ""}" data-option="${o.id}" role="button" tabindex="0">
+          <div class="mini">${renderCollapsedHTML(o.id, state.surface, { interactive: false })}</div>
+          <div class="title">${o.name}</div>
+          <div class="sub">${o.hint}</div>
+          ${o.pick ? `<span class="pick-badge">Carl's pick · refined</span>` : ""}
+        </div>
+      `).join("");
+    }
+
+    function renderMemory() {
+      const panel = document.getElementById("memoryPanel");
+      panel.innerHTML = Object.keys(SURFACES).map((id) => {
+        const collapsed = state.memory[id].collapsed;
+        const on = id === state.surface ? " on" : "";
+        const cls = collapsed ? "state-collapsed" : "state-expanded";
+        const label = collapsed ? "collapsed" : "expanded";
+        return `<div class="row${on}"><span>${SURFACES[id].label}</span><span class="${cls}">${label}</span></div>`;
+      }).join("");
+    }
+
+    function render() {
+      document.getElementById("surfaceLabel").textContent = SURFACES[state.surface].label;
+      document.querySelectorAll("button.seg").forEach((b) => {
+        b.classList.toggle("active", b.dataset.surface === state.surface);
+      });
+      renderDock();
+      renderOptions();
+      renderCompare();
+      renderMemory();
+    }
+
+    /** Demo drag for Tools Capsule — whole surface moves; tap (no drag) expands. */
+    function bindCapsuleDrag(el, host) {
+      if (!el || !host) return;
+      const drag = {
+        active: false,
+        moved: false,
+        startX: 0,
+        startY: 0,
+        origLeft: 0,
+        origTop: 0,
+        pointerId: null,
+      };
+
+      const THRESH = 6;
+
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button != null && e.button !== 0) return;
+        e.preventDefault();
+        const hostRect = host.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        // Convert current visual position into host-local left/top
+        drag.origLeft = elRect.left - hostRect.left;
+        drag.origTop = elRect.top - hostRect.top;
+        drag.startX = e.clientX;
+        drag.startY = e.clientY;
+        drag.active = true;
+        drag.moved = false;
+        drag.pointerId = e.pointerId;
+        el.classList.add("dragging", "is-offset");
+        el.style.left = `${drag.origLeft}px`;
+        el.style.top = `${drag.origTop}px`;
+        el.style.bottom = "auto";
+        el.setPointerCapture(e.pointerId);
+      });
+
+      el.addEventListener("pointermove", (e) => {
+        if (!drag.active || e.pointerId !== drag.pointerId) return;
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (!drag.moved && (Math.abs(dx) > THRESH || Math.abs(dy) > THRESH)) {
+          drag.moved = true;
+        }
+        if (!drag.moved) return;
+        const hostRect = host.getBoundingClientRect();
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        let left = drag.origLeft + dx;
+        let top = drag.origTop + dy;
+        left = Math.max(8, Math.min(hostRect.width - w - 8, left));
+        top = Math.max(8, Math.min(hostRect.height - h - 8, top));
+        el.style.left = `${left}px`;
+        el.style.top = `${top}px`;
+      });
+
+      function endDrag(e) {
+        if (!drag.active || (e && e.pointerId !== drag.pointerId)) return;
+        drag.active = false;
+        el.classList.remove("dragging");
+        try {
+          if (drag.pointerId != null) el.releasePointerCapture(drag.pointerId);
+        } catch (_) { /* already released */ }
+        if (drag.moved) {
+          state.capsulePos = {
+            left: parseFloat(el.style.left) || 0,
+            top: parseFloat(el.style.top) || 0,
+          };
+          // Suppress the synthetic click that would expand after a drag
+          el.dataset.suppressExpand = "1";
+          setTimeout(() => { delete el.dataset.suppressExpand; }, 0);
+        } else {
+          // Tap anywhere on the capsule → expand
+          setCollapsed(false);
+        }
+        drag.pointerId = null;
+      }
+
+      el.addEventListener("pointerup", endDrag);
+      el.addEventListener("pointercancel", endDrag);
+
+      // Block the body click handler's expand when we already handled tap/drag
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    }
+
+    document.body.addEventListener("click", (e) => {
+      const seg = e.target.closest("button.seg");
+      if (seg) {
+        state.surface = seg.dataset.surface;
+        state.openL2 = null;
+        render();
+        return;
+      }
+
+      const opt = e.target.closest("[data-option]");
+      if (opt) {
+        selectOption(opt.dataset.option);
+        return;
+      }
+
+      const actionEl = e.target.closest("[data-action]");
+      if (!actionEl) return;
+      if (actionEl.dataset.suppressExpand === "1") return;
+      // Tools Capsule handles its own tap-to-expand via pointerup
+      if (actionEl.dataset.drag === "capsule") return;
+      const action = actionEl.dataset.action;
+      if (action === "collapse") {
+        setCollapsed(true);
+      } else if (action === "expand") {
+        setCollapsed(false);
+      } else if (action === "toggle-l2") {
+        const key = actionEl.dataset.l2;
+        state.openL2 = state.openL2 === key ? null : key;
+        render();
+      }
+    });
+
+    document.body.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const card = e.target.closest(".compare-card[data-option]");
+      if (card) {
+        e.preventDefault();
+        selectOption(card.dataset.option);
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>

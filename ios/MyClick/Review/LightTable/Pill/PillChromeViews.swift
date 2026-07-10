@@ -45,7 +45,16 @@ struct PillL1Chip: View {
     @ViewBuilder
     private func glyphContent(on: Bool, accent: Bool) -> some View {
         let tint: Color = on ? (accent ? .white : .black) : .white
-        PillGlyphView(glyph: node.glyph, on: on, tint: tint, size: size * 0.82, isRecording: isRecording)
+        // Face / Face blur / Face markers fill ~90% of the disc; other glyphs keep the tighter 0.82 inset.
+        let scale: CGFloat = isFaceCustomGlyph ? 0.90 : 0.82
+        PillGlyphView(glyph: node.glyph, on: on, tint: tint, size: size * scale, isRecording: isRecording)
+    }
+
+    private var isFaceCustomGlyph: Bool {
+        switch node.glyph {
+        case .custom(.faces), .custom(.manualObscure), .custom(.faceMarkers): return true
+        default: return false
+        }
     }
 
     private func a11yLabel(on: Bool) -> String {
@@ -130,35 +139,46 @@ struct PillL2Tile: View {
         let on = node.isOn() || armed
         Button(action: onTap) {
             VStack(spacing: 8) {
-                ZStack {
-                    // Effect / sticker swatches fill the circle themselves — no hollow well behind them.
-                    if !isSwatchGlyph {
-                        Circle()
-                            .fill(on || armed ? Color.white : Color.white.opacity(0.10))
-                            .overlay(
-                                Circle().stroke(.white.opacity(on || armed ? 0 : 0.40), lineWidth: 1)
-                            )
-                    } else {
-                        Circle()
-                            .stroke(.white.opacity(on || armed ? 0.85 : 0.35), lineWidth: on || armed ? 2 : 1)
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        // Effect / sticker swatches fill the circle themselves — no hollow well behind them.
+                        if !isSwatchGlyph {
+                            Circle()
+                                .fill(on || armed ? Color.white : Color.white.opacity(0.10))
+                                .overlay(
+                                    Circle().stroke(.white.opacity(on || armed ? 0 : 0.40), lineWidth: 1)
+                                )
+                        } else {
+                            Circle()
+                                .stroke(.white.opacity(on || armed ? 0.85 : 0.35), lineWidth: on || armed ? 2 : 1)
+                        }
+                        if armed {
+                            Circle()
+                                .trim(from: 0, to: armProgress)
+                                .stroke(Color.black.opacity(0.55), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .padding(2)
+                        }
+                        PillGlyphView(
+                            glyph: node.glyph,
+                            on: on || armed,
+                            tint: on || armed ? .black : .white,
+                            size: glyphSize * glyphScale,
+                            isRecording: isRecording
+                        )
                     }
-                    if armed {
-                        Circle()
-                            .trim(from: 0, to: armProgress)
-                            .stroke(Color.black.opacity(0.55), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .padding(2)
+                    .frame(width: glyphSize, height: glyphSize)
+                    .clipShape(Circle())
+                    if let badge = node.badge?(), badge > 0 {
+                        Text("\(min(badge, 99))")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, badge > 9 ? 4 : 5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(.white))
+                            .offset(x: 4, y: -4)
                     }
-                    PillGlyphView(
-                        glyph: node.glyph,
-                        on: on || armed,
-                        tint: on || armed ? .black : .white,
-                        size: glyphSize * (isSwatchGlyph ? 1.0 : 0.60),
-                        isRecording: isRecording
-                    )
                 }
-                .frame(width: glyphSize, height: glyphSize)
-                .clipShape(Circle())
 
                 VStack(spacing: 2) {
                     Text(node.label)
@@ -179,6 +199,15 @@ struct PillL2Tile: View {
         .opacity(node.isEnabled() || node.kind != .action ? 1 : 0.4)
         .accessibilityIdentifier("toolbar.l2.\(node.id)")
         .accessibilityLabel("\(node.label), \(node.statusLine(armed: armed))")
+    }
+
+    /// Face custom glyphs fill ~90% of the L2 disc; swatches fill 100%; other glyphs keep 0.60.
+    private var glyphScale: CGFloat {
+        if isSwatchGlyph { return 1.0 }
+        switch node.glyph {
+        case .custom(.faces), .custom(.manualObscure), .custom(.faceMarkers): return 0.90
+        default: return 0.60
+        }
     }
 
     private var isSwatchGlyph: Bool {

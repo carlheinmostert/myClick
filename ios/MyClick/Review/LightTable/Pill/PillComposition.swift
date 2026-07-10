@@ -136,7 +136,8 @@ struct PillNode: Identifiable {
     }
 }
 
-/// Host-vended surface pack — L1 tools for the active surface (durable myClick/Settings stay on `systemControls`).
+/// Host-vended surface pack — L1 tools for the active surface. myClick + Settings compose under Misc L2
+/// (not as L1 durable anchors). Trailing collapse/expand is owned by `FloatingToolPill`, not this tree.
 struct PillChrome {
     var nodes: [PillNode]
 }

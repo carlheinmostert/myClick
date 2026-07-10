@@ -102,4 +102,36 @@ final class PillPersistenceTests: XCTestCase {
         XCTAssertEqual(PillOrientation.from(safeFrame: CGRect(x: 0, y: 0, width: 500, height: 500)), .landscape)
         XCTAssertEqual(PillOrientation.from(safeFrame: .zero), .portrait)
     }
+
+    func test_pillCollapsed_defaultsExpanded_andPersistsPerCollapseGroup() {
+        let d = suite()
+        let s = AppSettings(defaults: d)
+        XCTAssertFalse(s.isPillCollapsed(for: .viewfinder))
+        XCTAssertFalse(s.isPillCollapsed(for: .table))
+        XCTAssertFalse(s.isPillCollapsed(for: .stream))
+
+        s.setPillCollapsed(true, for: .viewfinder)
+        XCTAssertTrue(s.isPillCollapsed(for: .viewfinder))
+        // Light Table / Stream untouched.
+        XCTAssertFalse(s.isPillCollapsed(for: .table))
+        XCTAssertFalse(s.isPillCollapsed(for: .stream))
+
+        // Loupe shares Light Table collapse memory.
+        s.setPillCollapsed(true, for: .loupeAtFit)
+        XCTAssertTrue(s.isPillCollapsed(for: .table))
+        XCTAssertTrue(s.isPillCollapsed(for: .loupeZoomed))
+
+        let b = AppSettings(defaults: d)
+        XCTAssertTrue(b.isPillCollapsed(for: .viewfinder))
+        XCTAssertTrue(b.isPillCollapsed(for: .table))
+    }
+
+    func test_storedPillCollapsed_staticsAgreeWithInstance() {
+        let d = suite()
+        AppSettings.storedSetPillCollapsed(true, for: .stream, defaults: d)
+        XCTAssertTrue(AppSettings.storedIsPillCollapsed(for: .stream, defaults: d))
+        XCTAssertFalse(AppSettings.storedIsPillCollapsed(for: .viewfinder, defaults: d))
+        let s = AppSettings(defaults: d)
+        XCTAssertTrue(s.isPillCollapsed(for: .stream))
+    }
 }

@@ -31,6 +31,23 @@ enum PillSurface: String, CaseIterable {
         guard inspecting else { return .table }
         return zoom > fitZoom ? .loupeZoomed : .loupeAtFit
     }
+
+    /// Collapse memory group (model v14/v15): Viewfinder / Light Table / Stream — loupe contexts share
+    /// Light Table memory with the strip.
+    var collapseGroup: PillCollapseGroup {
+        switch self {
+        case .viewfinder: return .viewfinder
+        case .table, .loupeAtFit, .loupeZoomed: return .lightTable
+        case .stream: return .stream
+        }
+    }
+}
+
+/// Per-surface-family collapse memory key (Viewfinder · Light Table · Stream). Loupe rungs share `.lightTable`.
+enum PillCollapseGroup: String, CaseIterable, Equatable {
+    case viewfinder
+    case lightTable
+    case stream
 }
 
 /// THE THREE DISCRETE LOUPE ZOOM LEVELS (#17). The loupe no longer zooms continuously from fit to max — it

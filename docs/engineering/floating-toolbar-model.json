@@ -1,8 +1,8 @@
 {
-  "version": 13,
+  "version": 15,
   "title": "myClick floating toolbar model",
   "updated": "2026-07-10",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v13: Misc far left (slot 0) on every surface — durable nav stays trailing.  Styles family/variant chips lock Settings-equivalent effect previews (SyntheticFace.swatch) — no ellipsis/solid-color placeholders; sticker L2 = glyph assets. v12 carry-forward: L2 multi-select cloud (Clicks filters); l2-no-widen. v11 carry-forward: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -26,7 +26,27 @@
     },
     {
       "id": "durable-anchors",
-      "decision": "myClick and Settings are durable navigate chips on every surface. They are not part of the exclusive expand group."
+      "decision": "SUPERSEDED by settings-to-misc + handle-collapse (v14). Previously: myClick and Settings were durable navigate chips on every surface, trailing, outside exclusive expand. They are no longer L1 durable anchors."
+    },
+    {
+      "id": "settings-to-misc",
+      "decision": "Settings and myClick move into Misc (ellipsis) overflow on every surface. They are navigate chips under Misc L2 — not L1 durable anchors. No durable nav remains on L1. Mock: floating-toolbar-collapse-mockup.html."
+    },
+    {
+      "id": "handle-collapse",
+      "decision": "The trailing / handle / premium slot is collapse ↔ expand for the entire floating toolbar only — maximum glass when collapsed. It is not Settings, not myClick, and not any other durable nav. Mock: floating-toolbar-collapse-mockup.html."
+    },
+    {
+      "id": "collapse-memory-per-surface",
+      "decision": "Collapsed vs expanded is remembered per surface (Viewfinder / Light Table / Stream). Switching surfaces restores that surface's last collapse state. Demo in floating-toolbar-collapse-mockup.html."
+    },
+    {
+      "id": "collapse-discards-l2",
+      "decision": "Collapsing the FT always discards any open L2 row / in-place drill. Expanding returns to L1 only — never restores the previous L2 branch."
+    },
+    {
+      "id": "collapsed-affordance-tools-capsule",
+      "decision": "Collapsed-state visual is Tools Capsule (Carl pick, refined 2026-07-10). Short frosted-glass capsule labeled Tools with expand chevron. No grip dots. Whole capsule surface is draggable. Whole capsule surface taps to expand (not an icon-only hit target). Glass/frost treatment so the affordance reads clearly over content without heavy chrome. Mock: floating-toolbar-collapse-mockup.html (other options retained in compare for history only)."
     },
     {
       "id": "no-duplication",
@@ -38,7 +58,7 @@
     },
     {
       "id": "misc-far-left",
-      "decision": "Misc (ellipsis) is L1 slot 0 — far left on every surface. Durable nav (myClick / Settings) stays trailing on the right. Supersedes any earlier trailing-Misc layout. Surface L1 arrays and compositionExamples list Misc first among surface chips."
+      "decision": "Misc (ellipsis) is L1 slot 0 — far left on every surface. Trailing slot is the collapse/expand handle only (see handle-collapse) — not durable nav. myClick + Settings live under Misc (settings-to-misc). Supersedes any earlier trailing-Misc or trailing-durable-nav layout. Surface L1 arrays and compositionExamples list Misc first among surface chips; collapse control is trailing."
     },
     {
       "id": "undo-l1",
@@ -127,7 +147,7 @@
       "action": "Tap fires (or arm-confirms) on this row. May be conditional (e.g. Undo only when stack > 0).",
       "navigate": "Tap leaves/covers the current surface (hub, settings). Not part of exclusive expand."
     },
-    "composition": "Effective L1 for a surface = durable.chips + surface.l1 (+ context.overrides) + chips whose placement.promoteToL1When matches the env, after visibility filtering. Misc never duplicates an L1 chip id except via placement promotion.",
+    "composition": "Effective L1 for a surface = surface.l1 (+ context.overrides) + chips whose placement.promoteToL1When matches the env, after visibility filtering, plus the trailing collapse/expand handle. myClick and Settings compose under Misc L2 (not as L1 durable anchors). Misc never duplicates an L1 chip id except via placement promotion.",
     "visibility": {
       "summary": "Optional on chip nodes. Controls whether the host composes the chip for the current environment. Omit visibility, or default visible with empty/absent when = always visible (legacy behavior).",
       "shape": {
@@ -259,7 +279,7 @@
         "label": "Durable spine",
         "role": "cluster",
         "status": "planned",
-        "notes": "Present on every surface. Navigate chips are outside the exclusive L1 expand group.",
+        "notes": "v14: myClick + Settings move under Misc (settings-to-misc). This cluster is retained in the tree for history / migration notes but no longer composes as L1 durable anchors. Trailing L1 slot is collapse/expand only (handle-collapse).",
         "children": [
           {
             "id": "pill.durable.myClick",
@@ -268,7 +288,7 @@
             "kind": "navigate",
             "durable": true,
             "status": "implemented",
-            "notes": "Opens My Clicks hub. Carries owed-action badge / offline indicator (see notification accumulation #14).",
+            "notes": "Opens My Clicks hub. Carries owed-action badge / offline indicator (see notification accumulation #14). v14: homes under Misc L2 on every surface — not an L1 durable chip.",
             "ref": 3,
             "icon": {
               "kind": "sfSymbol",
@@ -299,7 +319,7 @@
             "kind": "navigate",
             "durable": true,
             "status": "implemented",
-            "notes": "Opens Settings.",
+            "notes": "Opens Settings. v14: homes under Misc L2 on every surface — not an L1 durable chip (was trailing handle).",
             "ref": 4,
             "icon": {
               "kind": "sfSymbol",
@@ -1973,10 +1993,9 @@
       "l1": [
         "pill.surface.viewfinder.l1.misc",
         "pill.surface.viewfinder.l1.captureMode",
-        "pill.durable.myClick",
-        "pill.durable.settings"
+        "pill.handle.collapse"
       ],
-      "note": "Photo mode: Misc far left + Capture mode (#67); durable myClick/Settings trailing. Mic (#9) stays under Misc L2 only (placement — not promoted).",
+      "note": "Photo mode: Misc far left + Capture mode (#67); trailing = collapse/expand only. myClick + Settings under Misc L2. Mic (#9) stays under Misc L2 only (placement — not promoted).",
       "mode": "photo"
     },
     {
@@ -1988,10 +2007,9 @@
         "pill.surface.viewfinder.l1.misc",
         "pill.surface.viewfinder.l1.captureMode",
         "pill.surface.viewfinder.l1.misc.mic",
-        "pill.durable.myClick",
-        "pill.durable.settings"
+        "pill.handle.collapse"
       ],
-      "note": "Video (or live) mode: Misc far left; Mic (#9) promoted onto L1 via placement.promoteToL1When; durable trailing. Mic still appears under Misc L2 when Misc is open."
+      "note": "Video (or live) mode: Misc far left; Mic (#9) promoted onto L1 via placement.promoteToL1When; trailing = collapse only. Mic still appears under Misc L2 when Misc is open (with myClick + Settings)."
     },
     {
       "id": "lightTable-strip",
@@ -2004,10 +2022,9 @@
         "pill.surface.lightTable.shared.l1.depthOfField",
         "pill.surface.lightTable.shared.l1.remove",
         "pill.surface.lightTable.shared.l1.undo",
-        "pill.durable.myClick",
-        "pill.durable.settings"
+        "pill.handle.collapse"
       ],
-      "note": "Misc far left. Faces (#49) → Face blur/markers. Styles (#15) → Mosaic/Painterly/Sticker/App default. DoF (#61) → Refine focus (#62). Remove (#63) → Erase brush (#64). Undo (#23) when stack > 0. Misc → Mic/Shred/Import. Durable trailing. Loupe contexts inherit the same shared L1."
+      "note": "Misc far left. Faces (#49) → Face blur/markers. Styles (#15) → Mosaic/Painterly/Sticker/App default. DoF (#61) → Refine focus (#62). Remove (#63) → Erase brush (#64). Undo (#23) when stack > 0. Misc → myClick/Settings + Mic/Shred/Import. Trailing = collapse only. Loupe contexts inherit the same shared L1."
     },
     {
       "id": "stream-default",
@@ -2019,10 +2036,9 @@
         "pill.surface.stream.l1.select",
         "pill.surface.stream.l1.filters",
         "pill.surface.stream.l1.clicks",
-        "pill.durable.myClick",
-        "pill.durable.settings"
+        "pill.handle.collapse"
       ],
-      "note": "Misc far left. Direction (#34) → Both/In/Out. Filters (#60) → Heart/Show hidden/Unseen. Clicks (#39) → multiSelectCloud: All (#71) + per-Click chips (#40). Misc → Download (#42, selectionCount ≥ 1) + Retract (#44, arrow.uturn.up). Durable trailing."
+      "note": "Misc far left. Direction (#34) → Both/In/Out. Filters (#60) → Heart/Show hidden/Unseen. Clicks (#39) → multiSelectCloud: All (#71) + per-Click chips (#40). Misc → myClick/Settings + Download (#42, selectionCount ≥ 1) + Retract (#44). Trailing = collapse only."
     }
   ],
   "iconAssets": {

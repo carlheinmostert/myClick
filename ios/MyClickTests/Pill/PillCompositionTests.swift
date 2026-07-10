@@ -60,12 +60,83 @@ final class PillCompositionTests: XCTestCase {
         ))
         XCTAssertTrue(PillComposition.miscDuplicatesL1(chrome: chrome).isEmpty)
         let ids = chrome.nodes.map(\.id)
-        // Misc is slot 0 (far left); durable nav stays trailing via systemControls.
+        // Misc is slot 0 (far left); myClick + Settings live under Misc (not L1 durable).
         XCTAssertEqual(ids.first, "pill.surface.lightTable.shared.l1.misc")
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.faces"))
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.styles"))
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.depthOfField"))
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.remove"))
+    }
+
+    func test_miscContainsMyClickAndSettings_onEverySurface() {
+        var myClickTaps = 0
+        var settingsTaps = 0
+        let nav = PillChromeBuilders.NavInputs(
+            isOffline: { false },
+            owedCount: { 2 },
+            onMyClick: { myClickTaps += 1 },
+            onSettings: { settingsTaps += 1 }
+        )
+
+        var mode = CaptureMode.photo
+        let vf = PillChromeBuilders.viewfinder(
+            captureMode: mode, micEnabled: { true }, onMicToggle: {}, onSelectMode: { mode = $0 }, nav: nav)
+        let vfMisc = vf.nodes.first { $0.id.hasSuffix(".misc") }
+        let vfChildIDs = vfMisc?.children.map(\.id) ?? []
+        XCTAssertTrue(vfChildIDs.contains("pill.surface.viewfinder.l1.misc.myClick"))
+        XCTAssertTrue(vfChildIDs.contains("pill.surface.viewfinder.l1.misc.settings"))
+        XCTAssertEqual(vfMisc?.children.first?.kind, .navigate)
+
+        let lt = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) },
+            appDefaultStyle: { .mosaic(.square) },
+            applyStyle: { _ in },
+            dofOn: { false }, toggleDoF: {},
+            dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, toggleRemove: {},
+            removeBrushOn: { false }, toggleRemoveBrush: {},
+            undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {},
+            shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {},
+            nav: nav
+        ))
+        let ltMiscKids = lt.nodes.first { $0.id.hasSuffix(".misc") }?.children.map(\.id) ?? []
+        XCTAssertTrue(ltMiscKids.contains("pill.surface.lightTable.shared.l1.misc.myClick"))
+        XCTAssertTrue(ltMiscKids.contains("pill.surface.lightTable.shared.l1.misc.settings"))
+
+        let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
+            setDirection: { _ in }, currentDirection: { "both" },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, setHeart: { _ in },
+            showHiddenOn: { false }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] },
+            toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {},
+            nav: nav
+        ))
+        let streamMiscKids = stream.nodes.first { $0.id.hasSuffix(".misc") }?.children.map(\.id) ?? []
+        XCTAssertTrue(streamMiscKids.contains("pill.surface.stream.l1.misc.myClick"))
+        XCTAssertTrue(streamMiscKids.contains("pill.surface.stream.l1.misc.settings"))
+
+        vfMisc?.children.first { $0.id.hasSuffix(".myClick") }?.activate()
+        vfMisc?.children.first { $0.id.hasSuffix(".settings") }?.activate()
+        XCTAssertEqual(myClickTaps, 1)
+        XCTAssertEqual(settingsTaps, 1)
+    }
+
+    func test_collapseGroup_mapsSurfacesToThreeFamilies() {
+        XCTAssertEqual(PillSurface.viewfinder.collapseGroup, .viewfinder)
+        XCTAssertEqual(PillSurface.table.collapseGroup, .lightTable)
+        XCTAssertEqual(PillSurface.loupeAtFit.collapseGroup, .lightTable)
+        XCTAssertEqual(PillSurface.loupeZoomed.collapseGroup, .lightTable)
+        XCTAssertEqual(PillSurface.stream.collapseGroup, .stream)
     }
 
     func test_miscIsFarLeft_onEverySurface() {

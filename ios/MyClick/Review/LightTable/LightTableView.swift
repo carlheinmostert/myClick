@@ -1597,7 +1597,8 @@ struct LightTableView: View {
             shredEnabled: { !session.negativeFrames.isEmpty },
             shredCount: { session.negativeFrames.count },
             onShred: { shredTable() },
-            onImport: { showingImportSource = true }
+            onImport: { showingImportSource = true },
+            nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
         ))
     }
 

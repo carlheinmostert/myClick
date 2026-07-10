@@ -132,15 +132,15 @@ struct FloatingToolPill: View {
     /// print has left the device and cannot be reached.
     var onUndo: () -> Void = {}
 
-    /// THE ANCHOR SYSTEM CONTROLS (K36 / K36c) — the myClick (Clicks-hub) button + the Settings button. As of K36c
-    /// they are PINNED to the RIGHT anchor, immediately before the chevron-down tool button, so the fixed right
-    /// cluster reads `[ …nav… ][ myClick ][ Settings ][ chevron ]` on EVERY surface. They sit in the fixed right
-    /// zone (not the flexible left zone), so no number of surface toggles / face action buttons can ever push or
-    /// displace them — their width is reserved in `barSize` and the left zone is what flexes. Present on the
-    /// viewfinder, the Light Table, AND the Stream (K36c wired the Stream path too). nil only where the host leaves
-    /// it unset. The myClick button preserves the member count, the K14 offline `wifi.slash` indicator +
-    /// tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
+    /// THE ANCHOR SYSTEM CONTROLS (K36 / K36c) — RETIRED as L1 durable nav in model v14.
+    /// Hosts still pass this so chrome builders can place myClick + Settings under Misc L2, and so the
+    /// legacy (non-chrome) bar path can keep rendering them. Chrome L1 trailing slot is collapse only.
     var systemControls: PillSystemControls? = nil
+
+    /// Persist collapsed/expanded per collapse group (Viewfinder / Light Table / Stream). Defaults to
+    /// construction-free AppSettings statics when the host leaves these unset.
+    var collapsedFor: (PillSurface) -> Bool = { AppSettings.storedIsPillCollapsed(for: $0) }
+    var onCollapsedChanged: (PillSurface, Bool) -> Void = { AppSettings.storedSetPillCollapsed($1, for: $0) }
 
     /// THE SOUTHWARD CASCADE EXTENSION (legacy Styles / BrushSubMenu). RETIRED as the primary UX when
     /// `chrome` is set — L2 captionStatus + in-place drill replace the cascade. Kept optional so older
@@ -189,6 +189,9 @@ struct FloatingToolPill: View {
     private let systemControlSize: CGFloat = 34   // Settings chip (circular, matches a toggle chip)
     private let myClickChipHeight: CGFloat = 34   // the myClick capsule's height (a glyph + count)
     private let myClickChipWidth: CGFloat = 52    // the myClick capsule's width (glyph + a 1-2 digit count)
+    private let collapseHandleSize: CGFloat = 34  // trailing collapse chip (matches L1 discs)
+    private let toolsCapsuleHeight: CGFloat = 40  // collapsed Tools Capsule
+    private let toolsCapsuleWidth: CGFloat = 108
 
     // MARK: drag + card state
 
@@ -213,6 +216,8 @@ struct FloatingToolPill: View {
     @State private var drillPath: [String] = []
     /// Measured chrome capsule height (L1 + optional L2). Drives clamp math when L2 wraps vertically.
     @State private var measuredChromeHeight: CGFloat = 46
+    /// Entire FT collapsed (Tools Capsule). Seeded from per-group persistence on appear / surface change.
+    @State private var isCollapsed: Bool = false
 
     /// K38 — the transient hint shown briefly when a toggle is flipped DIRECTLY on the bar (card closed). Mirrors
     /// the card's own flip-time hint (AH17 in ToolCard.swift) so a bar tap and a card tap explain the same "what
@@ -283,9 +288,12 @@ struct FloatingToolPill: View {
         return !toggleTools.isEmpty || undoAvailable
     }
 
-    /// Whether the ANCHOR SYSTEM CONTROLS (K36c — myClick + Settings) are mounted right now. They sit at the right
-    /// anchor, before the tool button (legacy) or at the trailing end of L1 (chrome — no chevron).
-    private var showsSystemControls: Bool { systemControls != nil }
+    /// Whether the ANCHOR SYSTEM CONTROLS render on the LEGACY (non-chrome) bar. Chrome path never mounts
+    /// them on L1 — myClick + Settings live under Misc (settings-to-misc).
+    private var showsSystemControls: Bool { !usesChrome && systemControls != nil }
+
+    /// Trailing collapse control on chrome L1 (handle-collapse). Always present when chrome is active + expanded.
+    private var showsCollapseHandle: Bool { usesChrome && !isCollapsed }
 
     /// The drawn width of the ANCHOR system-controls cluster (myClick capsule + Settings chip), 0 when absent.
     private var systemControlsWidth: CGFloat {
@@ -297,15 +305,17 @@ struct FloatingToolPill: View {
     private var l1CapsuleWidth: CGFloat {
         let n = CGFloat(chromeL1.count)
         let chipsW = n * toggleChip
+        let collapseW: CGFloat = showsCollapseHandle ? collapseHandleSize : 0
         let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
         let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
-        let dividerW: CGFloat = hasLeftZone && (showsNavCluster || showsSystemControls) ? 1 : 0
+        let dividerW: CGFloat = hasLeftZone && (showsNavCluster || showsSystemControls || showsCollapseHandle) ? 1 : 0
         var children = Int(n)
+        if showsCollapseHandle { children += 1 }
         if showsSystemControls { children += 2 }
         if showsNavCluster { children += 1 }
         if dividerW > 0 { children += 1 }
         let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
-        return max(hPad + chipsW + sysW + navW + dividerW + interChildSpacing + cornerTuck, 100)
+        return max(hPad + chipsW + collapseW + sysW + navW + dividerW + interChildSpacing + cornerTuck, 100)
     }
 
     /// L2 chrome for the currently open branch (captionStatus default; multiSelectCloud for Clicks).
@@ -318,8 +328,12 @@ struct FloatingToolPill: View {
     }
 
     /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
+    /// Collapsed chrome → Tools Capsule only (no grip).
     private var barSize: CGSize {
         if usesChrome {
+            if isCollapsed {
+                return CGSize(width: toolsCapsuleWidth, height: toolsCapsuleHeight)
+            }
             let w = l1CapsuleWidth + gripGap + gripReach
             let h = max(barHeight, measuredChromeHeight)
             return CGSize(width: w, height: h)
@@ -383,7 +397,8 @@ struct FloatingToolPill: View {
     private var chromeBarBody: some View {
         ZStack(alignment: .topLeading) {
             // Host-level scrim — tap outside an expanded L2 retracts to L1 (ToolCard parity).
-            if openBranchID != nil {
+            // Not shown while collapsed (no L2 possible).
+            if openBranchID != nil && !isCollapsed {
                 Color.black.opacity(0.28)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
@@ -392,10 +407,16 @@ struct FloatingToolPill: View {
                     .accessibilityLabel("Dismiss tools")
             }
 
-            chromeBarWithGrip
-                .offset(x: barTopLeading.x, y: barTopLeading.y)
+            Group {
+                if isCollapsed {
+                    toolsCapsule
+                } else {
+                    chromeBarWithGrip
+                }
+            }
+            .offset(x: barTopLeading.x, y: barTopLeading.y)
 
-            if let hint = barTransient {
+            if let hint = barTransient, !isCollapsed {
                 Text(hint.text)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white)
@@ -414,7 +435,102 @@ struct FloatingToolPill: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: openBranchID)
         .animation(.spring(response: 0.28, dampingFraction: 0.88), value: drillPath)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCollapsed)
         .onPreferenceChange(ChromeCapsuleHeightKey.self) { measuredChromeHeight = $0 }
+        .onAppear { syncCollapsedFromStore() }
+        .onChange(of: surface) { _, _ in syncCollapsedFromStore() }
+    }
+
+    /// Seed / refresh collapse state from per-group persistence (collapse-memory-per-surface).
+    private func syncCollapsedFromStore() {
+        isCollapsed = collapsedFor(surface)
+        if isCollapsed {
+            // Collapse always discards L2 — expanding returns to L1 only.
+            openBranchID = nil
+            drillPath = []
+            disarm()
+        }
+    }
+
+    private func setCollapsed(_ collapsed: Bool) {
+        if collapsed {
+            collapseChromeBranch()
+        }
+        isCollapsed = collapsed
+        onCollapsedChanged(surface, collapsed)
+        Haptics.tap()
+    }
+
+    /// Collapsed affordance — Tools Capsule (v15 lock): frosted glass, "Tools" + chevron, no grip dots.
+    /// Whole surface draggable; whole surface tap-to-expand.
+    private var toolsCapsule: some View {
+        HStack(spacing: 8) {
+            Text("Tools")
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(0.7)
+                .textCase(.uppercase)
+                .foregroundStyle(.white.opacity(0.92))
+            Image(systemName: "chevron.up")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.88))
+        }
+        .padding(.horizontal, 16)
+        .frame(width: toolsCapsuleWidth, height: toolsCapsuleHeight)
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.22),
+                                    Color.white.opacity(0.06),
+                                    Color.black.opacity(0.28)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                )
+                .overlay(
+                    Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
+        }
+        .contentShape(Capsule())
+        .highPriorityGesture(toolsCapsuleGesture)
+        .accessibilityIdentifier("toolbar.toolsCapsule")
+        .accessibilityLabel("Tools")
+        .accessibilityHint("Expands the floating toolbar")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// Whole-capsule drag to reposition; a tap (sub-threshold travel) expands.
+    private var toolsCapsuleGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(coordinateSpaceName))
+            .onChanged { value in
+                if dragCentre == nil {
+                    dragStartBase = PillFloat.resolve(anchorUnit: restFor(surface, orientation).anchorUnit,
+                                                      in: safeFrame, size: barSize, margin: dropMargin)
+                }
+                dragCentre = CGPoint(x: dragStartBase.x + value.translation.width,
+                                     y: dragStartBase.y + value.translation.height)
+            }
+            .onEnded { value in
+                let travel = hypot(value.translation.width, value.translation.height)
+                if travel < 8 {
+                    dragCentre = nil
+                    setCollapsed(false)
+                    return
+                }
+                let dropped = CGPoint(x: dragStartBase.x + value.translation.width,
+                                      y: dragStartBase.y + value.translation.height)
+                let clamped = PillFloat.clampCentre(dropped, in: safeFrame, size: barSize, margin: dropMargin)
+                let unit = PillFloat.normalize(centre: clamped, in: safeFrame)
+                onRestChanged(surface, orientation, PillRest(anchorUnit: unit, edge: .top))
+                dragCentre = nil
+            }
     }
 
     private var chromeBarWithGrip: some View {
@@ -463,7 +579,7 @@ struct FloatingToolPill: View {
                     onTap: { handleChromeL1Tap(node) }
                 )
             }
-            if hasLeftZone && (showsNavCluster || showsSystemControls) {
+            if hasLeftZone && (showsNavCluster || showsCollapseHandle) {
                 Rectangle()
                     .fill(.white.opacity(0.18))
                     .frame(width: 1, height: barHeight * 0.46)
@@ -474,14 +590,32 @@ struct FloatingToolPill: View {
             if showsDepthBreadcrumb, let d = depth {
                 DepthBreadcrumbView(depth: d, dotSize: depthDotSize, dotGap: depthDotGap)
             }
-            if let sys = systemControls {
-                MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
-                SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
+            // Trailing = collapse only (handle-collapse). myClick + Settings are under Misc L2.
+            if showsCollapseHandle {
+                collapseHandleChip
             }
         }
         .padding(.leading, hPad)
         .padding(.trailing, cornerTuck)
         .frame(height: barHeight)
+    }
+
+    /// Trailing L1 collapse control — chevron-down disc; collapses the entire FT to Tools Capsule.
+    private var collapseHandleChip: some View {
+        Button { setCollapsed(true) } label: {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.12))
+                    .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: collapseHandleSize * 0.42, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: collapseHandleSize, height: collapseHandleSize)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.handle.collapse")
+        .accessibilityLabel("Collapse toolbar")
     }
 
     private func handleChromeL1Tap(_ node: PillNode) {

@@ -1,0 +1,20 @@
+# Floating toolbar Tools Capsule collapse + Face icons — device QA (2026-07-10)
+
+Branch `feat/floating-toolbar-designer` · build stamped at install · Debug (`camera.myclick.ios.dev`). Not merged to integ.
+
+Covers model v15 Tools Capsule collapse (item 7) and Face / Face blur / Face markers ~90% disc fill (item 8).
+
+## A. Collapse / expand (Tools Capsule)
+
+- [ ] 1. Viewfinder — expanded L1 has **no** myClick / Settings on the trailing edge. Trailing control is collapse (chevron-down). Misc (ellipsis) is far left.
+- [ ] 2. Open Misc — L2 shows **myClick** and **Settings** (plus Mic). Tap myClick → hub; Settings → Settings. Same on Light Table and Stream Misc.
+- [ ] 3. Tap trailing collapse — whole FT collapses to a frosted **Tools** capsule (label + chevron). **No grip dots.**
+- [ ] 4. Tap anywhere on the Tools capsule — expands back to L1 only (not a previous L2).
+- [ ] 5. Drag the Tools capsule — whole surface repositions; drop persists. Expand and confirm position held.
+- [ ] 6. Open an L2 (e.g. Faces or Misc), then collapse — L2 is discarded. Expand returns to L1 only (no restored branch).
+- [ ] 7. Collapse on Viewfinder, switch to Light Table (or Stream) — that surface’s own expand/collapse memory is independent. Return to Viewfinder — still collapsed.
+
+## B. Face icons (~90% disc fill)
+
+- [ ] 8. Light Table → Faces L1 chip: face glyph fills most of the circle (~90%), not a tiny face in the middle.
+- [ ] 9. Open Faces L2 — Face blur (dashed ring) and Face markers (boxed face) likewise fill ~90% of their discs.

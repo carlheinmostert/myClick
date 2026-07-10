@@ -24,6 +24,7 @@ Interactive specification of the shared **Floating Tool Pill** — surfaces, con
 | [`floating-toolbar-l2-mockup.html`](./floating-toolbar-l2-mockup.html) | L2 captionStatus mock (ToolCard-style tiles; L1 stays icon-only) |
 | [`floating-toolbar-clicks-pills-mockup.html`](./floating-toolbar-clicks-pills-mockup.html) | L2 multiSelectCloud mock (wrapping Click filter chips; All slot 0; contrast-only On/Off) |
 | [`floating-toolbar-styles-effects-mockup.html`](./floating-toolbar-styles-effects-mockup.html) | Styles L2 family/variant effect-preview mock (`SyntheticFace.swatch` language; no ellipsis) |
+| [`floating-toolbar-collapse-mockup.html`](./floating-toolbar-collapse-mockup.html) | Collapse/expand mock — expanded L1 (Misc + tools + collapse handle); Tools Capsule locked as collapsed affordance (glass, no grip, full-surface drag + tap); other options kept in compare for history; per-surface memory demo |
 | [`floating-toolbar-icons/`](./floating-toolbar-icons/) | Real SF Symbol PNGs exported from the Mac catalog (`NSImage(systemSymbolName:)`) — same names the iOS bar uses |
 
 Open the viewer from the same folder (or via the local docs server) so it can `fetch` the JSON and icon PNGs.
@@ -141,10 +142,13 @@ Seeded: `#9` Microphone — always under Viewfinder Misc L2; promotes to L1 when
 - **Presentation:** L1 icon-only; L2 caption + status (`captionStatus`) by default; multi-select lists use `multiSelectCloud` (wrapping cloud, contrast-only). L2 never widens the FT.
 - **Conditional visibility:** optional env predicates; host filters before compose (see above).
 - **L1 promotion:** optional `placement` — L2 home + promote to L1 when relevant (Mic #9).
-- **Durable spine:** myClick + Settings on every surface (`navigate`, outside exclusive expand) — **trailing / right**.
-- **Misc far left:** ellipsis Misc is L1 slot 0 on every surface (`misc-far-left`). Supersedes trailing Misc.
+- **Durable spine (v14):** myClick + Settings move under Misc — **not** L1 durable anchors. Trailing slot = collapse/expand only (`settings-to-misc`, `handle-collapse`).
+- **Collapse memory:** remembered per surface (Viewfinder / Light Table / Stream).
+- **Collapse discards L2:** expand returns to L1 only.
+- **Collapsed visual:** Tools Capsule (`collapsed-affordance-tools-capsule`) — frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand. Mock: [`floating-toolbar-collapse-mockup.html`](./floating-toolbar-collapse-mockup.html).
+- **Misc far left:** ellipsis Misc is L1 slot 0 on every surface (`misc-far-left`).
 - **No duplication:** L1 tools never reappear under Misc — except placement-promoted chips.
-- **Misc** = true orphans only. **Undo** is L1 + stack badge when relevant — not Misc.
+- **Misc** = true orphans only, plus myClick + Settings (navigate). **Undo** is L1 + stack badge when relevant — not Misc.
 - **DoF (#61) / Remove (#63)** = L1 branches; brush is L2 only (`#62` / `#64`). Mutually exclusive via exclusive-expand. Flat `refineFocus` chip is retired (`#65`).
 - **Light Table** = one surface with `strip` / `loupeAtFit` / `loupeZoomed` contexts that inherit shared defaults.
 - **Faces** = L1 branch → Face blur + Face markers on L2 (shared FaceGlyph icon on the parent).

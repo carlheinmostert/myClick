@@ -815,7 +815,8 @@ struct StreamView: View {
                 }
             },
             canRetract: { sel?.side == .outbound },
-            onRetract: { if let s = sel { model.retract(s.id) } }
+            onRetract: { if let s = sel { model.retract(s.id) } },
+            nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
         ))
     }
 

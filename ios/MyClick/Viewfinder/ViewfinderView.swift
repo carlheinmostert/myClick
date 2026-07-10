@@ -1026,7 +1026,8 @@ struct ViewfinderView: View {
                             captureMode: model.captureMode,
                             micEnabled: { settings.micEnabled },
                             onMicToggle: { settings.micEnabled.toggle() },
-                            onSelectMode: { model.captureMode = $0 }
+                            onSelectMode: { model.captureMode = $0 },
+                            nav: PillChromeBuilders.NavInputs(from: viewfinderSystemControls)
                         ),
                         composeEnv: PillComposeEnv(
                             surface: .viewfinder,

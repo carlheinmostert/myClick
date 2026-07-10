@@ -25,6 +25,8 @@ final class AppSettings: ObservableObject {
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
     private static let pillRestsKey = "pillRests"
+    /// Collapsed vs expanded floating toolbar, keyed by `PillCollapseGroup.rawValue` (viewfinder / lightTable / stream).
+    private static let pillCollapsedKey = "pillCollapsed"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
     private static let micKey = "micEnabled"
     private static let obscureStyleKey = "obscureStyle"
@@ -170,6 +172,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(try? JSONEncoder().encode(pillRests), forKey: Self.pillRestsKey) }
     }
 
+    /// Floating toolbar collapsed flag per collapse group (model v14/v15). Absent key → expanded (`false`).
+    @Published var pillCollapsed: [String: Bool] {
+        didSet { defaults.set(pillCollapsed, forKey: Self.pillCollapsedKey) }
+    }
+
     /// Spoken pose prompts during guided enrolment. When TRUE (the default), the on-device voice reads each
     /// guided-capture prompt aloud — the pose nudge, the "Find <name> again" subject-lost line, and the
     /// get-ready countdown — so the instruction lands by ear when the operator's head is turned away from the
@@ -306,6 +313,11 @@ final class AppSettings: ObservableObject {
             self.pillRests = decoded
         } else {
             self.pillRests = [:]
+        }
+        if let map = defaults.dictionary(forKey: Self.pillCollapsedKey) as? [String: Bool] {
+            self.pillCollapsed = map
+        } else {
+            self.pillCollapsed = [:]
         }
         // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
         // mean "capture every frame"), so seed explicitly from the constant on first run.
@@ -462,6 +474,31 @@ final class AppSettings: ObservableObject {
         }
         map[PillRestKey.make(surface: surface, orientation: orientation)] = rest
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
+    }
+
+    // MARK: - Floating tool pill collapse (per collapse-group memory)
+
+    /// Whether the floating toolbar is collapsed for this surface's collapse group. Default expanded.
+    func isPillCollapsed(for surface: PillSurface) -> Bool {
+        pillCollapsed[surface.collapseGroup.rawValue] ?? false
+    }
+
+    func setPillCollapsed(_ collapsed: Bool, for surface: PillSurface) {
+        pillCollapsed[surface.collapseGroup.rawValue] = collapsed
+    }
+
+    /// Construction-free reader — Light Table / Stream remint without an `AppSettings` instance.
+    static func storedIsPillCollapsed(for surface: PillSurface,
+                                      defaults: UserDefaults = .standard) -> Bool {
+        let map = defaults.dictionary(forKey: pillCollapsedKey) as? [String: Bool] ?? [:]
+        return map[surface.collapseGroup.rawValue] ?? false
+    }
+
+    static func storedSetPillCollapsed(_ collapsed: Bool, for surface: PillSurface,
+                                       defaults: UserDefaults = .standard) {
+        var map = defaults.dictionary(forKey: pillCollapsedKey) as? [String: Bool] ?? [:]
+        map[surface.collapseGroup.rawValue] = collapsed
+        defaults.set(map, forKey: pillCollapsedKey)
     }
 
     // MARK: - Stream filters (direction / zoom / hidden Clicks) — survive full app relaunch (Task C)
