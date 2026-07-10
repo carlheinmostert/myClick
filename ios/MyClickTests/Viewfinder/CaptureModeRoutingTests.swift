@@ -62,13 +62,12 @@ final class CaptureModeRoutingTests: XCTestCase {
         XCTAssertFalse(CaptureModeRouting.livePhotoIncludesMomentBeforeShutter)
     }
 
-    func test_stubRawValues_matchRoutingKeys() {
-        // The TEMP CaptureModeStub raw values must stay aligned with CaptureModeRouting keys
-        // so ORTU / #666 CaptureMode can share the same map.
-        XCTAssertEqual(ViewfinderModel.CaptureModeStub.photo.rawValue, "photo")
-        XCTAssertEqual(ViewfinderModel.CaptureModeStub.video.rawValue, "video")
-        XCTAssertEqual(ViewfinderModel.CaptureModeStub.live.rawValue, "live")
-        for mode in ViewfinderModel.CaptureModeStub.allCases {
+    func test_captureModeRawValues_matchRoutingKeys() {
+        // The production CaptureMode raw values must stay aligned with CaptureModeRouting keys.
+        XCTAssertEqual(CaptureMode.photo.rawValue, "photo")
+        XCTAssertEqual(CaptureMode.video.rawValue, "video")
+        XCTAssertEqual(CaptureMode.live.rawValue, "live")
+        for mode in CaptureMode.allCases {
             _ = CaptureModeRouting.shutterAction(forModeRawValue: mode.rawValue)
         }
     }
