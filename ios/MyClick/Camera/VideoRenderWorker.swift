@@ -368,13 +368,15 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Pass 1 (analyse at analysis resolution) then Pass 2 (full-res render). Peak memory stays flat at one frame.
     /// Audio is copied through unchanged (PROTOCOL §8.18 — faces only, not voices).
     /// `shutterStill` (Live Photo): when present, obscured as the full-res default key/poster.
-    private static func renderMovie(at inURL: URL, to outURL: URL,
-                                    engine: RecognitionEngine, obscurer: ImageObscuring,
-                                    roster: [EnrolledPerson],
-                                    onProgress: ((VideoRenderProgress) -> Void)?,
-                                    timelineOverride: VideoTrackTimeline? = nil,
-                                    shutterStill: CGImage? = nil,
-                                    governanceCheck: (() throws -> Void)? = nil) throws
+    /// Render an obscured movie using an optional precomputed timeline. Stream publishing uses this with a
+    /// stricter recipient timeline over the already-obscured review movie; it never opens the clear original.
+    static func renderMovie(at inURL: URL, to outURL: URL,
+                            engine: RecognitionEngine, obscurer: ImageObscuring,
+                            roster: [EnrolledPerson],
+                            onProgress: ((VideoRenderProgress) -> Void)?,
+                            timelineOverride: VideoTrackTimeline? = nil,
+                            shutterStill: CGImage? = nil,
+                            governanceCheck: (() throws -> Void)? = nil) throws
     -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
