@@ -66,7 +66,7 @@ final class ShutterFeedbackTests: XCTestCase {
         // Live one-tap capture must feel like Photo: same haptic + shutterFlash bump at press instant.
         let feedback = RecordingShutterFeedback()
         let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
-        model.captureModeStub = .live
+        model.captureMode = .live
         let flashBefore = model.shutterFlash
 
         model.shutterPressed()
@@ -82,7 +82,7 @@ final class ShutterFeedbackTests: XCTestCase {
         // Video must keep today's feel — no Photo blink/haptic on start or stop.
         let feedback = RecordingShutterFeedback()
         let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
-        model.captureModeStub = .video
+        model.captureMode = .video
         let flashBefore = model.shutterFlash
 
         model.shutterPressed()   // start (sim: CameraSession no-ops)
@@ -99,7 +99,7 @@ final class ShutterFeedbackTests: XCTestCase {
         // Second press while Live is recording is an escape hatch stop — not a second shutter.
         let feedback = RecordingShutterFeedback()
         let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
-        model.captureModeStub = .live
+        model.captureMode = .live
 
         model.shutterPressed()   // start → one fire; recordVideo() sets isRecordingVideo
         XCTAssertEqual(feedback.count, 1)
