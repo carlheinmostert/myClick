@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+// Help-contract enforcement dry-run: intentionally changes a covered file without its contract.
 /// **Auto-focus on create** (#5) — the one-shot focus + select-all + keyboard-pop applied to a freshly
 /// minted entity's inline name field, so the user can immediately type a real name over the default.
 ///
