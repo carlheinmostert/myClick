@@ -117,6 +117,36 @@
      "file": "docs/mockups/version-history-mockup.html",
      "title": "Version History mockup",
      "desc": "Interactive iOS mockup of the What's New / version-history screen — timeline spine, collapsible New/Fixed entries, the dev-only pending card, the minor toast, and the major forced modal."
+    },
+    {
+     "file": "docs/engineering/floating-toolbar-model.md",
+     "title": "Floating toolbar canonical model",
+     "desc": "Canonical X2/X17/X18/X19 hierarchy and interaction contract: direct-L1 My Clicks Hub, adaptive narrow layouts, shared glass, bean handles, and presentation-only Light Table provenance."
+    },
+    {
+     "file": "docs/engineering/floating-toolbar-viewer.html",
+     "title": "Floating toolbar model viewer",
+     "desc": "Interactive reader for the canonical toolbar model, including its bundled JSON companion, icons, current decisions, and explicit decision history."
+    },
+    {
+     "file": "docs/engineering/floating-toolbar-collapse-mockup.html",
+     "title": "Floating toolbar collapse and glass mock",
+     "desc": "Interactive X2/X17/X18 mock for expanded and collapsed tools, narrow widths, Hub-collapse adjacency, shared glass, and Reduce Transparency."
+    },
+    {
+     "file": "docs/engineering/floating-toolbar-l2-mockup.html",
+     "title": "Floating toolbar L2 labeled-tile mock",
+     "desc": "Companion mock for labeled L2 tiles inside the canonical adaptive shared-glass shell."
+    },
+    {
+     "file": "docs/engineering/floating-toolbar-clicks-pills-mockup.html",
+     "title": "Floating toolbar Click-filter mock",
+     "desc": "Companion mock for wrapping Stream Click filters without widening the canonical floating toolbar."
+    },
+    {
+     "file": "docs/engineering/floating-toolbar-styles-effects-mockup.html",
+     "title": "Floating toolbar style-effect mock",
+     "desc": "Companion mock for style-family and variant previews inside the canonical floating-toolbar shell."
     }
    ]
   },
@@ -671,6 +701,11 @@
      "file": "docs/superpowers/plans/2026-07-07-version-history-plan.md",
      "title": "Plan — In-app Version History (What's New)",
      "desc": "The implementation plan for the in-app version-history / What's New screen: releases.json ledger, the mechanical offline pending generator, Claude-drafted notes behind a human approval gate, and the major-modal / minor-toast presentation."
+    },
+    {
+     "file": "docs/test-scripts/2026-07-10-floating-toolbar-collapse-tools-capsule.md",
+     "title": "Floating toolbar X2/X17/X18/X19 — device QA",
+     "desc": "Deterministic device matrix, fixtures, numbered checks, output verification, and reset procedure for Hub placement, narrow layouts, shared glass, bean handles, landscape hiding, and presentation-only provenance."
     }
    ]
   },

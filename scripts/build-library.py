@@ -34,6 +34,7 @@ MIME = {
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
+    ".json": "application/json",
 }
 
 
@@ -77,6 +78,85 @@ def inline_local_assets(md_text: str, base_dir: Path) -> str:
     return md_text
 
 
+def bundle_html_document(html_text: str, base_dir: Path) -> str:
+    """Inline static HTML assets and inject a lookup for runtime-built URLs.
+
+    Library HTML documents run from Blob URLs, so ordinary relative fetches and
+    dynamically-created image URLs cannot resolve. Source HTML keeps normal
+    relative paths for local-doc-server use; this build-only bundle supplies the
+    same files as data URIs/text when the document is framed by the Library.
+    """
+    assets: dict[str, str] = {}
+    texts: dict[str, str] = {}
+
+    def register(rel: str) -> str | None:
+        if rel.startswith(("http://", "https://", "data:", "//", "#", "/")):
+            return None
+        path = (base_dir / rel).resolve()
+        try:
+            path.relative_to(ROOT)
+        except ValueError:
+            return None
+        if not path.is_file():
+            return None
+        suffix = path.suffix.lower()
+        if suffix == ".json":
+            texts[rel] = read_text(path)
+        if suffix in MIME:
+            uri = data_uri(path)
+            if uri:
+                assets[rel] = uri
+                return uri
+        return None
+
+    # Register explicitly quoted local images/JSON, including JavaScript strings.
+    quoted = re.findall(
+        r"""["']([^"'<>]+\.(?:svg|png|jpe?g|gif|webp|json))["']""",
+        html_text,
+        flags=re.IGNORECASE,
+    )
+    for rel in quoted:
+        register(rel)
+
+    # Runtime icon helpers construct paths from a directory + filename. Bundle
+    # the directory when its relative name appears anywhere in the document.
+    for dirname in (
+        "floating-toolbar-icons",
+        "floating-toolbar-style-previews",
+    ):
+        directory = base_dir / dirname
+        if dirname not in html_text or not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.is_file() and path.suffix.lower() in MIME:
+                register(path.relative_to(base_dir).as_posix())
+
+    # Static markup can use data URIs directly. Runtime-created URLs use the
+    # injected window.__DOC_BUNDLE__.assets lookup instead.
+    def repl_attr(m: re.Match) -> str:
+        attr, rel = m.group(1), m.group(2)
+        uri = assets.get(rel) or register(rel)
+        return f'{attr}="{uri}"' if uri else m.group(0)
+
+    html_text = re.sub(
+        r'(src|href)="([^"]+\.(?:svg|png|jpe?g|gif|webp|json))"',
+        repl_attr,
+        html_text,
+        flags=re.IGNORECASE,
+    )
+
+    if not assets and not texts:
+        return html_text
+
+    payload = json.dumps(
+        {"assets": assets, "texts": texts}, ensure_ascii=False
+    ).replace("</", "<\\/")
+    bootstrap = f'<script>window.__DOC_BUNDLE__={payload};</script>'
+    if "<head>" in html_text:
+        return html_text.replace("<head>", f"<head>\n{bootstrap}", 1)
+    return bootstrap + html_text
+
+
 def slugify(file_rel: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9]+", "-", file_rel.lower()).strip("-")
     return s
@@ -114,7 +194,7 @@ def build():
                 content = inline_local_assets(read_text(src), src.parent)
             elif suffix in (".html", ".htm"):
                 kind = "html"
-                content = read_text(src)
+                content = bundle_html_document(read_text(src), src.parent)
             else:
                 print(f"  ! unsupported type, skipped: {file_rel}", file=sys.stderr)
                 continue
@@ -375,6 +455,8 @@ TEMPLATE = r"""<!doctype html>
   // index slug -> {meta, group}
   const index = {};
   DATA.groups.forEach(g => g.items.forEach(it => { index[it.slug] = { meta: it, group: g }; }));
+  const fileIndex = {};
+  DATA.groups.forEach(g => g.items.forEach(it => { fileIndex[it.file] = it.slug; }));
 
   function el(tag, attrs, html) {
     const e = document.createElement(tag);
@@ -470,6 +552,7 @@ TEMPLATE = r"""<!doctype html>
       body.innerHTML = marked.parse(doc.content);
       content.innerHTML = docHeader(entry.meta);
       content.appendChild(body);
+      rewriteLibraryLinks(body, entry.meta.file);
       await postProcess(body);
     } else {
       content.innerHTML = docHeader(entry.meta) +
@@ -489,6 +572,29 @@ TEMPLATE = r"""<!doctype html>
     const bytes = Uint8Array.from(atob(doc.pdf), c => c.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
     window.open(url, '_blank');
+  }
+
+  function normalizePath(path) {
+    const parts = [];
+    path.split('/').forEach(part => {
+      if (!part || part === '.') return;
+      if (part === '..') parts.pop();
+      else parts.push(part);
+    });
+    return parts.join('/');
+  }
+
+  function rewriteLibraryLinks(container, sourceFile) {
+    const base = sourceFile.split('/').slice(0, -1).join('/');
+    container.querySelectorAll('a[href]').forEach(anchor => {
+      const href = anchor.getAttribute('href');
+      const external = ['#', '/', 'http:', 'https:', 'data:', 'mailto:', 'tel:'];
+      if (!href || external.some(prefix => href.startsWith(prefix))) return;
+      const rawPath = href.split('#', 1)[0].split('?', 1)[0];
+      const target = normalizePath(`${base}/${rawPath}`);
+      const slug = fileIndex[target];
+      if (slug) anchor.setAttribute('href', `#${slug}`);
+    });
   }
 
   async function postProcess(container) {
