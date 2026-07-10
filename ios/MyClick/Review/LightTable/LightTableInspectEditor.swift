@@ -503,6 +503,15 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+        // A video correction re-renders into the SAME frame id. `frame.id` therefore does not change,
+        // while the embedded AVPlayerItem still points at the pre-correction decrypted temp movie.
+        // Reload at the preserved scrub time after the worker has committed its new sealed render, so
+        // Blur again visibly replaces the clear movie in both the loupe and the Film Strip.
+        .onChange(of: session.videoRenderRevision(for: frame.id)) { oldRevision, newRevision in
+            guard newRevision > oldRevision, frame.isVideo, !frame.isLivePhoto else { return }
+            loadEmbeddedVideoSurface()
+            applyVideoScrub(timeSeconds: videoScrubSeconds, seekPlayer: false)
+        }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
         .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }

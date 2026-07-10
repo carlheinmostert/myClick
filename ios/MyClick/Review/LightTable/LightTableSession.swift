@@ -52,6 +52,10 @@ final class LightTableSession: ObservableObject {
     /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
     /// The view shows it as a banner and clears it (tap or auto-dismiss).
     @Published var lastError: String?
+    /// Monotonic render generations for completed video renders. A correction re-renders into the
+    /// same frame id, so the loupe needs this explicit identity-changing signal to replace its cached
+    /// `AVPlayerItem` instead of continuing to play the previous sealed render movie.
+    @Published private(set) var videoRenderRevisions: [UUID: Int] = [:]
 
     /// Light Table "manual obscure mode" — the floating tool pill's MANUAL OBSCURE toggle. SHARED across the
     /// strip and the loupe (one mode for the whole Light Table, NOT one per surface), which is why it lives
@@ -133,6 +137,12 @@ final class LightTableSession: ObservableObject {
     /// `VideoRenderWorker.setOnRendered`). Idempotent; replacing is fine.
     func setVideoReRender(_ handler: @escaping (UUID) -> Void) {
         videoReRender = handler
+    }
+
+    /// Completed render generation for a video frame. Zero means the in-memory session has not yet
+    /// received a render-complete callback since it was loaded.
+    func videoRenderRevision(for id: UUID) -> Int {
+        videoRenderRevisions[id, default: 0]
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -278,6 +288,7 @@ final class LightTableSession: ObservableObject {
         frames[i].state = .undecided
         frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
         if let timeline { frames[i].videoTracks = timeline }
+        videoRenderRevisions[id, default: 0] += 1
         clampIndex()
     }
 
