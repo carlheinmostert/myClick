@@ -19,6 +19,14 @@ const BODY_START = "<!-- myclick-help-review:v1\n";
 const BODY_END = "\n-->";
 const COMPARISON_START = "<!-- myclick-help-review-comparison:v1\n";
 const COMPARISON_END = "\n-->";
+const ALLOWED_HUB_IDS = new Set([
+  "getting-oriented",
+  "photographing",
+  "looking-after-people",
+  "running-a-click",
+  "receiving-streams",
+  "school",
+]);
 
 function cleanString(value, max, required) {
   const text = String(value == null ? "" : value).replace(/\u0000/g, "").trim();
@@ -144,6 +152,26 @@ function validateAtomSnapshot(input, expectedId) {
     }
   }
   return atom;
+}
+
+function reviewTargetMetadata(input, expectedId, allowedHubIds) {
+  const allowed = allowedHubIds instanceof Set ? allowedHubIds : ALLOWED_HUB_IDS;
+  const rawHubs = input && input.hubs;
+  if (
+    !Array.isArray(rawHubs) ||
+    !rawHubs.length ||
+    rawHubs.some((hubId) => {
+      const clean = cleanString(hubId, 128, true);
+      return !ID.test(clean) || clean !== hubId || !allowed.has(clean);
+    })
+  ) throw new Error("review target must name only current Help hubs");
+  const atom = validateAtomSnapshot(input, expectedId);
+  const hubs = Array.from(new Set(atom.hubs));
+  return {
+    id: atom.id,
+    title: atom.title,
+    hubs,
+  };
 }
 
 function previewUrlAllowed(value, packOnly) {
@@ -580,7 +608,7 @@ async function getBaseline(token, atomId) {
   return parseBaselines(await findBaselineIssue(token)).atoms[atomId] || null;
 }
 
-async function dashboard(token) {
+async function dashboard(token, allowedHubIds) {
   const [issues, baselineIssue] = await Promise.all([
     github(
       token,
@@ -588,29 +616,53 @@ async function dashboard(token) {
     ),
     findBaselineIssue(token),
   ]);
+  const threads = await Promise.all(issues.map(async (issue) => {
+    const annotation = parseIssueBody(issue.body);
+    if (!annotation || !annotation.atomId) return null;
+    const ownership = threadOwnership(issue);
+    let targetAtom = null;
+    if (ownership.awaitingCarl) {
+      const comments = await githubPages(
+        token,
+        "/repos/" + REPO + "/issues/" + issue.number + "/comments"
+      );
+      const comparison = comments
+        .map((comment) => parseComparisonMetadata(comment.body))
+        .filter((value) =>
+          value &&
+          value.issueNumber === issue.number &&
+          value.atomId === annotation.atomId
+        )
+        .pop();
+      try {
+        targetAtom = reviewTargetMetadata(
+          comparison ? comparison.after.atom : annotation.atomSnapshot,
+          annotation.atomId,
+          allowedHubIds
+        );
+      } catch (_) {
+        targetAtom = null;
+      }
+    }
+    return {
+      atomId: annotation.atomId,
+      blockId: annotation.blockId,
+      number: issue.number,
+      state: issue.state,
+      ready: ownership.awaitingCarl,
+      awaitingCarl: ownership.awaitingCarl,
+      awaitingAgent: ownership.awaitingAgent,
+      targetAtom,
+      annotation: {
+        atomId: annotation.atomId,
+        blockId: annotation.blockId,
+        type: annotation.type,
+      },
+    };
+  }));
   return {
     baselines: parseBaselines(baselineIssue).atoms,
-    threads: issues
-      .map((issue) => {
-        const annotation = parseIssueBody(issue.body);
-        if (!annotation || !annotation.atomId) return null;
-        const ownership = threadOwnership(issue);
-        return {
-          atomId: annotation.atomId,
-          blockId: annotation.blockId,
-          number: issue.number,
-          state: issue.state,
-          ready: ownership.awaitingCarl,
-          awaitingCarl: ownership.awaitingCarl,
-          awaitingAgent: ownership.awaitingAgent,
-          annotation: {
-            atomId: annotation.atomId,
-            blockId: annotation.blockId,
-            type: annotation.type,
-          },
-        };
-      })
-      .filter(Boolean),
+    threads: threads.filter(Boolean),
   };
 }
 
@@ -665,6 +717,7 @@ module.exports = {
   validateAnnotation,
   validateBaseline,
   validateAtomSnapshot,
+  reviewTargetMetadata,
   previewUrlAllowed,
   validateComparisonMetadata,
   comparisonMetadataComment,

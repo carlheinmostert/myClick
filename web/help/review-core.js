@@ -295,7 +295,26 @@
       const blockId = annotation.blockId || thread.blockId;
       const open = !thread.state || thread.state === "open";
       const awaitingCarl = thread.awaitingCarl === true || thread.ready === true;
-      if (!open || !awaitingCarl || !atomId || !atoms.has(atomId)) return;
+      if (!open || !awaitingCarl || !atomId) return;
+      const targetAtom = thread.targetAtom;
+      const isNewContent = !atoms.has(atomId) &&
+        targetAtom &&
+        targetAtom.id === atomId &&
+        Array.isArray(targetAtom.hubs) &&
+        targetAtom.hubs.length > 0;
+      if (!atoms.has(atomId) && !isNewContent) return;
+      if (isNewContent) {
+        actionsById.set("thread:" + thread.number + ":awaiting-carl", {
+          id: "thread:" + thread.number + ":awaiting-carl",
+          kind: "new-content",
+          atomId,
+          blockId: null,
+          issueNumber: thread.number,
+          target: "new-content",
+          targetAtom,
+        });
+        return;
+      }
       const currentIds = new Set(atomBlocks(pack, atoms.get(atomId)).map((item) => item.id));
       const orphaned = !blockId || !currentIds.has(blockId);
       const action = {
@@ -353,14 +372,21 @@
       atoms: {},
       blocks: {},
       orphans: {},
+      newContent: {},
     };
     result.actions.forEach((action) => {
-      const atom = atoms.get(action.atomId);
+      const atom = atoms.get(action.atomId) || action.targetAtom;
       if (!atom) return;
       const atomBucket = actionBucket(result.atoms, action.atomId);
       atomBucket.count += 1;
       atomBucket.actions.push(action);
-      if (action.blockId) {
+      if (action.kind === "new-content") {
+        const newBucket = actionBucket(result.newContent, action.atomId);
+        newBucket.count += 1;
+        newBucket.actions.push(action);
+        newBucket.title = atom.title;
+        newBucket.hubs = (atom.hubs || []).slice();
+      } else if (action.blockId) {
         if (!result.blocks[action.atomId]) result.blocks[action.atomId] = {};
         const blockBucket = actionBucket(result.blocks[action.atomId], action.blockId);
         blockBucket.count += 1;

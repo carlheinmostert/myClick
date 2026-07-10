@@ -603,6 +603,22 @@ button.review-alert-badge {
   margin-top: 0;
 }
 
+.review-new-content {
+  padding: var(--help-space-3);
+  margin: var(--help-space-3) 0 var(--help-space-4);
+  border: 1px solid var(--help-accent);
+  background: var(--help-accent-soft);
+}
+
+.review-new-content h2 {
+  margin: 0 0 var(--help-space-2);
+  font-size: 1.1rem;
+}
+
+.review-new-content .review-dashboard-list {
+  margin-bottom: 0;
+}
+
 .review-dashboard-filter {
   min-height: 2.25rem;
   padding: 0.35rem;
@@ -940,6 +956,13 @@ button.review-alert-badge {
   max-width: var(--help-max);
   margin: 0 auto;
   padding: var(--help-space-5) var(--help-space-4) var(--help-space-7);
+}
+
+.review-comparison-not-present {
+  padding: var(--help-space-3);
+  border: 1px solid var(--help-border-strong);
+  background: var(--help-surface-muted);
+  font-weight: 700;
 }
 
 .review-comparison-block {

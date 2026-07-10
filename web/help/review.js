@@ -515,7 +515,7 @@
     return template.content;
   }
 
-  function comparisonPane(label, snapshot, rows, issueNumber) {
+  function comparisonPane(label, snapshot, rows, issueNumber, source) {
     const pane = el("section", "review-comparison-pane review-comparison-" + label.toLowerCase());
     pane.dataset.side = label.toLowerCase();
     pane.setAttribute("aria-label", label + " atom");
@@ -525,6 +525,13 @@
     pane.appendChild(head);
     const scroll = el("div", "review-comparison-scroll");
     const article = el("article", "review-comparison-atom");
+    if (label === "Before" && source === "not-present") {
+      article.appendChild(el(
+        "p",
+        "review-comparison-not-present",
+        "Not present in your reviewed version"
+      ));
+    }
     article.appendChild(el("p", "help-summary", snapshot.summary || ""));
     if (snapshot.diagramSnapshot) {
       const diagram = el(
@@ -710,7 +717,13 @@
     ];
     const content = el("div", "review-comparison-content");
     const panes = el("div", "review-comparison-panes");
-    const beforePane = comparisonPane("Before", before, rows, issueNumber);
+    const beforePane = comparisonPane(
+      "Before",
+      before,
+      rows,
+      issueNumber,
+      manifest.before.source
+    );
     const afterPane = comparisonPane("After", after, rows, issueNumber);
     panes.append(beforePane, afterPane);
     const inline = el("div", "review-comparison-inline-host");
@@ -1170,9 +1183,38 @@
     main.appendChild(bar);
   }
 
-  async function renderDashboard() {
+  function newContentList(hubId) {
+    const buckets = Object.values((state.rollup && state.rollup.newContent) || {})
+      .filter(function (bucket) {
+        return !hubId || (bucket.hubs || []).includes(hubId);
+      });
+    if (!buckets.length) return null;
+    const section = el("section", "review-new-content");
+    section.appendChild(el("h2", "", "New content awaiting review"));
+    const list = el("ul", "review-dashboard-list");
+    buckets.forEach(function (bucket) {
+      const action = bucket.actions[0];
+      const item = el("li");
+      const link = el("a", "", bucket.title);
+      link.href = Core.comparisonUrl(
+        "atom.html?id=" + encodeURIComponent(action.atomId),
+        action.issueNumber
+      );
+      item.appendChild(link);
+      item.appendChild(el(
+        "span",
+        "review-status",
+        "Ready for your review · " + bucket.count +
+          (bucket.count === 1 ? " action" : " actions")
+      ));
+      list.appendChild(item);
+    });
+    section.appendChild(list);
+    return section;
+  }
+
+  function renderDashboard(data) {
     if (state.composition !== "index" || document.querySelector(".review-dashboard")) return;
-    const data = await api("dashboard");
     const comments = new Map();
     (data.threads || data.comments || []).forEach(function (item) {
       const existing = comments.get(item.atomId) || { open: 0, ready: 0, readyThread: null };
@@ -1195,6 +1237,8 @@
     });
     const panel = el("section", "review-dashboard");
     panel.appendChild(el("h2", "", "Review dashboard"));
+    const newContent = newContentList("");
+    if (newContent) panel.appendChild(newContent);
     const filter = el("select", "review-dashboard-filter");
     const all = el("option", "", "All hubs");
     all.value = "";
@@ -1246,9 +1290,8 @@
     target.parentNode.insertBefore(panel, target);
   }
 
-  async function renderRollup() {
+  function renderRollup(data) {
     if (!/^hub:|^article:/.test(state.composition)) return;
-    const data = await api("dashboard");
     const comments = new Map();
     (data.threads || data.comments || []).forEach(function (item) {
       const existing = comments.get(item.atomId) || { open: 0, ready: 0 };
@@ -1278,7 +1321,18 @@
       Object.keys(counts).map(function (key) { return key + ": " + counts[key]; }).join(" · ")
     );
     const main = document.getElementById("main");
-    if (main) main.insertBefore(summary, main.firstChild);
+    if (main) {
+      main.insertBefore(summary, main.firstChild);
+      const hubId = state.composition.indexOf("hub:") === 0
+        ? state.composition.slice(4)
+        : "";
+      const newContent = newContentList(hubId);
+      if (newContent) {
+        const topics = main.querySelector(".atom-list");
+        if (topics) topics.insertAdjacentElement("afterend", newContent);
+        else main.appendChild(newContent);
+      }
+    }
   }
 
   async function refresh(focusId, focusReply) {
@@ -1295,6 +1349,8 @@
     state.rollup = Core.actionableHierarchy(state.pack, state.dashboard);
     markChanges();
     renderAttentionHierarchy();
+    renderDashboard(state.dashboard);
+    renderRollup(state.dashboard);
     if (state.drawer && state.drawer.classList.contains("is-open")) {
       renderDrawer(focusId || state.activeThread);
       if (focusReply) {
@@ -1315,7 +1371,7 @@
     closeDrawer();
     closeComparison();
     document.querySelectorAll(
-      ".review-block-comment,.review-anchor-marker,.review-change-banner,.review-change-nav,.review-diff,.review-atom-actions,.review-dashboard,.review-rollup"
+      ".review-block-comment,.review-anchor-marker,.review-change-banner,.review-change-nav,.review-diff,.review-atom-actions,.review-dashboard,.review-rollup,.review-new-content"
     ).forEach(function (node) { node.remove(); });
     document.querySelectorAll(".review-alert-badge:not(.review-global-count),#review-changed-or-removed")
       .forEach(function (node) { node.remove(); });

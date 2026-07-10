@@ -495,8 +495,12 @@
     const atom = atomById(pack, id);
     const main = document.getElementById("main");
     if (!atom) {
-      main.innerHTML =
-        '<p>Topic not found. <a href="index.html">Back to Help</a></p>';
+      const reviewComparison = qs("review") === "1" &&
+        qs("compare") === "1" &&
+        /^\d+$/.test(qs("issue") || "");
+      main.innerHTML = reviewComparison
+        ? '<p class="review-comparison-loading" role="status">Loading review comparison…</p>'
+        : '<p>Topic not found. <a href="index.html">Back to Help</a></p>';
       return;
     }
     document.title = atom.title + " — myClick Help";
