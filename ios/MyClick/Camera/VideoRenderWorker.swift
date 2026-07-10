@@ -145,7 +145,6 @@ final class VideoRenderWorker: @unchecked Sendable {
     func setOnProgress(_ handler: @escaping @Sendable (UUID, VideoRenderProgress) -> Void) {
         lock.lock(); _onProgress = handler; lock.unlock()
     }
-
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
     func setRosterProvider(_ provider: @escaping @Sendable () -> [EnrolledPerson]) {
         lock.lock(); _rosterProvider = provider; lock.unlock()

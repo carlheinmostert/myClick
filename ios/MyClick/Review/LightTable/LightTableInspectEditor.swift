@@ -510,6 +510,8 @@ struct LightTableInspectEditor: View {
         .onChange(of: session.videoRenderRevision(for: frame.id)) { oldRevision, newRevision in
             guard newRevision > oldRevision, frame.isVideo, !frame.isLivePhoto else { return }
             loadEmbeddedVideoSurface()
+            // Markers update against the corrected timeline, but do not seek against the
+            // new player's provisional duration — its controller restores after metadata loads.
             applyVideoScrub(timeSeconds: videoScrubSeconds, seekPlayer: false)
         }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
@@ -2180,8 +2182,9 @@ struct LightTableInspectEditor: View {
         }
         do {
             let url = try session.renderMovieTempFileURL(for: frame.id)
-            videoSurface.load(url: url, frameID: frame.id)
-            videoSurface.seek(to: videoScrubSeconds, exact: true)
+            videoSurface.load(url: url, frameID: frame.id,
+                              revision: session.videoRenderRevision(for: frame.id),
+                              restoringAt: videoScrubSeconds)
         } catch {
             videoSurface.tearDown()
             print("[LightTable] loupe embedded video: could not decrypt render movie for \(frame.id): \(error)")

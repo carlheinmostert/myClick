@@ -114,6 +114,13 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         }
     }
 
+    /// Upright pixel extent matching `faces(onFrame:nativeSize:transform:)`. Marker
+    /// projection must use this space, not a poster's arbitrary cached dimensions.
+    static func displaySize(nativeSize: CGSize, transform: CGAffineTransform) -> CGSize {
+        let rect = CGRect(origin: .zero, size: nativeSize).applying(transform)
+        return CGSize(width: abs(rect.width), height: abs(rect.height))
+    }
+
     /// Poster-facing `FaceRecord`s from the first frame that has any track observation (usually frame 0).
     func posterFaces(nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
         let firstFrame = tracks.flatMap(\.observations).map(\.frameIndex).min() ?? 0

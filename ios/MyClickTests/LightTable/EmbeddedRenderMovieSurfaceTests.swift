@@ -78,4 +78,28 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
         XCTAssertNil(controller.loadedFrameID)
         XCTAssertFalse(controller.isReady)
     }
+
+    @MainActor
+    func test_controller_replacement_keepsNewTempMovieAndUpdatesRevision() {
+        let controller = EmbeddedRenderMovieController()
+        let first = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        let second = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: first.path, contents: Data(), attributes: nil)
+        FileManager.default.createFile(atPath: second.path, contents: Data(), attributes: nil)
+        defer {
+            controller.tearDown()
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+
+        let id = UUID()
+        controller.load(url: first, frameID: id, revision: 1)
+        controller.load(url: second, frameID: id, revision: 2, restoringAt: 0.7)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path),
+                      "tearing down the old player must not delete its replacement movie")
+        XCTAssertEqual(controller.loadedFrameID, id)
+        XCTAssertEqual(controller.loadedRevision, 2)
+    }
 }

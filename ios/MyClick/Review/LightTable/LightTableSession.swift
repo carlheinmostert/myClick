@@ -66,6 +66,9 @@ final class LightTableSession: ObservableObject {
     /// same frame id, so the loupe needs this explicit identity-changing signal to replace its cached
     /// `AVPlayerItem` instead of continuing to play the previous sealed render movie.
     @Published private(set) var videoRenderRevisions: [UUID: Int] = [:]
+    /// A video correction is a render transaction, not an optimistic pixel toggle. Both
+    /// embedded surfaces block interaction until its corrected movie is committed.
+    @Published private(set) var pendingVideoCorrections: Set<UUID> = []
 
     /// Light Table "manual obscure mode" — the floating tool pill's MANUAL OBSCURE toggle. SHARED across the
     /// strip and the loupe (one mode for the whole Light Table, NOT one per surface), which is why it lives
@@ -195,6 +198,15 @@ final class LightTableSession: ObservableObject {
     /// received a render-complete callback since it was loaded.
     func videoRenderRevision(for id: UUID) -> Int {
         videoRenderRevisions[id, default: 0]
+    }
+
+    func isVideoCorrectionPending(_ id: UUID) -> Bool {
+        pendingVideoCorrections.contains(id)
+    }
+
+    func failVideoCorrection(_ id: UUID) {
+        guard pendingVideoCorrections.remove(id) != nil else { return }
+        lastError = "Couldn't update the protected video. The previous protected version is still in place."
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -352,6 +364,7 @@ final class LightTableSession: ObservableObject {
         frames[i].attentionAcknowledgedAt = nil
         if let timeline { frames[i].videoTracks = timeline }
         videoRenderRevisions[id, default: 0] += 1
+        pendingVideoCorrections.remove(id)
         clampIndex()
     }
 
@@ -556,6 +569,7 @@ final class LightTableSession: ObservableObject {
             frames[i].faces = trackFaces + extras
             // Prefer an explicit reRender (tests), else the late-bound worker hook.
             let kick = reRender ?? videoReRender
+            pendingVideoCorrections.insert(id)
             kick?(id)
             return true
         } catch {
@@ -760,7 +774,11 @@ final class LightTableSession: ObservableObject {
     /// if the frame is not a rendered video (no render movie yet) or the decrypt fails.
     func renderMovieTempFileURL(for id: UUID) throws -> URL {
         let data = try store.decryptRenderVideo(id)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(id).mov")
+        // Every player owns a distinct decrypted file. Reusing `play-<id>.mov` meant
+        // replacement wrote the new file and then the old controller teardown deleted it,
+        // leaving the replacement AVPlayerItem black.
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("play-\(id.uuidString)-\(UUID().uuidString).mov")
         try data.write(to: url, options: .atomic)
         return url
     }
@@ -1134,7 +1152,8 @@ final class LightTableSession: ObservableObject {
     /// obscured stranger on the poster). Route to `showAnywayTrack` — whole-clip editorial reveal / re-blur
     /// on the track whose poster face matches `faceRect`.
     @discardableResult
-    func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, on id: UUID) -> Bool {
+    func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, on id: UUID,
+                               trackID: UUID? = nil) -> Bool {
         guard let frame = frames.first(where: { $0.id == id }) else { return false }
         // VIDEO: Show-anyway / Blur again on the track behind the poster face (no still decrypt).
         if frame.isVideo {
@@ -1143,7 +1162,7 @@ final class LightTableSession: ObservableObject {
                 print("[LightTable] strip blur toggle: video \(id) has no track timeline. No change.")
                 return false
             }
-            guard let trackID = videoTrackID(matchingPosterFaceRect: faceRect, on: frame) else {
+            guard let trackID = trackID ?? videoTrackID(matchingPosterFaceRect: faceRect, on: frame) else {
                 lastError = "Couldn't find that face on the clip. Nothing was changed."
                 print("[LightTable] strip blur toggle: no video track for faceRect on \(id). No change.")
                 return false
