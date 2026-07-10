@@ -917,6 +917,12 @@
               "text": "Publish the same rendered video to My Photos and a Click: My Photos may use its local rendition; the Click must receive a playable recipient-correct obscured movie with audio, never the poster still.",
               "status": "Pass",
               "notes": "Pass on ORTU build 1577 (expected): In intentionally excludes own posts; verified under Out and Both. Published copy is actual moving video with audio and recipient-correct blur; no poster-only fallback."
+            },
+            {
+              "id": "O4",
+              "status": "Pass",
+              "text": "Landscape video capture, playback, and obscuring work in both landscape directions",
+              "notes": "Pass on CHM ORTU build 1577: capture, playback, and face obscuring verified in both landscape directions."
             }
           ],
           "stack": {
@@ -1165,9 +1171,9 @@
             },
             {
               "id": "Z2",
-              "status": "Pending",
+              "status": "Pass",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Retest @1567 with Z1 — Develop-to-Photos respects editorial reveal."
+              "notes": "Pass on CHM ORTU build 1577: Develop keeps the deliberate Show-anyway editorial reveal; Stream publishing re-obscures under recipient consent rules."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1280,7 +1286,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f85da21f",
+      "tip": "5be32e0a",
       "deviceBuild": null
     }
   ],
