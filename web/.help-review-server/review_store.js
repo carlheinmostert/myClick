@@ -198,7 +198,7 @@ function validateComparisonMetadata(input) {
     !/^[a-f0-9]{40}$/.test(headCommit)
   ) throw new Error("invalid preview source identity");
   const beforeSource = cleanString(input.before && input.before.source, 32, true);
-  if (!["last-reviewed", "comment-created"].includes(beforeSource)) {
+  if (!["last-reviewed", "comment-created", "not-present"].includes(beforeSource)) {
     throw new Error("invalid before snapshot source");
   }
   return {
