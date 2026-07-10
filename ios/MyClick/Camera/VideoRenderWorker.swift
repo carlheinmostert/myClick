@@ -59,6 +59,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     private var _rosterProvider: @Sendable () -> [EnrolledPerson]
     /// Fired on a background queue AFTER the store has the render. Late-bound via `setOnRendered`.
     private var _onRendered: (@Sendable (Rendered) -> Void)?
+    /// Render failures must clear a visible correction transaction; otherwise the
+    /// review surface would block indefinitely with no honest recovery state.
+    private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -83,6 +86,10 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
         lock.lock(); _onRendered = handler; lock.unlock()
+    }
+
+    func setOnRenderFailed(_ handler: @escaping @Sendable (UUID, String) -> Void) {
+        lock.lock(); _onRenderFailed = handler; lock.unlock()
     }
 
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
@@ -138,6 +145,8 @@ final class VideoRenderWorker: @unchecked Sendable {
                 handler?(rendered)
             } catch {
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
+                self.lock.lock(); let failureHandler = self._onRenderFailed; self.lock.unlock()
+                failureHandler?(next, String(describing: error))
             }
             self.lock.lock(); self.isRendering = false; self.lock.unlock()
             self.kick()

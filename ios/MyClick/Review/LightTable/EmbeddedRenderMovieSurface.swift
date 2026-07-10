@@ -24,8 +24,12 @@ final class EmbeddedRenderMovieController: ObservableObject {
     @Published var isPlaying = false
     @Published private(set) var durationSeconds: Double = 1
     @Published private(set) var currentSeconds: Double = 0
+    @Published private(set) var nativeVideoSize: CGSize = .zero
+    @Published private(set) var preferredTransform: CGAffineTransform = .identity
     /// Frame id whose render movie is currently loaded (nil when torn down).
     @Published private(set) var loadedFrameID: UUID?
+    /// Session render revision the current player asset represents.
+    @Published private(set) var loadedRevision: Int = 0
 
     private(set) var player: AVPlayer?
     private var tempURL: URL?
@@ -35,11 +39,16 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// Suppress time-observer echoes while the loupe scrubber owns the playhead.
     private var scrubbing = false
     private var durationLoadTask: Task<Void, Never>?
+    /// The requested position survives asset replacement. It is applied only after the
+    /// new item's real duration is known, avoiding a 1-second placeholder clamp.
+    private var pendingRestoreSeconds: Double = 0
 
-    func load(url: URL, frameID: UUID? = nil) {
+    func load(url: URL, frameID: UUID? = nil, revision: Int = 0, restoringAt seconds: Double = 0) {
         tearDown(deleteTemp: true)
         tempURL = url
         loadedFrameID = frameID
+        loadedRevision = revision
+        pendingRestoreSeconds = max(0, seconds)
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.allowsExternalPlayback = false
@@ -48,6 +57,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
         isPlaying = false
         currentSeconds = 0
         durationSeconds = 1
+        nativeVideoSize = .zero
+        preferredTransform = .identity
 
         // Prefer async load — synchronous `asset.duration` is often invalid until ready.
         durationLoadTask = Task { [weak self] in
@@ -60,9 +71,15 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 let fallback = CMTimeGetSeconds(item.asset.duration)
                 seconds = (fallback.isFinite && fallback > 0) ? fallback : 1
             }
+            let track = try? await item.asset.loadTracks(withMediaType: .video).first
+            let native = (try? await track?.load(.naturalSize)) ?? .zero
+            let transform = (try? await track?.load(.preferredTransform)) ?? .identity
             await MainActor.run { [weak self] in
                 guard let self, self.tempURL == url else { return }
                 self.durationSeconds = seconds
+                self.nativeVideoSize = native
+                self.preferredTransform = transform
+                self.seek(to: min(self.pendingRestoreSeconds, seconds), exact: true)
             }
         }
 
@@ -89,7 +106,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 self.currentSeconds = 0
             }
         }
-        // Paint the first frame immediately so scrub/markers aren't over a blank layer.
+        // Paint a frame immediately. The precise restored position follows once duration
+        // finishes loading above; never clamp it against the provisional 1-second value.
         p.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -106,6 +124,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
         let maxDuration = max(durationSeconds, 0.01)
         let clamped = min(max(0, seconds), maxDuration)
         currentSeconds = clamped
+        pendingRestoreSeconds = clamped
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         isSeeking = true
         let before = exact ? CMTime.zero : CMTime(seconds: 0.05, preferredTimescale: 600)
@@ -155,7 +174,11 @@ final class EmbeddedRenderMovieController: ObservableObject {
         isPlaying = false
         currentSeconds = 0
         durationSeconds = 1
+        nativeVideoSize = .zero
+        preferredTransform = .identity
         loadedFrameID = nil
+        loadedRevision = 0
+        pendingRestoreSeconds = 0
         if deleteTemp, let tempURL {
             try? FileManager.default.removeItem(at: tempURL)
             self.tempURL = nil

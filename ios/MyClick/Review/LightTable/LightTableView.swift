@@ -1133,6 +1133,26 @@ struct LightTableView: View {
                 if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
 
                 if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
+
+                if let correctingFrame = inspecting ?? current,
+                   session.isVideoCorrectionPending(correctingFrame.id) {
+                    Color.black.opacity(0.68)
+                        .ignoresSafeArea()
+                        .overlay {
+                            VStack(spacing: 12) {
+                                ProgressView().tint(.white)
+                                Text("Updating protected video…")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                Text("The corrected clip will return at this moment.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.white.opacity(0.8))
+                            }
+                            .padding(24)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        }
+                        .accessibilityIdentifier("lighttable.video-correction-progress")
+                }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
@@ -1167,7 +1187,8 @@ struct LightTableView: View {
                     // reveal via `setDetectedFaceHidden` → `showAnywayTrack` (no still decrypt).
                     if target.isVideo {
                         Button(target.isHidden ? "Show anyway" : "Blur again") {
-                            session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
+                            session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
+                                                           on: target.frameId, trackID: target.trackID)
                             stripFaceMenu = nil
                         }
                         .accessibilityIdentifier("strip-who-is-this-blur-toggle")
@@ -1369,6 +1390,11 @@ struct LightTableView: View {
                 syncStripEmbeddedVideo()
             }
             .onChange(of: inspecting?.id) { _, _ in
+                syncStripEmbeddedVideo()
+            }
+            // A correction re-renders into the same frame id, so index/inspection never
+            // changes. This explicit generation is the player-asset replacement signal.
+            .onChange(of: session.videoRenderRevisions) { _, _ in
                 syncStripEmbeddedVideo()
             }
             .onChange(of: streamingClickIDs) { _, ids in
@@ -1725,7 +1751,8 @@ struct LightTableView: View {
                 let picture = CGSize(width: plateSize.width - 2 * plateGutter,
                                      height: plateSize.height - 2 * plateRebate)
                 let picturePoint = CGPoint(x: platePoint.x - plateGutter, y: platePoint.y - plateRebate)
-                let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
+                let stripMarkerState = stripFaces(for: frame)
+                let imageSize = stripMarkerState.imageSize
                 let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
                                                                 imageSize: imageSize, picture: picture)
                 // AH34a — a tap that lands INSIDE an existing DETECTED face pops the SAME "Who is this?" menu the
@@ -1735,11 +1762,13 @@ struct LightTableView: View {
                 // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the SAME full-res image
                 // space the placement uses, so "on a marker" matches exactly what the `StripMarkerLayer` drew. The
                 // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
-                if let hit = frame.faces.first(where: { $0.source == "detected" && $0.rect.contains(imagePoint) }) {
+                if let hit = stripMarkerState.faces.first(where: {
+                    $0.source == "detected" && $0.rect.contains(imagePoint)
+                }) {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
                     stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
                                                         isHidden: hit.isHidden, currentName: currentName,
-                                                        isVideo: frame.isVideo)
+                                                        isVideo: frame.isVideo, trackID: hit.id)
                     return
                 }
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
@@ -1941,16 +1970,45 @@ struct LightTableView: View {
             stripVideoSurface.tearDown()
             return
         }
-        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady {
+        let revision = session.videoRenderRevision(for: frame.id)
+        if stripVideoSurface.loadedFrameID == frame.id,
+           stripVideoSurface.loadedRevision == revision,
+           stripVideoSurface.isReady {
             return
         }
         do {
             let url = try session.renderMovieTempFileURL(for: frame.id)
-            stripVideoSurface.load(url: url, frameID: frame.id)
+            let resume = stripVideoSurface.loadedFrameID == frame.id
+                ? stripVideoSurface.currentSeconds
+                : 0
+            stripVideoSurface.load(url: url, frameID: frame.id, revision: revision, restoringAt: resume)
         } catch {
             stripVideoSurface.tearDown()
             print("[LightTable] strip embedded video: could not decrypt render movie for \(frame.id): \(error)")
         }
+    }
+
+    /// Track markers follow the displayed video frame, not the static poster. The
+    /// player metadata supplies the same upright coordinate space used by the render.
+    private func stripFaces(for frame: LightTableFrame) -> (faces: [FaceRecord], imageSize: CGSize) {
+        guard frame.isVideo, let timeline = frame.videoTracks else {
+            return (frame.faces, CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
+        }
+        let native = stripVideoSurface.nativeVideoSize.width > 1 && stripVideoSurface.nativeVideoSize.height > 1
+            ? stripVideoSurface.nativeVideoSize
+            : CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
+        let transform = stripVideoSurface.nativeVideoSize.width > 1
+            ? stripVideoSurface.preferredTransform
+            : .identity
+        let duration = max(stripVideoSurface.durationSeconds, 0.01)
+        guard let index = timeline.nearestFrameIndex(timeSeconds: stripVideoSurface.currentSeconds,
+                                                      durationSeconds: duration) else {
+            return ([], VideoTrackTimeline.displaySize(nativeSize: native, transform: transform))
+        }
+        let trackIDs = Set(timeline.tracks.map(\.id))
+        let extras = frame.faces.filter { $0.id.map { !trackIDs.contains($0) } ?? true }
+        return (timeline.faces(onFrame: index, nativeSize: native, transform: transform) + extras,
+                VideoTrackTimeline.displaySize(nativeSize: native, transform: transform))
     }
 
     /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
@@ -1996,8 +2054,10 @@ struct LightTableView: View {
             //
             // ORTU 1566 — centred video plates also host an embedded AVPlayerLayer (obscured render movie)
             // so Film Strip play/pause is in-place, not a detached sheet / loupe-only path.
+            let stripMarkerState = stripFaces(for: frame)
             StripPicture(image: frame.displayRender,
-                         faces: frame.faces,
+                         faces: stripMarkerState.faces,
+                         markerImageSize: stripMarkerState.imageSize,
                          showMarkers: session.showMarkers,
                          embeddedPlayer: showStripVideo ? stripVideoSurface.player : nil)
         }
@@ -3558,6 +3618,9 @@ struct LightTableView: View {
         let currentName: String?
         /// Video frames use Show-anyway whole-clip copy (product call A); stills keep Blur / Unblur.
         let isVideo: Bool
+        /// A video marker carries its stable track id so a mid-clip rect never needs
+        /// to be guessed from poster geometry when applying a whole-clip correction.
+        let trackID: UUID?
     }
 }
 
@@ -3777,6 +3840,9 @@ private struct StripMarkerLayer: View {
 private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
+    /// Coordinate extent for marker data. For video this is the upright render
+    /// movie extent; for stills it is the poster image extent.
+    var markerImageSize: CGSize? = nil
     var showMarkers: Bool = false
     /// When non-nil, paint the chrome-free AVPlayerLayer over the poster (Film Strip embedded video).
     var embeddedPlayer: AVPlayer? = nil
@@ -3784,7 +3850,7 @@ private struct StripPicture: View {
     var body: some View {
         GeometryReader { geo in
             let picture = geo.size
-            let imageSize = CGSize(width: image.width, height: image.height)
+            let imageSize = markerImageSize ?? CGSize(width: image.width, height: image.height)
             // ONE decision, shared with the marker projection: landscape (wider than the portrait-ish aperture)
             // letterboxes via aspect-fit; everything else keeps the prior aspect-fill centre-crop.
             let fit = StripFaceProjection.usesFit(imageSize: imageSize, picture: picture)

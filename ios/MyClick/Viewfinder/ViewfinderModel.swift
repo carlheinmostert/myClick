@@ -594,6 +594,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                    faces: rendered.faces, timeline: rendered.timeline)
             }
         }
+        videoRenderWorker?.setOnRenderFailed { [weak self] id, _ in
+            Task { @MainActor in
+                self?.lightTable?.failVideoCorrection(id)
+            }
+        }
         // Show-anyway / track correction (#669): loupe editorial reveals enqueue a Pass-2 re-render that
         // reuses the corrected sidecar timeline (worker kick path — never wipe editorialReveal via Pass 1).
         lightTable?.setVideoReRender { [weak self] id in
