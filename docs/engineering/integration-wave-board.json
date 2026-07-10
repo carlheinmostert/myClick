@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-09",
+    "updatedAt": "2026-07-10",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -1153,9 +1153,9 @@
           "tests": [
             {
               "id": "Z1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Retest @1567 — scrub end = real duration; scrub seeks visible frame; Show anyway mid-clip."
+              "notes": "Build 1567 CHM — scrub OK (duration+seek); face-marker tap dead (no Who-is-this / Show anyway). Center play button steals/cancels loupe tap catcher."
             },
             {
               "id": "Z2",
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e4fe3e2c",
+      "tip": "fab8864c",
       "deviceBuild": null
     }
   ],
