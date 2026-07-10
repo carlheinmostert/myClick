@@ -1148,14 +1148,14 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Pending @1567 — retest duration+seek+strip embed. Tip 102350fa. Do NOT merge integ.",
-          "notes": "Course-correct @1567 on stack/ortu-device-test tip 102350fa (feat 2814af40). Was Fail @1566: scrub 1s + no seek + strip not embedded. Retest mid-clip Show-anyway. Do NOT merge integ.",
+          "intoInteg": "Pending @1569 — retest Blur again after same-id render reload. ORTU stack 35d5fc5d. Do NOT merge integ.",
+          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d. New cache-reload fix is on feat/lt-embedded-video-loupe 02dcb655; retest mid-clip Show anyway and Blur again. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1568 (CHM): after scrubbing to an originally recognised face, Blur again persists the track correction but the same-id embedded player does not reload the rerendered movie, so the face remains clear. Fix underway; retest scrub → tap → Blur again."
+              "notes": "Pending @1569 (CHM): fix reloads the same-id embedded movie after completed re-render. Retest scrub → tap → Blur again → wait → mosaic."
             },
             {
               "id": "Z2",
@@ -1210,21 +1210,21 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending @1567 — retest mid-clip scrub. Tip 102350fa. Do NOT merge integ.",
+          "intoInteg": "Pending @1569 — retest Blur again render reload. ORTU stack 35d5fc5d. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1568 (CHM): mid-clip marker flow reaches Blur again, but the post-correction render is not visibly reloaded for the same video asset. Fix underway; retest scrub → tap → Blur again."
+              "status": "Pending",
+              "notes": "Pending @1569 (CHM): same-id embedded-player reload after completed re-render. Retest mid-clip scrub → marker → Blur again → wait → mosaic."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct @1567: async duration + onValueChanged seek + strip embed. Was Fail @1566 1s scrub / no seek. Do NOT merge integ.",
+          "notes": "Build 1569 installed on CHM from ORTU stack 35d5fc5d. Retest mid-clip scrub, marker action, and completed re-render reload. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1568"
         },
@@ -1233,27 +1233,27 @@
           "featureBranch": "feat/lt-embedded-video-loupe",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending @1567 — retest loupe scrub + strip embed. Tip 102350fa. Do NOT merge integ.",
+          "intoInteg": "Pending @1569 — retest corrected-render reload. ORTU stack 35d5fc5d. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-embedded-video-loupe",
           "tests": [
             {
               "id": "AD2",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1568 (CHM): correction re-render is not surfaced through the cached video asset; Film Strip/reopen must show the new mosaicked render. Fix underway."
+              "status": "Pending",
+              "notes": "Pending @1569 (CHM): retest Film Strip/reopen after Blur again; completed Pass-2 render must replace the cached movie and poster."
             },
             {
               "id": "AD1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1568 (CHM): Blur again on a recognised video track does not visibly rerender/reload the embedded loupe player. Fix underway."
+              "status": "Pending",
+              "notes": "Pending @1569 (CHM): retest loupe action; completed same-id re-render must reload the embedded player at the preserved scrub time."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Installed @1567 on CHM from stack/ortu-device-test tip 102350fa (feat/lt-embedded-video-loupe 2814af40). Fixes: async AVAsset duration, seek from live slider value, Film Strip in-place AVPlayerLayer. Do NOT merge integ.",
+          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d; feature tip 02dcb655. Fix: publish a completed video-render generation and reload the cached embedded movie. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1568"
         }
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "99e14cf9",
+      "tip": "15406624",
       "deviceBuild": null
     }
   ],
