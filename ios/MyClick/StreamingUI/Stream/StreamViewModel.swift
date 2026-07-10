@@ -356,6 +356,14 @@ final class StreamViewModel: ObservableObject {
         catch { Self.cacheLog.error("stream video temp removal failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
     }
 
+    /// Stream's protected movies are display-only. Leaving this surface pauses the player and removes every
+    /// materialized plaintext movie; returning simply decrypts the currently visible post again.
+    func discardTemporaryVideos() {
+        for id in Array(decryptedVideoURLs.keys) {
+            discardVideo(id)
+        }
+    }
+
     /// Decrypt ahead of the scroll (Part b — prefetch). Snapshots `visible` ONCE (it is a computed
     /// re-filter/re-sort — taking it once avoids index drift), bounds-checks, and for the look-ahead slice
     /// `i+1 ... i+window` calls `ensureDecryptedForDisplay` at `.utility` priority (cache-fronted, de-duped,
