@@ -1,0 +1,57 @@
+schema_version: 1
+id: recognition-obscuring
+title: Recognition and obscuring
+wave: 2
+owns:
+- ios/MyClick/Recognition/**/*.swift
+implemented:
+  since_build: current
+  purpose: Keep recognised people visible and obscure every other detected face.
+  mental_model: Recognition is a local comparison against the resolved roster; uncertainty goes to obscuring.
+  why_it_works_this_way: Fail-closed decisions protect strangers when detection, matching or rendering cannot establish
+    a safe keep decision.
+  facts:
+  - id: fail-closed-obscuring
+    statement: A face that is not confidently matched to the active roster is obscured.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Recognition/FrameProcessor.swift
+      - ios/MyClick/Recognition/EllipseObscurer.swift
+      tests:
+      - ios/MyClickTests/FrameProcessorTests.swift
+      - ios/MyClickTests/EllipseObscurerTests.swift
+  - id: obscure-styles
+    statement: The user can choose supported face-obscuring styles, which are rendered on-device.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Recognition/ObscureStyle.swift
+      - ios/MyClick/Recognition/StyleFill.swift
+      tests:
+      - ios/MyClickTests/ObscureStyleTests.swift
+      - ios/MyClickTests/ObscurerStyleRenderTests.swift
+  honest_limits:
+  - Recognition can make mistakes; review remains part of the workflow.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - recognition-plain-english
+  - face-only-obscuring
+  - fail-closed
+  concepts: []
+  icons: []

@@ -1,0 +1,40 @@
+schema_version: 1
+id: photo-provenance
+title: Photo provenance
+wave: 2
+owns:
+- ios/MyClick/Provenance/**/*.swift
+implemented:
+  since_build: current
+  purpose: Attach an identity-free record of how a developed output was processed.
+  mental_model: The processing stamp travels inside the finished file and can be inspected later.
+  why_it_works_this_way: A local in-file stamp gives recipients useful processing context without creating a cloud
+    photo ledger.
+  facts:
+  - id: identity-free-stamp
+    statement: Developed outputs can carry an identity-free provenance stamp describing the processing mode and
+      obscuring style.
+    load_bearing: true
+    roles:
+    - photographer
+    - receiver
+    screens:
+    - capture-review
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Provenance/ProvenanceStamp.swift
+      - ios/MyClick/Provenance/ProvenanceWriter.swift
+      tests:
+      - ios/MyClickTests/Provenance/ProvenanceWriterReaderTests.swift
+  honest_limits:
+  - The stamp describes processing; it is not proof of the people depicted.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - finished-photo-and-originals
+  concepts: []
+  icons: []

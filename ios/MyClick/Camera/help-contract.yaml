@@ -1,0 +1,55 @@
+schema_version: 1
+id: mode-a-capture
+title: Mode A capture
+wave: 2
+owns:
+- ios/MyClick/Camera/**/*.swift
+implemented:
+  since_build: current
+  purpose: Capture photos and supported motion media through the myClick privacy pipeline.
+  mental_model: The shutter creates a reviewable item; recognition and obscuring happen before a shareable result
+    leaves the private working area.
+  why_it_works_this_way: Camera ownership lets the app apply recognition, fail-closed obscuring and orientation
+    handling consistently.
+  facts:
+  - id: capture-pipeline
+    statement: Mode A still capture feeds the recognition and obscuring pipeline before a result is offered for
+      saving or publishing.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/CaptureProcessor.swift
+      - ios/MyClick/Camera/CameraSession.swift
+      tests:
+      - ios/MyClickTests/CaptureProcessorTests.swift
+  - id: capture-orientation
+    statement: Captured output is normalized for device and camera orientation.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Camera/CapturedFrame.swift
+      tests:
+      - ios/MyClickTests/CameraOrientationPipelineTests.swift
+  honest_limits:
+  - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
+    path.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - mode-a-capture
+  - post-shutter-review
+  - video-live-photo-expectations
+  concepts: []
+  icons: []

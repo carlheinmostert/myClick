@@ -1,0 +1,58 @@
+schema_version: 1
+id: mode-b-import
+title: Mode B import
+wave: 2
+owns:
+- ios/MyClick/ModeB/**/*.swift
+implemented:
+  since_build: current
+  purpose: Process externally captured batches through the same privacy decision used by the camera.
+  mental_model: Import is an attended, cancellable filling grid using the current automatic premises-scoped recognition
+    union.
+  why_it_works_this_way: Reusing the live context and capture pipeline avoids a separate, weaker privacy path for
+    imported photographs.
+  facts:
+  - id: automatic-import-context
+    statement: Mode B resolves recognition context automatically through the same BackendRosterProvider used by
+      Mode A.
+    load_bearing: true
+    roles:
+    - photographer
+    - school-staff
+    screens:
+    - import
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/ModeB/ModeBContextProvider.swift
+      - ios/MyClick/ModeB/ModeBImporter.swift
+      tests:
+      - ios/MyClickTests/ModeB/ModeBImporterTests.swift
+  - id: attended-cancellable-import
+    statement: A batch warms up visibly, fills the Light Table one item at a time, and cancellation keeps completed
+      protected items.
+    load_bearing: true
+    roles:
+    - photographer
+    - school-staff
+    screens:
+    - import
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/ModeB/ModeBImporter.swift
+      tests:
+      - ios/MyClickTests/ModeB/ModeBImporterTests.swift
+  honest_limits:
+  - The source picker cannot be resumed after process death; already sealed items remain in the Light Table.
+  failures:
+  - No safe recognition context blocks the batch.
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - mode-b-import
+  - mode-b-school-workhorse
+  concepts: []
+  icons: []
