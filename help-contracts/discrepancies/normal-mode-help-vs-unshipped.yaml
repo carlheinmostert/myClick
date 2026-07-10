@@ -19,4 +19,4 @@ claims:
 resolution:
   decision: Carl confirmed that Normal Mode is roadmap-only and not shipped. Keep it under planned in the
     viewfinder contract, preserve internal product intent, and remove all current Help instructions and registrations.
-  linked_commit: myClick main 359e82d6; Help reconciliation PR #25
+  linked_commit: myClick main 359e82d6; myclick-help b47a4aa (PR #25)

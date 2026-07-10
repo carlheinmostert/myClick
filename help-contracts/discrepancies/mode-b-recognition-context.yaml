@@ -30,4 +30,4 @@ resolution:
   decision: Carl confirmed that Mode A and Mode B both use the signed-in photographer's accepted can-capture Click
     union filtered by active premises, with unrestricted Clicks contributing. Mode B resolves and freezes that
     context at import-batch start and exposes no manual Click picker.
-  linked_commit: myclick-protocol main 98e67fc (PR #11); myClick main 359e82d6; Help reconciliation PR #25
+  linked_commit: myclick-protocol main 98e67fc (PR #11); myClick main 359e82d6; myclick-help b47a4aa (PR #25)
