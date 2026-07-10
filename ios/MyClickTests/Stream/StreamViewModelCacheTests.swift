@@ -3,6 +3,7 @@ import Combine
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 @testable import MyClick
 
 /// Regression tests for the Stream-speed wiring on `StreamViewModel`:
@@ -196,6 +197,46 @@ final class StreamViewModelCacheTests: XCTestCase {
         XCTAssertNotNil(try cache.read(id))
     }
 
+    // MARK: VIDEO RECEIVE — a protected movie must route to AVFoundation, never JPEG/cache presentation
+
+    func test_videoPayload_materializesProtectedPlayableMovie_notPosterImage() async throws {
+        let click = UUID()
+        let id = UUID()
+        let movie = try syntheticMovie()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: movie)
+        let cache = try makeCache()
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.decryptedVideoURL(id) != nil }
+
+        let url = try XCTUnwrap(vm.decryptedVideoURL(id))
+        XCTAssertNil(vm.decryptedImage(id), "a video must never be coerced into the JPEG image path")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(cache.has(id, version: 0), "movies must not enter the persistent JPEG display cache")
+        let asset = AVURLAsset(url: url)
+        let playable = try await asset.load(.isPlayable)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertTrue(playable)
+        XCTAssertFalse(tracks.isEmpty)
+    }
+
+    func test_nonImageNonVideoPayload_failsLoudly_insteadOfPresentingPoster() async throws {
+        let click = UUID()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: Data([0x01, 0x02]))
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: try makeCache())
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.displayDecryptDidFail(id) }
+
+        XCTAssertTrue(vm.displayDecryptDidFail(id))
+        XCTAssertNil(vm.decryptedImage(id))
+        XCTAssertNil(vm.decryptedVideoURL(id))
+    }
+
     // MARK: RETRACT — crypto-shreds the cache + drops the in-memory image
 
     func test_retract_shredsCache_andDropsMemory() async throws {
@@ -340,6 +381,37 @@ final class StreamViewModelCacheTests: XCTestCase {
             if Date() > deadline { return }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
+    }
+
+    private func syntheticMovie() throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = CGSize(width: 32, height: 24)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video,
+                                       outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
+                                                        AVVideoWidthKey: Int(size.width),
+                                                        AVVideoHeightKey: Int(size.height)])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                          kCVPixelBufferWidthKey as String: Int(size.width),
+                                          kCVPixelBufferHeightKey as String: Int(size.height)])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? NSError(domain: "StreamVideoReceive", code: 1) }
+        writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else { throw NSError(domain: "StreamVideoReceive", code: 2) }
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
+            throw NSError(domain: "StreamVideoReceive", code: 3)
+        }
+        adaptor.append(buffer, withPresentationTime: .zero)
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        guard writer.status == .completed else { throw writer.error ?? NSError(domain: "StreamVideoReceive", code: 4) }
+        return try Data(contentsOf: url)
     }
 }
 
