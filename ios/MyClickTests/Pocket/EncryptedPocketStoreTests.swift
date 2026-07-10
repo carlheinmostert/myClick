@@ -36,23 +36,6 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(items.first?.thumbnail.width, 16)
     }
 
-    func test_putUndecidedReceipt_matchesCommittedItemMetadata() throws {
-        let store = try makeStore()
-        let clickIDs = [UUID(), UUID()]
-        let receipt = try store.putUndecidedWithReceipt(
-            original: solid(16, 50), render: solid(16, 200), faces: [],
-            mode: ProvenanceStamp.Mode.import.rawValue, clickRefs: clickIDs,
-            styleToken: ObscureStyle.sticker(.heart).token)
-
-        let committed = try XCTUnwrap(store.loadAll().first)
-        XCTAssertEqual(receipt.id, committed.id)
-        XCTAssertEqual(receipt.createdAt, committed.createdAt)
-        XCTAssertEqual(receipt.displayOrder, committed.displayOrder)
-        XCTAssertEqual(receipt.mode, committed.mode)
-        XCTAssertEqual(receipt.clickRefs, committed.clickRefs)
-        XCTAssertEqual(receipt.styleToken, committed.styleToken)
-    }
-
     func test_loadAll_bringsThumbnailsNotFullRenders_forLargeImages() throws {
         // The burst-crash fix (wave-lazy-render): loadAll must NOT decode the full render into memory — it brings
         // a small thumbnail (longest side <= the cap) regardless of how large the render is. decryptRender brings
@@ -74,6 +57,25 @@ final class EncryptedPocketStoreTests: XCTestCase {
         let render = try store.decryptRender(id)
         XCTAssertEqual(render.width, 40)         // the persisted render's full extent, not the original's
         XCTAssertEqual(render.height, 40)
+    }
+
+    func test_sealableStill_preservesStyleAndDoFMetadata() throws {
+        let store = try makeStore()
+        let render = solid(24, 180)
+        let id = try store.putUndecided(
+            original: solid(24, 40),
+            render: render,
+            faces: [],
+            styleToken: "mosaic.square"
+        )
+        try store.update(id, render: render, faces: [],
+                         styleToken: "mosaic.square", dof: true)
+
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        XCTAssertFalse(reviewed.jpeg.isEmpty)
+        XCTAssertTrue(reviewed.faces.isEmpty)
+        XCTAssertEqual(reviewed.styleToken, "mosaic.square")
+        XCTAssertTrue(reviewed.dof)
     }
 
     func test_decryptRender_afterShred_throws() throws {
@@ -238,4 +240,30 @@ final class EncryptedPocketStoreTests: XCTestCase {
                      thumbnailBlob: r.thumbnailBlob, faces: r.faces,
                      displayOrder: r.displayOrder)
     }
+    func test_putUndecidedReceipt_matchesCommittedItemMetadata() throws {
+        let store = try makeStore()
+        let clickIDs = [UUID(), UUID()]
+        let receipt = try store.putUndecidedWithReceipt(
+            original: solid(16, 50), render: solid(16, 200), faces: [],
+            mode: ProvenanceStamp.Mode.import.rawValue, clickRefs: clickIDs,
+            styleToken: ObscureStyle.sticker(.heart).token)
+
+        let committed = try XCTUnwrap(store.loadAll().first)
+        XCTAssertEqual(receipt.id, committed.id)
+        XCTAssertEqual(receipt.createdAt, committed.createdAt)
+        XCTAssertEqual(receipt.displayOrder, committed.displayOrder)
+        XCTAssertEqual(receipt.mode, committed.mode)
+        XCTAssertEqual(receipt.clickRefs, committed.clickRefs)
+        XCTAssertEqual(receipt.styleToken, committed.styleToken)
+    }
+
+    func test_sealableReviewedCopy_rejectsVideoForStream() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data([0, 1, 2, 3, 4, 5, 6, 7]),
+                                             placeholderThumbnail: solid(8, 1))
+        XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
+            XCTAssertEqual(error as? StoreError, .streamVideoPublicationBlocked(id))
+        }
+    }
+
 }

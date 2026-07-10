@@ -11,6 +11,23 @@ protocol PhotoSaving {
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws
 }
 
+/// Writes an obscured RENDER MOVIE to Apple Photos (video/Live-Photo spine, Stage A). The caller (the pocket
+/// store) hands over a temp `.mov` file URL holding the decrypted OBSCURED render — never the sealed original.
+/// Video provenance stamping is a known follow-up: QuickTime metadata differs from the JPEG EXIF/XMP path, so
+/// `stamp` is currently always nil (see the store's develop path). Kept in the signature so the ADR-0014 video
+/// stamp can land without a protocol change.
+protocol VideoSaving {
+    func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws
+}
+
+/// Writes a genuine Live Photo — obscured still + obscured paired movie, already re-paired with a shared
+/// content identifier (#669 / PROTOCOL §8.18). The pocket store hands temp file URLs for BOTH halves of the
+/// OBSCURED render; never the sealed original. `stamp` is reserved for ADR-0014 video/Live provenance.
+protocol LivePhotoSaving {
+    func saveLivePhoto(stillAt stillURL: URL, pairedVideoAt videoURL: URL,
+                       stamp: ProvenanceStamp?) async throws
+}
+
 /// Narrow injection seam over the Photos framework so the saver's failure handling can be exercised
 /// without the real `PHPhotoLibrary` (which needs an entitled, user-authorised device/simulator).
 /// `PHPhotoLibrary` is the only production conformer; tests inject a fake that reports a fixed
@@ -81,6 +98,40 @@ struct PhotoLibrarySaver: PhotoSaving {
         try await library.performChanges {
             let req = PHAssetCreationRequest.forAsset()
             req.addResource(with: .photo, data: finalData, options: nil)
+        }
+    }
+}
+
+/// Video develop (video/Live-Photo spine, Stage A): add the obscured render movie at `url` as a `.video`
+/// asset. Add-only Photos access, same fail-closed permission posture as the photo path. Goes through the same
+/// `performChanges` seam so it stays testable without a real `PHPhotoLibrary`.
+extension PhotoLibrarySaver: VideoSaving {
+    func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws {
+        let status = library.addAuthorizationStatus()
+        guard status != .denied, status != .restricted else { throw SaveError() }
+        // TODO: video provenance stamp (ADR-0014 follow-up) — QuickTime metadata differs from the JPEG EXIF/XMP
+        // path, so the identity-free stamp is not yet baked into developed movies. `stamp` is nil for now.
+        _ = stamp
+        try await library.performChanges {
+            let req = PHAssetCreationRequest.forAsset()
+            req.addResource(with: .video, fileURL: url, options: nil)
+        }
+    }
+}
+
+/// Live Photo develop (#669): add the obscured still as `.photo` and the obscured movie as `.pairedVideo`
+/// so Apple Photos recognises one Live Photo asset. Both URLs must already carry the shared content id
+/// (`LivePhotoPairing`). Same add-only / fail-closed permission posture as photo + video.
+extension PhotoLibrarySaver: LivePhotoSaving {
+    func saveLivePhoto(stillAt stillURL: URL, pairedVideoAt videoURL: URL,
+                       stamp: ProvenanceStamp?) async throws {
+        let status = library.addAuthorizationStatus()
+        guard status != .denied, status != .restricted else { throw SaveError() }
+        _ = stamp   // TODO: Live Photo provenance (ADR-0014 follow-up)
+        try await library.performChanges {
+            let req = PHAssetCreationRequest.forAsset()
+            req.addResource(with: .photo, fileURL: stillURL, options: nil)
+            req.addResource(with: .pairedVideo, fileURL: videoURL, options: nil)
         }
     }
 }

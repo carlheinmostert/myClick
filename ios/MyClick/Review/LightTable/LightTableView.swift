@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 /// The Light Table surface — the darkroom "clothesline". A film-frame plate of UNDECIDED negatives floats
 /// over a frosted live viewfinder; 2-axis gestures cut (up), keep (down), or page (sideways). A KEPT
@@ -237,6 +238,8 @@ struct LightTableView: View {
     /// could not be confirmed — proximity guard, spec §14 — then it also stays blurred). Identical copy to the
     /// loupe's `correctionNote`, so the two surfaces read as one. nil when there is nothing to surface.
     @State private var stripCorrectionNote: (title: String, message: String)?
+    /// In-place obscured-movie player for the centred plain-video plate. The loupe owns a separate controller.
+    @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -959,7 +962,23 @@ struct LightTableView: View {
         #endif
     }
 
-    var body: some View {
+    private func provenanceClickName(_ id: UUID) -> String? {
+        guard let publishContext else { return nil }
+        let name = publishContext.clickName(id)
+        return name == String(id.uuidString.prefix(8)) ? nil : name
+    }
+
+    private func stripProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
+        ProvenanceOverlayPresentation.strip(isVisible: session.showProvenance, frame: frame,
+                                            clickName: provenanceClickName)
+    }
+
+    private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
+        ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
+                                            clickName: provenanceClickName)
+    }
+
+var body: some View {
         // PIN the surface to the MEASURED screen size. The filmstrip is intentionally wider than the
         // screen (neighbours spill past both edges); on a real device that spill was expanding the surface
         // past the screen width, so every LEFT-anchored element (the power switch, the drying line) slid
@@ -1234,6 +1253,30 @@ struct LightTableView: View {
                 case .files:  FilesImportPicker(onPicked: runImport)
                 }
             }
+            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" placeholder affordance while one or
+            // more captured videos are still being obscured in the background. The `.rendering` items are NOT in
+            // the reviewable strip (they can't be kept/developed/published/played); they flip in as normal
+            // obscured negatives when the worker finishes. Non-interactive, auto-clears when rendering completes.
+            .overlay(alignment: .top) {
+                if session.hasRenderingVideos {
+                    renderingVideoBanner(count: session.renderingVideoFrames.count)
+                }
+            }
+            // Plain-video playback stays inside the centred plate. No VideoPlayer sheet is mounted.
+            .overlay(alignment: .center) {
+                if roomLit, inspecting == nil,
+                   centredPlayableVideoFrame != nil, stripVideoSurface.isReady {
+                    Button { stripVideoSurface.togglePlayPause() } label: {
+                        Image(systemName: stripVideoSurface.isPlaying
+                              ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: stripVideoSurface.isPlaying ? 44 : 54))
+                            .foregroundStyle(.white.opacity(stripVideoSurface.isPlaying ? 0.55 : 0.9))
+                            .shadow(radius: 6)
+                    }
+                    .accessibilityIdentifier(stripVideoSurface.isPlaying
+                                             ? "lighttable.video.pause" : "lighttable.video.play")
+                }
+            }
             // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
             // shown plainly rather than importing an all-blurred batch or failing silently (no silent fallbacks).
             .alert("Can't import",
@@ -1290,6 +1333,7 @@ struct LightTableView: View {
                                           healStripAfterDrain(frameID)
                                       })
                 publishHost.model?.setCurrentFrame(current)
+                syncStripEmbeddedVideo()
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
                 // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
@@ -1347,11 +1391,15 @@ struct LightTableView: View {
             // surface drops every in-memory full render back to O(0). `dismissWithoutDevelop` powers down via
             // `onPowerOff`; this disappear hook is belt-and-braces for any other dismissal (e.g. the view being
             // torn down by the host) so a closed table never holds full renders.
-            .onDisappear { session.setSurfaceActive(false) }
+            .onDisappear {
+                session.setSurfaceActive(false)
+                stripVideoSurface.tearDown()
+            }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
             .onChange(of: session.currentIndex) { _, _ in
                 publishHost.model?.setCurrentFrame(current)
+                syncStripEmbeddedVideo()
                 // Filmstrip brush (#676): a page change drops any in-progress stroke + pending confirm;
                 // re-seed DoF dabs for the newly centred photo when refine is armed.
                 session.cancelStripRemoval()
@@ -1362,6 +1410,17 @@ struct LightTableView: View {
                 } else {
                     stripBrush = PersonBrushMask()
                 }
+            }
+            .onChange(of: inspecting?.id) { _, _ in
+                syncStripEmbeddedVideo()
+            }
+            .onChange(of: publishHost.model?.viewingDestinationID) { _, _ in
+                // A Click lens may add recipient-specific obscuring that the local movie does not contain.
+                // Stop local motion rather than showing it under destination chrome.
+                syncStripEmbeddedVideo()
+            }
+            .onChange(of: session.negativeFrames.map(\.id)) { _, _ in
+                syncStripEmbeddedVideo()
             }
             // Filmstrip brush seed / clear (#676): when DoF refine arms, seed the auto-kept dabs on the centre
             // photo (same as the loupe); disarming either brush clears the in-progress stroke.
@@ -1602,24 +1661,6 @@ struct LightTableView: View {
             onImport: { showingImportSource = true },
             nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
         ))
-    }
-
-    /// A missing / fallback Click name is omitted: this presentation must never leak opaque ids just to fill a
-    /// label. Both surface helpers route through the shared pure gate tested in `SharedToggleStateTests`.
-    private func provenanceClickName(_ id: UUID) -> String? {
-        guard let publishContext else { return nil }
-        let name = publishContext.clickName(id)
-        return name == String(id.uuidString.prefix(8)) ? nil : name
-    }
-
-    private func stripProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
-        ProvenanceOverlayPresentation.strip(isVisible: session.showProvenance, frame: frame,
-                                            clickName: provenanceClickName)
-    }
-
-    private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
-        ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
-                                            clickName: provenanceClickName)
     }
 
     /// THE STYLE CASCADE — RETIRED as pill chrome (styles drill in L2). Kept for any harness that still
@@ -2073,8 +2114,68 @@ struct LightTableView: View {
 
     // MARK: the plate (static at rest; render hidden while its own strips shred)
 
+    // MARK: - Video (video/Live-Photo spine, Stage B)
+
+    /// The centred negative when it is a PLAYABLE video (a rendered video, not a `.rendering` placeholder). Drives
+    /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
+    private var centredPlayableVideoFrame: LightTableFrame? {
+        guard localMotionPlaybackAllowed else { return nil }
+        let negs = session.negativeFrames
+        guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
+        let frame = negs[session.currentIndex]
+        return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
+    }
+
+    /// Local render movies are honest for your copy / My Photos only. A Click lens can apply stricter
+    /// recipient consent, and this baseline has no destination-specific movie preview.
+    private var localMotionPlaybackAllowed: Bool {
+        guard let publishModel = publishHost.model,
+              let destination = publishModel.viewingDestinationID else { return true }
+        return publishModel.isMyPhotos(destination)
+    }
+
+    /// Load the centred plain video's obscured render into the film-strip aperture.
+    private func syncStripEmbeddedVideo() {
+        guard inspecting == nil, let frame = centredPlayableVideoFrame else {
+            stripVideoSurface.tearDown()
+            return
+        }
+        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady { return }
+        do {
+            let url = try session.renderMovieTempFileURL(for: frame.id)
+            stripVideoSurface.load(url: url, frameID: frame.id)
+        } catch {
+            stripVideoSurface.tearDown()
+            session.lastError = "Couldn't open that video for playback."
+            print("[LightTable] embedded video: could not decrypt render movie for \(frame.id): \(error)")
+        }
+    }
+
+    /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
+    /// obscured in the background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes.
+    private func renderingVideoBanner(count: Int) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().tint(.white)
+            Text(count == 1 ? "Finishing 1 video…" : "Finishing \(count) videos…")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.top, 8)
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("lighttable.video.rendering")
+    }
+
     @ViewBuilder
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
+        let showStripVideo = index == session.currentIndex
+            && inspecting == nil
+            && frame.isVideo
+            && !frame.isLivePhoto
+            && !frame.isRendering
+            && stripVideoSurface.loadedFrameID == frame.id
+            && stripVideoSurface.isReady
         NegativeTrimFrame(frameNumber: positionTop(at: index),
                           positionLabel: positionBottom(at: index)) {
             // The strip plate draws the frame's DISPLAY image (wave-lazy-render): the hydrated full render when
@@ -2094,14 +2195,42 @@ struct LightTableView: View {
             // photo's style) via `LensedCentrePicture`. Non-centre plates, or when no publish model is mounted,
             // draw your copy directly — unchanged, and with zero extra render cost.
             let picture: AnyView = {
+                if showStripVideo, localMotionPlaybackAllowed,
+                   let player = stripVideoSurface.player {
+                    return AnyView(
+                        StripPicture(image: frame.displayRender,
+                                     faces: frame.faces,
+                                     showMarkers: session.showMarkers,
+                                     provenance: stripProvenance(for: frame),
+                                     embeddedPlayer: player)
+                    )
+                }
+                if frame.isLivePhoto, !frame.isRendering,
+                   index == session.currentIndex, localMotionPlaybackAllowed {
+                    return AnyView(
+                        ZStack {
+                            LivePhotoStripPeek(frameID: frame.id,
+                                               poster: frame.displayRender,
+                                               session: session,
+                                               isActive: true)
+                            if session.showMarkers {
+                                StripMarkerLayer(
+                                    faces: frame.faces,
+                                    imagePixelSize: CGSize(
+                                        width: frame.displayRender.width,
+                                        height: frame.displayRender.height))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    )
+                }
                 if index == session.currentIndex, let publishModel = publishHost.model {
                     return AnyView(
                         LensedCentrePicture(model: publishModel,
                                             engine: publishModel.lensEngine,
                                             frame: frame,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
-                                            showMarkers: session.showMarkers,
-                                            provenance: stripProvenance(for: frame))
+                                            showMarkers: session.showMarkers)
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
                             // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
                             // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
@@ -2501,10 +2630,7 @@ struct LightTableView: View {
                                 // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
                                 // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
                                 // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
-                                bottomBandRack: { AnyView(EmptyView()) },
-                                provenanceSummary: { current in
-                                    loupeProvenance(for: current)
-                                })
+                                bottomBandRack: { AnyView(EmptyView()) })
     }
 
     /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
@@ -2559,6 +2685,7 @@ struct LightTableView: View {
         // it here means the torn frame is gone by the time the loupe is up, so the inspect surface stands over a
         // settled model.
         commitPendingShred()
+        stripVideoSurface.tearDown()
         inspecting = frame
     }
 
@@ -2571,6 +2698,7 @@ struct LightTableView: View {
         // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset. The depth
         // breadcrumb is derived purely from `currentPillSurface`, so it follows this reset for free.
         loupeZoom = 1
+        syncStripEmbeddedVideo()
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
@@ -4230,7 +4358,6 @@ private struct LensedCentrePicture: View {
     let frame: LightTableFrame
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
-    let provenance: ProvenanceOverlaySummary?
 
     /// The veil only appears once a pending render has outlived this threshold, so a cache-warm or trivially
     /// fast resolve never flickers the veil in and out.
@@ -4283,7 +4410,7 @@ private struct LensedCentrePicture: View {
         }
         ZStack {
             StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
-                         showMarkers: showMarkers, provenance: provenance, lensActive: lensImage != nil)
+                         showMarkers: showMarkers, provenance: nil, lensActive: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
             // face with its LIVE verdict, computed from the CURRENT inputs by the same pure function the
@@ -4431,12 +4558,13 @@ private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
     var showMarkers: Bool = false
-    /// A presentation-only, identity-safe summary mounted inside the plate aperture. Nil means the global
-    /// Light Table toggle is off; it never reaches image processing or saving.
-    var provenance: ProvenanceOverlaySummary?
+    /// Presentation-only provenance watermark (X2). Never baked into develop.
+    var provenance: ProvenanceOverlaySummary? = nil
     /// True while a destination lens is presented on this plate — draws the animated liquid-glass specular
     /// SHEEN sweeping across the DRAWN photo (the "under glass" cue). Base view: false, no sheen.
     var lensActive: Bool = false
+    /// Plain-video playback layer for the centred plate. nil preserves the still path byte-for-byte.
+    var embeddedPlayer: AVPlayer? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -4459,15 +4587,20 @@ private struct StripPicture: View {
                 }
                 .frame(width: picture.width, height: picture.height)
                 .clipped()   // the picture never crosses its cell — the overflow/overlap fix (item 9)
+                .opacity(embeddedPlayer == nil ? 1 : 0)
+                if let embeddedPlayer {
+                    EmbeddedRenderMovieLayer(
+                        player: embeddedPlayer,
+                        videoGravity: fit ? .resizeAspect : .resizeAspectFill)
+                        .frame(width: picture.width, height: picture.height)
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 if showMarkers {
                     StripMarkerLayer(faces: faces, imagePixelSize: imageSize)
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)   // markers are purely visual on the strip
-                }
-                if let provenance {
-                    ProvenanceWatermark(summary: provenance)
-                        .frame(width: picture.width, height: picture.height, alignment: .bottomLeading)
-                        .allowsHitTesting(false)
                 }
                 if lensActive {
                     // The sheen rides the VISIBLE photo rect: the projection of the full image, clipped to
@@ -4479,46 +4612,14 @@ private struct StripPicture: View {
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)
                 }
+                if let provenance {
+                    ProvenanceWatermark(summary: provenance)
+                        .frame(width: picture.width, height: picture.height)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: picture.width, height: picture.height)
         }
-    }
-}
-
-/// A compact, non-interactive review watermark. It is rendered over the photo only in SwiftUI; no image
-/// renderer, pocket writer, seal path, or Photo Library saver receives it.
-struct ProvenanceWatermark: View {
-    let summary: ProvenanceOverlaySummary
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(primaryLine)
-            Text("Kept \(summary.kept)  Obscured \(summary.obscured)  Removed \(summary.removed)")
-            if !summary.clickNames.isEmpty {
-                Text(summary.clickNames.joined(separator: " · "))
-                    .lineLimit(1)
-            }
-            Text(summary.timestamp.formatted(date: .abbreviated, time: .shortened))
-        }
-        .font(.caption.weight(.semibold))
-        .monospacedDigit()
-        .foregroundStyle(.white)
-        .lineLimit(1)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(.white.opacity(0.22), lineWidth: 0.5)
-        }
-        .padding(6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Photo provenance: \(summary.accessibilityLabel)")
-        .accessibilityIdentifier("lighttable.provenance.watermark")
-    }
-
-    private var primaryLine: String {
-        [summary.mode, summary.style].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -4922,4 +5023,39 @@ private struct LTBandDiagnostic: ViewModifier {
     /// Dedupe key so the dump prints once per distinct rounded geometry, not every render tick.
     nonisolated(unsafe) private static var lastSignature: String = ""
     #endif
+}
+
+struct ProvenanceWatermark: View {
+    let summary: ProvenanceOverlaySummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(primaryLine)
+            Text("Kept \(summary.kept)  Obscured \(summary.obscured)  Removed \(summary.removed)")
+            if !summary.clickNames.isEmpty {
+                Text(summary.clickNames.joined(separator: " · "))
+                    .lineLimit(1)
+            }
+            Text(summary.timestamp.formatted(date: .abbreviated, time: .shortened))
+        }
+        .font(.caption.weight(.semibold))
+        .monospacedDigit()
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 4)
+        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(.white.opacity(0.22), lineWidth: 0.5)
+        }
+        .padding(6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Photo provenance: \(summary.accessibilityLabel)")
+        .accessibilityIdentifier("lighttable.provenance.watermark")
+    }
+
+    private var primaryLine: String {
+        [summary.mode, summary.style].compactMap { $0 }.joined(separator: " · ")
+    }
 }

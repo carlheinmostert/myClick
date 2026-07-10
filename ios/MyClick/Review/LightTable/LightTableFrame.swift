@@ -47,6 +47,22 @@ struct LightTableFrame: Identifiable {
     /// The durable pre-develop edit op-list (ADR-0035), seeded from the sidecar on load so undo
     /// depth survives relaunch. Runtime checkpoints are NOT held on the frame.
     var editOps: [EditOp]
+    /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
+    /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
+    var isVideo: Bool
+    /// Whether this video frame is a Live Photo (#669) — key-photo loupe control + Live develop path.
+    var isLivePhoto: Bool
+    /// Loupe key-photo time on the obscured render movie (nil = default full-res shutter / t=0).
+    var keyPhotoTimeSeconds: Double?
+    /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
+    var keyPhotoIsFullResShutter: Bool
+    /// Pass-1 track timeline for video corrections / Show-anyway (#669). Nil for stills.
+    var videoTracks: VideoTrackTimeline?
+
+    /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
+    /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
+    /// `.undecided` (the poster + render movie now exist).
+    var isRendering: Bool { state == .rendering }
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
@@ -56,6 +72,11 @@ struct LightTableFrame: Identifiable {
         styleToken = item.styleToken
         dofApplied = item.dof
         editOps = item.editOps
+        isVideo = item.isVideo
+        isLivePhoto = item.isLivePhoto
+        keyPhotoTimeSeconds = item.keyPhotoTimeSeconds
+        keyPhotoIsFullResShutter = item.keyPhotoIsFullResShutter
+        videoTracks = item.videoTracks
     }
 
     #if DEBUG
@@ -70,6 +91,11 @@ struct LightTableFrame: Identifiable {
         self.styleToken = styleToken
         self.dofApplied = false
         self.editOps = []
+        self.isVideo = false
+        self.isLivePhoto = false
+        self.keyPhotoTimeSeconds = nil
+        self.keyPhotoIsFullResShutter = true
+        self.videoTracks = nil
     }
     #endif
 
@@ -82,9 +108,51 @@ struct LightTableFrame: Identifiable {
     var isKept: Bool { state == .stamped }
 }
 
-/// The identity-safe, local-only watermark content for one Light Table frame. It intentionally accepts only
-/// a name resolver for opaque Click ids; person ids, face names, embeddings, crops, and location never enter
-/// this value. The overlay is a view concern and does not participate in develop, sealing, or photo saving.
+/// Bridges the store's string-typed FaceRecord and the UI's enum-typed ReviewFace. The recognised person's
+/// NAME (AH27) crosses both ways here so it survives persist + reopen: without it the loupe caption never drew
+/// for a face seeded from the pocket (the name was silently dropped at persist time).
+enum FaceBridge {
+    static func record(from f: ReviewFace) -> FaceRecord {
+        FaceRecord(// Persist the face's stable id so a reopened frame seeds the SAME ReviewFace.id (AH25) — this is
+                   // what lets a just-placed strip mask stay SELECTED on auto-open (its returned id matches the
+                   // reopened face), so the loupe's move/resize/delete handles draw.
+                   id: f.id,
+                   rect: f.rect, isMatch: f.isMatch, isHidden: f.isHidden,
+                   source: f.source == .manual ? "manual" : "detected",
+                   shape: f.shape == .ellipse ? "ellipse" : "rect",
+                   // Persist the captured name only for a recognised match; nil keeps a stranger/manual blur
+                   // nameless (and a legacy sidecar decodes to nil all the same). AH27.
+                   name: (f.isMatch && !f.name.isEmpty) ? f.name : nil,
+                   // Persist the REAL server person id only for a recognised match — the key the publish/
+                   // distribute path resolves each child's per-Click sharing consent under. nil for a stranger/
+                   // manual blur (so the shared-copy masker leaves it obscured, fail-closed); a re-blurred face
+                   // already had its id cleared by `setHidden`, so `isMatch` is false here too.
+                   personID: f.isMatch ? f.personID : nil,
+                   // Persist the removal flag (true ONLY when erased — nil otherwise, like name/personID) so an
+                   // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
+                   // them (Obscure Styles spec section 4.2).
+                   isRemoved: f.isRemoved ? true : nil,
+                   editorialReveal: f.editorialReveal ? true : nil)
+    }
+    static func face(from r: FaceRecord) -> ReviewFace {
+        ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
+                   source: r.source == "manual" ? .manual : .detected,
+                   shape: r.shape == "ellipse" ? .ellipse : .rect,
+                   // Restore the recognised name (legacy nil -> empty), so `caption(for:)` draws it under the
+                   // marker on the loupe and the strip for a face reopened from the pocket. AH27.
+                   name: r.name ?? "",
+                   // Restore the persisted stable id; a legacy record with no id (nil) gets a fresh one HERE, so
+                   // every face has a non-nil id from its first reopen and the placed-mask selection works (AH25).
+                   id: r.id ?? UUID(),
+                   // Restore the REAL server person id (legacy nil stays nil → an unidentified face the masker
+                   // leaves obscured, fail-closed). Separate from the review `id` restored just above.
+                   personID: r.personID,
+                   // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
+                   isRemoved: r.isRemoved ?? false,
+                   editorialReveal: r.editorialReveal == true)
+    }
+}
+
 struct ProvenanceOverlaySummary: Equatable {
     /// Exactly one disposition can win for a face. Removal wins first because an erased person is no longer
     /// visible or obscured; then a still-present hidden face is obscured; then a visible match is kept.
@@ -162,48 +230,5 @@ enum ProvenanceOverlayPresentation {
                                 clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
         guard isVisible else { return nil }
         return ProvenanceOverlaySummary(frame: frame, clickName: clickName)
-    }
-}
-
-/// Bridges the store's string-typed FaceRecord and the UI's enum-typed ReviewFace. The recognised person's
-/// NAME (AH27) crosses both ways here so it survives persist + reopen: without it the loupe caption never drew
-/// for a face seeded from the pocket (the name was silently dropped at persist time).
-enum FaceBridge {
-    static func record(from f: ReviewFace) -> FaceRecord {
-        FaceRecord(// Persist the face's stable id so a reopened frame seeds the SAME ReviewFace.id (AH25) — this is
-                   // what lets a just-placed strip mask stay SELECTED on auto-open (its returned id matches the
-                   // reopened face), so the loupe's move/resize/delete handles draw.
-                   id: f.id,
-                   rect: f.rect, isMatch: f.isMatch, isHidden: f.isHidden,
-                   source: f.source == .manual ? "manual" : "detected",
-                   shape: f.shape == .ellipse ? "ellipse" : "rect",
-                   // Persist the captured name only for a recognised match; nil keeps a stranger/manual blur
-                   // nameless (and a legacy sidecar decodes to nil all the same). AH27.
-                   name: (f.isMatch && !f.name.isEmpty) ? f.name : nil,
-                   // Persist the REAL server person id only for a recognised match — the key the publish/
-                   // distribute path resolves each child's per-Click sharing consent under. nil for a stranger/
-                   // manual blur (so the shared-copy masker leaves it obscured, fail-closed); a re-blurred face
-                   // already had its id cleared by `setHidden`, so `isMatch` is false here too.
-                   personID: f.isMatch ? f.personID : nil,
-                   // Persist the removal flag (true ONLY when erased — nil otherwise, like name/personID) so an
-                   // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
-                   // them (Obscure Styles spec section 4.2).
-                   isRemoved: f.isRemoved ? true : nil)
-    }
-    static func face(from r: FaceRecord) -> ReviewFace {
-        ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
-                   source: r.source == "manual" ? .manual : .detected,
-                   shape: r.shape == "ellipse" ? .ellipse : .rect,
-                   // Restore the recognised name (legacy nil -> empty), so `caption(for:)` draws it under the
-                   // marker on the loupe and the strip for a face reopened from the pocket. AH27.
-                   name: r.name ?? "",
-                   // Restore the persisted stable id; a legacy record with no id (nil) gets a fresh one HERE, so
-                   // every face has a non-nil id from its first reopen and the placed-mask selection works (AH25).
-                   id: r.id ?? UUID(),
-                   // Restore the REAL server person id (legacy nil stays nil → an unidentified face the masker
-                   // leaves obscured, fail-closed). Separate from the review `id` restored just above.
-                   personID: r.personID,
-                   // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
-                   isRemoved: r.isRemoved ?? false)
     }
 }
