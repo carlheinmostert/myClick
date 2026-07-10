@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const {
   authorizeCollaborator,
   createThread,
+  createComparisonThread,
   listThreads,
   comparisonForIssue,
   replyToThread,
@@ -192,7 +193,10 @@ module.exports = async function handler(req, res) {
       return send(res, 200, await comparisonForIssue(auth.token, issueNumber));
     }
     if (action === "create-thread" && req.method === "POST") {
-      const issue = await createThread(auth.token, body(req));
+      const input = body(req);
+      const issue = input.comparisonSide || input.parentIssueNumber
+        ? await createComparisonThread(auth.token, input)
+        : await createThread(auth.token, input);
       return send(res, 201, { number: issue.number, url: issue.html_url });
     }
     if (action === "reply-thread" && req.method === "POST") {

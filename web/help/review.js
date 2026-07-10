@@ -19,6 +19,7 @@
     liveRegion: null,
     deepLinkApplied: false,
     comparison: null,
+    selectionBound: false,
   };
 
   function api(action, options) {
@@ -515,6 +516,15 @@
     return template.content;
   }
 
+  function setTrustedReviewTarget(node, block, mediaIdentity) {
+    if (!node || !block) return;
+    node.dataset.helpBlockId = block.id;
+    node.dataset.helpContentHash = block.contentHash || "";
+    node.dataset.reviewSnapshot = block.snapshot || mediaIdentity || "";
+    node.dataset.reviewComparisonSide = "after";
+    if (mediaIdentity) node.dataset.helpMediaIdentity = mediaIdentity;
+  }
+
   function comparisonPane(label, snapshot, rows, issueNumber, source) {
     const pane = el("section", "review-comparison-pane review-comparison-" + label.toLowerCase());
     pane.dataset.side = label.toLowerCase();
@@ -540,6 +550,13 @@
         "Diagram: " + (snapshot.diagramSnapshot.alt || snapshot.diagramSnapshot.id)
       );
       diagram.setAttribute("role", "img");
+      if (label === "After") {
+        setTrustedReviewTarget(diagram, {
+          id: snapshot.diagramSnapshot.reviewBlockId,
+          contentHash: snapshot.diagramSnapshot.contentHash,
+          snapshot: snapshot.diagramSnapshot.alt || snapshot.diagramSnapshot.id,
+        }, "diagram:" + snapshot.diagramSnapshot.id);
+      }
       article.appendChild(diagram);
     }
     const body = el("div", "help-prose");
@@ -557,6 +574,7 @@
         '[data-help-block-id="' + CSS.escape(block.id) + '"]'
       );
       if (!node) return;
+      if (label === "After") setTrustedReviewTarget(node, block, "");
       node.classList.add("review-comparison-block", "is-" + row.status);
       node.dataset.compareIndex = String(index);
       if (row.status !== "aligned") {
@@ -581,6 +599,18 @@
         node.classList.add("has-review-thread");
       }
     });
+    if (label === "After") {
+      body.querySelectorAll("[data-help-media-identity]").forEach(function (media) {
+        const parent = media.parentElement &&
+          media.parentElement.closest('[data-review-comparison-side="after"]');
+        if (!parent) return;
+        setTrustedReviewTarget(media, {
+          id: parent.dataset.helpBlockId,
+          contentHash: parent.dataset.helpContentHash,
+          snapshot: parent.dataset.reviewSnapshot,
+        }, media.dataset.helpMediaIdentity);
+      });
+    }
     return pane;
   }
 
@@ -638,6 +668,7 @@
       if (row.status === "changed") renderDiff(Core.diffWords(beforeText, afterText), content);
       else content.textContent = row.status === "deleted" ? beforeText : afterText;
       block.appendChild(content);
+      if (row.after) setTrustedReviewTarget(block, row.after, "");
       section.appendChild(block);
     });
     host.appendChild(section);
@@ -728,6 +759,8 @@
     panes.append(beforePane, afterPane);
     const inline = el("div", "review-comparison-inline-host");
     renderInlineComparison(inline, before, after, rows);
+    bindReviewRoot(afterPane);
+    bindReviewRoot(inline);
     content.append(panes, inline);
     const params = new URLSearchParams(location.search);
     const rememberedMode = previousMode ||
@@ -826,11 +859,11 @@
     overlay.appendChild(provenance);
     const conversation = el("aside", "review-comparison-conversation");
     conversation.setAttribute("aria-label", "Review conversation and actions");
-    if (result.thread) {
-      const card = threadCard(result.thread);
+    (result.threads || (result.thread ? [result.thread] : [])).forEach(function (thread) {
+      const card = threadCard(thread);
       card.querySelectorAll(".review-open-comparison").forEach(function (button) { button.remove(); });
       conversation.appendChild(card);
-    }
+    });
     const reviewed = el(
       "p",
       "review-comparison-publish-note",
@@ -843,12 +876,19 @@
       overlay,
       manifest,
       thread: result.thread,
+      threads: result.threads || (result.thread ? [result.thread] : []),
       rows,
       scrollSync: null,
       resizeHandler: null,
       mode: rememberedMode,
       syncEnabled: rememberedSync,
     };
+    state.comparison.threads.forEach(function (thread) {
+      overlay.querySelectorAll(
+        '[data-review-comparison-side="after"][data-help-block-id="' +
+          CSS.escape(thread.annotation.blockId || "") + '"]'
+      ).forEach(function (node) { node.classList.add("has-review-thread"); });
+    });
     function setSync() {
       if (state.comparison.scrollSync) state.comparison.scrollSync.destroy();
       state.comparison.scrollSync = sync.checked && overlay.dataset.mode === "side-by-side"
@@ -1045,8 +1085,12 @@
     }
   }
 
-  function addBlockControls() {
-    document.querySelectorAll("[data-help-block-id]").forEach(function (block) {
+  function bindReviewRoot(root) {
+    if (!root || !Core.privateReviewActive(state.session, state.enabled)) return;
+    root.querySelectorAll("[data-help-block-id]").forEach(function (block) {
+      if (block.closest(".review-comparison-before")) return;
+      if (block.closest(".review-comparison") &&
+          block.dataset.reviewComparisonSide !== "after") return;
       if (block.dataset.helpReviewControl === "1") return;
       block.dataset.helpReviewControl = "1";
       const button = el("button", "review-block-comment", "Comment");
@@ -1060,20 +1104,41 @@
     });
   }
 
+  function addBlockControls() {
+    const main = document.getElementById("main");
+    if (main) bindReviewRoot(main);
+  }
+
   function selectionToolbar() {
     let toolbar = document.querySelector(".review-selection-toolbar");
     if (!toolbar) {
       toolbar = el("div", "review-selection-toolbar");
       toolbar.hidden = true;
+      toolbar.addEventListener("pointerdown", function () {
+        toolbar.dataset.interacting = "1";
+        setTimeout(function () { delete toolbar.dataset.interacting; }, 0);
+      });
       document.body.appendChild(toolbar);
     }
+    if (state.selectionBound) return;
+    state.selectionBound = true;
     document.addEventListener("selectionchange", function () {
       if (!state.enabled) return;
       const selection = getSelection();
-      const block = selection && selection.anchorNode &&
-        selection.anchorNode.parentElement &&
-        selection.anchorNode.parentElement.closest("[data-help-block-id]");
-      const anchor = block && Core.captureSelection(selection, block);
+      const origin = selection && selection.anchorNode &&
+        (selection.anchorNode.nodeType === Node.ELEMENT_NODE
+          ? selection.anchorNode
+          : selection.anchorNode.parentElement);
+      const block = origin && origin.closest("[data-help-block-id]");
+      const trusted = block &&
+        block.dataset.helpReviewControl === "1" &&
+        !block.closest(".review-comparison-before");
+      const snapshot = trusted && (
+        block.dataset.reviewSnapshot ||
+        Core.normalize(block.textContent)
+      );
+      const anchor = trusted && Core.captureQuote(selection.toString(), snapshot);
+      if (!anchor && toolbar.dataset.interacting === "1") return;
       toolbar.textContent = "";
       toolbar.hidden = !anchor;
       if (!anchor) return;
@@ -1089,8 +1154,9 @@
         toolbar.appendChild(button);
       });
       const range = selection.getRangeAt(0).getBoundingClientRect();
-      toolbar.style.left = Math.max(8, range.left + window.scrollX) + "px";
-      toolbar.style.top = Math.max(8, range.bottom + window.scrollY + 8) + "px";
+      toolbar.style.position = "fixed";
+      toolbar.style.left = Math.max(8, Math.min(innerWidth - 220, range.left)) + "px";
+      toolbar.style.top = Math.max(8, Math.min(innerHeight - 56, range.bottom + 8)) + "px";
     });
   }
 
@@ -1127,9 +1193,24 @@
       event.preventDefault();
       submit.disabled = true;
       const mediaIdentity = block.dataset.helpMediaIdentity || "";
-      const snapshot = Core.normalize(block.textContent) || mediaIdentity;
+      const snapshot = block.dataset.reviewSnapshot ||
+        Core.normalize(block.textContent) || mediaIdentity;
       const quote = selected && selected.quote ? selected.quote : snapshot;
-      const payload = {
+      const comparisonAfter = block.dataset.reviewComparisonSide === "after" &&
+        state.comparison;
+      const payload = comparisonAfter ? {
+        parentIssueNumber: state.comparison.manifest.issueNumber,
+        comparisonSide: "after",
+        atomId: state.comparison.manifest.atomId,
+        blockId: block.dataset.helpBlockId,
+        quote,
+        prefix: (selected && selected.prefix) || "",
+        suffix: (selected && selected.suffix) || "",
+        mediaIdentity,
+        originalSnapshot: snapshot,
+        type: select.value,
+        comment: textarea.value,
+      } : {
         compositionId: state.composition,
         atomId: state.composition.indexOf("atom:") === 0 ? state.composition.slice(5) : null,
         blockId: block.dataset.helpBlockId,
@@ -1146,7 +1227,14 @@
         pageUrl: location.href,
       };
       api("create-thread", { method: "POST", body: payload })
-        .then(function () { dialog.close(); dialog.remove(); return refresh(); })
+        .then(function () {
+          dialog.close();
+          dialog.remove();
+          if (!comparisonAfter) return refresh();
+          return refresh().then(function () {
+            return openComparison(comparisonAfter.manifest.issueNumber);
+          });
+        })
         .catch(function (error) { submit.disabled = false; showError(error); });
     });
     dialog.appendChild(form);

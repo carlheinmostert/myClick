@@ -71,6 +71,105 @@ function validateAnnotation(input) {
   return annotation;
 }
 
+function comparisonChildAnnotation(input, comparison) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("comparison annotation must be an object");
+  }
+  if (input.comparisonSide !== "after") {
+    throw new Error("only the trusted After comparison can receive new comments");
+  }
+  const parentIssueNumber = Number(input.parentIssueNumber);
+  if (
+    !Number.isInteger(parentIssueNumber) ||
+    parentIssueNumber < 1 ||
+    parentIssueNumber !== comparison.issueNumber
+  ) throw new Error("comparison parent issue does not match");
+  const atomId = cleanString(input.atomId, 128, true);
+  if (atomId !== comparison.atomId) throw new Error("comparison atom does not match");
+  const blockId = cleanString(input.blockId, 64, true);
+  const after = comparison.after.atom;
+  let target = (after.blocks || []).find((block) => block.id === blockId);
+  let mediaIdentity = cleanString(input.mediaIdentity, 256, false);
+  if (!target && after.diagramSnapshot &&
+      after.diagramSnapshot.reviewBlockId === blockId) {
+    const expectedMedia = "diagram:" + after.diagramSnapshot.id;
+    if (mediaIdentity && mediaIdentity !== expectedMedia) {
+      throw new Error("media identity does not match durable After snapshot");
+    }
+    mediaIdentity = expectedMedia;
+    target = {
+      id: blockId,
+      contentHash: after.diagramSnapshot.contentHash,
+      snapshot: after.diagramSnapshot.alt || after.diagramSnapshot.id,
+    };
+  }
+  if (!target) throw new Error("block is not present in the durable After snapshot");
+  if (mediaIdentity) {
+    const expectedDiagram = after.diagramSnapshot &&
+      "diagram:" + after.diagramSnapshot.id;
+    if (mediaIdentity.startsWith("diagram:")) {
+      if (
+        mediaIdentity !== expectedDiagram ||
+        blockId !== after.diagramSnapshot.reviewBlockId
+      ) throw new Error("media identity is not present in the durable After snapshot");
+    } else {
+      const match = /^concept-icon:([a-z0-9][a-z0-9:-]{0,127})$/.exec(mediaIdentity);
+      const iconId = match && match[1];
+      const escaped = iconId && iconId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!iconId || !(new RegExp(
+        "data-icon-id=[\"']" + escaped + "[\"']"
+      )).test(after.bodyHtml || "")) {
+        throw new Error("media identity is not present in the durable After snapshot");
+      }
+    }
+  }
+  const snapshot = cleanString(target.snapshot || mediaIdentity, 16000, true);
+  const quote = cleanString(input.quote, 4000, false) || snapshot;
+  const normalizedSnapshot = snapshot.replace(/\s+/g, " ").trim();
+  const normalizedQuote = quote.replace(/\s+/g, " ").trim();
+  const offset = normalizedSnapshot.indexOf(normalizedQuote);
+  if (offset < 0) {
+    throw new Error("selected quote is not present in the durable After block");
+  }
+  const prefix = cleanString(input.prefix, 256, false);
+  const suffix = cleanString(input.suffix, 256, false);
+  const normalizedPrefix = prefix.replace(/\s+/g, " ").trim();
+  const normalizedSuffix = suffix.replace(/\s+/g, " ").trim();
+  if (normalizedPrefix &&
+      !normalizedSnapshot.slice(0, Math.max(0, offset)).trimEnd().endsWith(normalizedPrefix)) {
+    throw new Error("selected prefix does not match the durable After block");
+  }
+  if (normalizedSuffix &&
+      !normalizedSnapshot.slice(offset + normalizedQuote.length).trimStart().startsWith(normalizedSuffix)) {
+    throw new Error("selected suffix does not match the durable After block");
+  }
+  const annotation = validateAnnotation({
+    compositionId: "atom:" + atomId,
+    atomId,
+    blockId,
+    quote,
+    prefix,
+    suffix,
+    mediaIdentity,
+    packVersion: "preview-pr-" + comparison.pullRequest.number,
+    contentHash: target.contentHash,
+    originalSnapshot: snapshot,
+    atomSnapshot: after,
+    type: input.type,
+    comment: input.comment,
+    pageUrl: "",
+  });
+  annotation.reviewContext = {
+    kind: "comparison-after",
+    parentIssueNumber,
+    batchId: comparison.batchId,
+    pullRequest: comparison.pullRequest,
+    preview: comparison.preview,
+    commits: comparison.commits,
+  };
+  return annotation;
+}
+
 function validateBaseline(input) {
   const atomId = cleanString(input && input.atomId, 128, true);
   if (!ID.test(atomId)) throw new Error("invalid atomId");
@@ -414,6 +513,23 @@ async function createThread(token, annotation) {
   });
 }
 
+async function createComparisonThread(token, input) {
+  const number = Number(input && input.parentIssueNumber);
+  const issue = await requireReviewThread(token, number);
+  if (issue.state !== "open" || !threadOwnership(issue).awaitingCarl) {
+    const error = new Error("parent review issue is not awaiting reviewer action");
+    error.status = 409;
+    throw error;
+  }
+  const annotation = parseIssueBody(issue.body);
+  const comparison = await comparisonMetadataForIssue(
+    token,
+    number,
+    annotation.atomId
+  );
+  return createThread(token, comparisonChildAnnotation(input, comparison));
+}
+
 function threadOwnership(issue) {
   if (!issue || issue.state === "closed") {
     return { awaitingCarl: false, awaitingAgent: false };
@@ -499,6 +615,31 @@ async function listThreads(token, compositionId) {
 async function comparisonForIssue(token, number) {
   const issue = await requireReviewThread(token, number);
   const annotation = parseIssueBody(issue.body);
+  const comparison = await comparisonMetadataForIssue(token, number, annotation.atomId);
+  const threads = await listThreads(token, annotation.compositionId);
+  return {
+    comparison,
+    thread: threads.find((thread) => thread.number === number) || null,
+    threads: threads.filter((thread) =>
+      thread.number === number ||
+      reviewContextMatches(thread.annotation.reviewContext, comparison)
+    ),
+  };
+}
+
+function reviewContextMatches(context, comparison) {
+  if (!context || typeof context !== "object" || Array.isArray(context)) return false;
+  return (
+    context.kind === "comparison-after" &&
+    context.parentIssueNumber === comparison.issueNumber &&
+    context.batchId === comparison.batchId &&
+    JSON.stringify(context.pullRequest) === JSON.stringify(comparison.pullRequest) &&
+    JSON.stringify(context.preview) === JSON.stringify(comparison.preview) &&
+    JSON.stringify(context.commits) === JSON.stringify(comparison.commits)
+  );
+}
+
+async function comparisonMetadataForIssue(token, number, atomId) {
   const comments = await githubPages(
     token,
     "/repos/" + REPO + "/issues/" + number + "/comments"
@@ -508,7 +649,7 @@ async function comparisonForIssue(token, number) {
     .filter((value) =>
       value &&
       value.issueNumber === number &&
-      value.atomId === annotation.atomId
+      value.atomId === atomId
     )
     .pop();
   if (!comparison) {
@@ -518,11 +659,7 @@ async function comparisonForIssue(token, number) {
     error.status = 409;
     throw error;
   }
-  const threads = await listThreads(token, annotation.compositionId);
-  return {
-    comparison,
-    thread: threads.find((thread) => thread.number === number) || null,
-  };
+  return comparison;
 }
 
 async function requireReviewThread(token, number) {
@@ -715,6 +852,7 @@ module.exports = {
   REPO,
   LABELS,
   validateAnnotation,
+  comparisonChildAnnotation,
   validateBaseline,
   validateAtomSnapshot,
   reviewTargetMetadata,
@@ -732,8 +870,10 @@ module.exports = {
   githubPages,
   authorizeCollaborator,
   createThread,
+  createComparisonThread,
   listThreads,
   comparisonForIssue,
+  reviewContextMatches,
   requireReviewThread,
   replyToThread,
   closeThread,

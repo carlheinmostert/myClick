@@ -795,7 +795,7 @@ button.review-alert-badge {
 }
 
 .review-selection-toolbar {
-  position: absolute;
+  position: fixed;
   z-index: 90;
   display: flex;
   gap: var(--help-space-1);

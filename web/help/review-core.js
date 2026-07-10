@@ -39,9 +39,9 @@
     return segments;
   }
 
-  function captureSelection(selection, block) {
-    const quote = normalize(selection && selection.toString());
-    const text = normalize(block && block.textContent);
+  function captureQuote(selectedText, snapshot) {
+    const quote = normalize(selectedText);
+    const text = normalize(snapshot);
     if (!quote || !text) return null;
     const offset = text.indexOf(quote);
     if (offset < 0) return null;
@@ -50,6 +50,13 @@
       prefix: text.slice(Math.max(0, offset - 48), offset),
       suffix: text.slice(offset + quote.length, offset + quote.length + 48),
     };
+  }
+
+  function captureSelection(selection, block) {
+    return captureQuote(
+      selection && selection.toString(),
+      block && block.textContent
+    );
   }
 
   function resolveAnchor(anchor, blocks) {
@@ -413,6 +420,7 @@
     normalize,
     safeText,
     limitedMarkdown,
+    captureQuote,
     captureSelection,
     resolveAnchor,
     diffWords,
