@@ -387,7 +387,7 @@
           "statement": "A batch warms up visibly, fills the Light Table one item at a time, and cancellation keeps completed protected items."
         },
         {
-          "hash": "0f8e5e943e124c2603c2dbe279baf54cf4ae6f53bc498daee50a24fee9b2fb7e",
+          "hash": "125e78975772b25e399f1bc5b27287001ef08723419154dde6c2bf62e5e5eaf2",
           "id": "automatic-import-context",
           "load_bearing": true,
           "roles": [
@@ -398,11 +398,11 @@
             "import",
             "import-review"
           ],
-          "statement": "Mode B resolves recognition context automatically through the same BackendRosterProvider used by Mode A."
+          "statement": "At batch start, Mode B automatically resolves and freezes the signed-in photographer's accepted can-capture Click union through the same premises-scoped provider as Mode A, including unrestricted Clicks; there is no manual Click picker."
         }
       ],
       "failures": [
-        "No safe recognition context blocks the batch."
+        "If a safe premises context or required roster snapshot cannot be established, the batch does not start."
       ],
       "help": {
         "atoms": [
@@ -416,11 +416,11 @@
         "The source picker cannot be resumed after process death; already sealed items remain in the Light Table."
       ],
       "id": "mode-b-import",
-      "mental_model": "Import is an attended, cancellable filling grid using the current automatic premises-scoped recognition union.",
+      "mental_model": "Import is an attended, cancellable filling grid using a recognition-context snapshot resolved automatically when the batch starts.",
       "purpose": "Process externally captured batches through the same privacy decision used by the camera.",
       "title": "Mode B import",
       "wave": 2,
-      "why_it_works_this_way": "Reusing the live context and capture pipeline avoids a separate, weaker privacy path for imported photographs."
+      "why_it_works_this_way": "Reusing the signed-in photographer's accepted, premises-scoped capture union and freezing it for the batch avoids both a manual roster choice and context drift while imported photographs are processed."
     },
     {
       "build": "current",

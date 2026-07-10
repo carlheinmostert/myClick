@@ -7,14 +7,15 @@ owns:
 implemented:
   since_build: current
   purpose: Process externally captured batches through the same privacy decision used by the camera.
-  mental_model: Import is an attended, cancellable filling grid using the current automatic premises-scoped recognition
-    union.
-  why_it_works_this_way: Reusing the live context and capture pipeline avoids a separate, weaker privacy path for
-    imported photographs.
+  mental_model: Import is an attended, cancellable filling grid using a recognition-context snapshot resolved
+    automatically when the batch starts.
+  why_it_works_this_way: Reusing the signed-in photographer's accepted, premises-scoped capture union and freezing
+    it for the batch avoids both a manual roster choice and context drift while imported photographs are processed.
   facts:
   - id: automatic-import-context
-    statement: Mode B resolves recognition context automatically through the same BackendRosterProvider used by
-      Mode A.
+    statement: At batch start, Mode B automatically resolves and freezes the signed-in photographer's accepted
+      can-capture Click union through the same premises-scoped provider as Mode A, including unrestricted Clicks;
+      there is no manual Click picker.
     load_bearing: true
     roles:
     - photographer
@@ -46,7 +47,7 @@ implemented:
   honest_limits:
   - The source picker cannot be resumed after process death; already sealed items remain in the Light Table.
   failures:
-  - No safe recognition context blocks the batch.
+  - If a safe premises context or required roster snapshot cannot be established, the batch does not start.
 planned:
   status: none
   references: []

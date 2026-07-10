@@ -150,11 +150,16 @@ class HelpContractTests(unittest.TestCase):
                     for path in fact["evidence"]["tests"]:
                         self.assertTrue((help_contracts.ROOT / path).is_file(), path)
 
-    def test_open_mode_b_discrepancy_is_machine_readable(self):
+    def test_decided_discrepancies_are_resolved_with_evidence(self):
         records = help_contracts.discrepancies()
-        record = next(item for item in records if item["id"] == "mode-b-recognition-context-automatic-vs-manual")
-        self.assertEqual(record["state"], "open")
-        self.assertTrue(record["load_bearing"])
+        for discrepancy_id in (
+            "mode-b-recognition-context-automatic-vs-manual",
+            "normal-mode-help-vs-roadmap-only-code",
+        ):
+            record = next(item for item in records if item["id"] == discrepancy_id)
+            self.assertEqual(record["state"], "resolved")
+            self.assertTrue(record["resolution"]["decision"])
+            self.assertTrue(record["resolution"]["linked_commit"])
 
     def test_resolved_discrepancy_requires_linked_commit(self):
         with tempfile.TemporaryDirectory() as directory:
