@@ -16,6 +16,10 @@ struct VideoShowAnywayScrub: View {
     /// Duration already known from the embedded player (preferred). Avoids a second decrypt race
     /// that previously left the scrub max stuck at 1.0s (ORTU 1566).
     var knownDuration: Double = 0
+    /// Embedded player play state — drives the scrub-chrome play/pause control (ORTU 1567).
+    var isPlaying: Bool = false
+    /// Play/pause lives HERE (not a center overlay) so face-marker taps stay free for Show-anyway.
+    var onTogglePlayPause: (() -> Void)? = nil
     /// Called when duration / transform / native size are known (once per appear / reload).
     var onMovieMeta: (_ duration: Double, _ nativeSize: CGSize, _ transform: CGAffineTransform) -> Void
     /// Finger down/up on the exclusive scrub slider — parent pauses the embedded player while dragging.
@@ -33,10 +37,20 @@ struct VideoShowAnywayScrub: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Scrub to find a face · Show anyway keeps them clear for the whole clip")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .accessibilityIdentifier("loupe.video-show-anyway-scrub.caption")
+            HStack(alignment: .center, spacing: 10) {
+                if let onTogglePlayPause {
+                    Button(action: onTogglePlayPause) {
+                        Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white.opacity(0.95))
+                    }
+                    .accessibilityIdentifier(isPlaying ? "loupe.video.pause" : "loupe.video.play")
+                }
+                Text("Scrub to find a face · Show anyway keeps them clear for the whole clip")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .accessibilityIdentifier("loupe.video-show-anyway-scrub.caption")
+            }
             ExclusiveScrubSlider(
                 value: $scrubSeconds,
                 range: 0...effectiveDuration,
