@@ -581,10 +581,50 @@
     const section = el("section", "review-comparison-inline");
     section.setAttribute("aria-label", "Inline atom changes");
     section.appendChild(el("h2", "", after.title));
+    const statusLabels = {
+      aligned: "Unchanged",
+      changed: "Changed",
+      added: "Added",
+      deleted: "Deleted",
+    };
+    const beforeSummary = before.summary || "";
+    const afterSummary = after.summary || "";
+    const summaryStatus = beforeSummary === afterSummary
+      ? "aligned"
+      : !beforeSummary
+        ? "added"
+        : !afterSummary
+          ? "deleted"
+          : "changed";
+    const summary = el(
+      "article",
+      "review-inline-block review-inline-summary is-" + summaryStatus
+    );
+    summary.setAttribute(
+      "aria-label",
+      statusLabels[summaryStatus] + " atom summary"
+    );
+    summary.appendChild(el(
+      "p",
+      "review-comparison-kicker",
+      statusLabels[summaryStatus] + " summary"
+    ));
+    const summaryContent = el("div", "review-diff-body");
+    if (summaryStatus === "changed") {
+      renderDiff(Core.diffWords(beforeSummary, afterSummary), summaryContent);
+    } else {
+      summaryContent.textContent = summaryStatus === "deleted"
+        ? beforeSummary
+        : afterSummary;
+    }
+    summary.appendChild(summaryContent);
+    section.appendChild(summary);
     rows.forEach(function (row, index) {
       const block = el("article", "review-inline-block is-" + row.status);
       block.dataset.compareIndex = String(index);
-      block.appendChild(el("p", "review-comparison-kicker", row.status));
+      const statusLabel = statusLabels[row.status] || "Changed";
+      block.setAttribute("aria-label", statusLabel + " block " + (index + 1));
+      block.appendChild(el("p", "review-comparison-kicker", statusLabel));
       const beforeText = row.before && (row.before.snapshot || "");
       const afterText = row.after && (row.after.snapshot || "");
       const content = el("div", "review-diff-body");
@@ -627,6 +667,7 @@
     state.comparison = null;
     const url = new URL(location.href);
     url.searchParams.delete("compare");
+    url.searchParams.delete("compareMode");
     history.replaceState(null, "", url.pathname + url.search + url.hash);
   }
 
@@ -635,9 +676,17 @@
       throw new Error("Turn on authenticated Review Mode to compare atoms.");
     }
     closeDrawer();
+    const previousMode = state.comparison && state.comparison.mode;
+    const previousSync = state.comparison && state.comparison.syncEnabled;
     closeComparison();
     const result = await api("comparison", { query: { issue: issueNumber } });
     const manifest = result.comparison;
+    if (!manifest || !manifest.before || !manifest.before.atom) {
+      throw new Error("The Before atom snapshot is unavailable; comparison cannot open safely.");
+    }
+    if (!manifest.after || !manifest.after.atom) {
+      throw new Error("The After atom is unavailable; comparison cannot open safely.");
+    }
     const before = manifest.before.atom;
     const after = manifest.after.atom;
     const rows = Core.alignAtomBlocks(before.blocks, after.blocks);
@@ -667,14 +716,25 @@
     const inline = el("div", "review-comparison-inline-host");
     renderInlineComparison(inline, before, after, rows);
     content.append(panes, inline);
+    const params = new URLSearchParams(location.search);
+    const rememberedMode = previousMode ||
+      params.get("compareMode") ||
+      sessionStorage.getItem("helpReviewComparisonMode") ||
+      "side-by-side";
+    const rememberedSync = previousSync == null
+      ? sessionStorage.getItem("helpReviewComparisonSync") !== "false"
+      : previousSync;
     function applyMode(mode, mobileSide) {
       const layout = Core.comparisonLayout(innerWidth, mode, mobileSide || "before");
       overlay.dataset.mode = layout.mode;
       overlay.dataset.mobileSide = mobileSide || "before";
+      state.comparison.mode = layout.mode;
       beforePane.hidden = !layout.showBefore;
       afterPane.hidden = !layout.showAfter;
       panes.hidden = layout.mode === "inline";
       inline.hidden = layout.mode !== "inline";
+      syncLabel.hidden = layout.mode !== "side-by-side";
+      sync.disabled = layout.mode !== "side-by-side";
       overlay.classList.toggle("is-narrow", layout.narrow);
       controls.querySelectorAll("[data-compare-mode]").forEach(function (button) {
         button.setAttribute("aria-pressed", String(button.dataset.compareMode === layout.mode));
@@ -683,6 +743,14 @@
         button.hidden = !layout.narrow || layout.mode !== "side-by-side";
         button.setAttribute("aria-pressed", String(button.dataset.mobileSide === (mobileSide || "before")));
       });
+      sessionStorage.setItem("helpReviewComparisonMode", layout.mode);
+      setSync();
+      const url = new URL(location.href);
+      url.searchParams.set("review", "1");
+      url.searchParams.set("compare", "1");
+      url.searchParams.set("issue", String(issueNumber));
+      url.searchParams.set("compareMode", layout.mode);
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
       requestAnimationFrame(function () { alignComparisonPanes(overlay, rows); });
     }
     modes.forEach(function (entry) {
@@ -706,7 +774,7 @@
     const syncLabel = el("label", "review-sync-toggle");
     const sync = document.createElement("input");
     sync.type = "checkbox";
-    sync.checked = true;
+    sync.checked = rememberedSync;
     syncLabel.append(sync, document.createTextNode(" Sync scrolling"));
     controls.appendChild(syncLabel);
     let changeIndex = -1;
@@ -765,28 +833,28 @@
       rows,
       scrollSync: null,
       resizeHandler: null,
+      mode: rememberedMode,
+      syncEnabled: rememberedSync,
     };
     function setSync() {
       if (state.comparison.scrollSync) state.comparison.scrollSync.destroy();
-      state.comparison.scrollSync = sync.checked
+      state.comparison.scrollSync = sync.checked && overlay.dataset.mode === "side-by-side"
         ? Core.synchronizeScroll(
             beforePane.querySelector(".review-comparison-scroll"),
             afterPane.querySelector(".review-comparison-scroll")
           )
         : null;
     }
-    sync.addEventListener("change", setSync);
-    setSync();
-    applyMode("side-by-side", "before");
+    sync.addEventListener("change", function () {
+      state.comparison.syncEnabled = sync.checked;
+      sessionStorage.setItem("helpReviewComparisonSync", String(sync.checked));
+      setSync();
+    });
+    applyMode(rememberedMode, "before");
     state.comparison.resizeHandler = function () {
       applyMode(overlay.dataset.mode, overlay.dataset.mobileSide);
     };
     window.addEventListener("resize", state.comparison.resizeHandler);
-    const url = new URL(location.href);
-    url.searchParams.set("review", "1");
-    url.searchParams.set("compare", "1");
-    url.searchParams.set("issue", String(issueNumber));
-    history.replaceState(null, "", url.pathname + url.search + url.hash);
     close.focus();
   }
 

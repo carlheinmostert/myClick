@@ -837,6 +837,10 @@ button.review-alert-badge {
   background: var(--help-page);
 }
 
+.review-comparison [hidden] {
+  display: none !important;
+}
+
 .review-comparison-toolbar {
   grid-area: toolbar;
   display: flex;
@@ -898,6 +902,10 @@ button.review-alert-badge {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   height: 100%;
+}
+
+.review-comparison[data-mode="updated-only"] .review-comparison-panes {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .review-comparison-pane {
