@@ -1216,8 +1216,8 @@
             {
               "id": "AC1",
               "text": "",
-              "status": "Pending",
-              "notes": "Retest @1567 — scrub to mid-clip face (~real duration) + tap → whole-clip Show anyway; video frame updates with scrub."
+              "status": "Fail",
+              "notes": "Build 1567 CHM — scrub OK; tap green face marker → no response (Show-anyway sheet never opens)."
             }
           ],
           "stack": {
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fab8864c",
+      "tip": "4489f0ad",
       "deviceBuild": null
     }
   ],
