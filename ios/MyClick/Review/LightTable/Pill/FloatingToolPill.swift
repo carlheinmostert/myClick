@@ -142,15 +142,20 @@ struct FloatingToolPill: View {
     /// tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
     var systemControls: PillSystemControls? = nil
 
-    /// THE SOUTHWARD CASCADE EXTENSION (Obscure Styles v2). An optional panel — the multi-level style
-    /// select rows (`StylePickerBar` over `MultiLevelSelectBar`) — rendered DIRECTLY BELOW the bar
-    /// capsule, anchored to the pill's actual on-screen frame, so it reads as ONE seamless panel that
-    /// grows the pill southward as rows are added. nil on every surface that has no cascade; when nil the
-    /// pill behaves exactly as before (just its single bar row). The host supplies the rows; the pill
-    /// owns the base row (the palette toggle lives here), so the cascade never draws a base toolbar of
-    /// its own. Leading-aligned under the capsule (matching the bar's left edge), clear of the grip
-    /// overhang on the right.
+    /// THE SOUTHWARD CASCADE EXTENSION (legacy Styles / BrushSubMenu). RETIRED as the primary UX when
+    /// `chrome` is set — L2 captionStatus + in-place drill replace the cascade. Kept optional so older
+    /// call sites / harnesses that still pass a cascade do not break mid-migration.
     var cascade: AnyView? = nil
+
+    /// Redesign chrome (floating-toolbar-model v11+). When non-nil the pill renders L1 icon-only + at most
+    /// one exclusive L2 captionStatus row — NO chevron-down, NO bottom ToolCard / StreamPillCard. Hosts
+    /// build this via `PillChromeBuilders`. When nil, the legacy `tools` / `streamChrome` paths remain
+    /// (tests + mid-migration); production mounts should pass chrome.
+    var chrome: PillChrome? = nil
+    /// Environment for visibility + Mic promotion. Required when `chrome` is set.
+    var composeEnv: PillComposeEnv? = nil
+    /// Video recording cue for Capture mode shutter glyphs (viewfinder). Ignored elsewhere.
+    var isRecording: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -193,22 +198,44 @@ struct FloatingToolPill: View {
     /// to a fixed base (no per-tick compounding).
     @State private var dragStartBase: CGPoint = .zero
 
-    /// Whether the tool card is open. The tool button opens it; the scrim / handle / a fired action closes it.
+    /// Whether the tool card is open. RETIRED as primary UX when `chrome` is set (no chevron / no card).
+    /// Legacy path only: the tool button opens it; the scrim / handle / a fired action closes it.
     @State private var cardOpen = false
-    /// The single currently-armed action's id, or nil (single-arm lives here).
+    /// The single currently-armed action's id, or nil (single-arm lives here). Shared by L2 destructive chips.
     @State private var armedActionID: String?
     /// The armed action's countdown ring fraction (0 -> 1); pinned to 1 under reduce-motion. 0 at rest.
     @State private var armProgress: CGFloat = 0
     @State private var armTask: Task<Void, Never>?
+
+    /// Exclusive L1 branch currently open (at most one). nil = L1 only.
+    @State private var openBranchID: String?
+    /// In-place L2 drill stack (branch ids under the open L1 parent). Empty = show that branch's children.
+    @State private var drillPath: [String] = []
 
     /// K38 — the transient hint shown briefly when a toggle is flipped DIRECTLY on the bar (card closed). Mirrors
     /// the card's own flip-time hint (AH17 in ToolCard.swift) so a bar tap and a card tap explain the same "what
     /// just occurred" — both read from `tool.stateMeaning`, so the two copies can never drift.
     @State private var barTransient: BarTransientHint?
 
+    /// Whether the redesign chrome path is active (no chevron, no bottom card).
+    private var usesChrome: Bool { chrome != nil }
+
+    /// Effective L1 chips from chrome + env (visibility + promotion). Empty when chrome unset.
+    private var chromeL1: [PillNode] {
+        guard let chrome, let env = composeEnv else { return [] }
+        return PillComposition.composeL1(chrome: chrome, env: env)
+    }
+
+    /// Drilled L2 row for the open branch, if any.
+    private var chromeL2: (nodes: [PillNode], canGoBack: Bool)? {
+        guard let chrome, let env = composeEnv else { return nil }
+        return PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: openBranchID, drillPath: drillPath, env: env)
+    }
+
     /// The toggles the BAR renders as chips — the card's toggles MINUS any card-only tool (the mic, this wave).
-    /// The card still renders every toggle; this is the bar's stricter subset (`barToggles`).
-    private var toggleTools: [PillTool] { ToolCardSections.barToggles(tools) }
+    /// The card still renders every toggle; this is the bar's stricter subset (`barToggles`). Legacy path only.
+    private var toggleTools: [PillTool] { usesChrome ? [] : ToolCardSections.barToggles(tools) }
 
     /// The CURRENT device orientation, derived purely from the device-true `safeFrame` shape.
     private var orientation: PillOrientation { PillOrientation.from(safeFrame: safeFrame) }
@@ -247,81 +274,72 @@ struct FloatingToolPill: View {
         return w
     }
 
-    /// Whether the bar's LEFT zone (left of the divider) has any content right now: the bar toggle chips OR the
-    /// temporary undo chip. Drives the DIVIDER gate (no seam without a left zone) and the bar width math
-    /// (`barSize`). The nav cluster lives in the RIGHT zone now, so it deliberately does NOT count here.
-    private var hasLeftZone: Bool { !toggleTools.isEmpty || undoAvailable }
+    /// Whether the bar's LEFT zone (left of the divider) has any content right now: chrome L1 chips, OR legacy
+    /// bar toggle chips / temporary undo chip. Drives the DIVIDER gate and the bar width math.
+    private var hasLeftZone: Bool {
+        if usesChrome { return !chromeL1.isEmpty || (undoAvailable && !chromeL1.contains { $0.id.contains(".undo") }) }
+        return !toggleTools.isEmpty || undoAvailable
+    }
 
     /// Whether the ANCHOR SYSTEM CONTROLS (K36c — myClick + Settings) are mounted right now. They sit at the right
-    /// anchor, before the tool button, and count as two extra laid-out children.
+    /// anchor, before the tool button (legacy) or at the trailing end of L1 (chrome — no chevron).
     private var showsSystemControls: Bool { systemControls != nil }
 
     /// The drawn width of the ANCHOR system-controls cluster (myClick capsule + Settings chip), 0 when absent.
-    /// PINNED to the right anchor (before the tool button) since K36c. The inter-child `barSpacing` between the
-    /// two, and between the cluster and its neighbours, is counted in the child-gap sum in `barSize`, so this is
-    /// just the two bare widths. Reserving this width in `barSize` is what guarantees the flexible left zone can
-    /// never overrun the anchor cluster.
     private var systemControlsWidth: CGFloat {
         guard showsSystemControls else { return 0 }
         return myClickChipWidth + systemControlSize
     }
 
-    /// The bar's on-screen size — its width grows with the number of bar toggle chips and the temporary undo
-    /// chip in the LEFT zone, plus the nav cluster in the fixed RIGHT zone, so snapping/clamping measure the real
-    /// footprint. The composition mirrors the `toolbarBar` HStack exactly, in render order:
-    ///   leading pad + toggles + undo + divider + nav + tool button + tight corner tuck, then the grip OUTSIDE.
-    /// The single `HStack(spacing: barSpacing)` puts ONE `barSpacing` BETWEEN each adjacent pair of children and
-    /// none before the first, so we sum the bare segment widths and add `barSpacing * (childCount - 1)` rather
-    /// than baking a fixed leading spacer into each optional term — the order of optional segments (and which one
-    /// happens to be first) then can't drift the total. The tool button is the one always-present child.
+    /// L2 row height when a branch is open (captionStatus tiles). 0 when collapsed.
+    private var l2RowHeight: CGFloat {
+        guard usesChrome, openBranchID != nil else { return 0 }
+        return 96
+    }
+
+    /// The bar's on-screen size — width grows with L1 chips; height grows when L2 is open.
     private var barSize: CGSize {
-        // STREAM bar (additive): a compact capsule — the three icon-only shortcuts (DIRECTION tri-state, SELECT,
-        // HEART filter) + the tool button + the grip. Everything else (filters / zoom / Download / Retract /
-        // batch) lives in the tap-to-open card, so the bar stays narrow enough for portrait. Reuses the same
-        // grip + tool-button + tuck math as the toggle bar.
-        if streamChrome != nil {
-            let streamChips: CGFloat = 4                     // direction, select, heart-filter, show-hidden — each chip-sized
-            let chipsW = streamChips * toggleChip
-            // The ANCHOR system controls (K36c — myClick + Settings) reserved on the Stream bar too, so the capsule
-            // is wide enough and clamping measures the real footprint.
+        if usesChrome {
+            let n = CGFloat(chromeL1.count)
+            let chipsW = n * toggleChip
             let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
-            // Count the laid-out children so inter-child spacing is exact: the stream chips + (optionally) the two
-            // anchor controls + the always-present tool button. `barSpacing` sits between each adjacent pair.
-            var children = Int(streamChips) + 1             // chips + the tool button
-            if showsSystemControls { children += 2 }        // the myClick capsule + the Settings chip
+            let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
+            let dividerW: CGFloat = hasLeftZone && (showsNavCluster || showsSystemControls) ? 1 : 0
+            var children = Int(n)
+            if showsSystemControls { children += 2 }
+            if showsNavCluster { children += 1 }
+            if dividerW > 0 { children += 1 }
+            let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
+            // No tool button / chevron in chrome path — grip still outside.
+            let capsuleW = hPad + chipsW + sysW + navW + dividerW + interChildSpacing + cornerTuck
+            let w = max(capsuleW + gripGap + gripReach, 120)
+            return CGSize(width: w, height: barHeight + l2RowHeight)
+        }
+        // STREAM bar (legacy additive): compact capsule + tool button — only when chrome is unset.
+        if streamChrome != nil {
+            let streamChips: CGFloat = 4
+            let chipsW = streamChips * toggleChip
+            let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
+            var children = Int(streamChips) + 1
+            if showsSystemControls { children += 2 }
             let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
             let capsuleW = hPad + chipsW + sysW + interChildSpacing + toolButtonSize + cornerTuck
             return CGSize(width: capsuleW + gripGap + gripReach, height: barHeight)
         }
         let n = CGFloat(toggleTools.count)
-        // The toggle chips are ONE laid-out child each (the divider/undo/nav sit beside the run as peers), so
-        // their internal gaps are counted in the child-gap sum below — here we take just their bare widths.
         let togglesW = n * toggleChip
         let undoW: CGFloat = undoAvailable ? undoChipSize : 0
-        // The divider hairline (1pt), drawn ONLY when the LEFT zone has content (toggles OR undo). The nav
-        // cluster on the right never forces it.
         let dividerW: CGFloat = hasLeftZone ? 1 : 0
-        // The fixed RIGHT zone's leading nav cluster (the loupe out-handle + the three-dot depth breadcrumb),
-        // when shown.
         let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
-        // The ANCHOR system controls (K36c — myClick + Settings), pinned to the right anchor before the tool
-        // button when mounted. Their width is reserved here so the flexible left zone can never displace them.
         let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
 
-        // Count the laid-out CHILDREN so the inter-child spacing is exact: the two leading system controls, each
-        // toggle chip, the undo chip, the divider, the nav cluster, and the always-present tool button.
-        // `barSpacing` sits between each pair.
-        var children = Int(n) + 1   // toggles + the tool button
-        if showsSystemControls { children += 2 }   // the myClick capsule + the Settings chip
+        var children = Int(n) + 1
+        if showsSystemControls { children += 2 }
         if undoAvailable { children += 1 }
-        if hasLeftZone { children += 1 }    // the divider rectangle
+        if hasLeftZone { children += 1 }
         if showsNavCluster { children += 1 }
         let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
 
-        // capsule = leading pad + toggles + undo + divider + nav + system controls (anchor) + tool button + tight
-        // corner tuck, with one `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small
-        // gap + its reach). `sysW` is order-independent in this sum — moving the controls to the right anchor only
-        // changes render order, not the total footprint.
         let capsuleW = hPad + sysW + togglesW + undoW + dividerW + navW + toolButtonSize
                      + interChildSpacing + cornerTuck
         let w = capsuleW + gripGap + gripReach
@@ -339,23 +357,199 @@ struct FloatingToolPill: View {
     }
 
     var body: some View {
-        // STREAM path (additive): when the surface vends `streamChrome`, render the Stream's consolidated pill
-        // instead of the toggle/action path. The float / drag / clamp / persist machinery below is shared (it
-        // only depends on `barSize`, which already branches for the stream bar).
-        if streamChrome != nil {
+        // Redesign chrome path: L1 + exclusive L2, no card. Preferred when host vends `chrome`.
+        if usesChrome {
+            chromeBarBody
+        } else if streamChrome != nil {
             streamBarBody
         } else if tools.isEmpty && !showsNavCluster && !showsSystemControls {
-            // RENDER GATE: a surface with NO tools AND no nav cluster shows nothing. The nav cluster is enough on
-            // its own to mount the bar (the viewfinder's entry handle lives here even when the mic is the only
-            // tool, and a future toolless surface could still need the drill-out), so the gate is "tools AND nav
-            // empty".
             EmptyView()
         } else {
             barBody
         }
     }
 
-    // MARK: the STREAM bar + card (additive — only mounted when `streamChrome` is set)
+    // MARK: redesign chrome path (no chevron / no card)
+
+    private var chromeBarBody: some View {
+        ZStack(alignment: .topLeading) {
+            chromeBarWithGrip
+                .offset(x: barTopLeading.x, y: barTopLeading.y)
+
+            if let hint = barTransient {
+                Text(hint.text)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 230)
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(.black.opacity(0.92), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    .position(x: restingCentre.x, y: restingCentre.y - barSize.height / 2 - 28)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .id(hint.id)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: openBranchID)
+        .animation(.spring(response: 0.28, dampingFraction: 0.88), value: drillPath)
+    }
+
+    private var chromeBarWithGrip: some View {
+        HStack(alignment: .top, spacing: gripGap) {
+            VStack(spacing: 0) {
+                chromeL1Row
+                    .frame(height: barHeight)
+                if let l2 = chromeL2, openBranchID != nil {
+                    PillL2Row(
+                        nodes: l2.nodes,
+                        canGoBack: l2.canGoBack,
+                        armedActionID: armedActionID,
+                        armProgress: armProgress,
+                        isRecording: isRecording,
+                        onBack: { drillPath = PillComposition.drillBack(drillPath); disarm() },
+                        onTap: { handleChromeL2Tap($0) }
+                    )
+                    .frame(minHeight: l2RowHeight)
+                }
+            }
+            .background(pillShape.fill(.black.opacity(0.62)))
+            .overlay(pillShape.stroke(.white.opacity(0.18), lineWidth: 1))
+            .clipShape(pillShape)
+            .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: openBranchID)
+
+            dragGrip
+        }
+        .fixedSize()
+    }
+
+    private var chromeL1Row: some View {
+        HStack(spacing: barSpacing) {
+            ForEach(chromeL1) { node in
+                PillL1Chip(
+                    node: node,
+                    size: toggleChip,
+                    branchOpen: openBranchID == node.id,
+                    isRecording: isRecording,
+                    onTap: { handleChromeL1Tap(node) }
+                )
+            }
+            if hasLeftZone && (showsNavCluster || showsSystemControls) {
+                Rectangle()
+                    .fill(.white.opacity(0.18))
+                    .frame(width: 1, height: barHeight * 0.46)
+            }
+            if showsOutHandle, let h = outHandle {
+                OutHandleView(handle: h, size: outHandleSize)
+            }
+            if showsDepthBreadcrumb, let d = depth {
+                DepthBreadcrumbView(depth: d, dotSize: depthDotSize, dotGap: depthDotGap)
+            }
+            if let sys = systemControls {
+                MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
+                SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
+            }
+        }
+        .padding(.leading, hPad)
+        .padding(.trailing, cornerTuck)
+        .frame(height: barHeight)
+    }
+
+    private func handleChromeL1Tap(_ node: PillNode) {
+        switch node.kind {
+        case .branch:
+            let next = PillComposition.exclusiveToggle(openID: openBranchID, tappedID: node.id)
+            if let prev = openBranchID, prev != next,
+               let prevNode = chrome.flatMap({ PillComposition.find(id: prev, in: $0.nodes) }) {
+                prevNode.onBranchClose?()
+            }
+            if next == nil {
+                chrome.flatMap { PillComposition.find(id: node.id, in: $0.nodes) }?.onBranchClose?()
+            } else {
+                node.onBranchOpen?()
+            }
+            openBranchID = next
+            drillPath = []
+            disarm()
+            Haptics.tap()
+        case .toggle:
+            Haptics.tap()
+            node.activate()
+            showBarTransientText(node.statusLine())
+        case .action:
+            handleChromeAction(node, collapseOnFire: false)
+        case .navigate:
+            Haptics.tap()
+            node.activate()
+        }
+    }
+
+    private func handleChromeL2Tap(_ node: PillNode) {
+        switch node.kind {
+        case .branch:
+            Haptics.tap()
+            drillPath = PillComposition.drill(path: drillPath, into: node.id, kind: .branch)
+            disarm()
+        case .toggle:
+            Haptics.tap()
+            node.activate()
+            showBarTransientText(node.statusLine())
+        case .action:
+            // Capture-mode radio: select + collapse L1 branch.
+            let isCaptureModeChild = node.id.contains(".captureMode.")
+            let isDirectionChild = node.id.contains(".direction.")
+            handleChromeAction(node, collapseOnFire: isCaptureModeChild || isDirectionChild)
+        case .navigate:
+            Haptics.tap()
+            node.activate()
+        }
+    }
+
+    private func handleChromeAction(_ node: PillNode, collapseOnFire: Bool) {
+        if !node.requiresConfirm {
+            guard node.isEnabled() else { return }
+            disarm()
+            Haptics.tap()
+            node.activate()
+            if collapseOnFire {
+                openBranchID = nil
+                drillPath = []
+            }
+            return
+        }
+        let isThisArmed = (armedActionID == node.id)
+        switch ActionGate.tap(isArmed: isThisArmed, isEnabled: node.isEnabled()) {
+        case .ignore:
+            return
+        case .arm:
+            armID(node.id)
+        case .fire:
+            disarm()
+            Haptics.shutter()
+            node.activate()
+            if collapseOnFire {
+                openBranchID = nil
+                drillPath = []
+            }
+        }
+    }
+
+    private func showBarTransientText(_ text: String) {
+        guard !text.isEmpty, text != "On", text != "Off" else { return }
+        let next = (barTransient?.id ?? 0) + 1
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            barTransient = BarTransientHint(id: next, text: text)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard barTransient?.id == next else { return }
+            withAnimation(.easeIn(duration: 0.3)) { barTransient = nil }
+        }
+    }
+
+    // MARK: the STREAM bar + card (legacy — only when chrome unset and streamChrome set)
 
     /// The Stream pill body — mirrors `barBody`: the compact bar at the resting centre (drag + persist reused),
     /// stepping aside when the card is open, and the `StreamPillCard` rising from the bottom on a tool-button tap.

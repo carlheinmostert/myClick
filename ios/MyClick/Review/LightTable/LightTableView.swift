@@ -1520,45 +1520,23 @@ struct LightTableView: View {
                 if importProgress == nil {
                     FloatingToolPill(
                         surface: currentPillSurface,
-                        tools: lightTableTools(for: currentPillSurface),
+                        tools: [],
                         safeFrame: pillSafeFrame(geo: geo),
-                        // The pill is ONE overlay on the TABLE's GeometryReader, above BOTH the strip and the loupe
-                        // (the loupe `inspectOverlay` is mounted INSIDE this ZStack, below this overlay). So the pill
-                        // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
-                        // hence one stable space for every surface.
                         coordinateSpaceName: Self.tablePillSpace,
                         restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
                         onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                        // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
-                        // so the tool-card tile glyphs and the chevron stay upright on their own.
-                        // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
-                        // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
                         cardBottomInset: pillVerticalOverhang(geo: geo),
-                        // THE DRILL-OUT HANDLE (part 3) — the single back control on the loupe surfaces (nil on the
-                        // strip since F16 removed its power out handle; the surface tabs are the way out now).
-                        // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
                         outHandle: outHandleState(for: currentPillSurface),
-                        // K33 — the three-dot DEPTH BREADCRUMB (F15) is RETIRED (depth stays nil): with the
-                        // double-tap a pure fit <-> zoom toggle (K32) and pinch owning finer zoom, the zoom-level
-                        // indicator was redundant chrome. The out handle above remains the loupe's DISMISS.
-                        // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
-                        // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
-                        // action, so the bar chip and the card action clear together.
                         undoAvailable: undoAvailable,
                         editUndoDepth: centredEditUndoDepth,
                         onUndo: { performUndo() },
-                        // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
-                        // so they are reachable independent of surface. nil on non-host callers (harness/previews).
                         systemControls: systemControls,
-                        // THE SOUTHWARD STYLE CASCADE (Obscure Styles v2) — the multi-level style select ROWS,
-                        // rendered as an EXTENSION of THIS pill (directly below its bottom edge, anchored to its
-                        // real on-screen frame), never a detached top-docked toolbar. The pill owns the one base
-                        // row (its Styles/palette toggle drives `stylesRackOpen`); this supplies rows only. Present
-                        // only while the rack is open on a photo; nil otherwise, so the pill is just its bar.
-                        // Redesign 2026-07-08: the SAME cascade slot also hosts the Depth-of-field and Remove
-                        // contextual sub-menus (each a one-row brush menu button), so exactly one sub-menu — the
-                        // active mode's — folds into the pill at a time. See `activeCascade`.
-                        cascade: activeCascade
+                        chrome: lightTablePillChrome,
+                        composeEnv: PillComposeEnv(
+                            surface: currentPillSurface,
+                            context: lightTableComposeContext,
+                            undoStackNonEmpty: undoAvailable
+                        )
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1569,24 +1547,62 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: stylesRackOpen)
-            // The DoF / Remove contextual sub-menus share the cascade slot; animate their rise/fall too so the
-            // pill grows/shrinks smoothly when a mode turns on/off (mirroring the Styles rack).
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
             .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
         }
     }
 
-    /// THE STYLE CASCADE (Obscure Styles v2) — the multi-level style select ROWS handed to the floating
-    /// pill so it renders them as a seamless southward EXTENSION of itself (directly below its bar,
-    /// anchored to its real on-screen frame), NOT a detached top-docked toolbar. `StylePickerBar` draws
-    /// rows only (no base row); the pill owns the one base row + its palette toggle (`stylesRackOpen`).
-    /// The palette toggle drops the level-1 style row below the pill; drilling a category appends its
-    /// variants as a new row; single tap a leaf = restyle the CURRENT photo live (cascade stays open);
-    /// double tap = commit + close (untoggle the pill). Replaces the radial StyleWheelView; drives the
-    /// SAME per-photo override + live re-render. nil unless the rack is open on a real photo — so the pill
-    /// stays a plain bar the rest of the time. Reminted per target so a photo change reseeds the applied
-    /// leaf + reopen chain.
+    /// Compose-env context string for Light Table surfaces (model: strip / loupeAtFit / loupeZoomed).
+    private var lightTableComposeContext: String {
+        switch currentPillSurface {
+        case .table: return "strip"
+        case .loupeAtFit: return "loupeAtFit"
+        case .loupeZoomed: return "loupeZoomed"
+        default: return "strip"
+        }
+    }
+
+    /// Redesigned Light Table pill tree — Faces · Styles · DoF · Remove · Undo · Misc (no StyleRack cascade).
+    private var lightTablePillChrome: PillChrome {
+        PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { session.manualObscureMode },
+            toggleManualObscure: { session.manualObscureMode.toggle() },
+            markersOn: { session.showMarkers },
+            toggleMarkers: { session.showMarkers.toggle() },
+            stylesSelected: {
+                guard let id = styleTargetFrameID else { return AppSettings.storedObscureStyle() }
+                return session.effectiveStyle(for: id)
+            },
+            appDefaultStyle: { AppSettings.storedObscureStyle() },
+            applyStyle: { style in
+                guard let id = styleTargetFrameID else { return }
+                _ = session.setStyleOverride(style, for: id)
+            },
+            dofOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
+            toggleDoF: {
+                guard let id = styleTargetFrameID else { return }
+                _ = session.toggleDepthOfFieldMode(for: id)
+            },
+            dofBrushOn: { session.dofBrushMode },
+            toggleDoFBrush: { session.dofBrushMode.toggle() },
+            removeOn: { session.removeMode },
+            toggleRemove: { session.toggleRemoveMode(currentPhotoID: styleTargetFrameID) },
+            removeBrushOn: { session.removeBrushMode },
+            toggleRemoveBrush: { session.removeBrushMode.toggle() },
+            undoAvailable: { undoAvailable },
+            undoDepth: { centredEditUndoDepth },
+            onUndo: { performUndo() },
+            micEnabled: { micEnabled },
+            onMicToggle: { onMicToggle() },
+            shredEnabled: { !session.negativeFrames.isEmpty },
+            shredCount: { session.negativeFrames.count },
+            onShred: { shredTable() },
+            onImport: { showingImportSource = true }
+        ))
+    }
+
+    /// THE STYLE CASCADE — RETIRED as pill chrome (styles drill in L2). Kept for any harness that still
+    /// references `stylesRackOpen`; the redesigned pill no longer mounts this as `cascade`.
     private var styleCascade: AnyView? {
         guard stylesRackOpen, let targetID = styleTargetFrameID else { return nil }
         return AnyView(
@@ -1601,37 +1617,8 @@ struct LightTableView: View {
         )
     }
 
-    /// THE ACTIVE PILL SUB-MENU (redesign 2026-07-08 — item 3). The pill's single `cascade` slot hosts, at most,
-    /// ONE sub-menu at a time, chosen by which mode is active — so the sub-menu is only ever visible while its
-    /// mode is active (exactly like the Styles rack) and disappears the instant the mode turns off or the other
-    /// mode takes over (DoF and Remove are mutually exclusive, item 2). Priority: the explicitly-opened STYLES
-    /// rack wins the slot (Styles is orthogonal and user-driven); else the Depth-of-field sub-menu while DoF is
-    /// on for the inspected photo; else the Remove sub-menu while removal mode is on. The two edit-mode sub-menus
-    /// are the one-row `BrushSubMenu` — the shared touch-up brush as a MENU BUTTON (tap to arm, tap to disarm;
-    /// never auto-armed). nil when no rack/mode is active, so the pill is just its bar.
-    private var activeCascade: AnyView? {
-        if stylesRackOpen { return styleCascade }
-        // DEPTH OF FIELD sub-menu — visible only while DoF is on for the inspected photo. Its brush button arms
-        // the DoF "refine focus" brush (`dofBrushMode`); unbrushed people melt (fail-closed), a stranger stroke
-        // is refused (the loupe surfaces the gentle notice).
-        if let id = styleTargetFrameID, session.isDepthOfField(id) {
-            return AnyView(
-                BrushSubMenu(armed: session.dofBrushMode, caption: "Refine focus", modeID: "dof",
-                             onTap: { session.dofBrushMode.toggle() })
-                    .id("dof-\(id)")
-            )
-        }
-        // REMOVE sub-menu — visible only while removal mode is on. Its brush button arms the removal "erase
-        // brush" (`removeBrushMode`); brushing over a person traces + centre-screen-confirms the erase
-        // (recognised people get a named confirm — build 1568 F3).
-        if session.removeMode {
-            return AnyView(
-                BrushSubMenu(armed: session.removeBrushMode, caption: "Erase brush", modeID: "remove",
-                             onTap: { session.removeBrushMode.toggle() })
-            )
-        }
-        return nil
-    }
+    /// Legacy cascade slot — unused by the redesigned pill (DoF/Remove brushes live on L2 under their branches).
+    private var activeCascade: AnyView? { nil }
 
     // MARK: the filmstrip (position-driven: every negative is ONE persistent view identity along the reel)
 

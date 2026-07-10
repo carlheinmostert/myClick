@@ -88,6 +88,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// float over the review surface. Toggled on the main thread inside the warm-up / warm-down animation.
     @Published var showReview = false
 
+    /// Capture mode for the viewfinder shutter + pill (#67–#70). Photo is default. Video / Live selection
+    /// drives Mic L1 promotion; full Video recording / Live Photo capture pipelines may still be stubbed
+    /// on this branch — selecting a mode always updates the pill + shutter look.
+    @Published var captureMode: CaptureMode = .photo
+
     // The live-detection PREVIEW pass is ALWAYS on (the user-facing on/off toggle was removed). Every
     // frame runs the per-frame recognition pass and draws the live "trust display" overlay over
     // recognised faces. Obscuring at capture has always been unconditional and is untouched here:

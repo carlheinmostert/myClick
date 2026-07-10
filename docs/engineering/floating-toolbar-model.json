@@ -1,8 +1,8 @@
 {
-  "version": 9,
+  "version": 11,
   "title": "myClick floating toolbar model",
   "updated": "2026-07-10",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill \u2014 surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v9: inventory after rebase onto integ/light-table-wave-july \u2014 adds Depth of field + Remove (with brush L2) from live ToggleSpec / BrushSubMenu.",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v11: placement.promoteToL1When (promotion ≠ visibility) — Mic (#9) homes under Misc L2 always, promotes to L1 when CaptureMode is video|live. v10 carry-forward: Capture mode #67–#70; custom icons #13/#14/#26/#49; #27 tray.and.arrow.down.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -30,7 +30,7 @@
     },
     {
       "id": "no-duplication",
-      "decision": "Anything already on L1 as its own chip must not reappear under Misc or any deeper bucket. Face blur / Face markers live under Faces \u2014 not as separate L1 chips and not under Misc. Heart / Show hidden / Unseen live under Filters \u2014 not as separate L1 chips."
+      "decision": "Anything already on L1 as its own chip must not reappear under Misc or any deeper bucket — except placement-promoted chips, whose home is L2 and which intentionally also appear on L1 when relevant (e.g. Microphone #9). Face blur / Face markers live under Faces — not as separate L1 chips and not under Misc. Heart / Show hidden / Unseen live under Filters — not as separate L1 chips."
     },
     {
       "id": "misc-orphans",
@@ -50,11 +50,11 @@
     },
     {
       "id": "styles-in-tree",
-      "decision": "Styles is an L1 branch. L2 = Mosaic \u00b7 Painterly \u00b7 Sticker \u00b7 App default (conditional). Mosaic/Painterly/Sticker drill the same L2 row into variants. StyleRackView as a sibling overlay goes away."
+      "decision": "Styles is an L1 branch. L2 = Mosaic · Painterly · Sticker · App default (conditional). Mosaic/Painterly/Sticker drill the same L2 row into variants. StyleRackView as a sibling overlay goes away."
     },
     {
       "id": "stream-direction-branch",
-      "decision": "Stream Direction is an L1 branch. L2 = Both \u00b7 In \u00b7 Out (StreamSide). Not a cycling action chip."
+      "decision": "Stream Direction is an L1 branch. L2 = Both · In · Out (StreamSide). Not a cycling action chip."
     },
     {
       "id": "stream-filters-l1",
@@ -62,7 +62,7 @@
     },
     {
       "id": "stream-single-download",
-      "decision": "Stream Misc has one Download action (arm-confirm, selectionCount \u2265 1) \u2014 not separate single vs batch. Icon square.and.arrow.down. Retract stays; glyph is arrow.uturn.up (distinct from Undo's arrow.uturn.backward)."
+      "decision": "Stream Misc has one Download action (arm-confirm, selectionCount ≥ 1) — not separate single vs batch. Icon square.and.arrow.down. Retract stays; glyph is arrow.uturn.up (distinct from Undo's arrow.uturn.backward)."
     },
     {
       "id": "arm-confirm",
@@ -70,23 +70,31 @@
     },
     {
       "id": "l1-icon-l2-caption-status",
-      "decision": "L1 chips are icon-only. L2 (and in-place drill on that row) uses captionStatus chrome \u2014 icon + caption + status line \u2014 mirroring old ToolCard tiles. Mock: floating-toolbar-l2-mockup.html."
+      "decision": "L1 chips are icon-only. L2 (and in-place drill on that row) uses captionStatus chrome — icon + caption + status line — mirroring old ToolCard tiles. Mock: floating-toolbar-l2-mockup.html."
     },
     {
       "id": "conditional-visibility",
-      "decision": "Chips may declare optional visibility predicates (visibility.default + visibility.when). Hidden \u2260 removed from the tree \u2014 the node stays in the model for discussion and host wiring. Visibility is orthogonal to badges and to the existing conditional string (e.g. undoStackCount > 0 / selectionCount \u2265 1): those still govern when a chip is relevant or badged; visibility governs whether the host composes it onto L1/L2 at all for the current environment. Host evaluates env (surface, context, mode, \u2026) and filters before composing."
+      "decision": "Chips may declare optional visibility predicates (visibility.default + visibility.when). Hidden ≠ removed from the tree — the node stays in the model for discussion and host wiring. Visibility is orthogonal to badges and to the existing conditional string (e.g. undoStackCount > 0 / selectionCount ≥ 1): those still govern when a chip is relevant or badged; visibility governs whether the host composes it onto L1/L2 at all for the current environment. Host evaluates env (surface, context, mode, …) and filters before composing."
+    },
+    {
+      "id": "l1-promotion",
+      "decision": "Promotion ≠ visibility. Visibility (optional visibility.*) controls whether a chip exists in composition at all. Placement (optional placement.*) declares a chip whose home is L2 under a parent branch, and that may ALSO appear on L1 when promoteToL1When predicates match. Promoted chips stay in the L2 tree always — they are not hidden. Seeded: Microphone (#9) homes under Viewfinder Misc; promotes to L1 when surface=viewfinder and mode ∈ {video, live} (CaptureMode rawValues)."
     },
     {
       "id": "dof-remove-modes",
-      "decision": "Depth of field (#61) and Remove (#63) are L1 branches on Light Table. Opening the branch enters the mode (applies DoF / remove-mode) and shows the touch-up brush on L2 (#62 Refine focus / #64 Erase brush). Untoggle tears the mode down. They are mutually exclusive \u2014 exclusive-expand already allows only one L1 branch open. Replaces today's flat ToggleSpec chips + BrushSubMenu cascade under FloatingToolPill.cascade."
+      "decision": "Depth of field (#61) and Remove (#63) are L1 branches on Light Table. Opening the branch enters the mode (applies DoF / remove-mode) and shows the touch-up brush on L2 (#62 Refine focus / #64 Erase brush). Untoggle tears the mode down. They are mutually exclusive — exclusive-expand already allows only one L1 branch open. Replaces today's flat ToggleSpec chips + BrushSubMenu cascade under FloatingToolPill.cascade."
     },
     {
       "id": "brush-not-flat-l1",
       "decision": "The touch-up brush is never a flat always-visible L1 chip. It lives only as L2 under Depth of field or Remove (BrushSubMenu today; L2 captionStatus in the redesign). The retired flat refineFocus ToggleSpec stays in pill.removed."
+    },
+    {
+      "id": "viewfinder-capture-mode",
+      "decision": "Viewfinder L1 includes Capture mode (#67) — a branch whose L2 children are the three CaptureMode cases Photo · Video · Live (radio actions). Icons are ShutterModeIcon miniatures (custom shutter drawings), not SF Symbols. Selecting a mode collapses the row. Mic (#9) uses placement.promoteToL1When with the same mode ids (video | live) — always on Misc L2; also on L1 when those modes are active."
     }
   ],
   "conventions": {
-    "ref": "Integer #N on every tree node. Prefer citing #N in discussion (e.g. #26). Keep stable once assigned; new nodes take the next free number \u2014 never renumber.",
+    "ref": "Integer #N on every tree node. Prefer citing #N in discussion (e.g. #26). Keep stable once assigned; new nodes take the next free number — never renumber.",
     "id": "Dot-path stable IDs (e.g. pill.surface.lightTable.context.strip.l1.styles). Machine-stable companion to #N.",
     "nodeRoles": {
       "root": "The shared Floating Tool Pill.",
@@ -95,7 +103,7 @@
       "context": "A subview within a surface (strip / loupeAtFit / loupeZoomed) that can delta the tool set.",
       "row": "An L1 or L2 presentation row.",
       "chip": "A single control on a row.",
-      "folder": "Children of a branch chip \u2014 shown on L2 (and drilled further in-place)."
+      "folder": "Children of a branch chip — shown on L2 (and drilled further in-place)."
     },
     "chipKinds": {
       "toggle": "Tap flips state immediately. No L2.",
@@ -103,12 +111,12 @@
       "action": "Tap fires (or arm-confirms) on this row. May be conditional (e.g. Undo only when stack > 0).",
       "navigate": "Tap leaves/covers the current surface (hub, settings). Not part of exclusive expand."
     },
-    "composition": "Effective L1 for a surface = durable.chips + surface.l1 (+ context.overrides), after visibility filtering. Misc never duplicates an L1 chip id.",
+    "composition": "Effective L1 for a surface = durable.chips + surface.l1 (+ context.overrides) + chips whose placement.promoteToL1When matches the env, after visibility filtering. Misc never duplicates an L1 chip id except via placement promotion.",
     "visibility": {
       "summary": "Optional on chip nodes. Controls whether the host composes the chip for the current environment. Omit visibility, or default visible with empty/absent when = always visible (legacy behavior).",
       "shape": {
-        "default": "visible | hidden \u2014 baseline when no when-entry matches",
-        "when": "Array of predicate objects. Entries are OR'd; fields within an entry are AND'd. A match flips the chip to the opposite of default (hidden\u2192visible, visible\u2192hidden)."
+        "default": "visible | hidden — baseline when no when-entry matches",
+        "when": "Array of predicate objects. Entries are OR'd; fields within an entry are AND'd. A match flips the chip to the opposite of default (hidden→visible, visible→hidden)."
       },
       "example": {
         "default": "hidden",
@@ -117,42 +125,64 @@
             "surface": "viewfinder",
             "mode": [
               "video",
-              "livePhoto"
+              "live"
             ]
           }
         ]
       },
       "environmentDimensions": {
-        "surface": "viewfinder | lightTable | stream \u2014 which surface pack is active",
+        "surface": "viewfinder | lightTable | stream — which surface pack is active",
         "context": "Surface subview when applicable (e.g. strip | loupeAtFit | loupeZoomed on lightTable)",
-        "mode": "Capture / media mode from the modes catalog (viewfinder: photo | video | livePhoto). Extend as needed.",
-        "selectionMin": "Integer \u2014 chip composes only when selectionCount \u2265 this value (aligns with selectionCount conditionals)",
-        "undoStackNonEmpty": "Boolean \u2014 chip composes only when the undo stack is non-empty (aligns with undoStackCount > 0)"
+        "mode": "Capture / media mode from the modes catalog (viewfinder: photo | video | live — CaptureMode rawValues). Extend as needed.",
+        "selectionMin": "Integer — chip composes only when selectionCount ≥ this value (aligns with selectionCount conditionals)",
+        "undoStackNonEmpty": "Boolean — chip composes only when the undo stack is non-empty (aligns with undoStackCount > 0)"
       },
-      "vsConditional": "The legacy conditional string (and badge) remain for count/relevance semantics. visibility is the generalized env gate used before L1/L2 composition."
+      "vsConditional": "The legacy conditional string (and badge) remain for count/relevance semantics. visibility is the generalized env gate used before L1/L2 composition. placement.promoteToL1When is a separate axis — see conventions.placement."
     },
-    "status": "implemented = ships today in some form \u00b7 partial = exists but wrong chrome \u00b7 planned = redesign target \u00b7 discuss = seeded for viewer debate, not locked",
-    "icon": "Every node has an icon object. kind=custom \u2192 ToolIconView glyph rendered from ToolIcons.swift geometry (the bar uses these when cardIcon is set); kind=sfSymbol \u2192 real SF Symbol PNG; kind=textLabel \u2192 Text-only; kind=unset \u2192 planned, no glyph yet; kind=none \u2192 structural.",
-    "presentation": "Optional on chip nodes. Declares chrome per row depth. l1.chrome is always iconOnly (glyph only). l2.chrome is captionStatus (icon + caption + status), matching ToolCard tiles. caption defaults to the chip label when omitted. l2.status.kind: onOff (toggles) | branch (short line e.g. '3 variants' / 'Tap to open'; may include example) | action (idle/armed cue) | none (navigate etc.). See locked decision l1-icon-l2-caption-status."
+    "status": "implemented = ships today in some form · partial = exists but wrong chrome · planned = redesign target · discuss = seeded for viewer debate, not locked",
+    "icon": "Every node has an icon object. kind=custom → ToolIconView glyph rendered from ToolIcons.swift geometry (the bar uses these when cardIcon is set); kind=sfSymbol → real SF Symbol PNG; kind=textLabel → Text-only; kind=unset → planned, no glyph yet; kind=none → structural.",
+    "presentation": "Optional on chip nodes. Declares chrome per row depth. l1.chrome is always iconOnly (glyph only). l2.chrome is captionStatus (icon + caption + status), matching ToolCard tiles. caption defaults to the chip label when omitted. l2.status.kind: onOff (toggles) | branch (short line e.g. '3 variants' / 'Tap to open'; may include example) | action (idle/armed cue) | none (navigate etc.). See locked decision l1-icon-l2-caption-status.",
+    "placement": {
+      "summary": "Optional on chip nodes whose home is L2. Declares L1 promotion when relevant. Orthogonal to visibility: a promoted chip is always composed under its L2 parent; promotion only adds an L1 appearance.",
+      "shape": {
+        "home": "l2 — the chip's permanent home row (today only l2 is used)",
+        "parent": "Dot-path id of the L1 branch that owns this chip on L2 (e.g. pill.surface.viewfinder.l1.misc)",
+        "promoteToL1When": "Array of env predicates (same shape as visibility.when). OR'd. When any matches, the host ALSO composes this chip onto L1 alongside the durable/surface pack. When none match, L2-only."
+      },
+      "example": {
+        "home": "l2",
+        "parent": "pill.surface.viewfinder.l1.misc",
+        "promoteToL1When": [
+          {
+            "surface": "viewfinder",
+            "mode": [
+              "video",
+              "live"
+            ]
+          }
+        ]
+      },
+      "vsVisibility": "visibility hides/shows the chip entirely. placement keeps it at home (L2) and optionally mirrors it onto L1. Do not use visibility.default:hidden for promote-style tools."
+    }
   },
   "modes": [
     {
       "id": "photo",
       "label": "Photo",
       "surface": "viewfinder",
-      "notes": "Still capture. No CaptureMode enum in ViewfinderModel yet \u2014 catalog ids are forward-looking; align with app when the mode switch ships."
+      "notes": "CaptureMode.photo — still capture (default). shortLabel/accessibilityName 'Photo'. Carl may say Camera; code label is Photo."
     },
     {
       "id": "video",
       "label": "Video",
       "surface": "viewfinder",
-      "notes": "Video capture. Mic is relevant."
+      "notes": "CaptureMode.video — Video capture. Mic is relevant."
     },
     {
-      "id": "livePhoto",
-      "label": "Live Photo",
+      "id": "live",
+      "label": "Live",
       "surface": "viewfinder",
-      "notes": "Live Photo capture. Mic is relevant (paired movie). camelCase id matches typical Swift case naming."
+      "notes": "CaptureMode.live — Live Photo capture. shortLabel 'Live'; accessibilityName 'Live Photo'. Mic is relevant (paired movie). Id matches CaptureMode.rawValue."
     }
   ],
   "chipKinds": [
@@ -190,7 +220,7 @@
     "label": "Floating Tool Pill",
     "role": "root",
     "status": "partial",
-    "notes": "One shared pill at ring level \u2014 sibling of Stream / Camera / Light Table, not nested under any surface. Chevron + bottom card are REMOVED in this redesign. Max two visible rows.",
+    "notes": "One shared pill at ring level — sibling of Stream / Camera / Light Table, not nested under any surface. Chevron + bottom card are REMOVED in this redesign. Max two visible rows.",
     "children": [
       {
         "id": "pill.durable",
@@ -262,7 +292,7 @@
         "ref": 2,
         "icon": {
           "kind": "none",
-          "notes": "Cluster \u2014 no chip glyph."
+          "notes": "Cluster — no chip glyph."
         }
       },
       {
@@ -277,7 +307,7 @@
             "label": "Viewfinder",
             "role": "surface",
             "status": "partial",
-            "notes": "Today: durable anchors only on the bar; Mic was card-only. Redesign: Mic moves under Misc (orphan).",
+            "notes": "Capture mode (#67) always-on on L1; Misc holds Mic (gated to video|live). Today Mic was card-only; redesign moves it under Misc.",
             "children": [
               {
                 "id": "pill.surface.viewfinder.l1",
@@ -285,6 +315,124 @@
                 "role": "row",
                 "status": "planned",
                 "children": [
+                  {
+                    "id": "pill.surface.viewfinder.l1.captureMode",
+                    "label": "Capture mode",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "partial",
+                    "notes": "Always-on mini-shutter on Viewfinder L1 (CaptureModeChip). Tap grows three-way selector row (CaptureModeSelectorRow / PillExpandedRow.captureMode). L2 = Photo · Video · Live (CaptureMode.allCases). Parent icon mirrors current mode (default Photo). Source: CaptureMode.swift + ShutterModeIcon.swift + FloatingToolPill captureModeChrome (worktree capture-mode-pill / #666).",
+                    "children": [
+                      {
+                        "id": "pill.surface.viewfinder.l1.captureMode.photo",
+                        "label": "Photo",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "CaptureMode.photo — radio select; collapses the Capture mode row (CaptureModeSelection.resolveTap). Source: CaptureMode.swift / ShutterModeIcon. Carl may say Camera; code shortLabel is Photo.",
+                        "ref": 68,
+                        "setsMode": "photo",
+                        "icon": {
+                          "kind": "custom",
+                          "toolIconKind": "shutter.photo",
+                          "file": "custom_shutter_photo.png",
+                          "source": "ShutterModeIcon(mode: .photo) — CaptureModeSelectorRow",
+                          "notes": "Custom shutter miniature, not an SF Symbol."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Photo",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.viewfinder.l1.captureMode.video",
+                        "label": "Video",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "CaptureMode.video — radio select; collapses the Capture mode row (CaptureModeSelection.resolveTap). Source: CaptureMode.swift / ShutterModeIcon.",
+                        "ref": 69,
+                        "setsMode": "video",
+                        "icon": {
+                          "kind": "custom",
+                          "toolIconKind": "shutter.video",
+                          "file": "custom_shutter_video.png",
+                          "source": "ShutterModeIcon(mode: .video) — CaptureModeSelectorRow",
+                          "notes": "Custom shutter miniature, not an SF Symbol."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Video",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.viewfinder.l1.captureMode.live",
+                        "label": "Live",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "CaptureMode.live — radio select; collapses the Capture mode row (CaptureModeSelection.resolveTap). Source: CaptureMode.swift / ShutterModeIcon. accessibilityName is 'Live Photo'; shortLabel is 'Live'.",
+                        "ref": 70,
+                        "setsMode": "live",
+                        "icon": {
+                          "kind": "custom",
+                          "toolIconKind": "shutter.live",
+                          "file": "custom_shutter_live.png",
+                          "source": "ShutterModeIcon(mode: .live) — CaptureModeSelectorRow",
+                          "notes": "Custom shutter miniature, not an SF Symbol."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Live",
+                            "status": {
+                              "kind": "action"
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "ref": 67,
+                    "icon": {
+                      "kind": "custom",
+                      "toolIconKind": "shutter.photo",
+                      "file": "custom_shutter_photo.png",
+                      "source": "CaptureModeChip / ShutterModeIcon — parent shows current mode (default .photo)",
+                      "notes": "L1 always-on indicator; swaps to video/live shutter art when that mode is selected."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Capture mode",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Photo · Video · Live"
+                        }
+                      }
+                    }
+                  },
                   {
                     "id": "pill.surface.viewfinder.l1.misc",
                     "label": "Misc",
@@ -299,20 +447,8 @@
                         "role": "chip",
                         "kind": "toggle",
                         "status": "partial",
-                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO. Visible only in video / livePhoto \u2014 irrelevant for still photo.",
+                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO. Home is Misc L2 (always). Promotes to L1 when CaptureMode is video or live — not on L1 in photo mode. Uses placement.promoteToL1When (not visibility gating).",
                         "ref": 9,
-                        "visibility": {
-                          "default": "hidden",
-                          "when": [
-                            {
-                              "surface": "viewfinder",
-                              "mode": [
-                                "video",
-                                "livePhoto"
-                              ]
-                            }
-                          ]
-                        },
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "mic.fill",
@@ -332,6 +468,19 @@
                               "kind": "onOff"
                             }
                           }
+                        },
+                        "placement": {
+                          "home": "l2",
+                          "parent": "pill.surface.viewfinder.l1.misc",
+                          "promoteToL1When": [
+                            {
+                              "surface": "viewfinder",
+                              "mode": [
+                                "video",
+                                "live"
+                              ]
+                            }
+                          ]
                         }
                       }
                     ],
@@ -358,14 +507,14 @@
                 "ref": 7,
                 "icon": {
                   "kind": "none",
-                  "notes": "Row \u2014 no chip glyph."
+                  "notes": "Row — no chip glyph."
                 }
               }
             ],
             "ref": 6,
             "icon": {
               "kind": "none",
-              "notes": "Surface \u2014 no chip glyph."
+              "notes": "Surface — no chip glyph."
             }
           },
           {
@@ -373,7 +522,7 @@
             "label": "Light Table",
             "role": "surface",
             "status": "partial",
-            "notes": "Shared defaults below. Contexts may override/add/hide. Today all three LT surfaces vend the same tool array \u2014 contexts exist so loupe can diverge later.",
+            "notes": "Shared defaults below. Contexts may override/add/hide. Today all three LT surfaces vend the same tool array — contexts exist so loupe can diverge later.",
             "children": [
               {
                 "id": "pill.surface.lightTable.shared",
@@ -407,8 +556,8 @@
                               "kind": "custom",
                               "toolIconKind": "manualObscure",
                               "file": "custom_manualObscure.png",
-                              "source": "ToolIconView / ToggleSpec.manualObscure.cardIcon \u2014 BarToggle uses ToolIconView when cardIcon is set",
-                              "notes": "Bar shows the custom face-in-dashed-circle glyph (AH19), NOT hand.draw SF Symbol.",
+                              "source": "ToolIconView / ToggleSpec.manualObscure.cardIcon — BarToggle uses ToolIconView when cardIcon is set",
+                              "notes": "Bar shows the custom face-in-dashed-circle glyph (AH19 / ToolIconView), NOT hand.draw SF Symbol.",
                               "sfFallback": {
                                 "on": "hand.draw.fill",
                                 "off": "hand.draw"
@@ -439,8 +588,8 @@
                               "kind": "custom",
                               "toolIconKind": "faceMarkers",
                               "file": "custom_faceMarkers.png",
-                              "source": "ToolIconView / ToggleSpec.markers.cardIcon \u2014 BarToggle uses ToolIconView when cardIcon is set",
-                              "notes": "Bar shows the custom face-in-rounded-square glyph (AH19), NOT rectangle.dashed SF Symbol.",
+                              "source": "ToolIconView / ToggleSpec.markers.cardIcon — BarToggle uses ToolIconView when cardIcon is set",
+                              "notes": "Bar shows the custom face-in-rounded-square glyph (AH19 / ToolIconView), NOT rectangle.dashed SF Symbol.",
                               "sfFallback": {
                                 "on": "rectangle.dashed",
                                 "off": "rectangle.slash"
@@ -466,7 +615,7 @@
                           "toolIconKind": "faces",
                           "file": "custom_faces.png",
                           "source": "FaceGlyph in ToolIcons.swift (shared head+eyes+smile used by manualObscure + faceMarkers)",
-                          "notes": "Larger FaceGlyph only \u2014 no dashed circle, no rounded square frame."
+                          "notes": "Larger FaceGlyph only — no dashed circle, no rounded square frame."
                         },
                         "presentation": {
                           "l1": {
@@ -488,7 +637,7 @@
                         "role": "chip",
                         "kind": "branch",
                         "status": "planned",
-                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away. L2 = Mosaic \u00b7 Painterly \u00b7 Sticker \u00b7 App default (conditional). Watercolor/Dots live under Painterly, not as Styles L2 siblings.",
+                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away. L2 = Mosaic · Painterly · Sticker · App default (conditional). Watercolor/Dots live under Painterly, not as Styles L2 siblings.",
                         "children": [
                           {
                             "id": "pill.surface.lightTable.shared.l1.styles.mosaic",
@@ -504,12 +653,12 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.square \u2014 CIPixellate. StyleRackView subStrip Text(rawValue.capitalized).",
+                                "notes": "ObscureStyle.MosaicVariant.square — CIPixellate. StyleRackView subStrip Text(rawValue.capitalized).",
                                 "ref": 50,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.square",
-                                  "notes": "Text('Square') \u2014 no SF Symbol in the rack."
+                                  "notes": "Text('Square') — no SF Symbol in the rack."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -530,12 +679,12 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.hex \u2014 CIHexagonalPixellate. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.MosaicVariant.hex — CIHexagonalPixellate. StyleRackView subStrip Text.",
                                 "ref": 51,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.hex",
-                                  "notes": "Text('Hex') \u2014 no SF Symbol in the rack."
+                                  "notes": "Text('Hex') — no SF Symbol in the rack."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -556,12 +705,12 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.MosaicVariant.crystal \u2014 CICrystallize. StyleRackView subStrip Text.",
+                                "notes": "ObscureStyle.MosaicVariant.crystal — CICrystallize. StyleRackView subStrip Text.",
                                 "ref": 52,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.MosaicVariant.crystal",
-                                  "notes": "Text('Crystal') \u2014 no SF Symbol in the rack."
+                                  "notes": "Text('Crystal') — no SF Symbol in the rack."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -581,7 +730,7 @@
                             "icon": {
                               "kind": "textLabel",
                               "source": "StyleRackView.familyChip",
-                              "notes": "Family chip is Text('Mosaic') \u2014 no SF Symbol in the rack today."
+                              "notes": "Family chip is Text('Mosaic') — no SF Symbol in the rack today."
                             },
                             "presentation": {
                               "l1": {
@@ -603,7 +752,7 @@
                             "role": "chip",
                             "kind": "branch",
                             "status": "planned",
-                            "notes": "L2 family grouping ObscureStyle.PainterlyVariant (watercolor + dots). Watercolor (#18) and Dots (#19) are children \u2014 not Styles L2 siblings. Drills L2 row into painterly variants.",
+                            "notes": "L2 family grouping ObscureStyle.PainterlyVariant (watercolor + dots). Watercolor (#18) and Dots (#19) are children — not Styles L2 siblings. Drills L2 row into painterly variants.",
                             "children": [
                               {
                                 "id": "pill.surface.lightTable.shared.l1.styles.painterly.watercolor",
@@ -611,12 +760,12 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.painterly(.watercolor). L3 under Painterly (#56) \u2014 not a Styles L2 sibling. Ref #18 kept from former Styles L2 position.",
+                                "notes": "ObscureStyle.painterly(.watercolor). L3 under Painterly (#56) — not a Styles L2 sibling. Ref #18 kept from former Styles L2 position.",
                                 "ref": 18,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.familyChip / ObscureStyle.PainterlyVariant.watercolor",
-                                  "notes": "Text('Watercolor') \u2014 no SF Symbol."
+                                  "notes": "Text('Watercolor') — no SF Symbol."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -637,12 +786,12 @@
                                 "role": "chip",
                                 "kind": "action",
                                 "status": "partial",
-                                "notes": "ObscureStyle.painterly(.dots) \u2014 displayName 'Paint dots' in code; rack chip label is 'Dots'. L3 under Painterly (#56) \u2014 not a Styles L2 sibling. Ref #19 kept from former Styles L2 position.",
+                                "notes": "ObscureStyle.painterly(.dots) — displayName 'Paint dots' in code; rack chip label is 'Dots'. L3 under Painterly (#56) — not a Styles L2 sibling. Ref #19 kept from former Styles L2 position.",
                                 "ref": 19,
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.familyChip / ObscureStyle.PainterlyVariant.dots",
-                                  "notes": "Text('Dots') \u2014 no SF Symbol."
+                                  "notes": "Text('Dots') — no SF Symbol."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -663,7 +812,7 @@
                               "kind": "sfSymbol",
                               "on": "paintbrush.pointed.fill",
                               "file": "paintbrush_pointed_fill.png",
-                              "source": "Chosen for redesign (Painterly branch) \u2014 StyleRackView has no family glyph today",
+                              "source": "Chosen for redesign (Painterly branch) — StyleRackView has no family glyph today",
                               "notes": "Not drawn in StyleRackView today (families are Text). Candidate bar/L2 glyph for the new branch."
                             },
                             "presentation": {
@@ -699,7 +848,7 @@
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.smiley",
-                                  "notes": "Text('Smiley') \u2014 rack is text; asset sticker_smiley exists for fill, not the chip."
+                                  "notes": "Text('Smiley') — rack is text; asset sticker_smiley exists for fill, not the chip."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -725,7 +874,7 @@
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.star",
-                                  "notes": "Text('Star') \u2014 no SF Symbol on the rack."
+                                  "notes": "Text('Star') — no SF Symbol on the rack."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -751,7 +900,7 @@
                                 "icon": {
                                   "kind": "textLabel",
                                   "source": "StyleRackView.subStrip / ObscureStyle.StickerGlyph.heart",
-                                  "notes": "Text('Heart') \u2014 no SF Symbol on the rack."
+                                  "notes": "Text('Heart') — no SF Symbol on the rack."
                                 },
                                 "presentation": {
                                   "l1": {
@@ -771,7 +920,7 @@
                             "icon": {
                               "kind": "textLabel",
                               "source": "StyleRackView.familyChip",
-                              "notes": "Family chip is Text('Sticker') \u2014 no SF Symbol."
+                              "notes": "Family chip is Text('Sticker') — no SF Symbol."
                             },
                             "presentation": {
                               "l1": {
@@ -798,7 +947,7 @@
                             "icon": {
                               "kind": "textLabel",
                               "source": "StyleRackView clear button",
-                              "notes": "Text('App default') capsule \u2014 no SF Symbol."
+                              "notes": "Text('App default') capsule — no SF Symbol."
                             },
                             "conditional": "isOverridden",
                             "presentation": {
@@ -844,7 +993,7 @@
                         "role": "chip",
                         "kind": "branch",
                         "status": "partial",
-                        "notes": "Live today as ToggleSpec.depthOfField bar chip (camera.aperture, accentWhenOn) that applies per-photo DoF and raises BrushSubMenu cascade (Refine focus). Redesign: L1 branch \u2014 open = mode on + L2 brush; untoggle = tear down. Mutually exclusive with Remove (#63). Source: lightTableTools + session.toggleDepthOfFieldMode + activeCascade.",
+                        "notes": "Live today as ToggleSpec.depthOfField bar chip (camera.aperture, accentWhenOn) that applies per-photo DoF and raises BrushSubMenu cascade (Refine focus). Redesign: L1 branch — open = mode on + L2 brush; untoggle = tear down. Mutually exclusive with Remove (#63). Source: lightTableTools + session.toggleDepthOfFieldMode + activeCascade.",
                         "children": [
                           {
                             "id": "pill.surface.lightTable.shared.l1.depthOfField.refineFocus",
@@ -852,14 +1001,14 @@
                             "role": "chip",
                             "kind": "toggle",
                             "status": "partial",
-                            "notes": "BrushSubMenu under DoF \u2014 paintbrush.pointed.fill; tap arms/disarms session.dofBrushMode. Never auto-arms when DoF opens. L2 captionStatus in redesign.",
+                            "notes": "BrushSubMenu under DoF — paintbrush.pointed.fill; tap arms/disarms session.dofBrushMode. Never auto-arms when DoF opens. L2 captionStatus in redesign.",
                             "ref": 62,
                             "icon": {
                               "kind": "sfSymbol",
                               "on": "paintbrush.pointed.fill",
                               "file": "paintbrush_pointed_fill.png",
                               "source": "BrushSubMenu (modeID dof)",
-                              "notes": "Same SF Symbol as Painterly (#56) candidate glyph \u2014 context distinguishes."
+                              "notes": "Same SF Symbol as Painterly (#56) candidate glyph — context distinguishes."
                             },
                             "presentation": {
                               "l1": {
@@ -883,7 +1032,7 @@
                           "off": "camera.aperture",
                           "fileOff": "camera_aperture.png",
                           "source": "ToggleSpec.depthOfField",
-                          "notes": "No filled variant \u2014 accent/fill carries ON state today."
+                          "notes": "No filled variant — accent/fill carries ON state today."
                         },
                         "presentation": {
                           "l1": {
@@ -905,7 +1054,7 @@
                         "role": "chip",
                         "kind": "branch",
                         "status": "partial",
-                        "notes": "Live today as ToggleSpec.remove bar chip (person.slash, accentWhenOn) that enters remove-mode and raises BrushSubMenu cascade (Erase brush). Redesign: L1 branch \u2014 open = mode on + L2 brush; untoggle = tear down. Mutually exclusive with Depth of field (#61). Source: lightTableTools + session.toggleRemoveMode + activeCascade.",
+                        "notes": "Live today as ToggleSpec.remove bar chip (person.slash, accentWhenOn) that enters remove-mode and raises BrushSubMenu cascade (Erase brush). Redesign: L1 branch — open = mode on + L2 brush; untoggle = tear down. Mutually exclusive with Depth of field (#61). Source: lightTableTools + session.toggleRemoveMode + activeCascade.",
                         "children": [
                           {
                             "id": "pill.surface.lightTable.shared.l1.remove.eraseBrush",
@@ -913,7 +1062,7 @@
                             "role": "chip",
                             "kind": "toggle",
                             "status": "partial",
-                            "notes": "BrushSubMenu under Remove \u2014 paintbrush.pointed.fill; tap arms/disarms session.removeBrushMode. Never auto-arms when Remove opens. L2 captionStatus in redesign.",
+                            "notes": "BrushSubMenu under Remove — paintbrush.pointed.fill; tap arms/disarms session.removeBrushMode. Never auto-arms when Remove opens. L2 captionStatus in redesign.",
                             "ref": 64,
                             "icon": {
                               "kind": "sfSymbol",
@@ -943,7 +1092,7 @@
                           "off": "person.slash",
                           "fileOff": "person_slash.png",
                           "source": "ToggleSpec.remove",
-                          "notes": "No distinct filled variant \u2014 accent/fill carries ON state today."
+                          "notes": "No distinct filled variant — accent/fill carries ON state today."
                         },
                         "presentation": {
                           "l1": {
@@ -1004,7 +1153,7 @@
                             "role": "chip",
                             "kind": "toggle",
                             "status": "partial",
-                            "notes": "Was card-only. Always visible for now (Light Table mute / playback). TODO: split capture-mute vs playback-mute and gate if needed \u2014 Carl's visibility example was viewfinder-only.",
+                            "notes": "Was card-only. Always visible for now (Light Table mute / playback). TODO: split capture-mute vs playback-mute and gate if needed — Carl's visibility example was viewfinder-only.",
                             "ref": 25,
                             "icon": {
                               "kind": "sfSymbol",
@@ -1040,8 +1189,8 @@
                               "kind": "custom",
                               "toolIconKind": "shredAll",
                               "file": "custom_shredAll.png",
-                              "source": "ToolIconView / PillTool shred cardIcon: .shredAll \u2014 ActionTile (and future L2) uses ToolIconView",
-                              "notes": "Custom photo-through-laser shred glyph. SF Symbol trash is only the staticGlyph fallback.",
+                              "source": "ToolIconView / PillTool shred cardIcon: .shredAll — ActionTile uses ToolIconView",
+                              "notes": "Custom photo-through-laser shred glyph (ShredAllGlyph). SF Symbol trash is only the staticGlyph fallback.",
                               "sfFallback": {
                                 "on": "trash"
                               }
@@ -1066,13 +1215,13 @@
                             "kind": "action",
                             "requiresConfirm": false,
                             "status": "partial",
-                            "notes": "Was card action, single-tap. Mode B import source picker.",
+                            "notes": "Was card action, single-tap. Mode B import source picker. Glyph is SF Symbol tray.and.arrow.down (not custom).",
                             "ref": 27,
                             "icon": {
                               "kind": "sfSymbol",
                               "on": "tray.and.arrow.down",
                               "file": "tray_and_arrow_down.png",
-                              "source": "PillTool import staticGlyph"
+                              "source": "PillTool import glyph — LightTableView lightTableTools (no cardIcon; SF Symbol on card + bar)"
                             },
                             "presentation": {
                               "l1": {
@@ -1111,14 +1260,14 @@
                     "ref": 12,
                     "icon": {
                       "kind": "none",
-                      "notes": "Row \u2014 no chip glyph."
+                      "notes": "Row — no chip glyph."
                     }
                   }
                 ],
                 "ref": 11,
                 "icon": {
                   "kind": "none",
-                  "notes": "Cluster \u2014 no chip glyph."
+                  "notes": "Cluster — no chip glyph."
                 }
               },
               {
@@ -1126,7 +1275,7 @@
                 "label": "Contexts",
                 "role": "cluster",
                 "status": "planned",
-                "notes": "Inherit shared.l1. Override / add / hide per context. Today deltas are empty (same tools everywhere) \u2014 nodes exist so double-tap-into-photo can diverge.",
+                "notes": "Inherit shared.l1. Override / add / hide per context. Today deltas are empty (same tools everywhere) — nodes exist so double-tap-into-photo can diverge.",
                 "children": [
                   {
                     "id": "pill.surface.lightTable.context.strip",
@@ -1140,7 +1289,7 @@
                     "ref": 29,
                     "icon": {
                       "kind": "none",
-                      "notes": "Context \u2014 no chip glyph."
+                      "notes": "Context — no chip glyph."
                     }
                   },
                   {
@@ -1149,13 +1298,13 @@
                     "role": "context",
                     "inherits": "pill.surface.lightTable.shared.l1",
                     "status": "planned",
-                    "notes": "Double-tap into photo, zoom \u2264 fit. Persist key: loupeAtFit.<orientation>. Ready for action deltas.",
+                    "notes": "Double-tap into photo, zoom ≤ fit. Persist key: loupeAtFit.<orientation>. Ready for action deltas.",
                     "overrides": [],
                     "children": [],
                     "ref": 30,
                     "icon": {
                       "kind": "none",
-                      "notes": "Context \u2014 no chip glyph."
+                      "notes": "Context — no chip glyph."
                     }
                   },
                   {
@@ -1170,21 +1319,21 @@
                     "ref": 31,
                     "icon": {
                       "kind": "none",
-                      "notes": "Context \u2014 no chip glyph."
+                      "notes": "Context — no chip glyph."
                     }
                   }
                 ],
                 "ref": 28,
                 "icon": {
                   "kind": "none",
-                  "notes": "Cluster \u2014 no chip glyph."
+                  "notes": "Cluster — no chip glyph."
                 }
               }
             ],
             "ref": 10,
             "icon": {
               "kind": "none",
-              "notes": "Surface \u2014 no chip glyph."
+              "notes": "Surface — no chip glyph."
             }
           },
           {
@@ -1192,7 +1341,7 @@
             "label": "Stream",
             "role": "surface",
             "status": "planned",
-            "notes": "L1 = Direction \u00b7 Select \u00b7 Filters \u00b7 Clicks \u00b7 Misc. Heart/Show hidden/Unseen under Filters; Direction is a branch (Both/In/Out); Misc has one Download + Retract.",
+            "notes": "L1 = Direction · Select · Filters · Clicks · Misc. Heart/Show hidden/Unseen under Filters; Direction is a branch (Both/In/Out); Misc has one Download + Retract.",
             "children": [
               {
                 "id": "pill.surface.stream.l1",
@@ -1206,7 +1355,7 @@
                     "role": "chip",
                     "kind": "branch",
                     "status": "planned",
-                    "notes": "Was a cycling action chip. Now an L1 branch. L2 = Both \u00b7 In \u00b7 Out (StreamSide). Parent icon defaults to Both glyph; selecting a child sets side.",
+                    "notes": "Was a cycling action chip. Now an L1 branch. L2 = Both · In · Out (StreamSide). Parent icon defaults to Both glyph; selecting a child sets side.",
                     "children": [
                       {
                         "id": "pill.surface.stream.l1.direction.both",
@@ -1214,7 +1363,7 @@
                         "role": "chip",
                         "kind": "action",
                         "status": "planned",
-                        "notes": "StreamSide.both \u2014 merged feed. Glyph from StreamSide.directionGlyph.",
+                        "notes": "StreamSide.both — merged feed. Glyph from StreamSide.directionGlyph.",
                         "ref": 57,
                         "icon": {
                           "kind": "sfSymbol",
@@ -1241,7 +1390,7 @@
                         "role": "chip",
                         "kind": "action",
                         "status": "planned",
-                        "notes": "StreamSide.inbound \u2014 what you receive.",
+                        "notes": "StreamSide.inbound — what you receive.",
                         "ref": 58,
                         "icon": {
                           "kind": "sfSymbol",
@@ -1268,7 +1417,7 @@
                         "role": "chip",
                         "kind": "action",
                         "status": "planned",
-                        "notes": "StreamSide.outbound \u2014 what you publish.",
+                        "notes": "StreamSide.outbound — what you publish.",
                         "ref": 59,
                         "icon": {
                           "kind": "sfSymbol",
@@ -1443,7 +1592,7 @@
                       "on": "line.3.horizontal.decrease.circle",
                       "file": "line_3_horizontal_decrease_circle.png",
                       "source": "Chosen for redesign (Filters branch)",
-                      "notes": "Filter funnel-in-circle \u2014 groups Heart / Show hidden / Unseen."
+                      "notes": "Filter funnel-in-circle — groups Heart / Show hidden / Unseen."
                     },
                     "presentation": {
                       "l1": {
@@ -1477,14 +1626,14 @@
                         "icon": {
                           "kind": "textLabel",
                           "source": "StreamFilterPills",
-                          "notes": "Each Click is a Text(name) capsule \u2014 no SF Symbol."
+                          "notes": "Each Click is a Text(name) capsule — no SF Symbol."
                         }
                       }
                     ],
                     "ref": 39,
                     "icon": {
                       "kind": "unset",
-                      "notes": "Proposed Clicks branch \u2014 no bar glyph assigned yet. Children are text capsules today."
+                      "notes": "Proposed Clicks branch — no bar glyph assigned yet. Children are text capsules today."
                     },
                     "presentation": {
                       "l1": {
@@ -1506,7 +1655,7 @@
                     "role": "chip",
                     "kind": "branch",
                     "status": "planned",
-                    "notes": "Transfer orphans: one Download (selectionCount \u2265 1) + Retract. Batch download (#43) retired \u2014 merged into Download.",
+                    "notes": "Transfer orphans: one Download (selectionCount ≥ 1) + Retract. Batch download (#43) retired — merged into Download.",
                     "children": [
                       {
                         "id": "pill.surface.stream.l1.misc.download",
@@ -1516,13 +1665,13 @@
                         "requiresConfirm": true,
                         "conditional": "selectionCount >= 1",
                         "status": "planned",
-                        "notes": "Selected photo(s) \u2192 Photos. One chip for single or batch (selectionCount \u2265 1). Arm-confirm (leak boundary). Replaces former single (#42) + batch (#43) pair.",
+                        "notes": "Selected photo(s) → Photos. One chip for single or batch (selectionCount ≥ 1). Arm-confirm (leak boundary). Replaces former single (#42) + batch (#43) pair.",
                         "ref": 42,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "square.and.arrow.down",
                           "file": "square_and_arrow_down.png",
-                          "source": "StreamActionTile Download \u2014 unified single/batch"
+                          "source": "StreamActionTile Download — unified single/batch"
                         },
                         "presentation": {
                           "l1": {
@@ -1544,13 +1693,13 @@
                         "kind": "action",
                         "requiresConfirm": true,
                         "status": "planned",
-                        "notes": "Pull back own outbound publish. Arm-confirm. Glyph arrow.uturn.up \u2014 must NOT match Undo's arrow.uturn.backward.",
+                        "notes": "Pull back own outbound publish. Arm-confirm. Glyph arrow.uturn.up — must NOT match Undo's arrow.uturn.backward.",
                         "ref": 44,
                         "icon": {
                           "kind": "sfSymbol",
                           "on": "arrow.uturn.up",
                           "file": "arrow_uturn_up.png",
-                          "source": "Chosen for redesign \u2014 distinct from Undo (arrow.uturn.backward)",
+                          "source": "Chosen for redesign — distinct from Undo (arrow.uturn.backward)",
                           "notes": "Was arrow.uturn.backward (collided with Undo). Now arrow.uturn.up."
                         },
                         "presentation": {
@@ -1590,21 +1739,21 @@
                 "ref": 33,
                 "icon": {
                   "kind": "none",
-                  "notes": "Row \u2014 no chip glyph."
+                  "notes": "Row — no chip glyph."
                 }
               }
             ],
             "ref": 32,
             "icon": {
               "kind": "none",
-              "notes": "Surface \u2014 no chip glyph."
+              "notes": "Surface — no chip glyph."
             }
           }
         ],
         "ref": 5,
         "icon": {
           "kind": "none",
-          "notes": "Cluster \u2014 no chip glyph."
+          "notes": "Cluster — no chip glyph."
         }
       },
       {
@@ -1637,7 +1786,7 @@
             "ref": 47,
             "icon": {
               "kind": "none",
-              "notes": "Sheet chrome \u2014 not a single chip glyph."
+              "notes": "Sheet chrome — not a single chip glyph."
             }
           },
           {
@@ -1649,7 +1798,7 @@
             "ref": 48,
             "icon": {
               "kind": "none",
-              "notes": "Overlay chrome \u2014 family chips are text labels."
+              "notes": "Overlay chrome — family chips are text labels."
             }
           },
           {
@@ -1657,11 +1806,11 @@
             "label": "Mosaic variants folder (#17)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE. Was a folder placeholder under Mosaic. Replaced by explicit Square (#50) / Hex (#51) / Crystal (#52) chips. Ref #17 retired \u2014 do not reuse.",
+            "notes": "GONE. Was a folder placeholder under Mosaic. Replaced by explicit Square (#50) / Hex (#51) / Crystal (#52) chips. Ref #17 retired — do not reuse.",
             "ref": 17,
             "icon": {
               "kind": "none",
-              "notes": "Retired placeholder \u2014 not a chip glyph."
+              "notes": "Retired placeholder — not a chip glyph."
             }
           },
           {
@@ -1669,11 +1818,11 @@
             "label": "Sticker glyphs folder (#21)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE. Was a folder placeholder under Sticker. Replaced by explicit Smiley (#53) / Star (#54) / Heart (#55) chips. Ref #21 retired \u2014 do not reuse.",
+            "notes": "GONE. Was a folder placeholder under Sticker. Replaced by explicit Smiley (#53) / Star (#54) / Heart (#55) chips. Ref #21 retired — do not reuse.",
             "ref": 21,
             "icon": {
               "kind": "none",
-              "notes": "Retired placeholder \u2014 not a chip glyph."
+              "notes": "Retired placeholder — not a chip glyph."
             }
           },
           {
@@ -1681,14 +1830,14 @@
             "label": "Batch download (#43)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE. Merged into single Download (#42) under Stream Misc \u2014 one chip for selectionCount \u2265 1. Ref #43 retired \u2014 do not reuse.",
+            "notes": "GONE. Merged into single Download (#42) under Stream Misc — one chip for selectionCount ≥ 1. Ref #43 retired — do not reuse.",
             "ref": 43,
             "icon": {
               "kind": "sfSymbol",
               "on": "square.and.arrow.down.on.square",
               "file": "square_and_arrow_down_on_square.png",
               "source": "Former StreamActionTile Batch download",
-              "notes": "Retired \u2014 Download (#42) uses square.and.arrow.down only."
+              "notes": "Retired — Download (#42) uses square.and.arrow.down only."
             }
           },
           {
@@ -1696,7 +1845,7 @@
             "label": "Flat Refine focus chip (#65)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE as a flat always-visible pill toggle (retired 2026-07-08 redesign item 3). Brush now lives only under DoF (#62) / Remove (#64). Ref #65 retired \u2014 do not reuse.",
+            "notes": "GONE as a flat always-visible pill toggle (retired 2026-07-08 redesign item 3). Brush now lives only under DoF (#62) / Remove (#64). Ref #65 retired — do not reuse.",
             "ref": 65,
             "icon": {
               "kind": "sfSymbol",
@@ -1710,25 +1859,25 @@
             "label": "Keep all / Develop all (#66)",
             "role": "chip",
             "status": "planned",
-            "notes": "GONE from lightTableTools (#20). Bulk keep/develop removed \u2014 per-print flick is the leak gate. Custom ToolIconKind.keepAll / developAll glyphs remain in ToolIcons.swift but are unwired. Ref #66 retired \u2014 do not reuse.",
+            "notes": "GONE from lightTableTools (#20). Bulk keep/develop removed — per-print flick is the leak gate. Custom ToolIconKind.keepAll / developAll glyphs remain in ToolIcons.swift but are unwired. Ref #66 retired — do not reuse.",
             "ref": 66,
             "icon": {
               "kind": "none",
-              "notes": "Retired bulk actions \u2014 custom keepAll/developAll glyphs unused on the bar."
+              "notes": "Retired bulk actions — custom keepAll/developAll glyphs unused on the bar."
             }
           }
         ],
         "ref": 45,
         "icon": {
           "kind": "none",
-          "notes": "Cluster \u2014 no chip glyph."
+          "notes": "Cluster — no chip glyph."
         }
       }
     ],
     "ref": 1,
     "icon": {
       "kind": "none",
-      "notes": "Container \u2014 no chip glyph."
+      "notes": "Container — no chip glyph."
     }
   },
   "compositionExamples": [
@@ -1739,9 +1888,25 @@
       "l1": [
         "pill.durable.myClick",
         "pill.durable.settings",
+        "pill.surface.viewfinder.l1.captureMode",
         "pill.surface.viewfinder.l1.misc"
       ],
-      "note": "Bare camera bar: anchors + Misc. Mic (#9) composes only when mode is video or livePhoto (visibility gate); hidden for photo."
+      "note": "Photo mode: anchors + Capture mode (#67) + Misc. Mic (#9) stays under Misc L2 only (placement — not promoted).",
+      "mode": "photo"
+    },
+    {
+      "id": "viewfinder-video",
+      "surface": "viewfinder",
+      "context": null,
+      "mode": "video",
+      "l1": [
+        "pill.durable.myClick",
+        "pill.durable.settings",
+        "pill.surface.viewfinder.l1.captureMode",
+        "pill.surface.viewfinder.l1.misc.mic",
+        "pill.surface.viewfinder.l1.misc"
+      ],
+      "note": "Video (or live) mode: Mic (#9) is promoted onto L1 via placement.promoteToL1When, and still appears under Misc L2 when Misc is open."
     },
     {
       "id": "lightTable-strip",
@@ -1757,7 +1922,7 @@
         "pill.surface.lightTable.shared.l1.undo",
         "pill.surface.lightTable.shared.l1.misc"
       ],
-      "note": "Faces (#49) \u2192 Face blur/markers. Styles (#15) \u2192 Mosaic/Painterly/Sticker/App default. DoF (#61) \u2192 Refine focus (#62). Remove (#63) \u2192 Erase brush (#64). Undo (#23) when stack > 0. Misc \u2192 Mic/Shred/Import. Loupe contexts inherit the same shared L1."
+      "note": "Faces (#49) → Face blur/markers. Styles (#15) → Mosaic/Painterly/Sticker/App default. DoF (#61) → Refine focus (#62). Remove (#63) → Erase brush (#64). Undo (#23) when stack > 0. Misc → Mic/Shred/Import. Loupe contexts inherit the same shared L1."
     },
     {
       "id": "stream-default",
@@ -1772,11 +1937,11 @@
         "pill.surface.stream.l1.clicks",
         "pill.surface.stream.l1.misc"
       ],
-      "note": "Direction (#34) \u2192 Both/In/Out. Filters (#60) \u2192 Heart/Show hidden/Unseen. Misc \u2192 Download (#42, selectionCount \u2265 1) + Retract (#44, arrow.uturn.up)."
+      "note": "Direction (#34) → Both/In/Out. Filters (#60) → Heart/Show hidden/Unseen. Misc → Download (#42, selectionCount ≥ 1) + Retract (#44, arrow.uturn.up)."
     }
   ],
   "iconAssets": {
     "dir": "floating-toolbar-icons",
-    "notes": "SF Symbol PNGs from AppKit NSImage(systemSymbolName:). custom_*.png rendered from the same geometry as ios/.../ToolIcons.swift (ToolIconView), white-on-transparent."
+    "notes": "SF Symbol PNGs from AppKit NSImage(systemSymbolName:). custom_*.png: ToolIconView / FaceGlyph geometry (ToolIcons.swift) or ShutterModeIcon (CaptureMode) — white-on-transparent."
   }
 }

@@ -337,12 +337,17 @@
     .flag.durable { color: #c4a574; border-color: #5a4a28; }
     .flag.conditional { color: var(--warn); border-color: #5a4a18; }
     .flag.gated { color: #9b7ed8; border-color: #4a3a68; }
+    .flag.promote { color: #5cb8c8; border-color: #2a5a62; }
+    .flag.promote.on { color: #7ee0f0; border-color: #3a7a88; background: #152428; }
     .flag.confirm { color: #e07070; border-color: #5a3030; }
     .flag.discuss { color: #f0c14a; border-color: #5a4a18; background: #2a2410; }
     .node-row.env-hidden {
       opacity: 0.28;
       text-decoration: line-through;
       text-decoration-color: #5a6068;
+    }
+    .node-row.promote-l2-only {
+      opacity: 0.72;
     }
     .sim-env {
       display: flex;
@@ -542,7 +547,7 @@
         Jump
         <select id="jump"></select>
       </label>
-      <div class="sim-env" title="Dims gated chips that would not compose for this env">
+      <div class="sim-env" title="Dims visibility-gated chips; shows promote state for placement chips">
         Simulate env
         <select id="simSurface" aria-label="Simulate surface">
           <option value="">—</option>
@@ -554,7 +559,7 @@
           <option value="">mode —</option>
           <option value="photo">photo</option>
           <option value="video">video</option>
-          <option value="livePhoto">livePhoto</option>
+          <option value="live">live</option>
         </select>
       </div>
     </div>
@@ -629,6 +634,11 @@
       return Array.isArray(v.when) && v.when.length > 0;
     }
 
+    function hasPromotion(node) {
+      const p = node.placement;
+      return !!(p && Array.isArray(p.promoteToL1When) && p.promoteToL1When.length > 0);
+    }
+
     function predicateMatches(pred, env) {
       if (!pred || !env) return false;
       if (pred.surface != null && pred.surface !== env.surface) return false;
@@ -660,6 +670,13 @@
       return !matched;
     }
 
+    /** True when placement.promoteToL1When matches — chip ALSO appears on L1. */
+    function isPromotedToL1(node, env) {
+      if (!hasPromotion(node)) return false;
+      if (!env || !env.surface) return false;
+      return node.placement.promoteToL1When.some(p => predicateMatches(p, env));
+    }
+
     function simEnvActive() {
       return !!(simEnv.surface);
     }
@@ -677,6 +694,15 @@
       if (hasVisibilityGate(node)) {
         const tip = escapeAttr(visibilityTip(node));
         bits.push(`<span class="flag gated" title="${tip}">gated</span>`);
+      }
+      if (hasPromotion(node)) {
+        const tip = escapeAttr(placementTip(node));
+        if (simEnvActive() && simEnv.mode) {
+          const on = isPromotedToL1(node, simEnv);
+          bits.push(`<span class="flag promote${on ? " on" : ""}" title="${tip}">${on ? "L1 now" : "L2 only"}</span>`);
+        } else {
+          bits.push(`<span class="flag promote" title="${tip}">promote</span>`);
+        }
       }
       if (node.requiresConfirm) bits.push(`<span class="flag confirm">arm-confirm</span>`);
       if (node.badge) bits.push(`<span class="flag" title="badge: ${escapeAttr(node.badge)}">badge</span>`);
@@ -699,6 +725,20 @@
       return lines.join("\n");
     }
 
+    function placementTip(node) {
+      const pl = node.placement;
+      if (!pl) return "";
+      const lines = [`home: ${pl.home || "l2"}`, `parent: ${pl.parent || "—"}`];
+      (pl.promoteToL1When || []).forEach((p, i) => {
+        const parts = Object.keys(p).map(k => {
+          const val = Array.isArray(p[k]) ? p[k].join("|") : p[k];
+          return `${k}=${val}`;
+        });
+        lines.push(`promoteToL1When[${i}]: ${parts.join(" ∧ ")}`);
+      });
+      return lines.join("\n");
+    }
+
     function visibilityDetailHtml(node) {
       const v = node.visibility;
       if (!v && !hasVisibilityGate(node)) return "";
@@ -717,13 +757,40 @@
       const composed = simEnvActive()
         ? (isVisibleInEnv(node, simEnv) ? "would compose" : "filtered out")
         : "— (set Simulate env)";
-      return `
-          <dt>Visibility</dt>
-          <dd>
-            default <code>${v.default || "visible"}</code>
-            ${when.length ? ` · when (OR): ${whenHtml}` : " · no when (always default)"}
-            ${simEnvActive() ? `<div style="margin-top:4px;color:var(--muted)">Sim: ${composed}</div>` : ""}
-          </dd>`;
+      return `<dt>Visibility</dt><dd>
+        default <code>${escapeAttr(v.default || "visible")}</code><br>
+        when: ${whenHtml}<br>
+        sim: <strong>${composed}</strong>
+      </dd>`;
+    }
+
+    function placementDetailHtml(node) {
+      const pl = node.placement;
+      if (!pl) return "";
+      const when = Array.isArray(pl.promoteToL1When) ? pl.promoteToL1When : [];
+      let whenHtml = "—";
+      if (when.length) {
+        whenHtml = `<ul style="margin:0;padding-left:16px">${when.map(p => {
+          const parts = Object.keys(p).map(k => {
+            const val = Array.isArray(p[k]) ? `[${p[k].join(", ")}]` : String(p[k]);
+            return `<code>${k}</code>=${val}`;
+          });
+          return `<li>${parts.join(" ∧ ")}</li>`;
+        }).join("")}</ul>`;
+      }
+      let simLine = "— (set Simulate env + mode)";
+      if (simEnvActive() && simEnv.mode) {
+        simLine = isPromotedToL1(node, simEnv)
+          ? "promoted onto L1 for this env"
+          : "L2 only for this env (not on L1)";
+      }
+      return `<dt>Placement</dt><dd>
+        home <code>${escapeAttr(pl.home || "l2")}</code>
+        · parent <code>${escapeAttr(pl.parent || "")}</code><br>
+        promoteToL1When: ${whenHtml}<br>
+        sim: <strong>${simLine}</strong><br>
+        <span style="color:var(--muted)">Promotion ≠ visibility — chip always stays under its L2 parent.</span>
+      </dd>`;
     }
 
     function presentationBadge(node) {
@@ -985,7 +1052,7 @@
 
     function renderSurfaceMap() {
       const surfaces = [
-        { id: "pill.surface.viewfinder", name: "Viewfinder", sub: "Anchors + Misc (Mic when video/livePhoto)" },
+        { id: "pill.surface.viewfinder", name: "Viewfinder", sub: "Capture mode + Misc (Mic promotes on video/live)" },
         { id: "pill.surface.lightTable", name: "Light Table", sub: "Shared + 3 contexts" },
         { id: "pill.surface.stream", name: "Stream", sub: "Direction · Select · Filters · Clicks · Misc" }
       ];
@@ -1014,6 +1081,9 @@
       const envHidden = simEnvActive() && hasVisibilityGate(node) && !isVisibleInEnv(node, simEnv)
         ? " env-hidden"
         : "";
+      const promoteL2Only = simEnvActive() && simEnv.mode && hasPromotion(node) && !isPromotedToL1(node, simEnv)
+        ? " promote-l2-only"
+        : "";
       const sel = selectedId === node.id ? " selected" : "";
       const twist = hasKids
         ? `<span class="twist">${isOpen ? "▼" : "▶"}</span>`
@@ -1025,7 +1095,7 @@
       const icon = iconHtml(node);
 
       let html = `<li class="node" data-id="${node.id}">
-        <div class="node-row${sel}${dim}${envHidden}">
+        <div class="node-row${sel}${dim}${envHidden}${promoteL2Only}">
           ${twist}
           ${ref}
           ${icon}
@@ -1090,6 +1160,7 @@
           <dt>Durable</dt><dd>${node.durable ? "yes" : "no"}</dd>
           <dt>Conditional</dt><dd>${node.conditional ? `<code>${node.conditional}</code>` : "—"}</dd>
           ${visibilityDetailHtml(node)}
+          ${placementDetailHtml(node)}
           <dt>Badge</dt><dd>${node.badge ? `<code>${node.badge}</code>` : "—"}</dd>
           <dt>Arm-confirm</dt><dd>${node.requiresConfirm ? "yes" : "no"}</dd>
           <dt>Inherits</dt><dd>${node.inherits ? `<code>${node.inherits}</code>` : "—"}</dd>
@@ -1118,7 +1189,7 @@
         }).join("");
         return `<tr class="clickable" data-id="${ex.surface ? "pill.surface." + ex.surface : ""}">
           <td><code>${ex.id}</code></td>
-          <td>${ex.surface}${ex.context ? " · " + ex.context : ""}</td>
+          <td>${ex.surface}${ex.context ? " · " + ex.context : ""}${ex.mode ? " · mode=" + ex.mode : ""}</td>
           <td><div class="bar-preview">${chips}</div></td>
           <td style="color:var(--muted);font-size:12px">${ex.note || ""}</td>
         </tr>`;

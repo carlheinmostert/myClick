@@ -1,0 +1,163 @@
+import XCTest
+@testable import MyClick
+
+/// Pure composition helpers for the redesigned Floating Tool Pill (model v11+).
+final class PillCompositionTests: XCTestCase {
+
+    func test_exclusiveToggle_opensAndCloses() {
+        XCTAssertEqual(PillComposition.exclusiveToggle(openID: nil, tappedID: "faces"), "faces")
+        XCTAssertNil(PillComposition.exclusiveToggle(openID: "faces", tappedID: "faces"))
+        XCTAssertEqual(PillComposition.exclusiveToggle(openID: "faces", tappedID: "styles"), "styles")
+    }
+
+    func test_micPromotesOnlyForVideoAndLive() {
+        let placement = PillPlacement(
+            parent: "pill.surface.viewfinder.l1.misc",
+            promoteToL1When: [PillEnvPredicate(surface: .viewfinder, mode: ["video", "live"])]
+        )
+        let photo = PillComposeEnv(surface: .viewfinder, mode: "photo")
+        let video = PillComposeEnv(surface: .viewfinder, mode: "video")
+        let live = PillComposeEnv(surface: .viewfinder, mode: "live")
+        XCTAssertFalse(PillComposition.shouldPromote(placement: placement, env: photo))
+        XCTAssertTrue(PillComposition.shouldPromote(placement: placement, env: video))
+        XCTAssertTrue(PillComposition.shouldPromote(placement: placement, env: live))
+    }
+
+    func test_viewfinderCompose_micOnL1OnlyWhenPromoted() {
+        var mode = CaptureMode.photo
+        let chrome = PillChromeBuilders.viewfinder(
+            captureMode: mode,
+            micEnabled: { true },
+            onMicToggle: {},
+            onSelectMode: { mode = $0 }
+        )
+        let photoEnv = PillComposeEnv(surface: .viewfinder, mode: "photo")
+        let photoL1 = PillComposition.composeL1(chrome: chrome, env: photoEnv).map(\.id)
+        XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.captureMode"))
+        XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.misc"))
+        XCTAssertFalse(photoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
+
+        let videoEnv = PillComposeEnv(surface: .viewfinder, mode: "video")
+        let videoL1 = PillComposition.composeL1(chrome: chrome, env: videoEnv).map(\.id)
+        XCTAssertTrue(videoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
+    }
+
+    func test_lightTable_miscDoesNotDuplicateFacesOrStyles() {
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) },
+            appDefaultStyle: { .mosaic(.square) },
+            applyStyle: { _ in },
+            dofOn: { false }, toggleDoF: {},
+            dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, toggleRemove: {},
+            removeBrushOn: { false }, toggleRemoveBrush: {},
+            undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {},
+            shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+        XCTAssertTrue(PillComposition.miscDuplicatesL1(chrome: chrome).isEmpty)
+        let ids = chrome.nodes.map(\.id)
+        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.faces"))
+        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.styles"))
+        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.depthOfField"))
+        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.remove"))
+        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.misc"))
+    }
+
+    func test_undoVisibleOnlyWhenStackNonEmpty() {
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) },
+            appDefaultStyle: { .mosaic(.square) },
+            applyStyle: { _ in },
+            dofOn: { false }, toggleDoF: {},
+            dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, toggleRemove: {},
+            removeBrushOn: { false }, toggleRemoveBrush: {},
+            undoAvailable: { true }, undoDepth: { 2 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {},
+            shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+        let empty = PillComposeEnv(surface: .table, context: "strip", undoStackNonEmpty: false)
+        let full = PillComposeEnv(surface: .table, context: "strip", undoStackNonEmpty: true)
+        XCTAssertFalse(PillComposition.composeL1(chrome: chrome, env: empty)
+            .contains { $0.id.contains(".undo") })
+        XCTAssertTrue(PillComposition.composeL1(chrome: chrome, env: full)
+            .contains { $0.id.contains(".undo") })
+    }
+
+    func test_drillInPlace_andBack() {
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) },
+            appDefaultStyle: { .mosaic(.square) },
+            applyStyle: { _ in },
+            dofOn: { false }, toggleDoF: {},
+            dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, toggleRemove: {},
+            removeBrushOn: { false }, toggleRemoveBrush: {},
+            undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {},
+            shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+        let env = PillComposeEnv(surface: .table, context: "strip")
+        let stylesID = "pill.surface.lightTable.shared.l1.styles"
+        let mosaicID = "pill.surface.lightTable.shared.l1.styles.mosaic"
+        let top = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: stylesID, drillPath: [], env: env)
+        XCTAssertEqual(top?.nodes.map(\.label), ["Mosaic", "Painterly", "Sticker", "App default"])
+        XCTAssertEqual(top?.canGoBack, false)
+
+        let drilled = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: stylesID, drillPath: [mosaicID], env: env)
+        XCTAssertEqual(drilled?.nodes.map(\.label), ["Square", "Hex", "Crystal"])
+        XCTAssertEqual(drilled?.canGoBack, true)
+
+        let path = PillComposition.drill(path: [], into: mosaicID, kind: .branch)
+        XCTAssertEqual(PillComposition.drillBack(path), [])
+    }
+
+    func test_stream_singleDownload_gatedBySelection() {
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" },
+            directionWord: { "Both" },
+            setDirection: { _ in },
+            currentDirection: { "both" },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, setHeart: { _ in },
+            showHiddenOn: { false }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] },
+            toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {}
+        ))
+        let none = PillComposeEnv(surface: .stream, selectionCount: 0)
+        let some = PillComposeEnv(surface: .stream, selectionCount: 2)
+        let miscOpen = "pill.surface.stream.l1.misc"
+        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: none)?
+            .map(\.id) ?? []
+        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: some)?
+            .map(\.id) ?? []
+        XCTAssertFalse(noneL2.contains { $0.contains("download") })
+        XCTAssertTrue(someL2.contains { $0.contains("download") })
+        XCTAssertTrue(someL2.contains { $0.contains("retract") })
+    }
+
+    func test_captureModeSelection_collapses() {
+        let a = CaptureModeSelection.resolveTap(current: .photo, tapped: .video)
+        XCTAssertEqual(a.mode, .video)
+        XCTAssertFalse(a.keepExpanded)
+        let b = CaptureModeSelection.resolveTap(current: .live, tapped: .live)
+        XCTAssertEqual(b.mode, .live)
+        XCTAssertFalse(b.keepExpanded)
+    }
+}

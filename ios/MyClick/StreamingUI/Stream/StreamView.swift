@@ -742,11 +742,12 @@ struct StreamView: View {
                         coordinateSpaceName: Self.streamPillSpace,
                         restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
                         onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                        // K36b: the myClick (Clicks-hub) + Settings controls ride the Stream toolbar too, so they
-                        // are reachable independent of surface. nil in the dev rig (no viewfinder model in scope).
-                        // Ordered before `streamChrome` to match FloatingToolPill's memberwise-init parameter order.
-                        streamChrome: streamChrome,
-                        systemControls: systemControls
+                        systemControls: systemControls,
+                        chrome: streamPillChrome,
+                        composeEnv: PillComposeEnv(
+                            surface: .stream,
+                            selectionCount: model.batchDownloadCount
+                        )
                     )
                     .coordinateSpace(name: Self.streamPillSpace)
                 }
@@ -774,18 +775,58 @@ struct StreamView: View {
                       height: max(0, f.height - top - bottom))
     }
 
-    /// Build the pill's Stream chrome from the live model — pure closures into `StreamViewModel`, rebuilt each
-    /// render so the pill always reads the current direction / filters / zoom / selection.
+    /// Build the redesigned Stream pill chrome (Direction · Select · Filters · Clicks · Misc).
+    private var streamPillChrome: PillChrome {
+        let clicks = model.clicks
+        let sel = model.selectedEntry()
+        return PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { model.side.directionGlyph },
+            directionWord: { model.side.directionWord },
+            setDirection: { raw in
+                if let side = StreamSide(rawValue: raw) {
+                    withAnimation { model.side = side }
+                }
+            },
+            currentDirection: { model.side.rawValue },
+            selectOn: { model.selectMode },
+            setSelect: { on in withAnimation { model.setSelectMode(on) } },
+            heartOn: { model.heartFilterOn },
+            setHeart: { on in withAnimation { model.heartFilterOn = on } },
+            showHiddenOn: { model.showHiddenPhotos },
+            setShowHidden: { on in withAnimation { model.showHiddenPhotos = on } },
+            unseenOn: { model.unseenFilterOn },
+            unseenCount: { model.inboundUnseenCount },
+            setUnseen: { on in withAnimation { model.unseenFilterOn = on } },
+            clickChips: {
+                clicks.map { c in (id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id)) }
+            },
+            toggleClick: { idString in
+                if let c = clicks.first(where: { $0.id.uuidString == idString }) {
+                    withAnimation { model.toggleHidden(c.id) }
+                }
+            },
+            selectionCount: { model.batchDownloadCount },
+            canDownload: { sel != nil || model.batchDownloadCount > 0 },
+            onDownload: {
+                if model.batchDownloadCount > 0 {
+                    model.batchDownloadSelected()
+                } else if let s = sel {
+                    model.download(s.id)
+                }
+            },
+            canRetract: { sel?.side == .outbound },
+            onRetract: { if let s = sel { model.retract(s.id) } }
+        ))
+    }
+
+    /// Legacy StreamPillChrome — retained for any mid-migration callers; Stream pill now uses `streamPillChrome`.
     private var streamChrome: StreamPillChrome {
         let clicks = model.clicks
         let sel = model.selectedEntry()
         return StreamPillChrome(
-            // DIRECTION (item 5) — the tri-state button (Both / In / Out). The glyph + word come straight off
-            // the enum; a tap cycles `Both -> In -> Out -> Both` via the model.
             directionGlyph: model.side.directionGlyph,
             directionWord: model.side.directionWord,
             cycleDirection: { withAnimation { model.cycleSide() } },
-            // SELECT (item 5) — the toolbar toggle. OFF: tap peeks; ON: tap multi-selects.
             selectOn: model.selectMode,
             setSelectMode: { on in withAnimation { model.setSelectMode(on) } },
             selectionCount: model.batchDownloadCount,
@@ -799,12 +840,10 @@ struct StreamView: View {
                     withAnimation { model.toggleHidden(c.id) }
                 }
             },
-            // HEART FILTER (Heart Slice A) — one toggle: off = show all, on = show only effectively-hearted.
             heartFilterOn: model.heartFilterOn,
             setHeartFilter: { on in withAnimation { model.heartFilterOn = on } },
             showHiddenPhotos: model.showHiddenPhotos,
             setShowHiddenPhotos: { on in withAnimation { model.showHiddenPhotos = on } },
-            // UNSEEN FILTER (#51) — count circle + tap filters feed to unseen-only.
             unseenFilterOn: model.unseenFilterOn,
             unseenCount: model.inboundUnseenCount,
             setUnseenFilter: { on in withAnimation { model.unseenFilterOn = on } },

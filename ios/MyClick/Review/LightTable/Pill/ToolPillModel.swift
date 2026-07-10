@@ -265,8 +265,9 @@ enum PillIdentity {
 /// `ToggleSpec` owns BOTH its `onGlyph`/`offGlyph` for the small surfaces AND its `cardIcon` for the card), so
 /// renaming or re-iconing a toggle still touches exactly one place.
 enum ToolIconKind: Equatable {
-    case manualObscure   // a face being blurred under a fingertip
-    case faceMarkers     // a face inside a marker box, under a fingertip
+    case faces           // shared FaceGlyph only (no frame) — L1 Faces branch (#49)
+    case manualObscure   // a face being blurred under a fingertip / Face blur (#13)
+    case faceMarkers     // a face inside a marker box, under a fingertip / Face markers (#14)
     case keepAll         // photos pegged to a washing line
     case shredAll        // a photo fed up through a dotted laser into strips
     case developAll      // a pegged print released DOWN off the line into the developing tray (out to Photos)

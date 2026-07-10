@@ -38,6 +38,7 @@ struct ToolIconView: View {
     var body: some View {
         Group {
             switch kind {
+            case .faces:         FaceGlyph(tint: tint, size: size)   // L1 Faces (#49) — bare face, no frame
             case .manualObscure: ManualObscureGlyph(on: on, tint: tint, size: size)
             case .faceMarkers:   FaceMarkersGlyph(on: on, tint: tint, size: size)
             case .keepAll:       KeepAllGlyph(tint: tint, size: size, animate: !reduceMotion)

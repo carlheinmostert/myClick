@@ -1009,37 +1009,32 @@ struct ViewfinderView: View {
             showOfflineBanner: $showOfflineBanner,
             showHub: $showHub,
             bannerTopPadding: deviceSafeArea.top + 44))
-        // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
-        // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
-        // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so
-        // the two never stack. A DRAG still repositions the pill (its snap / persist behaviour is unchanged).
-        // It is the LAST overlay in the chain, so it stays on top of the nav chips above and is always grabbable.
+        // THE FLOATING TOOL PILL on the viewfinder — redesign: L1 Capture mode + Misc (Mic promotes on
+        // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
         .overlay {
             if !model.showReview {
                 GeometryReader { proxy in
                     FloatingToolPill(
                         surface: .viewfinder,
-                        tools: viewfinderTools(),
+                        tools: [],
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
                         restFor: { settings.pillRest(for: $0, orientation: $1) },
                         onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
-                        // K36: the myClick (Clicks-hub) + Settings controls ride the toolbar now (moved off the
-                        // old top-menu nav cluster), so they are reachable regardless of surface. Preserves the
-                        // count, the Clicks hub, the K14 offline indicator + reconnect, and Settings.
-                        systemControls: viewfinderSystemControls
-                        // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
-                        // so the card glyphs and the chevron stay upright on their own.
-                        // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
-                        // solely on RingNavShell's right-edge PeanutHandle (always visible, #329), so there is one
-                        // discoverable entry point on the ring rather than a duplicate on the floating bar.
+                        systemControls: viewfinderSystemControls,
+                        chrome: PillChromeBuilders.viewfinder(
+                            captureMode: model.captureMode,
+                            micEnabled: { settings.micEnabled },
+                            onMicToggle: { settings.micEnabled.toggle() },
+                            onSelectMode: { model.captureMode = $0 }
+                        ),
+                        composeEnv: PillComposeEnv(
+                            surface: .viewfinder,
+                            mode: model.captureMode.rawValue
+                        )
                     )
-                    // The named space rides the pill (which fills the full-screen GeometryReader), so the bar's
-                    // position and its drag share ONE physical-screen-aligned origin — no jump on drag-start.
                     .coordinateSpace(name: Self.viewfinderPillSpace)
                 }
-                // The pill's GeometryReader covers the FULL physical screen (AH3): proxy.size is the whole
-                // screen and its origin is the physical top, so the bar can be dragged edge to edge.
                 .ignoresSafeArea()
             }
         }
