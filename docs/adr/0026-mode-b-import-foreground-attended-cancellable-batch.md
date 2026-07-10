@@ -2,6 +2,8 @@
 
 *Status: Proposed (2026-06-30). Mode B import today is a synchronous in-app loop with no cancel, no time estimate, no keep-awake, and no defined backgrounding behaviour — which bites on a real 200-photo school batch on an iPhone 12 (A14), the stated device floor. This ADR makes import an explicitly **attended, foreground** operation (not a background or async job): the Light Table filling grid is the canonical progress surface; it shows progress and a **rolling** time estimate (a moving mean of per-image durations times the photos remaining); **cancel** is finish-current-then-stop and non-destructive (each photo is independently sealed to the encrypted pocket as it completes, so a cancelled batch leaves a clean partial result); the screen is kept awake via `UIApplication.isIdleTimerDisabled` set-and-restore in a `defer`; backgrounding is handled with a `beginBackgroundTask` grace window plus resume-from-pocket-journal, with the assertion always ended; failed photos show as error cells rather than aborting the batch. No new persistence model and no protocol or data-flow change (recorded here explicitly as a no-op). Tracks feedback item #19.*
 
+*Amended 2026-07-10: the attended/cancellable batch decision is unchanged. The historical phrase "chosen Click's roster" below is superseded for recognition context: Mode B now automatically resolves the signed-in photographer's accepted, premises-scoped `can_capture` union (including unrestricted Clicks) and freezes it at batch start. There is no manual Click picker. Normative mechanism: `myclick-protocol` §7.9, [PR #11](https://github.com/carlheinmostert/myclick-protocol/pull/11).*
+
 ## Table of contents
 
 1. [Context](#1-context)
@@ -20,7 +22,7 @@
 
 ## 1. Context
 
-Mode B is the school import path: a batch of externally-taken photos (a DSLR shoot, a WeTransfer delivery) is brought into myClick, processed in-memory against the chosen Click's roster, and the obscured output exported — replacing the manual spreadsheet-and-Photoshop workflow schools do today (CLAUDE.md, Mode B import; founding brief). The realistic batch size is large: a school photography session is hundreds of frames, and the device floor is the **iPhone 12 (A14)** — the slowest hardware we promise to support.
+Mode B is the school import path: a batch of externally-taken photos (a DSLR shoot, a WeTransfer delivery) is brought into myClick, processed in-memory against its recognition context, and the obscured output exported — replacing the manual spreadsheet-and-Photoshop workflow schools do today (CLAUDE.md, Mode B import; founding brief). The realistic batch size is large: a school photography session is hundreds of frames, and the device floor is the **iPhone 12 (A14)** — the slowest hardware we promise to support.
 
 Today's importer is a **synchronous in-app loop**: it iterates the picked photos, runs detection / embedding / obscure / seal on each, and returns when done. That is fine for a handful of photos on fast hardware, and it is wrong for the real case:
 
@@ -63,7 +65,7 @@ A photo that fails to process (a corrupt file, an unreadable format) is shown as
 
 ## 3. What does not change
 
-**No new persistence model. No protocol or data-flow change. This is recorded explicitly as a no-op on the crypto and data-flow contract.** Mode B still processes in-memory, never retains the imported original, creates no persistent biometric for unconsented faces, and seals the obscured output to the existing encrypted pocket via the existing per-item sidecar journal ([ADR-0008](0008-pocket-metadata-per-item-sidecars.md)). The provenance stamp ([ADR-0014](0014-unified-photo-provenance.md)) is written exactly as before. `PROTOCOL.md` is **unchanged** — this ADR adds no key material, no new sealed artifact, no new server data-flow. It is purely an operational-robustness change to the import loop's lifecycle.
+**No new persistence model. No protocol or data-flow change was introduced by this ADR. This is recorded explicitly as a no-op on the crypto and data-flow contract.** Mode B still processes in-memory, never retains the imported original, creates no persistent biometric for unconsented faces, and seals the obscured output to the existing encrypted pocket via the existing per-item sidecar journal ([ADR-0008](0008-pocket-metadata-per-item-sidecars.md)). The provenance stamp ([ADR-0014](0014-unified-photo-provenance.md)) is written exactly as before. The later 2026-07-10 recognition-context amendment is normative in `myclick-protocol` §7.9 and does not alter this ADR's persistence or lifecycle decision.
 
 ## 4. Consequences
 
@@ -72,7 +74,7 @@ A photo that fails to process (a corrupt file, an unreadable format) is shown as
 - **Backgrounding is survivable.** A mid-batch app switch or lock no longer risks an indeterminate outcome; the grace window plus journal-resume makes it deterministic, and the background-task assertion is never leaked.
 - **A cancelled or interrupted batch leaves a clean partial result** that is reviewable and resumable, because each photo is independently sealed.
 - **One bad photo no longer kills the batch** — it becomes a visible error cell.
-- **No privacy-posture change.** Because nothing about the in-memory pipeline, the seal, or the data-flow changes, the "what we store" page and `PROTOCOL.md` need no update for this ADR.
+- **No privacy-posture change from this ADR.** Nothing about the in-memory pipeline, seal, or data-flow changes. The later protocol update changes recognition-context selection only.
 
 ## 5. Affected artifacts
 
@@ -81,7 +83,7 @@ A photo that fails to process (a corrupt file, an unreadable format) is shown as
 - **`LightTableView.swift`** — the filling grid as the canonical progress surface, the progress + estimate readout, the cancel control, and error cells.
 - **`RingNavShell.swift`** — hosting/lifecycle of the import surface so the attended foreground posture holds (the import surface stays presented for the duration).
 
-No migration, no `PROTOCOL.md` change, no `data-model.md` change.
+No migration or `data-model.md` change. This ADR itself required no protocol change; the later Mode B recognition-context decision is tracked separately in `myclick-protocol` §7.9.
 
 ## 6. Relates to
 

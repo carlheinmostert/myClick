@@ -2,6 +2,8 @@
 
 > A fresh-session starting point for building Slice 6. The social foundation is live in production; this doc says where we are and how to begin Mode B without re-deriving context.
 
+> **SUPERSEDED 2026-07-10 — historical handover only.** The manual single-Click picker described below is no longer authoritative. Mode B now automatically resolves the signed-in photographer's accepted, premises-scoped `can_capture` union (including unrestricted Clicks) and freezes it at batch start; there is no manual picker. See `myclick-protocol` §7.9 / [PR #11](https://github.com/carlheinmostert/myclick-protocol/pull/11), `CLAUDE.md`, and the current founding brief. The original handover text is preserved below as history.
+
 ## Table of contents
 
 1. [Where we are (2026-06-22)](#where-we-are-2026-06-22)

@@ -1,6 +1,6 @@
 # myClick — v1.0 UX Specification
 
-*Consolidated from the front-end design grilling · v1.2, 2026-05-28 · Author: Carl-Hein Mostert*
+*Consolidated from the front-end design grilling · v1.4, 2026-07-10 · Author: Carl-Hein Mostert*
 
 This document is the durable engineering reference for myClick v1.0's user-facing surfaces. It captures every locked design decision from the 2026-05-27 evening grilling session, organised surface-by-surface rather than branch-by-branch. The companion documents are:
 
@@ -12,6 +12,11 @@ This doc is the *how-it-looks-and-behaves*. Copy decisions defer to the copy gui
 A final section enumerates every extrapolation made autonomously by the sub-agent that drafted this spec, so Carl can confirm or push back surface-by-surface.
 
 ## Revision history
+
+**v1.4 (2026-07-10)** — Mode B context is automatic and frozen; Normal Mode remains planned:
+
+1. **No Mode B Click picker.** Imports resolve the signed-in photographer's accepted `can_capture` union automatically, filtered by active premises and including unrestricted Clicks. The union freezes when the batch starts. (§6.1–§6.2; normative mechanism: `myclick-protocol` §7.9, [PR #11](https://github.com/carlheinmostert/myclick-protocol/pull/11).)
+2. **Normal Mode is not a current control.** Historical discussion of the intended override remains product intent, but current builds fail closed and current Help must not direct users to a Normal Mode control.
 
 **v1.3 (2026-06-26)** — text colour follows its surface (§1.5):
 
@@ -684,51 +689,25 @@ Four supported entry paths, in priority order:
 |---|---|---|
 | Primary | Share-sheet from Files / Photos / AirDrop | Most school workflows; photographer AirDrops or hands over via Files |
 | Secondary | Bottom mode picker on home screen → *"Import"* | The visible-from-camera path |
-| Secondary | Inside a Click's detail page → quick action *"Import photos to this Click"* | Click context pre-selected |
+| Secondary | Inside a Click's detail page → quick action *"Import photos"* | Opens the same automatic-context importer; the page does not pre-select or constrain the recognition union |
 | Tertiary | Files app long-press → *"Open in myClick"* | Standard iOS Open-In pattern |
 
-For the primary path: when myClick is selected as the share-sheet destination, the app launches directly into Mode B's Click context selection screen (skipping the home screen entirely). The Click context selection step runs against all photos selected in the source app.
+For the primary path: when myClick is selected as the share-sheet destination, the app launches directly into Mode B's import warm-up (skipping the home screen entirely). All entry paths use the same automatic context resolution.
 
-### 6.2 Click context selection — smart suggestions
+### 6.2 Automatic recognition context — batch snapshot
 
-After photos load, the system reads EXIF GPS where available and cross-references against the user's Click premises (permanent + currently-active event premises). Photos auto-group by detected location.
+When the operator starts the batch, myClick resolves the recognition context from:
 
-```
-+--------------------------------------------------+
-|  < Process 132 photos                            |
-|                                                  |
-|  47 photos taken at Greenfield Primary School    |
-|     Suggested Click: Greenfield Admin Photos v   |
-|     [ Change Click ]                             |
-|                                                  |
-|  82 photos taken at Crestwood High               |
-|     Suggested Click: Greenfield Admin Photos v   |
-|     (matches event premises:                     |
-|      "Sports Day at Crestwood, 30 May 2026")     |
-|     [ Change Click ]                             |
-|                                                  |
-|  3 photos - location unknown                     |
-|     Pick a Click v                               |
-|     [ Skip these photos ]                        |
-|                                                  |
-|         [        Start processing        ]       |
-+--------------------------------------------------+
-```
+- the signed-in photographer's Click memberships;
+- only `can_capture` grants the photographer has accepted;
+- only Clicks active at the device's current premises; and
+- every unrestricted Click covered by an accepted grant.
 
-| Group | Behaviour |
-|---|---|
-| Each location group | Header shows photo count + detected location; suggested Click dropdown; *"Change Click"* affordance |
-| Event premises match | When a photo's GPS + capture timestamp matches an event premises window, the suggestion mentions it explicitly |
-| Unknown-location group | Header shows *"location unknown"*; user must explicitly pick a Click or skip |
-| No EXIF GPS at all | Falls back to single group: *"location not available — pick a Click"* |
+There is no manual Click picker, suggestion dropdown, or per-photo context override. EXIF GPS and timestamps may be preserved as source metadata, but they do not select or expand the recognition roster.
 
-**"Pick a Click anyway" override** for photos that fall outside any active premises:
+The resolved union is frozen when the batch starts. Moving premises or changing membership or capture grants during processing does not alter the in-progress batch; the next batch resolves a fresh snapshot.
 
-If the user manually selects a Click whose premises don't cover the photo's GPS + timestamp, a confirmation step appears:
-
-> *"Processing photos taken outside Greenfield Admin Photos' active premises. This expands the consent scope for this batch — confirm you have parental consent for this off-premises event."*
-
-with explicit *"Cancel"* / *"I have consent — continue"* buttons. The override is audit-logged.
+If myClick cannot establish a safe premises context or load the required roster snapshot, processing does not start. The error names the missing context and offers retry or cancel; it never falls back to a partial or manually selected roster.
 
 ### 6.3 Processing UX
 

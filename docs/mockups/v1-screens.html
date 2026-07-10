@@ -2204,37 +2204,21 @@ html, body {
                         </div>
                         <div class="suggestion-list">
                             <div class="suggest-group">
-                                <h3 class="count">47 photos at Greenfield Primary</h3>
-                                <div class="loc">EXIF GPS matched to permanent premises</div>
-                                <div class="suggested">Suggested Click</div>
+                                <h3 class="count">Recognition context ready</h3>
+                                <div class="loc">Resolved from your accepted photographer access and current premises</div>
+                                <div class="suggested">Contributing Clicks</div>
                                 <div class="pick-row">
-                                    <div class="pick">Greenfield Admin Photos</div>
-                                    <div class="change">Change</div>
+                                    <div class="pick">Greenfield Admin Photos + My Family</div>
                                 </div>
                             </div>
                             <div class="suggest-group">
-                                <h3 class="count">82 photos at Crestwood High</h3>
-                                <div class="loc">EXIF GPS matched to event premises</div>
-                                <div class="suggested">Suggested Click</div>
-                                <div class="pick-row">
-                                    <div class="pick">Greenfield Admin Photos</div>
-                                    <div class="change">Change</div>
-                                </div>
-                                <div class="match-note">Event: Sports Day at Crestwood, 30 May 2026</div>
-                            </div>
-                            <div class="suggest-group unknown">
-                                <h3 class="count">3 photos — location unknown</h3>
-                                <div class="loc">No EXIF GPS in source files</div>
-                                <div class="suggested">Pick a Click</div>
-                                <div class="pick-row">
-                                    <div class="pick" style="color:var(--ink-3);">No Click selected</div>
-                                    <div class="change">Pick</div>
-                                </div>
-                                <div class="skip">Or: Skip these photos</div>
+                                <h3 class="count">One context for 132 photos</h3>
+                                <div class="loc">This union freezes when processing starts</div>
+                                <div class="match-note">Moving premises or changing access will apply to the next batch.</div>
                             </div>
                         </div>
                         <div class="start-cta-bar">
-                            <div class="btn btn-primary">Start processing 129 photos</div>
+                            <div class="btn btn-primary">Start processing 132 photos</div>
                         </div>
                     </div>
                 </div>
@@ -2244,12 +2228,12 @@ html, body {
         <div class="annot-col">
             <div class="annot">
                 <div class="ref">UX spec §6.2</div>
-                <div class="name">Mode B context suggestion</div>
-                <p class="purpose">After photos load, the system reads EXIF GPS and cross-references against the user's Click premises (permanent + currently-active events). Photos auto-group by detected location. When a photo's GPS + timestamp matches an event premises window, the suggestion mentions the event explicitly.</p>
+                <div class="name">Mode B automatic context</div>
+                <p class="purpose">At batch start, the system resolves the signed-in photographer's accepted can-capture Clicks against the current premises and includes unrestricted Clicks. There is no manual picker or EXIF-driven roster choice.</p>
                 <ul class="callouts">
-                    <li><span class="num">1</span><span><strong>Permanent premises match</strong> — clean auto-suggestion, one tap to confirm.</span></li>
-                    <li><span class="num">2</span><span><strong>Event premises match</strong> — explicitly names the matched event for trust ("Sports Day at Crestwood, 30 May").</span></li>
-                    <li><span class="num">3</span><span><strong>Unknown-location group</strong> — never auto-suggests; user must explicitly pick a Click or skip. The CTA count drops accordingly.</span></li>
+                    <li><span class="num">1</span><span><strong>Identity-derived union</strong> — contributing Clicks come from accepted photographer access, never operator selection.</span></li>
+                    <li><span class="num">2</span><span><strong>Premises-scoped</strong> — active premises and unrestricted Clicks determine the safe roster.</span></li>
+                    <li><span class="num">3</span><span><strong>Frozen per batch</strong> — all selected photos use one snapshot from start to finish.</span></li>
                 </ul>
             </div>
         </div>

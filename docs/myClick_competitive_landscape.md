@@ -45,7 +45,7 @@ How myClick's planned capabilities map against the closest existing products. Le
 | Parent in-app capture camera (Mode A) | Yes | **Yes** | No | No | No | Yes | No |
 | Batch import processing (Mode B) | Yes | Partial (legacy import) | Yes | Yes | Yes | No | Yes |
 | Consent-roster obscuring (keep known, blur the rest) | Yes | **Yes** | **Yes** | **Yes** | **Yes** | No | No |
-| Blur-all-faces baseline | Yes (Normal Mode off) | n/a | n/a | n/a | n/a | Yes | Yes |
+| Blur-all-faces baseline | Yes (planned Normal Mode; not shipped) | n/a | n/a | n/a | n/a | Yes | Yes |
 | On-device only, no cloud | Yes | **Yes** | No (cloud) | No (AWS) | ? | Yes | Mostly cloud/on-prem |
 | E2EE biometric escrow / Secure Enclave | Yes | Partial (iOS-encrypted, local) | No | No | ? | No | No |
 | Multi-member shared circle (the Click) | Yes | No (single user) | Partial (school-scoped) | Partial (SIS-linked) | Partial | No | No |

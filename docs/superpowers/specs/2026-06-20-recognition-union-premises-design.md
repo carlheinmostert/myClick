@@ -1,6 +1,6 @@
 # Recognition — Automatic Premises-Scoped Union (design)
 
-**Status:** Approved design — 2026-06-20. Pre-implementation. Design only — no app code in this document. Next step: an implementation plan (writing-plans), then the feature-branch → staging build flow.
+**Status:** Approved design — 2026-06-20. Implemented for Mode A. **Amended 2026-07-10:** the Mode B deferral in this historical slice scope is superseded. Mode B now uses this same automatic premises-scoped union, resolved from the signed-in photographer's accepted `can_capture` grants (including unrestricted Clicks) and frozen at batch start. Normative mechanism: `myclick-protocol` §7.9, [PR #11](https://github.com/carlheinmostert/myclick-protocol/pull/11).
 
 This spec replaces Mode A's single manually-stamped "active Click" recognition context with the model the founding brief and `PROTOCOL.md` already describe: **recognition is computed from photographer identity, automatically.** The recognition set is the *union* of every Click the photographer can capture under, each scoped by its *premises* (location), de-duplicated by person. There is no shutter-time Click picker; a viewfinder chip shows which Clicks are contributing right now, and post-shutter review allows per-capture Click exclusion.
 
@@ -54,8 +54,8 @@ The crypto is already multi-Click-capable: `decryptRoster` is *per-Click* and pu
 - The viewfinder chip listing the currently-contributing Clicks; post-shutter per-capture Click exclusion.
 - Retiring `clickStamp.activeClickID` from *recognition*, while keeping enrolment's "home (family) Click" target intact under a clearer name.
 
-**Out (deferred — see §14):**
-- Mode B is unchanged (it already uses the explicitly-selected Click; `PROTOCOL.md` §7.8).
+**Out at the time of this slice (see §14):**
+- Mode B was deferred from this implementation slice. **Superseded 2026-07-10:** it now uses the same automatic union, frozen at import-batch start; there is no manual picker.
 - No event-premises `start_at/end_at` *scheduling* UI; the on-device evaluator already honours the window (the `event` kind is time-bounded), but authoring events stays as-is.
 - No `EventExclusion` per-child opt-out enforcement in recognition (the roster already excludes a non-approved child; event-level exclusion is a later premises refinement).
 - No background/always-on location, no geofence wake. Location is sampled only while the camera is foreground-active (§5).
@@ -249,7 +249,7 @@ Recognition truth is **device-only** — the simulator has no Secure Enclave, so
 
 ## 14. Non-goals (deliberately deferred) {#14-non-goals}
 
-- **Mode B** — unchanged; it keeps the explicitly-selected Click (`PROTOCOL.md` §7.8).
+- **Mode B (historical non-goal for this slice).** **Superseded 2026-07-10:** Mode B now uses the same automatic premises-scoped union and freezes it at batch start (`myclick-protocol` §7.9).
 - **Background / always-on location, geofence wake** — not in v1; location is foreground/camera-active only.
 - **Premises-encryption** — v2 (`PROTOCOL.md` §5.5).
 - **`EventExclusion` enforcement in recognition** — deferred; the roster already gates on approved opt-in.

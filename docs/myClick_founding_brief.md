@@ -1,12 +1,19 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.7, 2026-06-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2.8, 2026-07-10*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.8 — 2026-07-10 (Mode B automatic union; Normal Mode remains planned)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §3 Mode B + event-premises workflow + audit description + §16 v1.0 scope | Mode B asked the operator to select one Click context for an import batch. | Mode B now resolves the signed-in photographer's accepted `can_capture` Click union automatically, filtered by active premises and including unrestricted Clicks, then freezes that context when the batch starts. There is no manual Click picker. | Carl confirmed the current automatic-union implementation as authoritative. The normative mechanism landed first in `myclick-protocol` §7.9 via [PR #11](https://github.com/carlheinmostert/myclick-protocol/pull/11). |
+| §3 Mode A + §16 v1.0 scope | Normal Mode was described as a current per-capture viewfinder control. | The product intent is retained, but clearly marked **planned and not shipped**. | Current builds expose no Normal Mode control; current Help must not instruct users to find one. |
 
 ### v2.7 — 2026-06-27 (guardian opt-in is immediate; admin curates by removal)
 
@@ -159,11 +166,11 @@ The result: the union of opted-in members across all those active Clicks gets re
 
 This means you never have to manually select "which Click am I shooting under" before taking a photo. Your identity as a capturer, plus where you are, already defines the recognition universe. The viewfinder shows a small chip listing which Clicks are currently active, so you can see what's contributing. For the rare case where you want to exclude one (e.g., a school staffer taking a personal photo on school grounds), the post-shutter review screen lets you drop a Click's contribution from this specific capture before commit.
 
-A **"Normal mode" override** in the viewfinder disables Safe Mode entirely for a single capture, for solo photos that don't need it (e.g. a still life of a birthday cake). Default is always-on; override is the exception.
+A **"Normal mode" override is planned, not shipped**. The intended control would disable obscuring for a single capture, for solo photos that do not need it (e.g. a still life of a birthday cake). Current builds have no such viewfinder control and remain fail-closed.
 
 ### Mode B — Import processing
 
-The school workflow. You import a batch of photos — from a professional photographer's shoot delivered on SD card or via AirDrop, from your own camera roll, from WeTransfer or Dropbox — into myClick. You select which Click context to process the batch under. myClick processes each photo (detecting faces, comparing against the Click's opted-in roster, obscuring non-matches) and writes the obscured versions out.
+The school workflow. You import a batch of photos — from a professional photographer's shoot delivered on SD card or via AirDrop, from your own camera roll, from WeTransfer or Dropbox — into myClick. At batch start, myClick automatically resolves the signed-in photographer's accepted `can_capture` Click union, filtered by active premises and including unrestricted Clicks, and freezes that context for the batch. There is no manual Click picker. myClick processes each photo against the frozen union (detecting faces, comparing against its opted-in rosters, obscuring non-matches) and writes the obscured versions out.
 
 This replaces what schools today do manually with a spreadsheet and Photoshop. Mode B is faster, more accurate, and carries the same identity-free, in-file provenance stamp that every photo myClick develops carries (see "What's actually written on the photo" below) — an audit trail that survives into the school's CMS without writing any name onto the file.
 
@@ -261,7 +268,7 @@ The system then activates the event premises for the time window, pushes a notif
 
 The parent does **not** need to re-consent. Consent extends implicitly from the original Click opt-in, because the same controller is processing the same child for the same purpose. The parent retains an easy per-event opt-out at any point, which honours POPIA's principle that consent must be withdrawable and balances against the principle that consent for the same party + same purpose is not unreasonable to assume continues. The notification is the contemporaneous record that the parent was made aware.
 
-**Mode B import scope.** Mode B processes against the Click's full active scope at import time — permanent premises plus any active event premises whose window covers the photo's capture timestamp. For an away match, the school must define the event premises **before** importing the photographer's batch. Mode B warns (or rejects, depending on settings) if a batch's geo-tags and timestamps fall outside the Click's active scope.
+**Mode B import scope.** Mode B uses the same identity-derived, premises-scoped union as Mode A: the signed-in photographer's accepted `can_capture` Clicks that are active at the device's current location, plus unrestricted Clicks. It resolves and freezes that union when the batch starts; photo EXIF location and timestamp do not select or expand the roster. For an away match, the school must define and activate the event premises **before** the photographer starts the import batch while at that premises. If a safe premises context or required roster cannot be established, the batch does not start.
 
 **Edge cases worth being explicit about.**
 
@@ -549,7 +556,7 @@ Reasoning:
 - Solo-family enrolment (parent enrolling self + children): email confirmation + checkbox + 5-second read-back screen (audit-loggable consent moment)
 - Pro / Click joiner: credit card on file via subscription + email + checkbox — the CC adds identity verification, hitting the COPPA-gold-standard if/when we expand to the US
 - Capturer role acceptance (any member granted `can_capture` by an admin): explicit two-sided consent. The admin proposes; the proposed capturer accepts via a screen that explains the responsibility. Audit-logged.
-- Mode B import: each import is logged with the Click context selected and the operator's account ID. The school is the data controller; myClick is the data processor; both roles are explicit in the school's onboarding.
+- Mode B import: each import is logged with the automatically resolved, frozen Click-union context and the operator's account ID. The school is the data controller; myClick is the data processor; both roles are explicit in the school's onboarding.
 
 ### Age of self-determination handover
 
@@ -676,7 +683,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 - Video lands in Photos immediately with "myClick applied" badge → scrub-review in app
 - Audio captured + viewfinder disclosure banner
 - Identity-free in-file provenance stamp on every developed photo (EXIF `UserComment` + XMP; mode, opaque Click ids, kept/obscured counts, date, app version — no names)
-- "Normal mode" override toggle per-capture
+- "Normal mode" override toggle per-capture — **planned, not shipped in the current build**
 - **Active-Clicks chip in viewfinder** — small pill showing which Clicks are currently contributing to the recognition set
 - **Per-capture Click exclusion** via post-shutter review (drop a Click from this specific photo)
 - Lens switching (ultra-wide, wide, tele where available)
@@ -686,8 +693,8 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 
 - HEIC and JPEG support at v1.0 (RAW deferred to v1.2)
 - Single-photo and batch import via Files app integration + iOS share sheet
-- Explicit Click context selection at import time
-- Batch processing in background with progress indicator
+- Automatic accepted-`can_capture` union, filtered by active premises and including unrestricted Clicks; frozen at batch start, with no manual picker
+- Foreground, attended processing with the Light Table filling grid as progress
 - Review-by-grid screen for the batch, flagging low-confidence matches
 - Bulk export to user-selected folder or Apple Photos
 - Identity-free in-file provenance stamp per photo (the same stamp Mode A writes) + an on-device, on-demand batch report read back from the stamps

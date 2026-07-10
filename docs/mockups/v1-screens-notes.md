@@ -19,7 +19,7 @@ The aesthetic is Apple-native iOS with the three myClick twists from §1 of the 
 | 5 | Active-Clicks slide-up sheet | §2.3 | 2 |
 | 6 | Post-shutter review with detection rings | §2.7 | 2 |
 | 7 | Click detail page (long-scroll admin surface) | §5.2 | 2 |
-| 8 | Mode B suggestion (EXIF-GPS grouping) | §6.2 | 2 |
+| 8 | Mode B automatic recognition context | §6.2 | 2 |
 | 9 | Click-creation fork (3-card category picker) | §3.2 | 3 |
 
 ## Screens skipped
@@ -68,9 +68,9 @@ The aesthetic is Apple-native iOS with the three myClick twists from §1 of the 
 
 20. **Quick actions: four equal-width cards in a single row** rather than the icons-with-labels-stacked layout common in iOS apps. Each card has a 26×26 accent-coloured icon block at the top and a short label below. The icon glyphs are unicode `↓ + @ ©` as crude stand-ins — these would be SF Symbols in the real app, but unicode keeps the file self-contained.
 
-21. **Mode B suggestion: three cards, vertically stacked**, with the unknown-location card explicitly different (greyed pick, red "skip these photos" link). The matched-event card carries an italic "Event: Sports Day at Crestwood, 30 May 2026" line in the brand accent — that match-note is the thing that makes the EXIF-GPS suggestion feel intelligent rather than mechanical.
+21. **Mode B context: two cards, vertically stacked.** The first names the automatically contributing Click union resolved from accepted photographer access and current premises; the second explains that the context freezes at batch start. There is no picker or EXIF-driven roster choice.
 
-22. **CTA on the Mode B suggestion shows "129" not "132"** — implicitly subtracting the 3 unknown-location photos that haven't been routed yet. A small touch but it shows the feature reads its own state.
+22. **CTA on the Mode B context shows all 132 selected photos.** Every item uses the same frozen batch snapshot; missing EXIF does not remove an item or force manual routing.
 
 23. **Click-creation fork: card UI** with a name in the display face, a 2-line description, and a meta line summarising the defaults. UX spec §3.2 doesn't dictate the visual form of the fork — I picked cards over a list because each card needs enough explanation to make the implications legible up front.
 
