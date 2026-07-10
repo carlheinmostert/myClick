@@ -600,22 +600,51 @@ struct FloatingToolPill: View {
         .frame(height: barHeight)
     }
 
-    /// Trailing L1 collapse control — chevron-down disc; collapses the entire FT to Tools Capsule.
+    /// Trailing L1 collapse control — chevron-down disc. Tap collapses to Tools Capsule; drag
+    /// repositions the bar (same free-float as the collapsed capsule / grip).
     private var collapseHandleChip: some View {
-        Button { setCollapsed(true) } label: {
-            ZStack {
-                Circle()
-                    .fill(Color.white.opacity(0.12))
-                    .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: collapseHandleSize * 0.42, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: collapseHandleSize, height: collapseHandleSize)
+        ZStack {
+            Circle()
+                .fill(Color.white.opacity(0.12))
+                .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
+            Image(systemName: "chevron.down")
+                .font(.system(size: collapseHandleSize * 0.42, weight: .semibold))
+                .foregroundStyle(.white)
         }
-        .buttonStyle(.plain)
+        .frame(width: collapseHandleSize, height: collapseHandleSize)
+        .contentShape(Circle())
+        .highPriorityGesture(collapseHandleGesture)
         .accessibilityIdentifier("toolbar.handle.collapse")
         .accessibilityLabel("Collapse toolbar")
+        .accessibilityHint("Drag to move the toolbar")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// Collapse-handle drag to reposition; a tap (sub-threshold travel) collapses.
+    private var collapseHandleGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(coordinateSpaceName))
+            .onChanged { value in
+                if dragCentre == nil {
+                    dragStartBase = PillFloat.resolve(anchorUnit: restFor(surface, orientation).anchorUnit,
+                                                      in: safeFrame, size: barSize, margin: dropMargin)
+                }
+                dragCentre = CGPoint(x: dragStartBase.x + value.translation.width,
+                                     y: dragStartBase.y + value.translation.height)
+            }
+            .onEnded { value in
+                let travel = hypot(value.translation.width, value.translation.height)
+                if travel < 8 {
+                    dragCentre = nil
+                    setCollapsed(true)
+                    return
+                }
+                let dropped = CGPoint(x: dragStartBase.x + value.translation.width,
+                                      y: dragStartBase.y + value.translation.height)
+                let clamped = PillFloat.clampCentre(dropped, in: safeFrame, size: barSize, margin: dropMargin)
+                let unit = PillFloat.normalize(centre: clamped, in: safeFrame)
+                onRestChanged(surface, orientation, PillRest(anchorUnit: unit, edge: .top))
+                dragCentre = nil
+            }
     }
 
     private func handleChromeL1Tap(_ node: PillNode) {
