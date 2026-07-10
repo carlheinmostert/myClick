@@ -43,6 +43,21 @@
             "home"
           ],
           "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
+        },
+        {
+          "hash": "e74a3219cca05f8f519379cfbab3251f411c81baf81d506f6b130422f3aca4ae",
+          "id": "tap-only-ring-handles",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "home"
+          ],
+          "statement": "Each primary surface has tap-only Bean edge handles that route directly to the destination shown, including wrapping between Stream and Light Table."
         }
       ],
       "failures": [],
