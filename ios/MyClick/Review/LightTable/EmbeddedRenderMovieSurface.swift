@@ -30,6 +30,14 @@ final class EmbeddedRenderMovieController: ObservableObject {
     @Published private(set) var loadedFrameID: UUID?
     /// Session render revision the current player asset represents.
     @Published private(set) var loadedRevision: Int = 0
+    /// Stable, development-diagnostic identity for the decrypted asset currently assigned to the player.
+    @Published private(set) var loadedAssetIdentity: String?
+    /// The time the current or next loaded asset is expected to display. This remains separate from
+    /// `currentSeconds`, which is driven by playback after the player is ready.
+    @Published private(set) var requestedSeconds: Double = 0
+    /// A replacement must be a readable movie. This is intentionally explicit so a bad decrypted asset
+    /// cannot leave the surface presenting a silent black player.
+    @Published private(set) var loadFailure: String?
 
     private(set) var player: AVPlayer?
     private var tempURL: URL?
@@ -49,6 +57,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
         loadedFrameID = frameID
         loadedRevision = revision
         pendingRestoreSeconds = max(0, seconds)
+        requestedSeconds = pendingRestoreSeconds
+        loadedAssetIdentity = url.lastPathComponent
+        loadFailure = nil
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.allowsExternalPlayback = false
@@ -63,23 +74,28 @@ final class EmbeddedRenderMovieController: ObservableObject {
         // Prefer async load — synchronous `asset.duration` is often invalid until ready.
         durationLoadTask = Task { [weak self] in
             guard let self else { return }
-            let seconds: Double
-            if let d = try? await item.asset.load(.duration) {
-                let s = CMTimeGetSeconds(d)
-                seconds = (s.isFinite && s > 0) ? s : 1
-            } else {
-                let fallback = CMTimeGetSeconds(item.asset.duration)
-                seconds = (fallback.isFinite && fallback > 0) ? fallback : 1
-            }
-            let track = try? await item.asset.loadTracks(withMediaType: .video).first
-            let native = (try? await track?.load(.naturalSize)) ?? .zero
-            let transform = (try? await track?.load(.preferredTransform)) ?? .identity
-            await MainActor.run { [weak self] in
-                guard let self, self.tempURL == url else { return }
-                self.durationSeconds = seconds
-                self.nativeVideoSize = native
-                self.preferredTransform = transform
-                self.seek(to: min(self.pendingRestoreSeconds, seconds), exact: true)
+            do {
+                let playable = try await item.asset.load(.isPlayable)
+                let duration = try await item.asset.load(.duration)
+                let seconds = CMTimeGetSeconds(duration)
+                let track = try await item.asset.loadTracks(withMediaType: .video).first
+                guard playable, seconds.isFinite, seconds > 0, let track else {
+                    throw MovieLoadError.unreadable
+                }
+                let native = try await track.load(.naturalSize)
+                let transform = try await track.load(.preferredTransform)
+                await MainActor.run { [weak self] in
+                    guard let self, self.tempURL == url else { return }
+                    self.durationSeconds = seconds
+                    self.nativeVideoSize = native
+                    self.preferredTransform = transform
+                    self.seek(to: min(self.pendingRestoreSeconds, seconds), exact: true)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.tempURL == url else { return }
+                    self.markLoadFailed(url: url)
+                }
             }
         }
 
@@ -125,6 +141,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
         let clamped = min(max(0, seconds), maxDuration)
         currentSeconds = clamped
         pendingRestoreSeconds = clamped
+        requestedSeconds = clamped
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         isSeeking = true
         let before = exact ? CMTime.zero : CMTime(seconds: 0.05, preferredTimescale: 600)
@@ -178,7 +195,10 @@ final class EmbeddedRenderMovieController: ObservableObject {
         preferredTransform = .identity
         loadedFrameID = nil
         loadedRevision = 0
+        loadedAssetIdentity = nil
         pendingRestoreSeconds = 0
+        requestedSeconds = 0
+        loadFailure = nil
         if deleteTemp, let tempURL {
             try? FileManager.default.removeItem(at: tempURL)
             self.tempURL = nil
@@ -191,6 +211,17 @@ final class EmbeddedRenderMovieController: ObservableObject {
             try? FileManager.default.removeItem(at: url)
         }
     }
+
+    private func markLoadFailed(url: URL) {
+        // The old item was already torn down before this replacement started. Leaving the bad
+        // replacement attached would render black and make it look like the old correction won.
+        tearDown(deleteTemp: true)
+        loadFailure = "The corrected video couldn't be opened."
+    }
+}
+
+private enum MovieLoadError: Error {
+    case unreadable
 }
 
 /// Chrome-free video surface — AVPlayerLayer only, no AVKit controls.
