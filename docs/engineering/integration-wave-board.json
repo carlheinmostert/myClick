@@ -1148,14 +1148,14 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Fail @1569 — video correction replacement leaves stale/black player state. Repair in progress on AD. Do NOT merge integ.",
-          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d. Fail: after Show anyway / Blur again the corrected render does not reliably replace the active player; loupe becomes black and can show a false no-face message. Repair in progress. Do NOT merge integ.",
+          "intoInteg": "Pending @1570 — video correction lifecycle repair installed on CHM. Do NOT merge integ.",
+          "notes": "Build 1570 installed on CHM from stack/ortu-device-test a0e4634c. Retest Show anyway / Blur again: blocking progress, current-time restore, corrected frame, then play. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1569 (CHM): corrected render replacement can leave the loupe black; subsequent play reports no face while the player remains invalid. Repair must preserve the scrub/play position and show the corrected frame."
+              "notes": "Pending @1570 (CHM): verify blocking progress, corrected frame at the same scrub time, and play after Show anyway / Blur again."
             },
             {
               "id": "Z2",
@@ -1165,7 +1165,7 @@
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1568"
+          "build": "1570"
         },
         {
           "label": "AA",
@@ -1210,52 +1210,52 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1569 — strip/loupe correction lifecycle is invalid after render replacement. Repair in progress on AD. Do NOT merge integ.",
+          "intoInteg": "Pending @1570 — shared video correction lifecycle repair installed on CHM. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1569 (CHM): video correction gives no blocking progress, and completed render replacement can retain stale or black playback. Repair must block interaction until a corrected player is atomically restored."
+              "status": "Pending",
+              "notes": "Pending @1570 (CHM): retest mid-clip marker → Blur again → Updating protected video… → corrected mosaic at the same time; no black/stale player."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Build 1569 installed on CHM from ORTU stack 35d5fc5d. Fail: no correction progress block; completed render replacement can retain stale/black playback. Repair in progress on AD. Do NOT merge integ.",
+          "notes": "Build 1570 installed on CHM from ORTU stack a0e4634c. Retest shared progress block and atomic corrected-player replacement. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1568"
+          "build": "1570"
         },
         {
           "label": "AD",
           "featureBranch": "feat/lt-embedded-video-loupe",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1569 — Film Strip marker geometry is static and corrected-player replacement is unsafe. Repair in progress. Do NOT merge integ.",
+          "intoInteg": "Pending @1570 — Film Strip live marker geometry and player replacement repair installed on CHM. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-embedded-video-loupe",
           "tests": [
             {
               "id": "AD2",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1569 (CHM): Film Strip marker remains at a fixed screen position instead of following the face at the visible video time; it must update from the timeline using the actual player rect. Re-render replacement must also refresh the strip."
+              "status": "Pending",
+              "notes": "Pending @1570 (CHM): verify Film Strip marker follows the face while playing and opens correction; after rerender it refreshes with the corrected clip."
             },
             {
               "id": "AD1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1569 (CHM): loupe play can stop working after correction; completed same-id render replacement can show black and a false no-face state. Restore a clamped scrub/play time only after the new asset is ready."
+              "status": "Pending",
+              "notes": "Pending @1570 (CHM): verify loupe restores a clamped current scrub time after replacement, paints its corrected frame, and play/pause works without a false no-face message."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d; feature tip 02dcb655. Fail: fixed temp-file ownership deletes the replacement movie; strip does not map live track geometry; no correction progress block. End-to-end repair in progress. Do NOT merge integ.",
+          "notes": "Build 1570 installed on CHM from stack/ortu-device-test a0e4634c; feature tip e520b6de. Fixed unique temp-file ownership, live strip track geometry, correction blocking, and atomic restored-time replacement. Device retest pending. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1568"
+          "build": "1570"
         }
       ]
     },
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2382653c",
+      "tip": "3512af19",
       "deviceBuild": null
     }
   ],
