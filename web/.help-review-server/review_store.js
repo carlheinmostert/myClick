@@ -125,9 +125,8 @@ function validateAtomSnapshot(input, expectedId) {
       };
     }),
   };
-  if (input.diagramSnapshot) {
-    const diagram = input.diagramSnapshot;
-    atom.diagramSnapshot = {
+  function cleanDiagramSnapshot(diagram) {
+    const clean = {
       id: cleanString(diagram.id, 128, true),
       alt: cleanString(diagram.alt, 4000, false),
       svg: cleanString(diagram.svg, 120000, true),
@@ -136,12 +135,22 @@ function validateAtomSnapshot(input, expectedId) {
       hotspots: Array.isArray(diagram.hotspots) ? diagram.hotspots.slice(0, 100) : [],
     };
     if (
-      !ID.test(atom.diagramSnapshot.id) ||
-      !BLOCK_ID.test(atom.diagramSnapshot.reviewBlockId) ||
-      !HASH.test(atom.diagramSnapshot.contentHash)
+      !ID.test(clean.id) ||
+      !BLOCK_ID.test(clean.reviewBlockId) ||
+      !HASH.test(clean.contentHash)
     ) {
       throw new Error("invalid diagram snapshot");
     }
+    return clean;
+  }
+  if (Array.isArray(input.diagramSnapshots)) {
+    if (input.diagramSnapshots.length > 12) throw new Error("too many diagram snapshots");
+    atom.diagramSnapshots = input.diagramSnapshots.map(cleanDiagramSnapshot);
+  }
+  if (input.diagramSnapshot) {
+    atom.diagramSnapshot = cleanDiagramSnapshot(input.diagramSnapshot);
+  } else if (atom.diagramSnapshots && atom.diagramSnapshots.length) {
+    atom.diagramSnapshot = atom.diagramSnapshots[0];
   }
   return atom;
 }
@@ -198,7 +207,7 @@ function validateComparisonMetadata(input) {
     !/^[a-f0-9]{40}$/.test(headCommit)
   ) throw new Error("invalid preview source identity");
   const beforeSource = cleanString(input.before && input.before.source, 32, true);
-  if (!["last-reviewed", "comment-created"].includes(beforeSource)) {
+  if (!["last-reviewed", "comment-created", "not-present"].includes(beforeSource)) {
     throw new Error("invalid before snapshot source");
   }
   return {

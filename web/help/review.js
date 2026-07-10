@@ -103,12 +103,19 @@
         snapshot: (rendered.get(block.id) || {}).snapshot || "",
       });
     });
-    if (atom.diagram) {
-      snapshot.diagramSnapshot = JSON.parse(JSON.stringify(
-        (state.pack.diagrams || []).find(function (item) { return item.id === atom.diagram; }) || null
-      ));
+    const diagramIds = atom.diagrams && atom.diagrams.length
+      ? atom.diagrams
+      : (atom.diagram ? [atom.diagram] : []);
+    if (diagramIds.length) {
+      snapshot.diagramSnapshots = diagramIds.map(function (diagramId) {
+        return (state.pack.diagrams || []).find(function (item) { return item.id === diagramId; }) || null;
+      }).filter(Boolean).map(function (diagram) {
+        return JSON.parse(JSON.stringify(diagram));
+      });
+      snapshot.diagramSnapshot = snapshot.diagramSnapshots[0] || null;
     }
     delete snapshot.diagram;
+    delete snapshot.diagrams;
     return snapshot;
   }
 
@@ -526,15 +533,18 @@
     const scroll = el("div", "review-comparison-scroll");
     const article = el("article", "review-comparison-atom");
     article.appendChild(el("p", "help-summary", snapshot.summary || ""));
-    if (snapshot.diagramSnapshot) {
+    const diagrams = snapshot.diagramSnapshots && snapshot.diagramSnapshots.length
+      ? snapshot.diagramSnapshots
+      : (snapshot.diagramSnapshot ? [snapshot.diagramSnapshot] : []);
+    diagrams.forEach(function (diagramSnapshot) {
       const diagram = el(
         "p",
         "review-comparison-diagram-note",
-        "Diagram: " + (snapshot.diagramSnapshot.alt || snapshot.diagramSnapshot.id)
+        "Diagram: " + (diagramSnapshot.alt || diagramSnapshot.id)
       );
       diagram.setAttribute("role", "img");
       article.appendChild(diagram);
-    }
+    });
     const body = el("div", "help-prose");
     body.appendChild(safeAtomFragment(snapshot));
     article.appendChild(body);

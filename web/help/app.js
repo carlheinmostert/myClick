@@ -554,9 +554,14 @@
       s.textContent = h;
       meta.appendChild(s);
     });
-    if (atom.diagram) {
+    const atomDiagrams = atom.diagrams && atom.diagrams.length
+      ? atom.diagrams
+      : (atom.diagram ? [atom.diagram] : []);
+    if (atomDiagrams.length) {
       const slot = document.getElementById("diagram-slot");
-      slot.appendChild(renderDiagram(pack, atom.diagram));
+      atomDiagrams.forEach(function (diagramId) {
+        slot.appendChild(renderDiagram(pack, diagramId));
+      });
     }
 
     const back = document.getElementById("back-origin");

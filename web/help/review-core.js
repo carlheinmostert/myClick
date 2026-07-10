@@ -264,15 +264,18 @@
 
   function atomBlocks(pack, atom) {
     const blocks = (atom && atom.blocks ? atom.blocks : []).slice();
-    if (atom && atom.diagram) {
-      const diagram = (pack.diagrams || []).find((item) => item.id === atom.diagram);
+    const diagramIds = atom && atom.diagrams && atom.diagrams.length
+      ? atom.diagrams
+      : (atom && atom.diagram ? [atom.diagram] : []);
+    diagramIds.forEach((diagramId) => {
+      const diagram = (pack.diagrams || []).find((item) => item.id === diagramId);
       if (diagram && diagram.reviewBlockId) {
         blocks.push({
           id: diagram.reviewBlockId,
           contentHash: diagram.contentHash || "",
         });
       }
-    }
+    });
     return blocks;
   }
 
