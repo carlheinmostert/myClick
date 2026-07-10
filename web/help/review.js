@@ -13,6 +13,11 @@
     drawer: null,
     lastFocus: null,
     activeThread: null,
+    dashboard: null,
+    rollup: null,
+    toggleBadge: null,
+    liveRegion: null,
+    deepLinkApplied: false,
   };
 
   function api(action, options) {
@@ -37,6 +42,30 @@
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function reviewUrl(href, options) {
+    const url = new URL(href, location.href);
+    url.searchParams.set("review", "1");
+    Object.keys(options || {}).forEach(function (key) {
+      if (options[key] != null && options[key] !== "") {
+        url.searchParams.set(key, String(options[key]));
+      }
+    });
+    return url.pathname.split("/").pop() + url.search + url.hash;
+  }
+
+  function alertBadge(count, label, tag) {
+    const value = Core.badgeValue(count);
+    const badge = el(tag || "span", "review-alert-badge", value.text);
+    badge.setAttribute("aria-label", label || value.label);
+    if (tag === "button") badge.type = "button";
+    return badge;
+  }
+
+  function announceCount() {
+    if (!state.liveRegion || !state.rollup) return;
+    state.liveRegion.textContent = Core.badgeValue(state.rollup.total).label;
   }
 
   function compositionIdentity() {
@@ -90,8 +119,19 @@
       else deactivate();
     });
     wrap.appendChild(button);
+    const countLink = alertBadge(0, "No review actions waiting on you", "a");
+    countLink.classList.add("review-global-count");
+    countLink.href = reviewUrl("index.html", { attention: 1 });
+    countLink.hidden = true;
+    wrap.appendChild(countLink);
+    state.toggleBadge = countLink;
     const who = el("span", "review-user", state.session.user.login);
     wrap.appendChild(who);
+    const live = el("span", "review-live-region", "");
+    live.setAttribute("aria-live", "polite");
+    live.setAttribute("aria-atomic", "true");
+    wrap.appendChild(live);
+    state.liveRegion = live;
     document.body.appendChild(wrap);
   }
 
@@ -348,17 +388,38 @@
 
   function markAnchors() {
     document.querySelectorAll(".review-anchor-marker").forEach(function (node) { node.remove(); });
+    if (!state.rollup || state.composition.indexOf("atom:") !== 0) return;
+    const atomId = state.composition.slice(5);
     const nodes = document.querySelectorAll("[data-help-block-id]");
-    state.threads.forEach(function (thread) {
-      const resolved = Core.resolveAnchor(thread.annotation, nodes);
-      if (!resolved) return;
-      const button = el("button", "review-anchor-marker", String(thread.number));
+    const blockBuckets = (state.rollup.blocks && state.rollup.blocks[atomId]) || {};
+    Object.keys(blockBuckets).forEach(function (blockId) {
+      const bucket = blockBuckets[blockId];
+      const target = Array.from(nodes).find(function (node) {
+        return node.dataset.helpBlockId === blockId;
+      });
+      if (!target) return;
+      const button = alertBadge(
+        bucket.count,
+        Core.badgeValue(bucket.count).label + " on this block",
+        "button"
+      );
+      button.classList.add("review-anchor-marker");
       button.type = "button";
-      button.setAttribute("aria-label", "Open review comment " + thread.number);
-      button.addEventListener("click", function () { openDrawer(thread.number); });
-      (resolved.block.namespaceURI === "http://www.w3.org/2000/svg"
-        ? resolved.block.parentElement
-        : resolved.block
+      button.dataset.reviewTarget = blockId;
+      button.addEventListener("click", function () {
+        const threadAction = bucket.actions.find(function (action) {
+          return action.issueNumber;
+        });
+        if (threadAction) openDrawer(threadAction.issueNumber);
+        else {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          target.focus({ preventScroll: true });
+        }
+      });
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      (target.namespaceURI === "http://www.w3.org/2000/svg"
+        ? target.parentElement
+        : target
       ).appendChild(button);
     });
   }
@@ -379,6 +440,9 @@
       node.classList.remove("review-changed");
     });
     document.querySelectorAll(".review-diff").forEach(function (node) { node.remove(); });
+    document.querySelectorAll(".review-change-banner,.review-change-nav").forEach(function (node) {
+      node.remove();
+    });
     if (!state.baseline || !state.baseline.blocks) return;
     const changed = Core.changedBlocks(state.baseline.blocks, currentBlocks());
     changed.changed.forEach(function (block) {
@@ -400,27 +464,144 @@
         " changed, " + changed.removed.length + " removed.");
       const main = document.getElementById("main") || document.querySelector(".help-shell");
       main.insertBefore(banner, main.firstChild);
-      addChangeNavigation(changed.changed);
     }
   }
 
-  function addChangeNavigation(changed) {
-    if (!changed.length) return;
+  function addAttentionNavigation(actions) {
+    if (!actions.length) return;
     let index = -1;
     const nav = el("div", "review-change-nav");
-    ["Previous change", "Next change"].forEach(function (label, direction) {
+    nav.setAttribute("aria-label", "Review attention navigation");
+    ["Previous attention", "Next attention"].forEach(function (label, direction) {
       const button = el("button", "review-button", label);
       button.type = "button";
       button.addEventListener("click", function () {
-        index = (index + (direction ? 1 : -1) + changed.length) % changed.length;
-        const target = document.querySelector(
-          '[data-help-block-id="' + CSS.escape(changed[index].id) + '"]'
-        );
-        if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+        index = (index + (direction ? 1 : -1) + actions.length) % actions.length;
+        focusAction(actions[index]);
       });
       nav.appendChild(button);
     });
     document.body.appendChild(nav);
+  }
+
+  function focusAction(action) {
+    if (!action) return;
+    if (action.target === "changed-or-removed") {
+      const orphan = document.getElementById("review-changed-or-removed");
+      if (orphan) {
+        orphan.scrollIntoView({ behavior: "smooth", block: "center" });
+        orphan.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const target = document.querySelector(
+      '[data-help-block-id="' + CSS.escape(action.blockId || action.target) + '"]'
+    );
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  function restoreReviewLinks() {
+    document.querySelectorAll("[data-review-original-href]").forEach(function (link) {
+      link.setAttribute("href", link.dataset.reviewOriginalHref);
+      delete link.dataset.reviewOriginalHref;
+    });
+  }
+
+  function renderAttentionHierarchy() {
+    document.querySelectorAll(
+      ".review-alert-badge:not(.review-global-count),#review-changed-or-removed,.review-change-nav"
+    ).forEach(function (node) { node.remove(); });
+    restoreReviewLinks();
+    if (!state.rollup) return;
+    if (state.toggleBadge) {
+      const globalValue = Core.badgeValue(state.rollup.total);
+      state.toggleBadge.textContent = globalValue.text;
+      state.toggleBadge.setAttribute("aria-label", globalValue.label + ". Open affected Help hubs.");
+      state.toggleBadge.hidden = state.rollup.total < 1 || !state.enabled;
+    }
+    announceCount();
+
+    if (state.composition === "index") {
+      document.querySelectorAll(".hub-tile").forEach(function (link) {
+        const hubId = new URL(link.href, location.href).searchParams.get("id");
+        const bucket = state.rollup.hubs[hubId];
+        if (!bucket || !bucket.count) return;
+        link.dataset.reviewOriginalHref = link.getAttribute("href");
+        link.href = reviewUrl(link.href, { attention: 1 });
+        link.appendChild(alertBadge(
+          bucket.count,
+          Core.badgeValue(bucket.count).label + " in " +
+            ((state.pack.hubs || []).find(function (hub) { return hub.id === hubId; }) || {}).title
+        ));
+      });
+      return;
+    }
+
+    if (/^hub:|^article:/.test(state.composition)) {
+      document.querySelectorAll('a[href*="atom.html?id="]').forEach(function (link) {
+        const atomId = new URL(link.href, location.href).searchParams.get("id");
+        const bucket = state.rollup.atoms[atomId];
+        if (!bucket || !bucket.count) return;
+        const first = bucket.actions[0];
+        link.dataset.reviewOriginalHref = link.getAttribute("href");
+        link.href = reviewUrl(link.href, {
+          focus: first.target,
+          issue: first.issueNumber || "",
+        });
+        link.appendChild(alertBadge(
+          bucket.count,
+          Core.badgeValue(bucket.count).label + " in this topic"
+        ));
+      });
+      return;
+    }
+
+    if (state.composition.indexOf("atom:") === 0) {
+      const atomId = state.composition.slice(5);
+      const atomBucket = state.rollup.atoms[atomId];
+      const orphanBucket = state.rollup.orphans[atomId];
+      if (orphanBucket && orphanBucket.count) {
+        const destination = el("button", "review-changed-or-removed", "");
+        destination.id = "review-changed-or-removed";
+        destination.type = "button";
+        destination.tabIndex = -1;
+        destination.appendChild(el("strong", "", "Changed or removed"));
+        destination.appendChild(alertBadge(
+          orphanBucket.count,
+          Core.badgeValue(orphanBucket.count).label + " with a removed anchor"
+        ));
+        destination.addEventListener("click", function () {
+          const threadAction = orphanBucket.actions.find(function (action) {
+            return action.issueNumber;
+          });
+          if (threadAction) openDrawer(threadAction.issueNumber);
+          else openDrawer();
+        });
+        const main = document.getElementById("main");
+        if (main) main.insertBefore(destination, main.firstChild);
+      }
+      markAnchors();
+      addAttentionNavigation(atomBucket ? atomBucket.actions : []);
+    }
+  }
+
+  function applyDeepLink() {
+    const params = new URLSearchParams(location.search);
+    const issue = Number(params.get("issue"));
+    const focus = params.get("focus");
+    if (issue) {
+      openDrawer(issue);
+      return;
+    }
+    if (focus) {
+      const action = (state.rollup && state.rollup.actions || []).find(function (item) {
+        return item.atomId === state.composition.slice(5) && item.target === focus;
+      });
+      focusAction(action || { target: focus, blockId: focus });
+    }
   }
 
   function addBlockControls() {
@@ -660,13 +841,19 @@
   }
 
   async function refresh(focusId, focusReply) {
-    const value = await api("item", {
-      headers: { "X-Help-Composition": state.composition },
-    });
+    const values = await Promise.all([
+      api("item", {
+        headers: { "X-Help-Composition": state.composition },
+      }),
+      api("dashboard"),
+    ]);
+    const value = values[0];
+    state.dashboard = values[1];
     state.threads = value.threads || [];
     state.baseline = value.baseline || null;
-    markAnchors();
+    state.rollup = Core.actionableHierarchy(state.pack, state.dashboard);
     markChanges();
+    renderAttentionHierarchy();
     if (state.drawer && state.drawer.classList.contains("is-open")) {
       renderDrawer(focusId || state.activeThread);
       if (focusReply) {
@@ -676,6 +863,10 @@
         if (reply) reply.focus();
       }
     }
+    if (!state.deepLinkApplied) {
+      state.deepLinkApplied = true;
+      applyDeepLink();
+    }
   }
 
   function deactivate() {
@@ -684,6 +875,11 @@
     document.querySelectorAll(
       ".review-block-comment,.review-anchor-marker,.review-change-banner,.review-change-nav,.review-diff,.review-atom-actions,.review-dashboard,.review-rollup"
     ).forEach(function (node) { node.remove(); });
+    document.querySelectorAll(".review-alert-badge:not(.review-global-count),#review-changed-or-removed")
+      .forEach(function (node) { node.remove(); });
+    restoreReviewLinks();
+    if (state.toggleBadge) state.toggleBadge.hidden = true;
+    if (state.liveRegion) state.liveRegion.textContent = "";
     document.querySelectorAll("[data-help-review-control]").forEach(function (node) {
       delete node.dataset.helpReviewControl;
     });
@@ -693,16 +889,13 @@
   }
 
   function activate() {
+    if (!Core.privateReviewActive(state.session, state.enabled)) return;
     document.documentElement.classList.add("review-mode");
     createDrawer();
     addBlockControls();
     addReviewActions();
     selectionToolbar();
-    if (state.composition === "index") renderDashboard().catch(showError);
-    else {
-      refresh().catch(showError);
-      renderRollup().catch(showError);
-    }
+    refresh().catch(showError);
   }
 
   function showError(error) {

@@ -3719,7 +3719,7 @@
     },
     {
       "id": "viewfinder-chip",
-      "title": "My Clicks in the camera",
+      "title": "The viewfinder chip",
       "hubs": [
         "photographing"
       ],
@@ -3732,48 +3732,43 @@
         "school-staff"
       ],
       "intents": [
-        "my-clicks-hub"
+        "viewfinder-chip"
       ],
-      "summary": "The My Clicks button shows how many Clicks are contributing to recognition and opens the hub for details and controls.",
+      "summary": "The chip shows which Clicks are contributing to recognition right now — glance before you shoot.",
       "diagram": null,
-      "bodyMarkdown": "While you are in the myClick camera, the **My Clicks** button shows how many Clicks are currently contributing to recognition. Tap it to open the My Clicks Hub.\n\nThe hub is where you check and control your Clicks:\n\n- **My Family**, **Everywhere**, and place-named sections show the Clicks available here.\n- **Unavailable** explains which Clicks are not contributing and why.\n- The eye control turns a non-family Click off for this camera session.\n- **Waiting to join** keeps pending invitations visible.\n\nTap a Click in the hub for its people, premises, sharing, and other settings.",
-      "bodyHtml": "<p data-help-block-id=\"b-92abfd04406c\" data-help-content-hash=\"0c22d6343ddd129cd403543d8a12241806d6c9cc6f53685e7fa54686dd139195\">While you are in the myClick camera, the <strong>My <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span></strong> button shows how many <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are currently contributing to recognition. Tap it to open the My <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> Hub.</p>\n<p data-help-block-id=\"b-2aa67bfada29\" data-help-content-hash=\"68c280142220a943aa2fe8ce7b82f389aac84c7499cf1cf1965fe243daadf4e6\">The hub is where you check and control your <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>:</p>\n<ul>\n<li data-help-block-id=\"b-1ac42af9f28f\" data-help-content-hash=\"c577c094ba057b182eb5440dfd0f78280c2d8df466a9758b5d068e9fa80d7718\"><strong>My Family</strong>, <strong>Everywhere</strong>, and place-named sections show the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> available here.</li>\n<li data-help-block-id=\"b-e467321d9e2d\" data-help-content-hash=\"b12cac1f376016801ef7630c76dbcbdde0c0d11992fa55cab6629760c1c8cbcf\"><strong>Unavailable</strong> explains which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are not contributing and why.</li>\n<li data-help-block-id=\"b-07c10f331973\" data-help-content-hash=\"6a7871ff595377cc485476df3965abedddfdb98328db0d14467d5bcd96bff003\">The eye control turns a non-family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> off for this camera session.</li>\n<li data-help-block-id=\"b-ab77ebb97a0e\" data-help-content-hash=\"f5619bee5e7f82eb4c359355468d6fad6c862d8e7384357d16d5ae682b3175da\"><strong>Waiting to join</strong> keeps pending invitations visible.</li>\n</ul>\n<p data-help-block-id=\"b-f087c7a629c5\" data-help-content-hash=\"b3f19693c101755458d958388c4d86ad2000933aa34002a545cfae2f8074dcff\">Tap a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> in the hub for its people, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, sharing, and other settings.</p>",
-      "contentHash": "0986dac4dc55d24c577e83910a103c7e2d2aa0c0f83485cc42314b45377d5d79",
+      "bodyMarkdown": "While you are in the myClick camera, a **viewfinder chip** surfaces which Clicks are currently contributing to the recognition set.\n\nUse it as a sanity check:\n\n- Wrong Click active? Fix membership, premises, or which Clicks you are capturing under before you fill a roll.\n- Unexpectedly empty? You may be outside premises, missing `can_capture`, or in Normal Mode.\n- Multiple Clicks? That can be correct (family + class on the same grounds). Post-shutter review can exclude one if a particular shot should not use both.\n\nThe chip is orientation, not a deep settings panel. For premises and ACL changes, go to the Click.",
+      "bodyHtml": "<p data-help-block-id=\"b-92abfd04406c\" data-help-content-hash=\"b485f3c179acdcc18732e8850ca18da517592e213f04f663db2d12ad56d57e5e\">While you are in the myClick camera, a <strong>viewfinder chip</strong> surfaces which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are currently contributing to the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"recognition-set\" data-icon-id=\"recognition-set\">recognition set</span>.</p>\n<p data-help-block-id=\"b-3bf3bdfb3099\" data-help-content-hash=\"0fe352c6c4319da301a50cbd5cf6b51ff8383252a9db9a5d277ab8650f4f50ac\">Use it as a sanity check:</p>\n<ul>\n<li data-help-block-id=\"b-b3379fae4df7\" data-help-content-hash=\"c36cb48bcfd72dd8f2ef76c9b518df8effe646ea6a39c5411ca9e007d3ef95c0\">Wrong <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> active? Fix membership, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, or which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> you are capturing under before you fill a roll.</li>\n<li data-help-block-id=\"b-21c0cb48db14\" data-help-content-hash=\"8061114ffa825e9aa2641346541e601ff75a6f372892f2ed4d69e476ca00e707\">Unexpectedly empty? You may be outside <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, missing <code>can_capture</code>, or in <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"normal-mode\" data-icon-id=\"normal-mode\">Normal Mode</span>.</li>\n<li data-help-block-id=\"b-78cb65c28766\" data-help-content-hash=\"0f73e93d0c31fbdc6089f445156d8a59def79eb24696192c8dc6358a11983242\">Multiple <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>? That can be correct (family + class on the same grounds). Post-shutter review can exclude one if a particular shot should not use both.</li>\n</ul>\n<p data-help-block-id=\"b-213561cc09e8\" data-help-content-hash=\"2e9438cc917835e41b752616c9c81a507910e61a2c30fb735245ec8b0b5e8615\">The chip is orientation, not a deep settings panel. For <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> and <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> changes, go to the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</p>",
+      "contentHash": "6fc1e7576803d6a995504c66ea7b9ef6a4680d958140fa99b6ff079da78c9564",
       "blocks": [
         {
           "id": "b-92abfd04406c",
           "tag": "p",
-          "contentHash": "0c22d6343ddd129cd403543d8a12241806d6c9cc6f53685e7fa54686dd139195"
+          "contentHash": "b485f3c179acdcc18732e8850ca18da517592e213f04f663db2d12ad56d57e5e"
         },
         {
-          "id": "b-2aa67bfada29",
+          "id": "b-3bf3bdfb3099",
           "tag": "p",
-          "contentHash": "68c280142220a943aa2fe8ce7b82f389aac84c7499cf1cf1965fe243daadf4e6"
+          "contentHash": "0fe352c6c4319da301a50cbd5cf6b51ff8383252a9db9a5d277ab8650f4f50ac"
         },
         {
-          "id": "b-1ac42af9f28f",
+          "id": "b-b3379fae4df7",
           "tag": "li",
-          "contentHash": "c577c094ba057b182eb5440dfd0f78280c2d8df466a9758b5d068e9fa80d7718"
+          "contentHash": "c36cb48bcfd72dd8f2ef76c9b518df8effe646ea6a39c5411ca9e007d3ef95c0"
         },
         {
-          "id": "b-e467321d9e2d",
+          "id": "b-21c0cb48db14",
           "tag": "li",
-          "contentHash": "b12cac1f376016801ef7630c76dbcbdde0c0d11992fa55cab6629760c1c8cbcf"
+          "contentHash": "8061114ffa825e9aa2641346541e601ff75a6f372892f2ed4d69e476ca00e707"
         },
         {
-          "id": "b-07c10f331973",
+          "id": "b-78cb65c28766",
           "tag": "li",
-          "contentHash": "6a7871ff595377cc485476df3965abedddfdb98328db0d14467d5bcd96bff003"
+          "contentHash": "0f73e93d0c31fbdc6089f445156d8a59def79eb24696192c8dc6358a11983242"
         },
         {
-          "id": "b-ab77ebb97a0e",
-          "tag": "li",
-          "contentHash": "f5619bee5e7f82eb4c359355468d6fad6c862d8e7384357d16d5ae682b3175da"
-        },
-        {
-          "id": "b-f087c7a629c5",
+          "id": "b-213561cc09e8",
           "tag": "p",
-          "contentHash": "b3f19693c101755458d958388c4d86ad2000933aa34002a545cfae2f8074dcff"
+          "contentHash": "2e9438cc917835e41b752616c9c81a507910e61a2c30fb735245ec8b0b5e8615"
         }
       ]
     },

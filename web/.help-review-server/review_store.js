@@ -8,6 +8,8 @@ const LABELS = {
   fix: "help-review:fix-this",
   discuss: "help-review:discuss-this",
   ready: "help-review:ready",
+  awaitingCarl: "help-review:awaiting-carl",
+  awaitingAgent: "help-review:awaiting-agent",
   system: "help-review:system",
 };
 const ID = /^[a-z0-9][a-z0-9:-]{0,127}$/;
@@ -179,6 +181,8 @@ async function ensureLabels(token) {
     [LABELS.fix, "b45a2a", "Reviewer requested a content change"],
     [LABELS.discuss, "4f6d9a", "Reviewer requested discussion"],
     [LABELS.ready, "3c7a57", "Agent change or reply is ready for reviewer"],
+    [LABELS.awaitingCarl, "b42318", "The next reply or review action belongs to Carl"],
+    [LABELS.awaitingAgent, "4f6d9a", "The next reply or change belongs to the agent"],
     [LABELS.system, "6b7280", "Help Review Mode internal state"],
   ];
   for (const [name, color, description] of definitions) {
@@ -201,15 +205,35 @@ async function createThread(token, annotation) {
     body: {
       title: titleFor(value),
       body: issueBody(value),
-      labels: [LABELS.review, value.type === "fix-this" ? LABELS.fix : LABELS.discuss],
+      labels: [
+        LABELS.review,
+        value.type === "fix-this" ? LABELS.fix : LABELS.discuss,
+        LABELS.awaitingAgent,
+      ],
     },
   });
 }
 
+function threadOwnership(issue) {
+  if (!issue || issue.state === "closed") {
+    return { awaitingCarl: false, awaitingAgent: false };
+  }
+  const labels = new Set((issue.labels || []).map((label) =>
+    typeof label === "string" ? label : label.name
+  ));
+  const awaitingCarl = labels.has(LABELS.awaitingCarl) || labels.has(LABELS.ready);
+  return {
+    awaitingCarl,
+    awaitingAgent: !awaitingCarl && labels.has(LABELS.awaitingAgent),
+  };
+}
+
 function stateLabel(issue) {
   if (issue.state === "closed") return "Resolved";
-  if ((issue.labels || []).some((label) => label.name === LABELS.ready)) return "Ready for your review";
-  return "Open comments";
+  const ownership = threadOwnership(issue);
+  if (ownership.awaitingCarl) return "Ready for your review";
+  if (ownership.awaitingAgent) return "Awaiting agent";
+  return "Open conversation";
 }
 
 function authorFor(user, association) {
@@ -240,6 +264,7 @@ async function listThreads(token, compositionId) {
         "/repos/" + REPO + "/issues/" + issue.number + "/comments"
       );
       annotation.comment = parseReviewerNote(issue.body);
+      const ownership = threadOwnership(issue);
       return {
         number: issue.number,
         state: issue.state,
@@ -248,6 +273,8 @@ async function listThreads(token, compositionId) {
         author: authorFor(issue.user, issue.author_association),
         createdAt: issue.created_at,
         updatedAt: issue.updated_at,
+        awaitingCarl: ownership.awaitingCarl,
+        awaitingAgent: ownership.awaitingAgent,
         annotation,
         comments: comments
           .map((comment) => ({
@@ -294,12 +321,26 @@ async function requireReviewThread(token, number) {
 }
 
 async function replyToThread(token, number, body) {
-  await requireReviewThread(token, number);
+  const issue = await requireReviewThread(token, number);
   const content = cleanString(body, 8000, true);
-  return github(token, "/repos/" + REPO + "/issues/" + number + "/comments", {
+  await ensureLabels(token);
+  const comment = await github(token, "/repos/" + REPO + "/issues/" + number + "/comments", {
     method: "POST",
     body: { body: content },
   });
+  const labels = (issue.labels || [])
+    .map((label) => typeof label === "string" ? label : label.name)
+    .filter((name) =>
+      name !== LABELS.ready &&
+      name !== LABELS.awaitingCarl &&
+      name !== LABELS.awaitingAgent
+    );
+  labels.push(LABELS.awaitingAgent);
+  await github(token, "/repos/" + REPO + "/issues/" + number, {
+    method: "PATCH",
+    body: { labels },
+  });
+  return comment;
 }
 
 async function closeThread(token, number) {
@@ -343,14 +384,24 @@ async function dashboard(token) {
   ]);
   return {
     baselines: parseBaselines(baselineIssue).atoms,
-    comments: issues
+    threads: issues
       .map((issue) => {
         const annotation = parseIssueBody(issue.body);
         if (!annotation || !annotation.atomId) return null;
+        const ownership = threadOwnership(issue);
         return {
           atomId: annotation.atomId,
+          blockId: annotation.blockId,
           number: issue.number,
-          ready: (issue.labels || []).some((label) => label.name === LABELS.ready),
+          state: issue.state,
+          ready: ownership.awaitingCarl,
+          awaitingCarl: ownership.awaitingCarl,
+          awaitingAgent: ownership.awaitingAgent,
+          annotation: {
+            atomId: annotation.atomId,
+            blockId: annotation.blockId,
+            type: annotation.type,
+          },
         };
       })
       .filter(Boolean),
@@ -411,6 +462,7 @@ module.exports = {
   parseIssueBody,
   parseReviewerNote,
   titleFor,
+  threadOwnership,
   github,
   githubPages,
   authorizeCollaborator,

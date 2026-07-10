@@ -21,6 +21,12 @@
   --help-accent-soft: rgba(47, 111, 106, 0.12);
   --help-warn: #b45a2a;
 
+  /* Review attention (semantic; retokenize after brand work without changing behavior) */
+  --review-alert-fill: #ff3b30;
+  --review-alert-ink: #ffffff;
+  --review-alert-ring: #a91e18;
+  --review-alert-focus: #7f1713;
+
   /* Type */
   --help-font-body: "Source Sans 3", "Source Sans Pro", "Segoe UI", sans-serif;
   --help-font-display: "Source Serif 4", "Iowan Old Style", Georgia, serif;
@@ -452,6 +458,53 @@ button:focus-visible {
   color: var(--help-ink-soft);
 }
 
+.review-live-region {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.review-alert-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.35rem;
+  padding: 0 0.3rem;
+  border: 1px solid var(--review-alert-ring);
+  border-radius: 999px;
+  color: var(--review-alert-ink);
+  background: var(--review-alert-fill);
+  font: 700 0.72rem/1 var(--help-font-body);
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  vertical-align: middle;
+}
+
+button.review-alert-badge {
+  cursor: pointer;
+}
+
+.review-alert-badge:focus-visible {
+  outline: 2px solid var(--review-alert-focus);
+  outline-offset: 2px;
+}
+
+.hub-tile,
+.atom-list a {
+  position: relative;
+}
+
+.hub-tile > .review-alert-badge,
+.atom-list a > .review-alert-badge {
+  position: absolute;
+  top: var(--help-space-3);
+  right: var(--help-space-3);
+}
+
 .review-button,
 .review-icon-button {
   min-height: 2.25rem;
@@ -494,9 +547,25 @@ button:focus-visible {
 .review-anchor-marker {
   right: -2rem;
   min-width: 1.6rem;
-  color: var(--help-surface);
-  border-color: var(--help-accent);
-  background: var(--help-accent);
+  color: var(--review-alert-ink);
+  border-color: var(--review-alert-ring);
+  border-radius: 999px;
+  background: var(--review-alert-fill);
+}
+
+.review-changed-or-removed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--help-space-3);
+  margin-bottom: var(--help-space-4);
+  color: var(--help-ink);
+  border: 1px solid var(--help-border-strong);
+  border-left: 4px solid var(--review-alert-fill);
+  background: var(--help-surface);
+  font: inherit;
+  cursor: pointer;
 }
 
 .review-changed {
