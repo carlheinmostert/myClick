@@ -1153,9 +1153,9 @@
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Build 1567 CHM — scrub OK (duration+seek); face-marker tap dead (no Who-is-this / Show anyway). Center play button steals/cancels loupe tap catcher."
+              "notes": "Retest @1568 — face-marker tap was dropped by original!=nil guard on video; play moved to scrub chrome. Scrub→tap green box→Show anyway."
             },
             {
               "id": "Z2",
@@ -1165,7 +1165,7 @@
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1567"
+          "build": "1568"
         },
         {
           "label": "AA",
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "97276783",
+      "tip": "394ae6c8",
       "deviceBuild": null
     }
   ],
