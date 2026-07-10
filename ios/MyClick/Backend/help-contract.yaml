@@ -1,0 +1,56 @@
+schema_version: 1
+id: recognition-context
+title: Automatic recognition context
+wave: 4
+owns:
+- ios/MyClick/Backend/**/*.swift
+implemented:
+  since_build: current
+  purpose: Resolve the roster the device is allowed to use at the current place.
+  mental_model: Active photographer memberships are filtered by premises, decrypted on-device and merged by person.
+  why_it_works_this_way: The server cannot compute the plaintext recognition union; the device combines authorized
+    ciphertext locally.
+  facts:
+  - id: premises-scoped-union
+    statement: Recognition uses the union of active can-capture Clicks whose premises apply at the device's current
+      location.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - import
+    evidence:
+      code:
+      - ios/MyClick/Backend/BackendRosterProvider.swift
+      - ios/MyClick/Backend/RosterUnion.swift
+      tests:
+      - ios/MyClickTests/Backend/RosterUnionTests.swift
+      - ios/MyClickTests/Backend/PremisesEvaluatorTests.swift
+  - id: premises-read-failure
+    statement: If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable
+      state.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - import
+    evidence:
+      code:
+      - ios/MyClick/Backend/BackendRosterProvider.swift
+      tests:
+      - ios/MyClickTests/Backend/BackendRosterProviderTests.swift
+  honest_limits: []
+  failures:
+  - A premises read failure cannot be treated as an unrestricted Click.
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - recognition-set-from-identity
+  - premises-matter
+  - fail-closed
+  concepts: []
+  icons: []

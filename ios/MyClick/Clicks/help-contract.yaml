@@ -1,0 +1,92 @@
+schema_version: 1
+id: clicks-membership-premises
+title: Clicks, roles, invitations and premises
+wave: 4
+owns:
+- ios/MyClick/Clicks/**/*.swift
+implemented:
+  since_build: current
+  purpose: Let people form private recognition circles and govern who belongs, captures and is recognised.
+  mental_model: Membership, photographer permission, administration and recognised-person opt-in are separate relationships.
+  why_it_works_this_way: Separate approvals prevent joining a Click from silently granting photography or biometric-processing
+    power.
+  facts:
+  - id: click-creation
+    statement: Creating a Click mints a named circle with a category and the creator as its initial administrator
+      and photographer.
+    load_bearing: true
+    roles:
+    - admin
+    screens:
+    - clicks-list
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Clicks/CreateClickView.swift
+      - ios/MyClick/Clicks/ClicksListModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/ClicksListModelTests.swift
+  - id: invite-and-join
+    statement: People join through an invitation and may wait for admission before becoming active members.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    - admin
+    screens:
+    - join
+    - click-invite
+    evidence:
+      code:
+      - ios/MyClick/Clicks/JoinView.swift
+      - ios/MyClick/Clicks/JoinViewModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/JoinViewModelTests.swift
+      - ios/MyClickTests/Clicks/InviteLinksTests.swift
+  - id: photographer-request-approval
+    statement: A member requests photographer permission and an administrator approves or declines it; admission
+      alone does not grant capture.
+    load_bearing: true
+    roles:
+    - member
+    - admin
+    - photographer
+    screens:
+    - click-members
+    evidence:
+      code:
+      - ios/MyClick/Clicks/ClickMembersSection.swift
+      - ios/MyClick/Clicks/ClickMembersModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/ClickMembersModelTests.swift
+  - id: premises-scope
+    statement: A Click can be unrestricted or scoped to permanent and time-bounded event premises evaluated on-device.
+    load_bearing: true
+    roles:
+    - admin
+    - photographer
+    screens:
+    - premises
+    evidence:
+      code:
+      - ios/MyClick/Clicks/Premises/PremisesGeometry.swift
+      - ios/MyClick/Clicks/Premises/PremisesEditorView.swift
+      tests:
+      - ios/MyClickTests/Backend/PremisesEvaluatorTests.swift
+      - ios/MyClickTests/Clicks/PremisesEventWindowTests.swift
+  honest_limits:
+  - Member removal and opt-out are forward-only for copies already exported.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - what-is-a-click
+  - creating-a-click
+  - inviting-people
+  - photographer-approval-for-staff
+  - premises-manage
+  - capturer-acl-symmetric-vs-asymmetric
+  concepts: []
+  icons: []

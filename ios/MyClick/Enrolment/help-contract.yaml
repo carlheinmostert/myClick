@@ -1,0 +1,50 @@
+schema_version: 1
+id: enrolment
+title: Enrolment
+wave: 4
+owns:
+- ios/MyClick/Enrolment/**/*.swift
+implemented:
+  since_build: current
+  purpose: Create a useful on-device recognition template for a person the account is entitled to manage.
+  mental_model: Guided poses build a set of looks; review and responsibility acknowledgement precede persistence.
+  why_it_works_this_way: A varied set improves matching while explicit consent keeps biometric creation deliberate.
+  facts:
+  - id: guided-enrolment
+    statement: Enrolment guides the user through required face poses and review before saving a person.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - enrolment
+    evidence:
+      code:
+      - ios/MyClick/Enrolment/EnrolmentView.swift
+      - ios/MyClick/Enrolment/EnrolmentModel.swift
+      tests:
+      - ios/MyClickTests/EnrolmentModelTests.swift
+  - id: quality-gate
+    statement: Frames that do not meet face and pose quality requirements are not accepted into the enrolment set.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - enrolment
+    evidence:
+      code:
+      - ios/MyClick/Enrolment/EnrolmentModel+FrameQuality.swift
+      tests:
+      - ios/MyClickTests/EnrolmentModelTests.swift
+  honest_limits:
+  - Appearance changes can require deliberate re-enrolment.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - enrolling-a-person
+  - what-enrolment-stores
+  - enrolment-frames-discarded
+  concepts: []
+  icons: []
