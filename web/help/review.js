@@ -20,6 +20,7 @@
     deepLinkApplied: false,
     comparison: null,
     selectionBound: false,
+    pendingThreads: [],
   };
 
   function api(action, options) {
@@ -727,6 +728,16 @@
     }
     const before = manifest.before.atom;
     const after = manifest.after.atom;
+    const fetchedThreads = result.threads || (result.thread ? [result.thread] : []);
+    const fetchedIds = new Set(fetchedThreads.map(function (thread) { return thread.number; }));
+    state.pendingThreads = state.pendingThreads.filter(function (thread) {
+      return !fetchedIds.has(thread.number);
+    });
+    const relatedPending = state.pendingThreads.filter(function (thread) {
+      const context = thread.annotation && thread.annotation.reviewContext;
+      return context && context.parentIssueNumber === issueNumber;
+    });
+    const comparisonThreads = fetchedThreads.concat(relatedPending);
     const rows = Core.alignAtomBlocks(before.blocks, after.blocks);
     const overlay = el("section", "review-comparison");
     overlay.setAttribute("role", "dialog");
@@ -859,7 +870,7 @@
     overlay.appendChild(provenance);
     const conversation = el("aside", "review-comparison-conversation");
     conversation.setAttribute("aria-label", "Review conversation and actions");
-    (result.threads || (result.thread ? [result.thread] : [])).forEach(function (thread) {
+    comparisonThreads.forEach(function (thread) {
       const card = threadCard(thread);
       card.querySelectorAll(".review-open-comparison").forEach(function (button) { button.remove(); });
       conversation.appendChild(card);
@@ -876,7 +887,7 @@
       overlay,
       manifest,
       thread: result.thread,
-      threads: result.threads || (result.thread ? [result.thread] : []),
+      threads: comparisonThreads,
       rows,
       scrollSync: null,
       resizeHandler: null,
@@ -1227,7 +1238,13 @@
         pageUrl: location.href,
       };
       api("create-thread", { method: "POST", body: payload })
-        .then(function () {
+        .then(function (created) {
+          if (comparisonAfter && created.thread) {
+            state.pendingThreads = state.pendingThreads.filter(function (thread) {
+              return thread.number !== created.thread.number;
+            });
+            state.pendingThreads.push(created.thread);
+          }
           dialog.close();
           dialog.remove();
           if (!comparisonAfter) return refresh();

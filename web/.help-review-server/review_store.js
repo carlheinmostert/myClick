@@ -562,6 +562,26 @@ function authorFor(user, association) {
   };
 }
 
+function threadForCreatedIssue(issue) {
+  const annotation = parseIssueBody(issue && issue.body);
+  if (!annotation) throw new Error("created review issue is missing annotation metadata");
+  annotation.comment = parseReviewerNote(issue.body);
+  const ownership = threadOwnership(issue);
+  return {
+    number: issue.number,
+    state: issue.state,
+    stateLabel: stateLabel(issue),
+    url: issue.html_url,
+    author: authorFor(issue.user, issue.author_association),
+    createdAt: issue.created_at,
+    updatedAt: issue.updated_at,
+    awaitingCarl: ownership.awaitingCarl,
+    awaitingAgent: ownership.awaitingAgent,
+    annotation,
+    comments: [],
+  };
+}
+
 async function listThreads(token, compositionId) {
   if (!ID.test(compositionId)) throw new Error("invalid composition id");
   const issues = await githubPages(
@@ -866,6 +886,7 @@ module.exports = {
   parseReviewerNote,
   titleFor,
   threadOwnership,
+  threadForCreatedIssue,
   github,
   githubPages,
   authorizeCollaborator,

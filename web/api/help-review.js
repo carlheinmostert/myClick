@@ -7,6 +7,7 @@ const {
   createComparisonThread,
   listThreads,
   comparisonForIssue,
+  threadForCreatedIssue,
   replyToThread,
   closeThread,
   getBaseline,
@@ -197,7 +198,11 @@ module.exports = async function handler(req, res) {
       const issue = input.comparisonSide || input.parentIssueNumber
         ? await createComparisonThread(auth.token, input)
         : await createThread(auth.token, input);
-      return send(res, 201, { number: issue.number, url: issue.html_url });
+      return send(res, 201, {
+        number: issue.number,
+        url: issue.html_url,
+        thread: threadForCreatedIssue(issue),
+      });
     }
     if (action === "reply-thread" && req.method === "POST") {
       const input = body(req);
