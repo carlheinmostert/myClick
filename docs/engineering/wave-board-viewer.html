@@ -1099,6 +1099,12 @@
               "text": "Video mic-on audible after develop; mic-off silent; Live smoke; provenance optional",
               "status": "Pass",
               "notes": "Pass retained @1565 — do not retest. NOT Merged."
+            },
+            {
+              "id": "O3",
+              "text": "Publish the same rendered video to My Photos and a Click: My Photos may use its local rendition; the Click must receive a playable recipient-correct obscured movie with audio, never the poster still.",
+              "status": "Fail",
+              "notes": "Device report on ORTU build 1570: Click publish sent the poster/still although recipient-specific blur was correct. Fix in progress on fix/click-video-publish; do not merge integ."
             }
           ],
           "stack": {
@@ -1462,7 +1468,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f3b44f80",
+      "tip": "b65443b3",
       "deviceBuild": null
     }
   ],
