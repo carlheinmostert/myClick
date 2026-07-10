@@ -11,7 +11,7 @@ const {
   markReviewed,
   sealSession,
   openSession,
-} = require("./review_store");
+} = require("../.help-review-server/review_store");
 
 const COOKIE = "__Host-myclick_help_review";
 const STATE_COOKIE = "__Host-myclick_help_oauth";
