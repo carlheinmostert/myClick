@@ -87,8 +87,10 @@ final class VideoCorrectionVerificationGateTests: XCTestCase {
 
         let replacementURL = try session.renderMovieTempFileURL(for: id)
         let replacementAsset = AVURLAsset(url: replacementURL)
-        XCTAssertTrue(try await replacementAsset.load(.isPlayable))
-        XCTAssertGreaterThan(CMTimeGetSeconds(try await replacementAsset.load(.duration)), 10)
+        let replacementIsPlayable = try await replacementAsset.load(.isPlayable)
+        let replacementDuration = try await replacementAsset.load(.duration)
+        XCTAssertTrue(replacementIsPlayable)
+        XCTAssertGreaterThan(CMTimeGetSeconds(replacementDuration), 10)
         controller.load(url: replacementURL, frameID: id, revision: 3,
                         restoringAt: controller.currentSeconds)
         try await waitUntil { controller.loadedRevision == 3 && controller.durationSeconds > 10 }
@@ -145,7 +147,7 @@ final class VideoCorrectionVerificationGateTests: XCTestCase {
         let stripLocal = StripFaceProjection.projectedRect(imageRect: face.rect, imageSize: native,
                                                             picture: filmStripContentRect.size)
         let stripGlobal = stripLocal.offsetBy(dx: filmStripContentRect.minX, dy: filmStripContentRect.minY)
-        let loupeFit = aspectFitRect(image: native, in: loupeContentRect.size)
+        let loupeFit = aspectFitRect(imageSize: native, in: loupeContentRect.size)
         let loupeLocal = CGRect(x: face.rect.minX * loupeFit.width / native.width,
                                 y: face.rect.minY * loupeFit.height / native.height,
                                 width: face.rect.width * loupeFit.width / native.width,
