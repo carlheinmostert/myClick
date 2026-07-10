@@ -7,6 +7,7 @@ on:
       - "**/help-contract.yaml"
       - "help-contracts/**"
       - "scripts/help_contracts.py"
+      - ".github/workflows/help-projection-sync.yml"
 
 jobs:
   open-help-pr:
@@ -43,6 +44,8 @@ jobs:
           set -euo pipefail
           git clone "https://x-access-token:${GH_TOKEN}@github.com/carlheinmostert/myclick-help.git" /tmp/myclick-help
           cd /tmp/myclick-help
+          git config user.name "myClick Help Projection"
+          git config user.email "help-projection@users.noreply.github.com"
           branch="automation/app-contract-projection"
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             git checkout -B "$branch" "origin/$branch"
