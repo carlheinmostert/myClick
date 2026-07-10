@@ -41,8 +41,9 @@ implemented:
   failures:
   - Unavailable premises or roster context is surfaced and recognition fails closed.
 planned:
-  status: none
-  references: []
+  status: proposed
+  references:
+  - Normal Mode is named as roadmap-only in ViewfinderView.swift; it is not projected as implemented Help truth.
 help:
   atoms:
   - viewfinder-chip
