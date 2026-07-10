@@ -289,17 +289,36 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         //     is already a recovered `SymmetricKey` here. `pocket` is `@unchecked Sendable`; `groupKey`/`Data`/
         //     ids are Sendable; we build a fresh `StreamSharedCopy()` inside rather than capture `self`.
         let sealed: StreamCrypto.SealedBlob = try await Task.detached(priority: .userInitiated) {
-            // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
+            // 1. The reviewed obscured rendition + its face set (no Photos write, no shred). A video returns
+            // its MOVIE, never the poster image that exists only to represent it in the Light Table.
             let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed).
-            let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                                      distributeByPerson: distribute)
-            // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
-            let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
+            let plaintext: Data
+            let faces: [FaceRecord]
+            let blurredPersonIDs: Set<UUID>
+            switch reviewed {
+            case let .image(jpeg, reviewedFaces):
+                let shared = try StreamSharedCopy().build(reviewedJPEG: jpeg, faces: reviewedFaces,
+                                                          distributeByPerson: distribute)
+                plaintext = shared.jpeg
+                faces = reviewedFaces
+                blurredPersonIDs = shared.blurredPersonIDs
+            case let .video(movie, reviewedFaces, timeline):
+                // The recipient-specific video path re-renders ONLY over the already-obscured movie. It
+                // never opens the clear capture and preserves the movie's audio while adding any Click-local
+                // consent blur. Failure is fatal: a poster fallback would lose media type; a clear fallback
+                // would violate the privacy boundary.
+                let shared = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
+                                                                distributeByPerson: distribute)
+                plaintext = shared.movie
+                faces = reviewedFaces
+                blurredPersonIDs = shared.blurredPersonIDs
+            }
+            // 2. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
+            let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: blurredPersonIDs)
             let faceRegions = try sidecar.encoded()
-            // 4. Seal: fresh per-blob key, JPEG under it, the key wrapped under the (already-recovered) group
-            //    key, sidecar under the group key. Pure symmetric crypto — byte-identical to the inline path.
-            return try StreamCrypto.sealWithGroupKey(jpeg: shared.jpeg, faceRegions: faceRegions,
+            // 3. Seal: fresh per-blob key, original media bytes under it, key wrapped under the
+            //    already-recovered group key, sidecar under the group key.
+            return try StreamCrypto.sealWithGroupKey(plaintext: plaintext, faceRegions: faceRegions,
                                                      groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
         }.value
 

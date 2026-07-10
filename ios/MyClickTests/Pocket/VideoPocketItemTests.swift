@@ -33,6 +33,25 @@ final class VideoPocketItemTests: XCTestCase {
         FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(id).\(suffix)").path)
     }
 
+    func test_sealableReviewedCopy_forVideoReturnsRenderMovieNotPoster() throws {
+        let store = try makeStore()
+        let originalMovie = Data("clear-source-movie".utf8)
+        let protectedMovie = Data("obscured-render-movie-with-audio".utf8)
+        let id = try store.putRenderingVideo(originalMovie: originalMovie, placeholderThumbnail: solid(8, 10))
+        try store.setVideoRender(id: id, renderMovie: protectedMovie, posterRender: solid(40, 200),
+                                 faces: [], videoTracks: VideoTrackTimeline(tracks: []))
+
+        switch try store.sealableReviewedCopy(for: id) {
+        case let .video(movie, faces, timeline):
+            XCTAssertEqual(movie, protectedMovie)
+            XCTAssertNotEqual(movie, originalMovie)
+            XCTAssertTrue(faces.isEmpty)
+            XCTAssertTrue(timeline.tracks.isEmpty)
+        case .image:
+            XCTFail("A video publish must not substitute its poster image")
+        }
+    }
+
     // MARK: - Full round-trip: rendering -> render -> develop -> shred
 
     func test_videoRoundTrip_rendering_render_develop_shred() async throws {
