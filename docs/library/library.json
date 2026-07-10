@@ -465,6 +465,11 @@
      "file": "docs/adr/0036-product-help-content-pack-and-help-repo.md",
      "title": "ADR 0036 — Product Help content pack & help repo",
      "desc": "Accepted (2026-07-09). User-facing Help is authored only in private myclick-help as atomic markdown cards composed into hubs/articles, published as a versioned content pack to myclick.camera/help/. App and web fetch the pack (app ships a fallback); the in-app Assistant (#342) derives from the same pack later and is allowlisted to the help repo/pack — never private myClick. Six hubs (School last), screen-first soft role ranking, guided reading + interactive whiteboard hotspots, semantic HTML + theme tokens, skill PR → CI publish."
+    },
+    {
+     "file": "docs/adr/0037-structured-help-contracts-and-evidence-projection.md",
+     "title": "ADR 0037 — Structured Help contracts and evidence projection",
+     "desc": "Accepted (2026-07-10). Module-local Help contracts record implemented user-visible behavior and evidence beside code; a deterministic allowlisted projection feeds human-authored Help through visible linked PRs. Planned work and private evidence stay out. Fact hashes and Help acknowledgements expose drift. Full existing-feature backfill, load-bearing tests, resolved discrepancies and private cross-repo credentials are mandatory before the Help contract merge gate activates."
     }
    ]
   },
