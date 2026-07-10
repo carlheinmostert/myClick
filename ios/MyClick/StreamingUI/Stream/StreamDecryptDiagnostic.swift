@@ -24,11 +24,13 @@ import os
 /// The two display-only failure shapes the view-model raises INSIDE the bounded decrypt so the outer
 /// classifier can name the stage. `noPlaintext` = the fetch returned a ref with no decrypted JPEG (the stub /
 /// no-crypto / unknown-Click path); `downsampleFailed` = plaintext came back but building the on-screen
-/// UIImage failed. Any OTHER thrown error (e.g. `StreamRelayError.cannotDecrypt`, a transport error) is a
+/// UIImage failed; `unplayableVideo` = a non-image payload could not be opened as a safe playable movie. Any
+/// OTHER thrown error (e.g. `StreamRelayError.cannotDecrypt`, a transport error) is a
 /// `fetchOrDecryptThrew`.
 enum StreamDisplayDecryptError: Error {
     case noPlaintext
     case downsampleFailed
+    case unplayableVideo
 }
 
 enum StreamDecryptDiagnostic {
