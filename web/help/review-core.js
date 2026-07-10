@@ -120,6 +120,134 @@
     };
   }
 
+  function alignAtomBlocks(before, after) {
+    const left = Array.from(before || []);
+    const right = Array.from(after || []);
+    const leftHashes = new Map();
+    const rightHashes = new Map();
+    left.forEach(function (item) {
+      const hash = String(item.contentHash || "");
+      if (hash) leftHashes.set(hash, (leftHashes.get(hash) || 0) + 1);
+    });
+    right.forEach(function (item) {
+      const hash = String(item.contentHash || "");
+      if (hash) rightHashes.set(hash, (rightHashes.get(hash) || 0) + 1);
+    });
+    function identity(item, other, ownHashes, otherHashes) {
+      if (other.some(function (candidate) { return candidate.id === item.id; })) {
+        return "id:" + item.id;
+      }
+      const hash = String(item.contentHash || "");
+      if (hash && ownHashes.get(hash) === 1 && otherHashes.get(hash) === 1) {
+        return "hash:" + hash;
+      }
+      return "unmatched:" + item.id;
+    }
+    const leftKeys = left.map(function (item) {
+      return identity(item, right, leftHashes, rightHashes);
+    });
+    const rightKeys = right.map(function (item) {
+      return identity(item, left, rightHashes, leftHashes);
+    });
+    const table = Array.from({ length: left.length + 1 }, function () {
+      return Array(right.length + 1).fill(0);
+    });
+    for (let i = left.length - 1; i >= 0; i -= 1) {
+      for (let j = right.length - 1; j >= 0; j -= 1) {
+        table[i][j] = leftKeys[i] === rightKeys[j]
+          ? table[i + 1][j + 1] + 1
+          : Math.max(table[i + 1][j], table[i][j + 1]);
+      }
+    }
+    const matches = [];
+    let i = 0;
+    let j = 0;
+    while (i < left.length && j < right.length) {
+      if (leftKeys[i] === rightKeys[j]) {
+        matches.push([i, j]);
+        i += 1;
+        j += 1;
+      } else if (table[i + 1][j] >= table[i][j + 1]) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    const rows = [];
+    let leftAt = 0;
+    let rightAt = 0;
+    matches.concat([[left.length, right.length]]).forEach(function (match) {
+      while (leftAt < match[0]) {
+        rows.push({ before: left[leftAt++], after: null, status: "deleted", strategy: "none" });
+      }
+      while (rightAt < match[1]) {
+        rows.push({ before: null, after: right[rightAt++], status: "added", strategy: "none" });
+      }
+      if (leftAt < left.length && rightAt < right.length) {
+        const beforeBlock = left[leftAt++];
+        const afterBlock = right[rightAt++];
+        const same = beforeBlock.contentHash === afterBlock.contentHash;
+        rows.push({
+          before: beforeBlock,
+          after: afterBlock,
+          status: same ? "aligned" : "changed",
+          strategy: beforeBlock.id === afterBlock.id ? "stable-id" : "content-hash",
+        });
+      }
+    });
+    return rows;
+  }
+
+  function comparisonLayout(width, mode, mobileSide) {
+    const selected = ["side-by-side", "inline", "updated-only"].includes(mode)
+      ? mode : "side-by-side";
+    const narrow = Number(width) < 760;
+    if (selected === "updated-only") {
+      return { mode: selected, narrow, showBefore: false, showAfter: true };
+    }
+    if (selected === "inline") {
+      return { mode: selected, narrow, showBefore: true, showAfter: true };
+    }
+    if (narrow) {
+      const before = mobileSide !== "after";
+      return { mode: selected, narrow, showBefore: before, showAfter: !before };
+    }
+    return { mode: selected, narrow, showBefore: true, showAfter: true };
+  }
+
+  function synchronizeScroll(before, after) {
+    let locked = false;
+    function bind(source, target) {
+      return function () {
+        if (locked) return;
+        locked = true;
+        const sourceRange = Math.max(1, source.scrollHeight - source.clientHeight);
+        const targetRange = Math.max(0, target.scrollHeight - target.clientHeight);
+        target.scrollTop = (source.scrollTop / sourceRange) * targetRange;
+        queueMicrotask(function () { locked = false; });
+      };
+    }
+    const fromBefore = bind(before, after);
+    const fromAfter = bind(after, before);
+    before.addEventListener("scroll", fromBefore);
+    after.addEventListener("scroll", fromAfter);
+    return {
+      destroy: function () {
+        before.removeEventListener("scroll", fromBefore);
+        after.removeEventListener("scroll", fromAfter);
+      },
+    };
+  }
+
+  function comparisonUrl(href, issueNumber, focus) {
+    const url = new URL(href, "https://help.local/");
+    url.searchParams.set("review", "1");
+    url.searchParams.set("compare", "1");
+    url.searchParams.set("issue", String(issueNumber));
+    if (focus) url.searchParams.set("focus", focus);
+    return url.pathname.replace(/^\//, "") + url.search + url.hash;
+  }
+
   function badgeValue(count) {
     const value = Math.max(0, Number(count) || 0);
     return {
@@ -263,6 +391,10 @@
     resolveAnchor,
     diffWords,
     changedBlocks,
+    alignAtomBlocks,
+    comparisonLayout,
+    synchronizeScroll,
+    comparisonUrl,
     badgeValue,
     privateReviewActive,
     actionableHierarchy,

@@ -5,6 +5,7 @@ const {
   authorizeCollaborator,
   createThread,
   listThreads,
+  comparisonForIssue,
   replyToThread,
   closeThread,
   getBaseline,
@@ -185,6 +186,10 @@ module.exports = async function handler(req, res) {
     }
     if (action === "dashboard" && req.method === "GET") {
       return send(res, 200, await dashboard(auth.token));
+    }
+    if (action === "comparison" && req.method === "GET") {
+      const issueNumber = Number(req.query.issue);
+      return send(res, 200, await comparisonForIssue(auth.token, issueNumber));
     }
     if (action === "create-thread" && req.method === "POST") {
       const issue = await createThread(auth.token, body(req));

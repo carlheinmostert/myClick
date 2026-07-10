@@ -17,6 +17,8 @@ const BLOCK_ID = /^b-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const BODY_START = "<!-- myclick-help-review:v1\n";
 const BODY_END = "\n-->";
+const COMPARISON_START = "<!-- myclick-help-review-comparison:v1\n";
+const COMPARISON_END = "\n-->";
 
 function cleanString(value, max, required) {
   const text = String(value == null ? "" : value).replace(/\u0000/g, "").trim();
@@ -39,7 +41,7 @@ function validateAnnotation(input) {
   if (!["fix-this", "discuss-this"].includes(type)) throw new Error("invalid annotation type");
   const contentHash = cleanString(input.contentHash, 64, true);
   if (!HASH.test(contentHash)) throw new Error("invalid contentHash");
-  return {
+  const annotation = {
     schemaVersion: 1,
     compositionId,
     atomId,
@@ -55,6 +57,10 @@ function validateAnnotation(input) {
     comment: cleanString(input.comment, 8000, true),
     pageUrl: cleanString(input.pageUrl, 2048, false),
   };
+  if (atomId && input.atomSnapshot) {
+    annotation.atomSnapshot = validateAtomSnapshot(input.atomSnapshot, atomId);
+  }
+  return annotation;
 }
 
 function validateBaseline(input) {
@@ -65,7 +71,7 @@ function validateBaseline(input) {
   if (!Array.isArray(input.blocks) || input.blocks.length > 300) {
     throw new Error("blocks must be an array of at most 300 items");
   }
-  return {
+  const baseline = {
     atomId,
     packVersion: cleanString(input.packVersion, 32, true),
     contentHash: hash,
@@ -81,6 +87,172 @@ function validateBaseline(input) {
       };
     }),
   };
+  if (input.atomSnapshot) baseline.atomSnapshot = validateAtomSnapshot(input.atomSnapshot, atomId);
+  return baseline;
+}
+
+function validateAtomSnapshot(input, expectedId) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("full atom snapshot is required");
+  }
+  const id = cleanString(input.id, 128, true);
+  if (!ID.test(id) || (expectedId && id !== expectedId)) throw new Error("invalid atom snapshot id");
+  const contentHash = cleanString(input.contentHash, 64, true);
+  if (!HASH.test(contentHash)) throw new Error("invalid atom snapshot hash");
+  if (!Array.isArray(input.blocks) || input.blocks.length > 300) {
+    throw new Error("atom snapshot blocks must be an array");
+  }
+  const atom = {
+    id,
+    title: cleanString(input.title, 512, true),
+    summary: cleanString(input.summary, 4000, false),
+    hubs: Array.isArray(input.hubs)
+      ? input.hubs.map((hub) => cleanString(hub, 128, true)).filter((hub) => ID.test(hub))
+      : [],
+    bodyHtml: cleanString(input.bodyHtml, 120000, false),
+    contentHash,
+    blocks: input.blocks.map((block) => {
+      const blockId = cleanString(block.id, 64, true);
+      const blockHash = cleanString(block.contentHash, 64, true);
+      if (!BLOCK_ID.test(blockId) || !HASH.test(blockHash)) {
+        throw new Error("invalid atom snapshot block");
+      }
+      return {
+        id: blockId,
+        tag: cleanString(block.tag, 16, false),
+        contentHash: blockHash,
+        snapshot: cleanString(block.snapshot, 16000, false),
+      };
+    }),
+  };
+  if (input.diagramSnapshot) {
+    const diagram = input.diagramSnapshot;
+    atom.diagramSnapshot = {
+      id: cleanString(diagram.id, 128, true),
+      alt: cleanString(diagram.alt, 4000, false),
+      svg: cleanString(diagram.svg, 120000, true),
+      reviewBlockId: cleanString(diagram.reviewBlockId, 64, true),
+      contentHash: cleanString(diagram.contentHash, 64, true),
+      hotspots: Array.isArray(diagram.hotspots) ? diagram.hotspots.slice(0, 100) : [],
+    };
+    if (
+      !ID.test(atom.diagramSnapshot.id) ||
+      !BLOCK_ID.test(atom.diagramSnapshot.reviewBlockId) ||
+      !HASH.test(atom.diagramSnapshot.contentHash)
+    ) {
+      throw new Error("invalid diagram snapshot");
+    }
+  }
+  return atom;
+}
+
+function previewUrlAllowed(value, packOnly) {
+  try {
+    const url = new URL(value);
+    const previewHost =
+      /^myclick-[a-z0-9-]+-carlheinmosterts-projects\.vercel\.app$/.test(url.hostname);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      (url.hostname !== "myclick.camera" && !previewHost)
+    ) return false;
+    if (packOnly && !/^\/help\/pack\/[a-zA-Z0-9._-]+\.json$/.test(url.pathname)) return false;
+    if (!packOnly && url.pathname !== "/") return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function validateComparisonMetadata(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("comparison metadata must be an object");
+  }
+  const atomId = cleanString(input.atomId, 128, true);
+  const issueNumber = Number(input.issueNumber);
+  const pullNumber = Number(input.pullRequest && input.pullRequest.number);
+  const pullUrl = cleanString(input.pullRequest && input.pullRequest.url, 2048, true);
+  const previewBase = cleanString(input.preview && input.preview.baseUrl, 2048, true);
+  const previewPack = cleanString(input.preview && input.preview.packUrl, 2048, true);
+  const packSha256 = cleanString(input.preview && input.preview.packSha256, 64, true);
+  const baseCommit = cleanString(input.commits && input.commits.base, 40, true);
+  const headCommit = cleanString(input.commits && input.commits.head, 40, true);
+  if (!ID.test(atomId) || !Number.isInteger(issueNumber) || issueNumber < 1) {
+    throw new Error("invalid comparison issue identity");
+  }
+  if (
+    !Number.isInteger(pullNumber) ||
+    pullNumber < 1 ||
+    pullUrl !== "https://github.com/" + REPO + "/pull/" + pullNumber
+  ) throw new Error("invalid comparison pull request");
+  if (!previewUrlAllowed(previewBase, false) || !previewUrlAllowed(previewPack, true)) {
+    throw new Error("preview URL is not allowlisted");
+  }
+  if (
+    new URL(previewBase).origin !== new URL(previewPack).origin ||
+    !HASH.test(packSha256) ||
+    !/^[a-f0-9]{40}$/.test(baseCommit) ||
+    !/^[a-f0-9]{40}$/.test(headCommit)
+  ) throw new Error("invalid preview source identity");
+  const beforeSource = cleanString(input.before && input.before.source, 32, true);
+  if (!["last-reviewed", "comment-created"].includes(beforeSource)) {
+    throw new Error("invalid before snapshot source");
+  }
+  return {
+    schemaVersion: 1,
+    batchId: cleanString(input.batchId, 128, true),
+    atomId,
+    issueNumber,
+    pullRequest: { number: pullNumber, url: pullUrl },
+    preview: {
+      baseUrl: previewBase.replace(/\/$/, ""),
+      packUrl: previewPack,
+      packSha256,
+    },
+    commits: { base: baseCommit, head: headCommit },
+    before: {
+      source: beforeSource,
+      atom: validateAtomSnapshot(input.before.atom, atomId),
+    },
+    after: {
+      atom: validateAtomSnapshot(input.after && input.after.atom, atomId),
+    },
+    createdAt: new Date(cleanString(input.createdAt, 64, true)).toISOString(),
+  };
+}
+
+function comparisonMetadataComment(value) {
+  return COMPARISON_START + JSON.stringify(validateComparisonMetadata(value)) + COMPARISON_END;
+}
+
+function parseComparisonMetadata(body) {
+  const text = String(body || "");
+  const start = text.indexOf(COMPARISON_START);
+  if (start < 0) return null;
+  const end = text.indexOf(COMPARISON_END, start + COMPARISON_START.length);
+  if (end < 0) return null;
+  try {
+    return validateComparisonMetadata(JSON.parse(
+      text.slice(start + COMPARISON_START.length, end)
+    ));
+  } catch (_) {
+    return null;
+  }
+}
+
+function selectBeforeSnapshot(baseline, annotation) {
+  if (baseline && baseline.atomSnapshot) {
+    return { source: "last-reviewed", atom: validateAtomSnapshot(baseline.atomSnapshot) };
+  }
+  if (annotation && annotation.atomSnapshot) {
+    return { source: "comment-created", atom: validateAtomSnapshot(annotation.atomSnapshot) };
+  }
+  throw new Error(
+    "No durable full atom snapshot exists for Before. Rebuild the review batch metadata."
+  );
 }
 
 function issueBody(annotation) {
@@ -265,6 +437,10 @@ async function listThreads(token, compositionId) {
       );
       annotation.comment = parseReviewerNote(issue.body);
       const ownership = threadOwnership(issue);
+      const comparison = comments
+        .map((comment) => parseComparisonMetadata(comment.body))
+        .filter((value) => value && value.issueNumber === issue.number)
+        .pop() || null;
       return {
         number: issue.number,
         state: issue.state,
@@ -275,6 +451,7 @@ async function listThreads(token, compositionId) {
         updatedAt: issue.updated_at,
         awaitingCarl: ownership.awaitingCarl,
         awaitingAgent: ownership.awaitingAgent,
+        comparison,
         annotation,
         comments: comments
           .map((comment) => ({
@@ -289,6 +466,35 @@ async function listThreads(token, compositionId) {
       };
     })
   );
+}
+
+async function comparisonForIssue(token, number) {
+  const issue = await requireReviewThread(token, number);
+  const annotation = parseIssueBody(issue.body);
+  const comments = await githubPages(
+    token,
+    "/repos/" + REPO + "/issues/" + number + "/comments"
+  );
+  const comparison = comments
+    .map((comment) => parseComparisonMetadata(comment.body))
+    .filter((value) =>
+      value &&
+      value.issueNumber === number &&
+      value.atomId === annotation.atomId
+    )
+    .pop();
+  if (!comparison) {
+    const error = new Error(
+      "This Ready-for-review thread has no durable comparison snapshot. Re-run help-handle-comments."
+    );
+    error.status = 409;
+    throw error;
+  }
+  const threads = await listThreads(token, annotation.compositionId);
+  return {
+    comparison,
+    thread: threads.find((thread) => thread.number === number) || null,
+  };
 }
 
 async function requireReviewThread(token, number) {
@@ -458,6 +664,12 @@ module.exports = {
   LABELS,
   validateAnnotation,
   validateBaseline,
+  validateAtomSnapshot,
+  previewUrlAllowed,
+  validateComparisonMetadata,
+  comparisonMetadataComment,
+  parseComparisonMetadata,
+  selectBeforeSnapshot,
   issueBody,
   parseIssueBody,
   parseReviewerNote,
@@ -468,6 +680,7 @@ module.exports = {
   authorizeCollaborator,
   createThread,
   listThreads,
+  comparisonForIssue,
   requireReviewThread,
   replyToThread,
   closeThread,

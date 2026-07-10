@@ -18,10 +18,13 @@
     toggleBadge: null,
     liveRegion: null,
     deepLinkApplied: false,
+    comparison: null,
   };
 
   function api(action, options) {
     const init = Object.assign({ credentials: "same-origin", cache: "no-store" }, options || {});
+    const query = init.query || {};
+    delete init.query;
     init.headers = Object.assign({ Accept: "application/json" }, init.headers || {});
     if (init.body && typeof init.body !== "string") {
       init.headers["Content-Type"] = "application/json";
@@ -30,7 +33,8 @@
     if (init.method && init.method !== "GET" && state.session && state.session.csrf) {
       init.headers["X-Help-Review-CSRF"] = state.session.csrf;
     }
-    return fetch(API + "?action=" + encodeURIComponent(action), init).then(async function (res) {
+    const params = new URLSearchParams(Object.assign({ action }, query));
+    return fetch(API + "?" + params.toString(), init).then(async function (res) {
       const value = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(value.error || "Review request failed (" + res.status + ")");
       return value;
@@ -85,6 +89,27 @@
         snapshot: Core.normalize(node.textContent) || node.dataset.helpMediaIdentity || "",
       };
     });
+  }
+
+  function currentAtomSnapshot() {
+    if (state.composition.indexOf("atom:") !== 0) return null;
+    const atomId = state.composition.slice(5);
+    const atom = (state.pack.atoms || []).find(function (item) { return item.id === atomId; });
+    if (!atom) return null;
+    const snapshot = JSON.parse(JSON.stringify(atom));
+    const rendered = new Map(currentBlocks().map(function (block) { return [block.id, block]; }));
+    snapshot.blocks = (snapshot.blocks || []).map(function (block) {
+      return Object.assign({}, block, {
+        snapshot: (rendered.get(block.id) || {}).snapshot || "",
+      });
+    });
+    if (atom.diagram) {
+      snapshot.diagramSnapshot = JSON.parse(JSON.stringify(
+        (state.pack.diagrams || []).find(function (item) { return item.id === atom.diagram; }) || null
+      ));
+    }
+    delete snapshot.diagram;
+    return snapshot;
   }
 
   function loginPrompt() {
@@ -234,6 +259,11 @@
     return entry;
   }
 
+  function refreshThreadContext(issueNumber, focusReply) {
+    if (state.comparison) return openComparison(issueNumber);
+    return refresh(issueNumber, focusReply);
+  }
+
   function replyComposer(thread, timeline) {
     const form = el("form", "review-reply-composer");
     const label = el("label", "", "Reply to this conversation");
@@ -272,7 +302,7 @@
       })
         .then(function () {
           textarea.value = "";
-          return refresh(thread.number, true);
+          return refreshThreadContext(thread.number, true);
         })
         .catch(function (error) {
           pending.remove();
@@ -338,6 +368,18 @@
           card.appendChild(updated);
         }
       }
+      if (thread.annotation.atomId) {
+        const compare = el(
+          "button",
+          "review-button review-primary review-open-comparison",
+          "Compare full atom"
+        );
+        compare.type = "button";
+        compare.addEventListener("click", function () {
+          openComparison(thread.number).catch(showError);
+        });
+        card.appendChild(compare);
+      }
     }
     const actions = el("div", "review-actions");
     if (thread.url) {
@@ -353,7 +395,7 @@
       close.addEventListener("click", function () {
         if (!confirm("Resolve this review thread? Publishing remains a separate action.")) return;
         api("close-thread", { method: "POST", body: { issueNumber: thread.number } })
-          .then(refresh)
+          .then(function () { return refreshThreadContext(thread.number, false); })
           .catch(showError);
       });
       actions.appendChild(close);
@@ -410,7 +452,7 @@
         const threadAction = bucket.actions.find(function (action) {
           return action.issueNumber;
         });
-        if (threadAction) openDrawer(threadAction.issueNumber);
+        if (threadAction) openComparison(threadAction.issueNumber).catch(showError);
         else {
           target.scrollIntoView({ behavior: "smooth", block: "center" });
           target.focus({ preventScroll: true });
@@ -433,6 +475,319 @@
       );
       host.appendChild(node);
     });
+  }
+
+  function safeAtomFragment(atom) {
+    const template = document.createElement("template");
+    template.innerHTML = String(atom.bodyHtml || "");
+    const allowedTags = new Set([
+      "P", "H1", "H2", "H3", "UL", "OL", "LI", "STRONG", "EM", "CODE",
+      "A", "SPAN", "TABLE", "THEAD", "TBODY", "TR", "TH", "TD",
+    ]);
+    const allowedAttributes = new Set([
+      "class", "href", "data-help-block-id", "data-help-content-hash",
+      "data-glossary-id", "data-glossary-label", "data-icon-id",
+      "role", "tabindex", "aria-expanded", "aria-label",
+    ]);
+    Array.from(template.content.querySelectorAll("*")).forEach(function (node) {
+      if (!allowedTags.has(node.tagName)) {
+        node.replaceWith(document.createTextNode(node.textContent || ""));
+        return;
+      }
+      Array.from(node.attributes).forEach(function (attribute) {
+        if (!allowedAttributes.has(attribute.name)) node.removeAttribute(attribute.name);
+      });
+      if (node.hasAttribute("class")) {
+        const classes = Array.from(node.classList).filter(function (name) {
+          return ["help-table", "glossary-term"].includes(name);
+        });
+        node.className = classes.join(" ");
+      }
+      if (node.tagName === "A") {
+        try {
+          const url = new URL(node.getAttribute("href") || "", location.href);
+          if (!["http:", "https:"].includes(url.protocol)) node.removeAttribute("href");
+        } catch (_) {
+          node.removeAttribute("href");
+        }
+      }
+    });
+    return template.content;
+  }
+
+  function comparisonPane(label, snapshot, rows, issueNumber) {
+    const pane = el("section", "review-comparison-pane review-comparison-" + label.toLowerCase());
+    pane.dataset.side = label.toLowerCase();
+    pane.setAttribute("aria-label", label + " atom");
+    const head = el("header", "review-comparison-pane-head");
+    head.appendChild(el("span", "review-comparison-kicker", label));
+    head.appendChild(el("h2", "", snapshot.title));
+    pane.appendChild(head);
+    const scroll = el("div", "review-comparison-scroll");
+    const article = el("article", "review-comparison-atom");
+    article.appendChild(el("p", "help-summary", snapshot.summary || ""));
+    if (snapshot.diagramSnapshot) {
+      const diagram = el(
+        "p",
+        "review-comparison-diagram-note",
+        "Diagram: " + (snapshot.diagramSnapshot.alt || snapshot.diagramSnapshot.id)
+      );
+      diagram.setAttribute("role", "img");
+      article.appendChild(diagram);
+    }
+    const body = el("div", "help-prose");
+    body.appendChild(safeAtomFragment(snapshot));
+    article.appendChild(body);
+    if (window.HelpApp && window.HelpApp._test && window.HelpApp._test.bindGlossary) {
+      window.HelpApp._test.bindGlossary(body);
+    }
+    scroll.appendChild(article);
+    pane.appendChild(scroll);
+    rows.forEach(function (row, index) {
+      const block = label === "Before" ? row.before : row.after;
+      if (!block) return;
+      const node = body.querySelector(
+        '[data-help-block-id="' + CSS.escape(block.id) + '"]'
+      );
+      if (!node) return;
+      node.classList.add("review-comparison-block", "is-" + row.status);
+      node.dataset.compareIndex = String(index);
+      if (row.status !== "aligned") {
+        const pin = el("button", "review-comparison-pin", String(index + 1));
+        pin.type = "button";
+        pin.setAttribute(
+          "aria-label",
+          label + " " + row.status + " block " + (index + 1) + "; open conversation"
+        );
+        pin.addEventListener("click", function () {
+          const conversation = document.querySelector(".review-comparison-conversation");
+          if (conversation) conversation.scrollIntoView({ behavior: "smooth", block: "start" });
+          const reply = conversation && conversation.querySelector("textarea");
+          if (reply) reply.focus({ preventScroll: true });
+        });
+        node.appendChild(pin);
+      }
+      if (issueNumber && block.id === (
+        state.comparison && state.comparison.thread &&
+        state.comparison.thread.annotation.blockId
+      )) {
+        node.classList.add("has-review-thread");
+      }
+    });
+    return pane;
+  }
+
+  function renderInlineComparison(host, before, after, rows) {
+    const section = el("section", "review-comparison-inline");
+    section.setAttribute("aria-label", "Inline atom changes");
+    section.appendChild(el("h2", "", after.title));
+    rows.forEach(function (row, index) {
+      const block = el("article", "review-inline-block is-" + row.status);
+      block.dataset.compareIndex = String(index);
+      block.appendChild(el("p", "review-comparison-kicker", row.status));
+      const beforeText = row.before && (row.before.snapshot || "");
+      const afterText = row.after && (row.after.snapshot || "");
+      const content = el("div", "review-diff-body");
+      if (row.status === "changed") renderDiff(Core.diffWords(beforeText, afterText), content);
+      else content.textContent = row.status === "deleted" ? beforeText : afterText;
+      block.appendChild(content);
+      section.appendChild(block);
+    });
+    host.appendChild(section);
+  }
+
+  function alignComparisonPanes(overlay, rows) {
+    const before = overlay.querySelector(".review-comparison-before");
+    const after = overlay.querySelector(".review-comparison-after");
+    if (!before || !after || overlay.dataset.mode !== "side-by-side") return;
+    before.querySelectorAll("[data-compare-index]").forEach(function (node) {
+      node.style.marginTop = "";
+    });
+    after.querySelectorAll("[data-compare-index]").forEach(function (node) {
+      node.style.marginTop = "";
+    });
+    rows.forEach(function (row, index) {
+      if (!row.before || !row.after) return;
+      const left = before.querySelector('[data-compare-index="' + index + '"]');
+      const right = after.querySelector('[data-compare-index="' + index + '"]');
+      if (!left || !right) return;
+      const difference = left.getBoundingClientRect().top - right.getBoundingClientRect().top;
+      if (Math.abs(difference) < 2) return;
+      (difference < 0 ? left : right).style.marginTop = Math.abs(difference) + "px";
+    });
+  }
+
+  function closeComparison() {
+    if (!state.comparison) return;
+    if (state.comparison.scrollSync) state.comparison.scrollSync.destroy();
+    if (state.comparison.resizeHandler) {
+      window.removeEventListener("resize", state.comparison.resizeHandler);
+    }
+    state.comparison.overlay.remove();
+    state.comparison = null;
+    const url = new URL(location.href);
+    url.searchParams.delete("compare");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+
+  async function openComparison(issueNumber) {
+    if (!Core.privateReviewActive(state.session, state.enabled)) {
+      throw new Error("Turn on authenticated Review Mode to compare atoms.");
+    }
+    closeDrawer();
+    closeComparison();
+    const result = await api("comparison", { query: { issue: issueNumber } });
+    const manifest = result.comparison;
+    const before = manifest.before.atom;
+    const after = manifest.after.atom;
+    const rows = Core.alignAtomBlocks(before.blocks, after.blocks);
+    const overlay = el("section", "review-comparison");
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-labelledby", "review-comparison-title");
+    overlay.dataset.mode = "side-by-side";
+    const toolbar = el("header", "review-comparison-toolbar");
+    const title = el("div");
+    title.appendChild(el("p", "review-comparison-kicker", "Ready for review · issue #" + issueNumber));
+    const heading = el("h1", "", "Compare full atom");
+    heading.id = "review-comparison-title";
+    title.appendChild(heading);
+    toolbar.appendChild(title);
+    const controls = el("div", "review-comparison-controls");
+    const modes = [
+      ["side-by-side", "Side by side"],
+      ["inline", "Inline diff"],
+      ["updated-only", "Updated only"],
+    ];
+    const content = el("div", "review-comparison-content");
+    const panes = el("div", "review-comparison-panes");
+    const beforePane = comparisonPane("Before", before, rows, issueNumber);
+    const afterPane = comparisonPane("After", after, rows, issueNumber);
+    panes.append(beforePane, afterPane);
+    const inline = el("div", "review-comparison-inline-host");
+    renderInlineComparison(inline, before, after, rows);
+    content.append(panes, inline);
+    function applyMode(mode, mobileSide) {
+      const layout = Core.comparisonLayout(innerWidth, mode, mobileSide || "before");
+      overlay.dataset.mode = layout.mode;
+      overlay.dataset.mobileSide = mobileSide || "before";
+      beforePane.hidden = !layout.showBefore;
+      afterPane.hidden = !layout.showAfter;
+      panes.hidden = layout.mode === "inline";
+      inline.hidden = layout.mode !== "inline";
+      overlay.classList.toggle("is-narrow", layout.narrow);
+      controls.querySelectorAll("[data-compare-mode]").forEach(function (button) {
+        button.setAttribute("aria-pressed", String(button.dataset.compareMode === layout.mode));
+      });
+      controls.querySelectorAll("[data-mobile-side]").forEach(function (button) {
+        button.hidden = !layout.narrow || layout.mode !== "side-by-side";
+        button.setAttribute("aria-pressed", String(button.dataset.mobileSide === (mobileSide || "before")));
+      });
+      requestAnimationFrame(function () { alignComparisonPanes(overlay, rows); });
+    }
+    modes.forEach(function (entry) {
+      const button = el("button", "review-button", entry[1]);
+      button.type = "button";
+      button.dataset.compareMode = entry[0];
+      button.addEventListener("click", function () {
+        applyMode(entry[0], overlay.dataset.mobileSide);
+      });
+      controls.appendChild(button);
+    });
+    ["before", "after"].forEach(function (side) {
+      const button = el("button", "review-button review-mobile-side", side === "before" ? "Before" : "After");
+      button.type = "button";
+      button.dataset.mobileSide = side;
+      button.addEventListener("click", function () {
+        applyMode("side-by-side", side);
+      });
+      controls.appendChild(button);
+    });
+    const syncLabel = el("label", "review-sync-toggle");
+    const sync = document.createElement("input");
+    sync.type = "checkbox";
+    sync.checked = true;
+    syncLabel.append(sync, document.createTextNode(" Sync scrolling"));
+    controls.appendChild(syncLabel);
+    let changeIndex = -1;
+    const changes = rows.map(function (row, index) {
+      return row.status === "aligned" ? null : index;
+    }).filter(function (value) { return value != null; });
+    ["Previous change", "Next change"].forEach(function (label, direction) {
+      const button = el("button", "review-button", label);
+      button.type = "button";
+      button.addEventListener("click", function () {
+        if (!changes.length) return;
+        changeIndex = (changeIndex + (direction ? 1 : -1) + changes.length) % changes.length;
+        overlay.querySelectorAll('[data-compare-index="' + changes[changeIndex] + '"]')
+          .forEach(function (node) {
+            node.scrollIntoView({ behavior: "smooth", block: "center" });
+            node.tabIndex = -1;
+            node.focus({ preventScroll: true });
+          });
+      });
+      controls.appendChild(button);
+    });
+    const close = el("button", "review-button", "Return to atom");
+    close.type = "button";
+    close.addEventListener("click", closeComparison);
+    controls.appendChild(close);
+    toolbar.appendChild(controls);
+    overlay.append(toolbar, content);
+    const provenance = el(
+      "p",
+      "review-comparison-provenance",
+      "Before: " + manifest.before.source.replace("-", " ") +
+      " · After: PR #" + manifest.pullRequest.number +
+      " at " + manifest.commits.head.slice(0, 12) +
+      " · durable pack " + manifest.preview.packSha256.slice(0, 12)
+    );
+    overlay.appendChild(provenance);
+    const conversation = el("aside", "review-comparison-conversation");
+    conversation.setAttribute("aria-label", "Review conversation and actions");
+    if (result.thread) {
+      const card = threadCard(result.thread);
+      card.querySelectorAll(".review-open-comparison").forEach(function (button) { button.remove(); });
+      conversation.appendChild(card);
+    }
+    const reviewed = el(
+      "p",
+      "review-comparison-publish-note",
+      "Mark reviewed remains on the published atom. Resolving this thread does not merge or publish the PR."
+    );
+    conversation.appendChild(reviewed);
+    overlay.appendChild(conversation);
+    document.body.appendChild(overlay);
+    state.comparison = {
+      overlay,
+      manifest,
+      thread: result.thread,
+      rows,
+      scrollSync: null,
+      resizeHandler: null,
+    };
+    function setSync() {
+      if (state.comparison.scrollSync) state.comparison.scrollSync.destroy();
+      state.comparison.scrollSync = sync.checked
+        ? Core.synchronizeScroll(
+            beforePane.querySelector(".review-comparison-scroll"),
+            afterPane.querySelector(".review-comparison-scroll")
+          )
+        : null;
+    }
+    sync.addEventListener("change", setSync);
+    setSync();
+    applyMode("side-by-side", "before");
+    state.comparison.resizeHandler = function () {
+      applyMode(overlay.dataset.mode, overlay.dataset.mobileSide);
+    };
+    window.addEventListener("resize", state.comparison.resizeHandler);
+    const url = new URL(location.href);
+    url.searchParams.set("review", "1");
+    url.searchParams.set("compare", "1");
+    url.searchParams.set("issue", String(issueNumber));
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+    close.focus();
   }
 
   function markChanges() {
@@ -550,6 +905,7 @@
         link.href = reviewUrl(link.href, {
           focus: first.target,
           issue: first.issueNumber || "",
+          compare: first.issueNumber ? 1 : "",
         });
         link.appendChild(alertBadge(
           bucket.count,
@@ -592,6 +948,10 @@
     const params = new URLSearchParams(location.search);
     const issue = Number(params.get("issue"));
     const focus = params.get("focus");
+    if (issue && params.get("compare") === "1") {
+      openComparison(issue).catch(showError);
+      return;
+    }
     if (issue) {
       openDrawer(issue);
       return;
@@ -699,6 +1059,7 @@
         contentHash: block.dataset.helpContentHash || "",
         mediaIdentity,
         originalSnapshot: snapshot,
+        atomSnapshot: currentAtomSnapshot(),
         type: select.value,
         comment: textarea.value,
         pageUrl: location.href,
@@ -730,6 +1091,7 @@
             return a.id === state.composition.slice(5);
           }) || {}).contentHash || "",
           blocks: currentBlocks(),
+          atomSnapshot: currentAtomSnapshot(),
         },
       }).then(refresh).catch(showError);
     });
@@ -744,10 +1106,13 @@
     if (state.composition !== "index" || document.querySelector(".review-dashboard")) return;
     const data = await api("dashboard");
     const comments = new Map();
-    (data.comments || []).forEach(function (item) {
-      const existing = comments.get(item.atomId) || { open: 0, ready: 0 };
+    (data.threads || data.comments || []).forEach(function (item) {
+      const existing = comments.get(item.atomId) || { open: 0, ready: 0, readyThread: null };
       existing.open += 1;
-      if (item.ready) existing.ready += 1;
+      if (item.ready) {
+        existing.ready += 1;
+        if (!existing.readyThread) existing.readyThread = item;
+      }
       comments.set(item.atomId, existing);
     });
     const rows = (state.pack.atoms || []).map(function (atom) {
@@ -758,7 +1123,7 @@
       if (baseline && baseline.contentHash !== atom.contentHash) status = "Changed since review";
       if (discussion && discussion.open) status = "Open comments";
       if (discussion && discussion.ready) status = "Ready for your review";
-      return { atom, status };
+      return { atom, status, discussion };
     });
     const panel = el("section", "review-dashboard");
     panel.appendChild(el("h2", "", "Review dashboard"));
@@ -792,7 +1157,15 @@
         .forEach(function (row) {
           const item = el("li");
           const link = el("a", "", row.atom.title);
-          link.href = "atom.html?id=" + encodeURIComponent(row.atom.id) + "&review=1";
+          const readyThread = row.discussion && row.discussion.readyThread;
+          link.href = Core.comparisonUrl(
+            "atom.html?id=" + encodeURIComponent(row.atom.id),
+            readyThread ? readyThread.number : "",
+            readyThread ? readyThread.blockId : ""
+          );
+          if (!readyThread) {
+            link.href = "atom.html?id=" + encodeURIComponent(row.atom.id) + "&review=1";
+          }
           item.appendChild(link);
           item.appendChild(el("span", "review-status", row.status));
           list.appendChild(item);
@@ -809,7 +1182,7 @@
     if (!/^hub:|^article:/.test(state.composition)) return;
     const data = await api("dashboard");
     const comments = new Map();
-    (data.comments || []).forEach(function (item) {
+    (data.threads || data.comments || []).forEach(function (item) {
       const existing = comments.get(item.atomId) || { open: 0, ready: 0 };
       existing.open += 1;
       if (item.ready) existing.ready += 1;
@@ -872,6 +1245,7 @@
   function deactivate() {
     document.documentElement.classList.remove("review-mode");
     closeDrawer();
+    closeComparison();
     document.querySelectorAll(
       ".review-block-comment,.review-anchor-marker,.review-change-banner,.review-change-nav,.review-diff,.review-atom-actions,.review-dashboard,.review-rollup"
     ).forEach(function (node) { node.remove(); });
@@ -926,6 +1300,10 @@
 
   document.addEventListener("help:mounted", boot, { once: true });
   document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && state.comparison) {
+      closeComparison();
+      return;
+    }
     if (event.key === "Escape" && state.drawer && state.drawer.classList.contains("is-open")) {
       closeDrawer();
     }

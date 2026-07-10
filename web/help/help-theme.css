@@ -823,6 +823,240 @@ button.review-alert-badge {
   transform: translateX(-50%);
 }
 
+.review-comparison {
+  position: fixed;
+  z-index: 110;
+  inset: 0;
+  display: grid;
+  grid-template:
+    "toolbar toolbar" auto
+    "content conversation" minmax(0, 1fr)
+    "provenance conversation" auto
+    / minmax(0, 1fr) minmax(20rem, 26rem);
+  color: var(--help-ink);
+  background: var(--help-page);
+}
+
+.review-comparison-toolbar {
+  grid-area: toolbar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--help-space-4);
+  padding: var(--help-space-3) var(--help-space-4);
+  border-bottom: 1px solid var(--help-border-strong);
+  background: var(--help-surface);
+}
+
+.review-comparison-toolbar h1,
+.review-comparison-pane h2 {
+  margin: 0;
+  font-family: var(--help-font-display);
+}
+
+.review-comparison-toolbar h1 {
+  font-size: 1.35rem;
+}
+
+.review-comparison-kicker {
+  margin: 0;
+  color: var(--help-ink-soft);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.review-comparison-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--help-space-2);
+}
+
+.review-comparison-controls [aria-pressed="true"] {
+  color: var(--help-surface);
+  border-color: var(--help-accent);
+  background: var(--help-accent);
+}
+
+.review-sync-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  font-size: var(--help-size-small);
+}
+
+.review-comparison-content {
+  grid-area: content;
+  min-width: 0;
+  min-height: 0;
+}
+
+.review-comparison-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  height: 100%;
+}
+
+.review-comparison-pane {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  background: var(--help-surface);
+}
+
+.review-comparison-pane + .review-comparison-pane {
+  border-left: 1px solid var(--help-border-strong);
+}
+
+.review-comparison-pane-head {
+  padding: var(--help-space-3) var(--help-space-4);
+  border-bottom: 1px solid var(--help-border);
+  background: var(--help-surface-muted);
+}
+
+.review-comparison-pane h2 {
+  font-size: 1.05rem;
+}
+
+.review-comparison-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.review-comparison-atom {
+  max-width: var(--help-max);
+  margin: 0 auto;
+  padding: var(--help-space-5) var(--help-space-4) var(--help-space-7);
+}
+
+.review-comparison-block {
+  position: relative;
+  scroll-margin: 6rem;
+}
+
+.review-comparison-block.is-changed,
+.review-inline-block.is-changed {
+  padding-left: var(--help-space-3);
+  border-left: 4px solid var(--help-warn);
+  background: color-mix(in srgb, var(--help-warn) 10%, transparent);
+}
+
+.review-comparison-block.is-deleted,
+.review-inline-block.is-deleted {
+  padding-left: var(--help-space-3);
+  border-left: 4px solid var(--review-alert-fill);
+  background: color-mix(in srgb, var(--review-alert-fill) 9%, transparent);
+}
+
+.review-comparison-block.is-added,
+.review-inline-block.is-added {
+  padding-left: var(--help-space-3);
+  border-left: 4px solid var(--help-accent);
+  background: var(--help-accent-soft);
+}
+
+.review-comparison-block.has-review-thread {
+  outline: 1px dashed var(--review-alert-ring);
+  outline-offset: 3px;
+}
+
+.review-comparison-pin {
+  position: absolute;
+  z-index: 2;
+  top: 0.1rem;
+  right: 0.1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--review-alert-ink);
+  border: 1px solid var(--review-alert-ring);
+  border-radius: 999px;
+  background: var(--review-alert-fill);
+  font: 700 0.72rem/1 var(--help-font-body);
+  cursor: pointer;
+}
+
+.review-comparison-inline-host {
+  height: 100%;
+  overflow: auto;
+}
+
+.review-comparison-inline {
+  max-width: var(--help-max);
+  margin: 0 auto;
+  padding: var(--help-space-5) var(--help-space-4);
+}
+
+.review-inline-block {
+  margin-bottom: var(--help-space-4);
+  padding: var(--help-space-3);
+  border-bottom: 1px solid var(--help-border);
+}
+
+.review-comparison-conversation {
+  grid-area: conversation;
+  overflow: auto;
+  padding: var(--help-space-4);
+  border-left: 1px solid var(--help-border-strong);
+  background: var(--help-surface);
+}
+
+.review-comparison-provenance {
+  grid-area: provenance;
+  margin: 0;
+  padding: var(--help-space-2) var(--help-space-4);
+  border-top: 1px solid var(--help-border);
+  color: var(--help-ink-soft);
+  background: var(--help-surface-muted);
+  font-size: 0.75rem;
+}
+
+.review-comparison-publish-note,
+.review-comparison-diagram-note {
+  padding: var(--help-space-3);
+  border: 1px solid var(--help-border);
+  background: var(--help-surface-muted);
+  color: var(--help-ink-soft);
+  font-size: var(--help-size-small);
+}
+
+.review-mobile-side {
+  display: none;
+}
+
+.review-comparison.is-narrow[data-mode="side-by-side"] .review-mobile-side {
+  display: inline-flex;
+}
+
+@media (max-width: 1100px) {
+  .review-comparison {
+    grid-template:
+      "toolbar" auto
+      "content" minmax(26rem, 1fr)
+      "conversation" minmax(12rem, auto)
+      "provenance" auto
+      / minmax(0, 1fr);
+    overflow: auto;
+  }
+
+  .review-comparison-content {
+    min-height: 26rem;
+  }
+
+  .review-comparison-conversation {
+    overflow: visible;
+    border-top: 1px solid var(--help-border-strong);
+    border-left: 0;
+  }
+}
+
 @media (max-width: 560px) {
   .help-shell {
     padding: var(--help-space-4) var(--help-space-3) var(--help-space-6);
@@ -841,6 +1075,24 @@ button.review-alert-badge {
   .review-change-nav {
     bottom: 4.5rem;
   }
+
+  .review-comparison-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .review-comparison-controls {
+    justify-content: flex-start;
+  }
+
+  .review-comparison-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .review-comparison-pane + .review-comparison-pane {
+    border-left: 0;
+  }
+
 }
 
 @media (prefers-color-scheme: dark) {
