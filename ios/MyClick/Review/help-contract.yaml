@@ -1,0 +1,68 @@
+schema_version: 1
+id: light-table-editing
+title: Light Table, review and destinations
+wave: 3
+owns:
+- ios/MyClick/Review/**/*.swift
+implemented:
+  since_build: current
+  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish captures.
+  mental_model: Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.
+  why_it_works_this_way: Separating protected working state from destination output preserves undo and limits accidental
+    disclosure.
+  facts:
+  - id: protected-light-table
+    statement: Captured and imported items appear in a persistent Light Table backed by encrypted pocket storage.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionTests.swift
+  - id: undo-and-burn
+    statement: Photo edits can be undone while the item remains on the table; developing or publishing creates a
+      rendered result.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionTests.swift
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: apple-photos-destination
+    statement: A reviewed photo can be saved to Apple Photos through the explicit save destination.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/PhotoLibrarySaver.swift
+      tests:
+      - ios/MyClickTests/PhotoLibrarySaverTests.swift
+  honest_limits:
+  - Publishing cannot retract copies already delivered to another person's Photos.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - post-shutter-review
+  - where-photos-go
+  - finished-photo-and-originals
+  concepts: []
+  icons: []
