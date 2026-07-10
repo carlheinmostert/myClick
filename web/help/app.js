@@ -89,6 +89,11 @@
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("role", "img");
     svg.setAttribute("aria-label", icon.accessibleLabel);
+    if (icon.reviewBlockId) {
+      svg.setAttribute("data-help-block-id", icon.reviewBlockId);
+      svg.setAttribute("data-help-content-hash", icon.contentHash || "");
+      svg.setAttribute("data-help-media-identity", "concept-icon:" + icon.id);
+    }
     const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     use.setAttribute("href", "#" + symbolId);
     svg.appendChild(use);
@@ -324,6 +329,9 @@
     wrap.className = "diagram-wrap";
     wrap.setAttribute("role", "group");
     wrap.setAttribute("aria-label", d.alt || diagramId);
+    wrap.setAttribute("data-help-block-id", d.reviewBlockId || "");
+    wrap.setAttribute("data-help-content-hash", d.contentHash || "");
+    wrap.setAttribute("data-help-media-identity", "diagram:" + d.id);
     wrap.innerHTML = d.svg;
     const hotspots = d.hotspots || [];
     hotspots.forEach((hs) => {
@@ -582,6 +590,12 @@
     return d.textContent || "";
   }
 
+  function announceMounted(pack) {
+    document.dispatchEvent(
+      new CustomEvent("help:mounted", { detail: { pack, kind: pageKind() } })
+    );
+  }
+
   window.HelpApp = {
     mountIndex,
     mountHub,
@@ -589,4 +603,17 @@
     mountArticle,
     loadPack,
   };
+
+  const originalMounts = {
+    mountIndex,
+    mountHub,
+    mountAtom,
+    mountArticle,
+  };
+  Object.keys(originalMounts).forEach(function (name) {
+    window.HelpApp[name] = async function () {
+      await originalMounts[name]();
+      announceMounted(await loadPack());
+    };
+  });
 })();

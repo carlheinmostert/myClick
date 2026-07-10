@@ -1,0 +1,346 @@
+"use strict";
+
+const crypto = require("node:crypto");
+
+const REPO = "carlheinmostert/myclick-help";
+const LABELS = {
+  review: "help-review",
+  fix: "help-review:fix-this",
+  discuss: "help-review:discuss-this",
+  ready: "help-review:ready",
+  system: "help-review:system",
+};
+const ID = /^[a-z0-9][a-z0-9:-]{0,127}$/;
+const BLOCK_ID = /^b-[a-f0-9]{12}$/;
+const HASH = /^[a-f0-9]{64}$/;
+const BODY_START = "<!-- myclick-help-review:v1\n";
+const BODY_END = "\n-->";
+
+function cleanString(value, max, required) {
+  const text = String(value == null ? "" : value).replace(/\u0000/g, "").trim();
+  if (required && !text) throw new Error("required field is empty");
+  if (text.length > max) throw new Error("field exceeds " + max + " characters");
+  return text;
+}
+
+function validateAnnotation(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("annotation must be an object");
+  }
+  const compositionId = cleanString(input.compositionId, 128, true);
+  const atomId = input.atomId ? cleanString(input.atomId, 128, false) : null;
+  const blockId = cleanString(input.blockId, 64, true);
+  const type = input.type || "fix-this";
+  if (!ID.test(compositionId)) throw new Error("invalid compositionId");
+  if (atomId && !ID.test(atomId)) throw new Error("invalid atomId");
+  if (!BLOCK_ID.test(blockId)) throw new Error("invalid blockId");
+  if (!["fix-this", "discuss-this"].includes(type)) throw new Error("invalid annotation type");
+  const contentHash = cleanString(input.contentHash, 64, true);
+  if (!HASH.test(contentHash)) throw new Error("invalid contentHash");
+  return {
+    schemaVersion: 1,
+    compositionId,
+    atomId,
+    blockId,
+    quote: cleanString(input.quote, 4000, false),
+    prefix: cleanString(input.prefix, 256, false),
+    suffix: cleanString(input.suffix, 256, false),
+    mediaIdentity: cleanString(input.mediaIdentity, 256, false),
+    packVersion: cleanString(input.packVersion, 32, true),
+    contentHash,
+    originalSnapshot: cleanString(input.originalSnapshot, 16000, true),
+    type,
+    comment: cleanString(input.comment, 8000, true),
+    pageUrl: cleanString(input.pageUrl, 2048, false),
+  };
+}
+
+function validateBaseline(input) {
+  const atomId = cleanString(input && input.atomId, 128, true);
+  if (!ID.test(atomId)) throw new Error("invalid atomId");
+  const hash = cleanString(input.contentHash, 64, true);
+  if (!HASH.test(hash)) throw new Error("invalid contentHash");
+  if (!Array.isArray(input.blocks) || input.blocks.length > 300) {
+    throw new Error("blocks must be an array of at most 300 items");
+  }
+  return {
+    atomId,
+    packVersion: cleanString(input.packVersion, 32, true),
+    contentHash: hash,
+    reviewedAt: new Date().toISOString(),
+    blocks: input.blocks.map((block) => {
+      const id = cleanString(block.id, 64, true);
+      const blockHash = cleanString(block.contentHash, 64, true);
+      if (!BLOCK_ID.test(id) || !HASH.test(blockHash)) throw new Error("invalid baseline block");
+      return {
+        id,
+        contentHash: blockHash,
+        snapshot: cleanString(block.snapshot, 16000, true),
+      };
+    }),
+  };
+}
+
+function issueBody(annotation) {
+  const metadata = Object.assign({}, annotation);
+  delete metadata.comment;
+  return (
+    BODY_START +
+    JSON.stringify(metadata) +
+    BODY_END +
+    "\n\n## Reviewer note\n\n" +
+    annotation.comment +
+    "\n\n## Original block snapshot\n\n> " +
+    annotation.originalSnapshot.replace(/\n/g, "\n> ")
+  );
+}
+
+function parseIssueBody(body) {
+  const start = String(body || "").indexOf(BODY_START);
+  if (start < 0) return null;
+  const end = body.indexOf(BODY_END, start + BODY_START.length);
+  if (end < 0) return null;
+  try {
+    return JSON.parse(body.slice(start + BODY_START.length, end));
+  } catch (_) {
+    return null;
+  }
+}
+
+function titleFor(annotation) {
+  const target = annotation.atomId || annotation.compositionId;
+  const quote = (annotation.quote || annotation.mediaIdentity || "whole block")
+    .replace(/\s+/g, " ")
+    .slice(0, 72);
+  return "[Help review] " + target + ": " + quote;
+}
+
+async function github(token, path, options) {
+  const response = await fetch("https://api.github.com" + path, {
+    method: (options && options.method) || "GET",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: "Bearer " + token,
+      "Content-Type": "application/json",
+      "User-Agent": "myclick-help-review",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: options && options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error("GitHub API " + response.status + ": " + (value.message || "request failed"));
+    error.status = response.status;
+    throw error;
+  }
+  return value;
+}
+
+async function authorizeCollaborator(token) {
+  const user = await github(token, "/user");
+  const permission = await github(
+    token,
+    "/repos/" + REPO + "/collaborators/" + encodeURIComponent(user.login) + "/permission"
+  );
+  if (!["admin", "maintain", "write", "triage", "read"].includes(permission.permission)) {
+    const error = new Error("GitHub account is not an approved myclick-help collaborator");
+    error.status = 403;
+    throw error;
+  }
+  return { login: user.login, name: user.name || user.login, avatarUrl: user.avatar_url };
+}
+
+async function ensureLabels(token) {
+  const definitions = [
+    [LABELS.review, "2f6f6a", "Help Review Mode conversation"],
+    [LABELS.fix, "b45a2a", "Reviewer requested a content change"],
+    [LABELS.discuss, "4f6d9a", "Reviewer requested discussion"],
+    [LABELS.ready, "3c7a57", "Agent change or reply is ready for reviewer"],
+    [LABELS.system, "6b7280", "Help Review Mode internal state"],
+  ];
+  for (const [name, color, description] of definitions) {
+    try {
+      await github(token, "/repos/" + REPO + "/labels", {
+        method: "POST",
+        body: { name, color, description },
+      });
+    } catch (error) {
+      if (error.status !== 422) throw error;
+    }
+  }
+}
+
+async function createThread(token, annotation) {
+  const value = validateAnnotation(annotation);
+  await ensureLabels(token);
+  return github(token, "/repos/" + REPO + "/issues", {
+    method: "POST",
+    body: {
+      title: titleFor(value),
+      body: issueBody(value),
+      labels: [LABELS.review, value.type === "fix-this" ? LABELS.fix : LABELS.discuss],
+    },
+  });
+}
+
+function stateLabel(issue) {
+  if (issue.state === "closed") return "Resolved";
+  if ((issue.labels || []).some((label) => label.name === LABELS.ready)) return "Ready for your review";
+  return "Open comments";
+}
+
+async function listThreads(token, compositionId) {
+  if (!ID.test(compositionId)) throw new Error("invalid composition id");
+  const issues = await github(
+    token,
+    "/repos/" + REPO + "/issues?state=all&labels=" + encodeURIComponent(LABELS.review) + "&per_page=100"
+  );
+  const selected = issues.filter((issue) => {
+    const annotation = parseIssueBody(issue.body);
+    return annotation && annotation.compositionId === compositionId;
+  });
+  return Promise.all(
+    selected.map(async (issue) => {
+      const annotation = parseIssueBody(issue.body);
+      const comments = await github(token, "/repos/" + REPO + "/issues/" + issue.number + "/comments?per_page=100");
+      return {
+        number: issue.number,
+        state: issue.state,
+        stateLabel: stateLabel(issue),
+        url: issue.html_url,
+        annotation,
+        comments: comments.map((comment) => ({
+          author: comment.user.login,
+          body: cleanString(comment.body, 16000, false),
+          createdAt: comment.created_at,
+        })),
+      };
+    })
+  );
+}
+
+async function closeThread(token, number) {
+  if (!Number.isInteger(number) || number < 1) throw new Error("invalid issue number");
+  const issue = await github(token, "/repos/" + REPO + "/issues/" + number);
+  if (!parseIssueBody(issue.body) || !(issue.labels || []).some((label) => label.name === LABELS.review)) {
+    const error = new Error("issue is not a Help review thread");
+    error.status = 403;
+    throw error;
+  }
+  return github(token, "/repos/" + REPO + "/issues/" + number, {
+    method: "PATCH",
+    body: { state: "closed", state_reason: "completed" },
+  });
+}
+
+async function findBaselineIssue(token) {
+  const issues = await github(
+    token,
+    "/repos/" + REPO + "/issues?state=all&labels=" + encodeURIComponent(LABELS.system) + "&per_page=20"
+  );
+  return issues.find((issue) => issue.title === "[Help review] Reviewer baselines") || null;
+}
+
+function parseBaselines(issue) {
+  if (!issue) return { schemaVersion: 1, atoms: {} };
+  try {
+    const value = JSON.parse(issue.body || "");
+    return value.schemaVersion === 1 && value.atoms ? value : { schemaVersion: 1, atoms: {} };
+  } catch (_) {
+    return { schemaVersion: 1, atoms: {} };
+  }
+}
+
+async function getBaseline(token, atomId) {
+  if (!ID.test(atomId)) return null;
+  return parseBaselines(await findBaselineIssue(token)).atoms[atomId] || null;
+}
+
+async function dashboard(token) {
+  const [issues, baselineIssue] = await Promise.all([
+    github(
+      token,
+      "/repos/" + REPO + "/issues?state=open&labels=" + encodeURIComponent(LABELS.review) + "&per_page=100"
+    ),
+    findBaselineIssue(token),
+  ]);
+  return {
+    baselines: parseBaselines(baselineIssue).atoms,
+    comments: issues
+      .map((issue) => {
+        const annotation = parseIssueBody(issue.body);
+        if (!annotation || !annotation.atomId) return null;
+        return {
+          atomId: annotation.atomId,
+          number: issue.number,
+          ready: (issue.labels || []).some((label) => label.name === LABELS.ready),
+        };
+      })
+      .filter(Boolean),
+  };
+}
+
+async function markReviewed(token, input, reviewer) {
+  const baseline = validateBaseline(input);
+  await ensureLabels(token);
+  const issue = await findBaselineIssue(token);
+  const data = parseBaselines(issue);
+  data.atoms[baseline.atomId] = Object.assign({}, baseline, { reviewer: reviewer.login });
+  if (issue) {
+    await github(token, "/repos/" + REPO + "/issues/" + issue.number, {
+      method: "PATCH",
+      body: { body: JSON.stringify(data, null, 2) },
+    });
+  } else {
+    await github(token, "/repos/" + REPO + "/issues", {
+      method: "POST",
+      body: {
+        title: "[Help review] Reviewer baselines",
+        body: JSON.stringify(data, null, 2),
+        labels: [LABELS.system],
+      },
+    });
+  }
+  return data.atoms[baseline.atomId];
+}
+
+function sessionKey(secret) {
+  if (!secret || secret.length < 32) throw new Error("HELP_REVIEW_SESSION_SECRET must be at least 32 characters");
+  return crypto.createHash("sha256").update(secret).digest();
+}
+
+function sealSession(value, secret) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", sessionKey(secret), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), encrypted].map((part) => part.toString("base64url")).join(".");
+}
+
+function openSession(value, secret) {
+  const parts = String(value || "").split(".");
+  if (parts.length !== 3) throw new Error("invalid session");
+  const [iv, tag, encrypted] = parts.map((part) => Buffer.from(part, "base64url"));
+  const decipher = crypto.createDecipheriv("aes-256-gcm", sessionKey(secret), iv);
+  decipher.setAuthTag(tag);
+  return JSON.parse(Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8"));
+}
+
+module.exports = {
+  REPO,
+  LABELS,
+  validateAnnotation,
+  validateBaseline,
+  issueBody,
+  parseIssueBody,
+  titleFor,
+  github,
+  authorizeCollaborator,
+  createThread,
+  listThreads,
+  closeThread,
+  getBaseline,
+  dashboard,
+  markReviewed,
+  sealSession,
+  openSession,
+};
