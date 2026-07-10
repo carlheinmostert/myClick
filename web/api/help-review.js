@@ -5,6 +5,7 @@ const {
   authorizeCollaborator,
   createThread,
   listThreads,
+  replyToThread,
   closeThread,
   getBaseline,
   dashboard,
@@ -188,6 +189,15 @@ module.exports = async function handler(req, res) {
     if (action === "create-thread" && req.method === "POST") {
       const issue = await createThread(auth.token, body(req));
       return send(res, 201, { number: issue.number, url: issue.html_url });
+    }
+    if (action === "reply-thread" && req.method === "POST") {
+      const input = body(req);
+      const comment = await replyToThread(
+        auth.token,
+        Number(input.issueNumber),
+        input.comment
+      );
+      return send(res, 201, { id: comment.id, url: comment.html_url });
     }
     if (action === "close-thread" && req.method === "POST") {
       const input = body(req);

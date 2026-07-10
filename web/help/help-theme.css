@@ -644,10 +644,69 @@ button:focus-visible {
   font-weight: 600;
 }
 
-.review-reply {
-  padding: var(--help-space-2);
-  margin: var(--help-space-2) 0;
+.review-context-label,
+.review-conversation-head,
+.review-reply-status {
+  margin: 0 0 var(--help-space-1);
+  color: var(--help-ink-soft);
+  font-size: var(--help-size-small);
+}
+
+.review-annotation-context {
+  margin-bottom: var(--help-space-3);
+}
+
+.review-conversation {
+  display: grid;
+  gap: var(--help-space-2);
+}
+
+.review-conversation-entry {
+  padding: var(--help-space-3);
+  border: 1px solid var(--help-border);
+  border-radius: var(--help-radius);
   background: var(--help-surface-muted);
+}
+
+.review-conversation-entry.is-original {
+  border-left: 3px solid var(--help-accent);
+}
+
+.review-conversation-entry.is-pending {
+  opacity: 0.65;
+}
+
+.review-conversation-body {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.review-reply-composer {
+  display: grid;
+  gap: var(--help-space-2);
+  margin: var(--help-space-3) 0;
+}
+
+.review-reply-composer label {
+  font-weight: 600;
+}
+
+.review-reply-composer textarea {
+  width: 100%;
+  padding: var(--help-space-2);
+  color: var(--help-ink);
+  border: 1px solid var(--help-border-strong);
+  background: var(--help-page);
+  font: inherit;
+  resize: vertical;
+}
+
+.review-reply-status.is-error {
+  color: var(--help-warn);
+}
+
+.review-github-link {
+  font-size: var(--help-size-small);
 }
 
 .review-selection-toolbar {

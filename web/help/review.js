@@ -12,6 +12,7 @@
     enabled: false,
     drawer: null,
     lastFocus: null,
+    activeThread: null,
   };
 
   function api(action, options) {
@@ -103,10 +104,25 @@
     drawer.tabIndex = -1;
     const head = el("div", "review-drawer-head");
     head.appendChild(el("h2", "", "Review"));
+    const headActions = el("div", "review-actions");
+    const reload = el("button", "review-icon-button", "Refresh");
+    reload.type = "button";
+    reload.addEventListener("click", function () {
+      reload.disabled = true;
+      reload.textContent = "Refreshing…";
+      refresh(state.activeThread)
+        .catch(showError)
+        .finally(function () {
+          reload.disabled = false;
+          reload.textContent = "Refresh";
+        });
+    });
+    headActions.appendChild(reload);
     const close = el("button", "review-icon-button", "Close");
     close.type = "button";
     close.addEventListener("click", closeDrawer);
-    head.appendChild(close);
+    headActions.appendChild(close);
+    head.appendChild(headActions);
     drawer.appendChild(head);
     drawer.appendChild(el("div", "review-drawer-body"));
     document.body.appendChild(drawer);
@@ -118,6 +134,7 @@
     state.lastFocus = document.activeElement;
     state.drawer.classList.add("is-open");
     state.drawer.setAttribute("aria-hidden", "false");
+    state.activeThread = threadId || null;
     renderDrawer(threadId);
     state.drawer.focus();
   }
@@ -129,20 +146,134 @@
     if (state.lastFocus && state.lastFocus.focus) state.lastFocus.focus();
   }
 
+  function formatTime(value) {
+    if (!value) return "";
+    const stamp = new Date(value);
+    if (Number.isNaN(stamp.getTime())) return "";
+    return stamp.toLocaleString([], {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  }
+
+  function authorLabel(author) {
+    if (typeof author === "string") return author;
+    return (author && (author.displayName || author.login)) || "GitHub user";
+  }
+
+  function authorRole(author) {
+    const role = author && author.association;
+    if (!role || role === "none") return "";
+    return role === "owner" ? "repository owner" : role;
+  }
+
+  function renderLimitedText(value, host) {
+    Core.limitedMarkdown(value).forEach(function (part) {
+      if (part.type === "link") {
+        const link = el("a", "", part.value);
+        link.href = part.value;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        host.appendChild(link);
+      } else {
+        host.appendChild(document.createTextNode(part.value));
+      }
+    });
+  }
+
+  function conversationEntry(author, body, createdAt, className) {
+    const entry = el("section", "review-conversation-entry " + (className || ""));
+    const head = el("p", "review-conversation-head");
+    head.appendChild(el("strong", "", authorLabel(author)));
+    const details = [authorRole(author), formatTime(createdAt)].filter(Boolean).join(" · ");
+    if (details) head.appendChild(document.createTextNode(" · " + details));
+    entry.appendChild(head);
+    const content = el("div", "review-conversation-body");
+    renderLimitedText(body, content);
+    entry.appendChild(content);
+    return entry;
+  }
+
+  function replyComposer(thread, timeline) {
+    const form = el("form", "review-reply-composer");
+    const label = el("label", "", "Reply to this conversation");
+    const textarea = el("textarea");
+    textarea.id = "review-reply-" + thread.number;
+    textarea.name = "comment";
+    textarea.rows = 4;
+    textarea.required = true;
+    textarea.maxLength = 8000;
+    label.htmlFor = textarea.id;
+    form.append(label, textarea);
+    const status = el("p", "review-reply-status", "");
+    status.setAttribute("aria-live", "polite");
+    const submit = el("button", "review-button review-primary", "Send reply");
+    submit.type = "submit";
+    form.append(status, submit);
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const comment = textarea.value.trim();
+      if (!comment) return;
+      submit.disabled = true;
+      textarea.disabled = true;
+      status.textContent = "Sending reply…";
+      status.classList.remove("is-error");
+      const pending = conversationEntry(
+        state.session.user,
+        comment,
+        new Date().toISOString(),
+        "is-pending"
+      );
+      pending.setAttribute("aria-label", "Reply sending");
+      timeline.appendChild(pending);
+      api("reply-thread", {
+        method: "POST",
+        body: { issueNumber: thread.number, comment },
+      })
+        .then(function () {
+          textarea.value = "";
+          return refresh(thread.number, true);
+        })
+        .catch(function (error) {
+          pending.remove();
+          submit.disabled = false;
+          textarea.disabled = false;
+          status.textContent = error.message || "Reply could not be sent.";
+          status.classList.add("is-error");
+          textarea.focus();
+        });
+    });
+    return form;
+  }
+
   function threadCard(thread) {
     const card = el("article", "review-thread");
     card.dataset.issue = String(thread.number);
     const type = thread.annotation && thread.annotation.type === "discuss-this"
       ? "Discuss this" : "Fix this";
-    card.appendChild(el("p", "review-thread-meta", type + " · " + thread.stateLabel));
-    card.appendChild(el("blockquote", "", thread.annotation.quote || thread.annotation.mediaIdentity || "Whole block"));
-    card.appendChild(el("p", "", thread.annotation.comment || ""));
+    const meta = el("p", "review-thread-meta", type + " · " + thread.stateLabel);
+    meta.dataset.state = thread.state;
+    card.appendChild(meta);
+    const context = el("section", "review-annotation-context");
+    context.appendChild(el("p", "review-context-label", thread.annotation.mediaIdentity ? "Media context" : "Selected text"));
+    context.appendChild(el("blockquote", "", thread.annotation.quote || thread.annotation.mediaIdentity || "Whole block"));
+    card.appendChild(context);
+    const timeline = el("div", "review-conversation");
+    timeline.appendChild(conversationEntry(
+      thread.author,
+      thread.annotation.comment || "",
+      thread.createdAt,
+      "is-original"
+    ));
     (thread.comments || []).forEach(function (comment) {
-      const reply = el("div", "review-reply");
-      reply.appendChild(el("strong", "", comment.author + ": "));
-      reply.appendChild(document.createTextNode(comment.body));
-      card.appendChild(reply);
+      timeline.appendChild(conversationEntry(
+        comment.author,
+        comment.body,
+        comment.createdAt,
+        "is-comment"
+      ));
     });
+    card.appendChild(timeline);
     if (thread.stateLabel === "Ready for your review") {
       const resolved = Core.resolveAnchor(
         thread.annotation,
@@ -170,7 +301,7 @@
     }
     const actions = el("div", "review-actions");
     if (thread.url) {
-      const link = el("a", "", "Open GitHub thread");
+      const link = el("a", "review-github-link", "View on GitHub");
       link.href = thread.url;
       link.target = "_blank";
       link.rel = "noreferrer";
@@ -187,6 +318,7 @@
       });
       actions.appendChild(close);
     }
+    if (thread.state === "open") card.appendChild(replyComposer(thread, timeline));
     card.appendChild(actions);
     return card;
   }
@@ -208,6 +340,7 @@
       orphaned.forEach(function (thread) { body.appendChild(threadCard(thread)); });
     }
     if (focusId) {
+      state.activeThread = focusId;
       const target = body.querySelector('[data-issue="' + String(focusId) + '"]');
       if (target) target.scrollIntoView({ block: "nearest" });
     }
@@ -526,7 +659,7 @@
     if (main) main.insertBefore(summary, main.firstChild);
   }
 
-  async function refresh() {
+  async function refresh(focusId, focusReply) {
     const value = await api("item", {
       headers: { "X-Help-Composition": state.composition },
     });
@@ -534,7 +667,15 @@
     state.baseline = value.baseline || null;
     markAnchors();
     markChanges();
-    if (state.drawer && state.drawer.classList.contains("is-open")) renderDrawer();
+    if (state.drawer && state.drawer.classList.contains("is-open")) {
+      renderDrawer(focusId || state.activeThread);
+      if (focusReply) {
+        const reply = state.drawer.querySelector(
+          '[data-issue="' + String(focusId) + '"] .review-reply-composer textarea'
+        );
+        if (reply) reply.focus();
+      }
+    }
   }
 
   function deactivate() {

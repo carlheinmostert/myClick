@@ -107,6 +107,17 @@ function parseIssueBody(body) {
   }
 }
 
+function parseReviewerNote(body) {
+  const text = String(body || "");
+  const startMarker = "\n\n## Reviewer note\n\n";
+  const endMarker = "\n\n## Original block snapshot\n\n";
+  const start = text.indexOf(startMarker);
+  if (start < 0) return "";
+  const from = start + startMarker.length;
+  const end = text.indexOf(endMarker, from);
+  return cleanString(text.slice(from, end < 0 ? undefined : end), 8000, false);
+}
+
 function titleFor(annotation) {
   const target = annotation.atomId || annotation.compositionId;
   const quote = (annotation.quote || annotation.mediaIdentity || "whole block")
@@ -134,6 +145,18 @@ async function github(token, path, options) {
     throw error;
   }
   return value;
+}
+
+async function githubPages(token, path) {
+  const output = [];
+  for (let page = 1; page <= 100; page += 1) {
+    const separator = path.includes("?") ? "&" : "?";
+    const values = await github(token, path + separator + "per_page=100&page=" + page);
+    if (!Array.isArray(values)) throw new Error("GitHub paginated response must be an array");
+    output.push(...values);
+    if (values.length < 100) return output;
+  }
+  throw new Error("GitHub conversation exceeds the supported pagination limit");
 }
 
 async function authorizeCollaborator(token) {
@@ -189,11 +212,21 @@ function stateLabel(issue) {
   return "Open comments";
 }
 
+function authorFor(user, association) {
+  const login = cleanString(user && user.login, 128, false);
+  return {
+    login,
+    displayName: cleanString(user && user.name, 256, false) || login,
+    avatarUrl: cleanString(user && user.avatar_url, 2048, false),
+    association: cleanString(association, 64, false).toLowerCase(),
+  };
+}
+
 async function listThreads(token, compositionId) {
   if (!ID.test(compositionId)) throw new Error("invalid composition id");
-  const issues = await github(
+  const issues = await githubPages(
     token,
-    "/repos/" + REPO + "/issues?state=all&labels=" + encodeURIComponent(LABELS.review) + "&per_page=100"
+    "/repos/" + REPO + "/issues?state=all&labels=" + encodeURIComponent(LABELS.review)
   );
   const selected = issues.filter((issue) => {
     const annotation = parseIssueBody(issue.body);
@@ -202,31 +235,75 @@ async function listThreads(token, compositionId) {
   return Promise.all(
     selected.map(async (issue) => {
       const annotation = parseIssueBody(issue.body);
-      const comments = await github(token, "/repos/" + REPO + "/issues/" + issue.number + "/comments?per_page=100");
+      const comments = await githubPages(
+        token,
+        "/repos/" + REPO + "/issues/" + issue.number + "/comments"
+      );
+      annotation.comment = parseReviewerNote(issue.body);
       return {
         number: issue.number,
         state: issue.state,
         stateLabel: stateLabel(issue),
         url: issue.html_url,
+        author: authorFor(issue.user, issue.author_association),
+        createdAt: issue.created_at,
+        updatedAt: issue.updated_at,
         annotation,
-        comments: comments.map((comment) => ({
-          author: comment.user.login,
-          body: cleanString(comment.body, 16000, false),
-          createdAt: comment.created_at,
-        })),
+        comments: comments
+          .map((comment) => ({
+            id: comment.id,
+            author: authorFor(comment.user, comment.author_association),
+            body: cleanString(comment.body, 16000, false),
+            createdAt: comment.created_at,
+            updatedAt: comment.updated_at,
+            url: comment.html_url,
+          }))
+          .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt))),
       };
     })
   );
 }
 
-async function closeThread(token, number) {
+async function requireReviewThread(token, number) {
   if (!Number.isInteger(number) || number < 1) throw new Error("invalid issue number");
   const issue = await github(token, "/repos/" + REPO + "/issues/" + number);
-  if (!parseIssueBody(issue.body) || !(issue.labels || []).some((label) => label.name === LABELS.review)) {
-    const error = new Error("issue is not a Help review thread");
+  const labels = new Set((issue.labels || []).map((label) => label.name));
+  const annotation = parseIssueBody(issue.body);
+  const validSchema =
+    annotation &&
+    annotation.schemaVersion === 1 &&
+    ID.test(String(annotation.compositionId || "")) &&
+    BLOCK_ID.test(String(annotation.blockId || "")) &&
+    HASH.test(String(annotation.contentHash || "")) &&
+    ["fix-this", "discuss-this"].includes(annotation.type);
+  const validType =
+    annotation &&
+    ((annotation.type === "fix-this" && labels.has(LABELS.fix)) ||
+      (annotation.type === "discuss-this" && labels.has(LABELS.discuss)));
+  if (
+    !validSchema ||
+    !labels.has(LABELS.review) ||
+    labels.has(LABELS.system) ||
+    !validType
+  ) {
+    const error = new Error("issue is not a Help review conversation");
     error.status = 403;
     throw error;
   }
+  return issue;
+}
+
+async function replyToThread(token, number, body) {
+  await requireReviewThread(token, number);
+  const content = cleanString(body, 8000, true);
+  return github(token, "/repos/" + REPO + "/issues/" + number + "/comments", {
+    method: "POST",
+    body: { body: content },
+  });
+}
+
+async function closeThread(token, number) {
+  await requireReviewThread(token, number);
   return github(token, "/repos/" + REPO + "/issues/" + number, {
     method: "PATCH",
     body: { state: "closed", state_reason: "completed" },
@@ -332,11 +409,15 @@ module.exports = {
   validateBaseline,
   issueBody,
   parseIssueBody,
+  parseReviewerNote,
   titleFor,
   github,
+  githubPages,
   authorizeCollaborator,
   createThread,
   listThreads,
+  requireReviewThread,
+  replyToThread,
   closeThread,
   getBaseline,
   dashboard,

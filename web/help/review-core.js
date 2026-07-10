@@ -9,6 +9,36 @@
     return String(value || "").replace(/\s+/g, " ").trim();
   }
 
+  function safeText(value) {
+    return String(value || "")
+      .replace(/\u0000/g, "")
+      .replace(/\r\n?/g, "\n");
+  }
+
+  function limitedMarkdown(value) {
+    const text = safeText(value);
+    const urlPattern = /https?:\/\/[^\s<>"']+/g;
+    const segments = [];
+    let offset = 0;
+    let match;
+    while ((match = urlPattern.exec(text))) {
+      if (match.index > offset) {
+        segments.push({ type: "text", value: text.slice(offset, match.index) });
+      }
+      let url = match[0];
+      let suffix = "";
+      while (/[),.;!?]$/.test(url)) {
+        suffix = url.slice(-1) + suffix;
+        url = url.slice(0, -1);
+      }
+      segments.push({ type: "link", value: url });
+      if (suffix) segments.push({ type: "text", value: suffix });
+      offset = match.index + match[0].length;
+    }
+    if (offset < text.length) segments.push({ type: "text", value: text.slice(offset) });
+    return segments;
+  }
+
   function captureSelection(selection, block) {
     const quote = normalize(selection && selection.toString());
     const text = normalize(block && block.textContent);
@@ -90,5 +120,13 @@
     };
   }
 
-  return { normalize, captureSelection, resolveAnchor, diffWords, changedBlocks };
+  return {
+    normalize,
+    safeText,
+    limitedMarkdown,
+    captureSelection,
+    resolveAnchor,
+    diffWords,
+    changedBlocks,
+  };
 });
