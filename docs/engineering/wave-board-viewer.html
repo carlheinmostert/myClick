@@ -1336,14 +1336,14 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Pending @1569 — retest Blur again after same-id render reload. ORTU stack 35d5fc5d. Do NOT merge integ.",
-          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d. New cache-reload fix is on feat/lt-embedded-video-loupe 02dcb655; retest mid-clip Show anyway and Blur again. Do NOT merge integ.",
+          "intoInteg": "Fail @1569 — video correction replacement leaves stale/black player state. Repair in progress on AD. Do NOT merge integ.",
+          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d. Fail: after Show anyway / Blur again the corrected render does not reliably replace the active player; loupe becomes black and can show a false no-face message. Repair in progress. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Pending @1569 (CHM): fix reloads the same-id embedded movie after completed re-render. Retest scrub → tap → Blur again → wait → mosaic."
+              "notes": "Fail @1569 (CHM): corrected render replacement can leave the loupe black; subsequent play reports no face while the player remains invalid. Repair must preserve the scrub/play position and show the corrected frame."
             },
             {
               "id": "Z2",
@@ -1398,21 +1398,21 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending @1569 — retest Blur again render reload. ORTU stack 35d5fc5d. Do NOT merge integ.",
+          "intoInteg": "Fail @1569 — strip/loupe correction lifecycle is invalid after render replacement. Repair in progress on AD. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending @1569 (CHM): same-id embedded-player reload after completed re-render. Retest mid-clip scrub → marker → Blur again → wait → mosaic."
+              "status": "Fail",
+              "notes": "Fail @1569 (CHM): video correction gives no blocking progress, and completed render replacement can retain stale or black playback. Repair must block interaction until a corrected player is atomically restored."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Build 1569 installed on CHM from ORTU stack 35d5fc5d. Retest mid-clip scrub, marker action, and completed re-render reload. Do NOT merge integ.",
+          "notes": "Build 1569 installed on CHM from ORTU stack 35d5fc5d. Fail: no correction progress block; completed render replacement can retain stale/black playback. Repair in progress on AD. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1568"
         },
@@ -1421,27 +1421,27 @@
           "featureBranch": "feat/lt-embedded-video-loupe",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending @1569 — retest corrected-render reload. ORTU stack 35d5fc5d. Do NOT merge integ.",
+          "intoInteg": "Fail @1569 — Film Strip marker geometry is static and corrected-player replacement is unsafe. Repair in progress. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-embedded-video-loupe",
           "tests": [
             {
               "id": "AD2",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending @1569 (CHM): retest Film Strip/reopen after Blur again; completed Pass-2 render must replace the cached movie and poster."
+              "status": "Fail",
+              "notes": "Fail @1569 (CHM): Film Strip marker remains at a fixed screen position instead of following the face at the visible video time; it must update from the timeline using the actual player rect. Re-render replacement must also refresh the strip."
             },
             {
               "id": "AD1",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending @1569 (CHM): retest loupe action; completed same-id re-render must reload the embedded player at the preserved scrub time."
+              "status": "Fail",
+              "notes": "Fail @1569 (CHM): loupe play can stop working after correction; completed same-id render replacement can show black and a false no-face state. Restore a clamped scrub/play time only after the new asset is ready."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d; feature tip 02dcb655. Fix: publish a completed video-render generation and reload the cached embedded movie. Do NOT merge integ.",
+          "notes": "Build 1569 installed on CHM from stack/ortu-device-test 35d5fc5d; feature tip 02dcb655. Fail: fixed temp-file ownership deletes the replacement movie; strip does not map live track geometry; no correction progress block. End-to-end repair in progress. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1568"
         }
@@ -1462,7 +1462,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "15406624",
+      "tip": "2382653c",
       "deviceBuild": null
     }
   ],
