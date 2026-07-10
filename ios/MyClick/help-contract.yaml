@@ -1,0 +1,55 @@
+schema_version: 1
+id: app-shell
+title: Navigation and app shell
+wave: 1
+owns:
+- ios/MyClick/*.swift
+- ios/MyClick/Shared/**/*.swift
+- ios/MyClick/Support/**/*.swift
+implemented:
+  since_build: current
+  purpose: Give every primary surface a consistent camera-centred route.
+  mental_model: The ring, Bean handles, and floating tool pill are one depth-based navigation system.
+  why_it_works_this_way: A single shell preserves camera continuity while people move between Clicks, Stream, Settings,
+    Help and the Light Table.
+  facts:
+  - id: ring-depth-navigation
+    statement: The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating
+      separate app roots.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    screens:
+    - home
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      tests:
+      - ios/MyClickTests/Pill/PillNavTests.swift
+  - id: orientation-aware-shell
+    statement: Navigation chrome and camera controls adapt to device orientation.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/OrientationGate.swift
+      - ios/MyClick/RingNavShell.swift
+      tests:
+      - ios/MyClickTests/CameraOrientationTests.swift
+  honest_limits:
+  - Some development-only diagnostics are intentionally outside the user contract.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - first-open
+  - stuck-where-is-help
+  concepts: []
+  icons: []
