@@ -1245,8 +1245,8 @@
             {
               "id": "AD1",
               "text": "",
-              "status": "Fail",
-              "notes": "Build 1567 CHM — scrub/duration OK; face-marker tap dead under center play overlay. Play/pause must not steal marker hits."
+              "status": "Pending",
+              "notes": "Retest @1568 — loupe face taps + scrub chrome play/pause; center play no longer steals hits."
             }
           ],
           "stack": {
@@ -1255,7 +1255,7 @@
           },
           "notes": "Installed @1567 on CHM from stack/ortu-device-test tip 102350fa (feat/lt-embedded-video-loupe 2814af40). Fixes: async AVAsset duration, seek from live slider value, Film Strip in-place AVPlayerLayer. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1567"
+          "build": "1568"
         }
       ]
     },
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "53c254ba",
+      "tip": "81d5d9ae",
       "deviceBuild": null
     }
   ],
