@@ -1,7 +1,7 @@
 {
-  "version": "0.2.0",
-  "url": "pack-v0.2.0.json",
-  "sha256": "64bae096b5f53eec3dcbd9f076924ef8478aa75a1e75684c3c1d88e596f5f39b",
+  "version": "0.2.2",
+  "url": "pack-v0.2.2.json",
+  "sha256": "cf11339f4c0be7d686d21a885bdf707420ccddda6f5364fa05d8b65e33ab6304",
   "atomCount": 77,
   "hubCount": 6
 }

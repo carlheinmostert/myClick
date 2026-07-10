@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.2",
   "name": "myclick-help",
   "title": "myClick Help",
   "manifest": {
@@ -104,7 +104,7 @@
       "forms": [
         "Mode B"
       ],
-      "definition": "Import photos that already exist outside myClick, choose the Click context, process and review, then decide destinations from the Light Table.",
+      "definition": "Import photos that already exist outside myClick. Recognition uses the signed-in photographer's premises-scoped Click union, fixed when the batch starts.",
       "atomId": "mode-b-import"
     },
     {
@@ -217,7 +217,7 @@
         "recognition set",
         "Recognition set"
       ],
-      "definition": "Whose faces stay clear for a capture — computed from the photographer's accepted can_capture Clicks filtered by active premises (Mode B picks the Click at import instead).",
+      "definition": "Whose faces stay clear — computed from the signed-in photographer's accepted can_capture Clicks, filtered by active premises, with unrestricted Clicks included.",
       "atomId": "recognition-set-from-identity"
     },
     {
@@ -1334,10 +1334,10 @@
       "intents": [
         "recognition-set-from-identity"
       ],
-      "summary": "Mode A builds the recognition universe from your can_capture Clicks and active premises — not a per-shutter checklist.",
-      "diagram": "recognition-set-from-identity",
-      "bodyMarkdown": "In **Mode A**, you do not hand-pick \"which kids are allowed\" at the shutter for every shot. The recognition set is computed from **your identity as photographer**:\n\n- Union of Clicks where you have `can_capture` (accepted).\n- Filtered by which of those Clicks are active for the current premises / location rules.\n\nA viewfinder chip shows which Clicks are contributing. After the shutter, review lets you exclude a Click from that capture when you need to.\n\n**Mode B is the exception.** Imports were not taken under your myClick photographer identity, so you **explicitly choose the Click context** at import time. That is the one place the recognition context is a manual choice by design.",
-      "bodyHtml": "<p>In <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\">Mode A</span></strong>, you do not hand-pick &quot;which kids are allowed&quot; at the shutter for every shot. The <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"recognition-set\">recognition set</span> is computed from <strong>your identity as <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\">photographer</span></strong>:</p>\n<ul>\n<li>Union of <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Clicks</span> where you have <code>can_capture</code> (accepted).</li>\n<li>Filtered by which of those <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Clicks</span> are active for the current <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\">premises</span> / location rules.</li>\n</ul>\n<p>A viewfinder chip shows which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Clicks</span> are contributing. After the shutter, review lets you exclude a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Click</span> from that capture when you need to.</p>\n<p><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\">Mode B</span> is the exception.</strong> Imports were not taken under your myClick <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\">photographer</span> identity, so you <strong>explicitly choose the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Click</span> context</strong> at import time. That is the one place the recognition context is a manual choice by design.</p>"
+      "summary": "Mode A and Mode B build the recognition set from your eligible can_capture Clicks, active premises, and unrestricted Clicks.",
+      "diagram": null,
+      "bodyMarkdown": "In **Mode A** and **Mode B**, you do not hand-pick a Click context. myClick builds the recognition set from **your identity as the signed-in photographer**:\n\n- The union of Clicks where you have accepted `can_capture`.\n- Filtered to Clicks active at the phone's current premises, plus unrestricted Clicks.\n\nMode A may refresh that context while you are shooting. Mode B fixes the same context when the batch starts, then uses it for the whole import.",
+      "bodyHtml": "<p>In <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\">Mode A</span></strong> and <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\">Mode B</span></strong>, you do not hand-pick a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Click</span> context. myClick builds the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"recognition-set\">recognition set</span> from <strong>your identity as the signed-in <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\">photographer</span></strong>:</p>\n<ul>\n<li>The union of <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Clicks</span> where you have accepted <code>can_capture</code>.</li>\n<li>Filtered to <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Clicks</span> active at the phone&#x27;s current <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\">premises</span>, plus unrestricted <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\">Clicks</span>.</li>\n</ul>\n<p><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\">Mode A</span> may refresh that context while you are shooting. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\">Mode B</span> fixes the same context when the batch starts, then uses it for the whole import.</p>"
     },
     {
       "id": "removing-a-member",
