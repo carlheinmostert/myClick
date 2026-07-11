@@ -620,6 +620,38 @@ final class LightTableSession: ObservableObject {
         return url
     }
 
+    /// X5 — build paired HEIC + MOV temps from the OBSCURED still + render movie for in-aperture
+    /// `PHLivePhoto` preview. Same pairing spine as develop (`LivePhotoPairing`); NEVER the sealed original.
+    /// Caller must shred both URLs after stop / leave centre / dismiss loupe.
+    func livePhotoPreviewResourceURLs(for id: UUID) throws -> (still: URL, movie: URL) {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else {
+            throw StoreError.itemNotFound(id)
+        }
+        let frame = frames[i]
+        let movieData = try store.decryptRenderVideo(id)
+        let tmp = FileManager.default.temporaryDirectory
+        let rawMovie = tmp.appendingPathComponent("live-prev-raw-\(id).mov")
+        let pairedStill = tmp.appendingPathComponent("live-prev-\(id).heic")
+        let pairedMovie = tmp.appendingPathComponent("live-prev-\(id).mov")
+        try movieData.write(to: rawMovie, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: rawMovie) }
+
+        let contentId = UUID().uuidString
+        let keyTime: CMTime
+        let stillImage: CGImage
+        if let seconds = frame.keyPhotoTimeSeconds {
+            keyTime = CMTime(seconds: seconds, preferredTimescale: 600)
+            stillImage = try keyStillFromRenderMovie(id: id, at: seconds)
+        } else {
+            keyTime = .zero
+            stillImage = try store.decryptRender(id)
+        }
+        try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId, to: pairedStill)
+        try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
+                                              keyPhotoTime: keyTime, to: pairedMovie)
+        return (pairedStill, pairedMovie)
+    }
+
     // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
     // calling `load()` — `load()` re-decrypts and re-decodes every frame on the main actor (O(table
     // size) per gesture). Patching keeps the visible state in sync without touching the disk-backed

@@ -243,6 +243,8 @@ struct LightTableView: View {
     @State private var stripCorrectionNote: (title: String, message: String)?
     /// In-place obscured-movie player for the centred plain-video plate. The loupe owns a separate controller.
     @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
+    /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the centred Live plate.
+    @StateObject private var stripLiveAperture = LivePhotoApertureController()
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1072,11 +1074,15 @@ var body: some View {
                                 // X23/X29 — while Import / identity / host modals are up, disable the
                                 // strip pan AND plate taps (`.none`). `.subviews` would still let plate
                                 // `onTapGesture` fire under a confirmationDialog.
+                                // X5 — while Live long-press is held, freeze strip pan so playback stays in-aperture.
                                 .highPriorityGesture(
                                     dragGesture,
-                                    including: overlayBlocksUnderlyingHits
+                                    including: overlayBlocksUnderlyingHits || stripLiveAperture.isPressing
                                         ? .none
                                         : (session.editToolArmed ? .subviews : .all))
+                                // X5 — press-and-hold Live playback (sequenced so release stops). Simultaneous
+                                // with the pan so a still finger can long-press without fighting page drag.
+                                .simultaneousGesture(stripLiveLongPressGesture)
                         }
                         // GESTURE EXCLUSIVITY while inspecting (issue #153 loupe rebuild): the loupe owns
                         // every touch, so the strip — its pan AND its full-width hit band — must receive
@@ -1366,6 +1372,7 @@ var body: some View {
                                       })
                 publishHost.model?.setCurrentFrame(current)
                 syncStripEmbeddedVideo()
+                syncStripLiveAperture()
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
                 // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
@@ -1426,12 +1433,14 @@ var body: some View {
             .onDisappear {
                 session.setSurfaceActive(false)
                 stripVideoSurface.tearDown()
+                stripLiveAperture.tearDown()
             }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
             .onChange(of: session.currentIndex) { _, _ in
                 publishHost.model?.setCurrentFrame(current)
                 syncStripEmbeddedVideo()
+                syncStripLiveAperture()
                 // Filmstrip brush (#676): a page change drops any in-progress stroke + pending confirm;
                 // re-seed DoF dabs for the newly centred photo when refine is armed.
                 session.cancelStripRemoval()
@@ -1445,14 +1454,17 @@ var body: some View {
             }
             .onChange(of: inspecting?.id) { _, _ in
                 syncStripEmbeddedVideo()
+                syncStripLiveAperture()
             }
             .onChange(of: publishHost.model?.viewingDestinationID) { _, _ in
                 // A Click lens may add recipient-specific obscuring that the local movie does not contain.
                 // Stop local motion rather than showing it under destination chrome.
                 syncStripEmbeddedVideo()
+                syncStripLiveAperture()
             }
             .onChange(of: session.negativeFrames.map(\.id)) { _, _ in
                 syncStripEmbeddedVideo()
+                syncStripLiveAperture()
             }
             // Filmstrip brush seed / clear (#676): when DoF refine arms, seed the auto-kept dabs on the centre
             // photo (same as the loupe); disarming either brush clears the in-progress stroke.
@@ -2246,6 +2258,15 @@ var body: some View {
         return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
     }
 
+    /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not mid-render).
+    private var centredLivePhotoFrame: LightTableFrame? {
+        guard localMotionPlaybackAllowed else { return nil }
+        let negs = session.negativeFrames
+        guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
+        let frame = negs[session.currentIndex]
+        return (frame.isLivePhoto && !frame.isRendering) ? frame : nil
+    }
+
     /// Local render movies are honest for your copy / My Photos only. A Click lens can apply stricter
     /// recipient consent, and this baseline has no destination-specific movie preview.
     private var localMotionPlaybackAllowed: Bool {
@@ -2269,6 +2290,16 @@ var body: some View {
             session.lastError = "Couldn't open that video for playback."
             print("[LightTable] embedded video: could not decrypt render movie for \(frame.id): \(error)")
         }
+    }
+
+    /// Prefetch paired Live resources for the centred Live plate (X5). Torn down when paging / loupe / leave.
+    private func syncStripLiveAperture() {
+        guard inspecting == nil, let frame = centredLivePhotoFrame else {
+            stripLiveAperture.tearDown()
+            return
+        }
+        stripLiveAperture.prepare(frameID: frame.id, session: session,
+                                  placeholderImage: frame.displayRender)
     }
 
     /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
@@ -2328,12 +2359,14 @@ var body: some View {
                 }
                 if frame.isLivePhoto, !frame.isRendering,
                    index == session.currentIndex, localMotionPlaybackAllowed {
+                    // Auto-peek (AVPlayerLayer loop) while idle; X5 long-press overlays PHLivePhotoView
+                    // in-aperture (press driven by stripLiveLongPressGesture) — never a sheet.
                     return AnyView(
                         ZStack {
                             LivePhotoStripPeek(frameID: frame.id,
                                                poster: frame.displayRender,
                                                session: session,
-                                               isActive: true)
+                                               isActive: !stripLiveAperture.isPlaying)
                             if session.showMarkers {
                                 StripMarkerLayer(
                                     faces: frame.faces,
@@ -2342,6 +2375,9 @@ var body: some View {
                                         height: frame.displayRender.height))
                                     .allowsHitTesting(false)
                             }
+                            LivePhotoAperturePressHost(controller: stripLiveAperture,
+                                                       surface: .strip,
+                                                       videoGravityFill: true)
                         }
                     )
                 }
@@ -2842,6 +2878,7 @@ var body: some View {
         // settled model.
         commitPendingShred()
         stripVideoSurface.tearDown()
+        stripLiveAperture.tearDown()
         inspecting = frame
     }
 
@@ -2855,6 +2892,7 @@ var body: some View {
         // breadcrumb is derived purely from `currentPillSurface`, so it follows this reset for free.
         loupeZoom = 1
         syncStripEmbeddedVideo()
+        syncStripLiveAperture()
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
@@ -3349,12 +3387,41 @@ var body: some View {
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
 
+    /// X5 — long-press then hold on a centred Live plate plays in-aperture; release stops.
+    /// Sequenced Drag keeps the finger-down phase alive until lift (plain LongPress ends at recognition).
+    private var stripLiveLongPressGesture: some Gesture {
+        LongPressGesture(minimumDuration: LivePhotoApertureChrome.minimumPressDuration,
+                         maximumDistance: LivePhotoApertureChrome.maximumMovement)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard LivePhotoApertureChrome.stripPressEnabled(
+                    roomLit: roomLit,
+                    inspecting: inspecting != nil,
+                    isLivePhoto: centredLivePhotoFrame != nil,
+                    isRendering: false),
+                      !overlayBlocksUnderlyingHits,
+                      !session.editToolArmed else { return }
+                switch value {
+                case .first(true), .second(true, _):
+                    if !stripLiveAperture.isPressing {
+                        stripLiveAperture.setPressing(true)
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                stripLiveAperture.setPressing(false)
+            }
+    }
+
     /// Axis-locked so the drag follows ONE straight line — never a diagonal. Once movement passes a small
     /// threshold the dominant direction wins and the off-axis component is zeroed for the rest of the drag,
     /// cleanly separating vertical (keep/shred) from horizontal (page).
     private var dragGesture: some Gesture {
         DragGesture()
             .onChanged { value in
+                guard !stripLiveAperture.isPressing else { return }
                 dragActive = true            // the hand is on the table — the verdict hint may show
                 let t = value.translation
                 // Lock the axis the first time the finger has moved enough to disambiguate.
@@ -3378,6 +3445,12 @@ var body: some View {
                 if dragAxis == .vertical { updateCutBuzz(dy: drag.height) }
             }
             .onEnded { value in
+                if stripLiveAperture.isPressing {
+                    dragActive = false
+                    drag = .zero
+                    dragAxis = .none
+                    return
+                }
                 dragActive = false           // the hand has let go — the hint vanishes immediately
                 // LASER-CUT BUZZ STOPS THE INSTANT THE HAND LEAVES (issue #153 item 29 — "the moment I leave it…
                 // stopped", never trailing). Stop here for EVERY release, before any commit branch: letting go is

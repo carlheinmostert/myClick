@@ -286,8 +286,10 @@ struct LightTableInspectEditor: View {
     /// the profile write failed (storage, named as such). PROTOCOL §4.7 — refusals are surfaced, never silently
     /// swallowed. Identical copy to `ReviewView`, so the two surfaces read as one.
     @State private var correctionNote: (title: String, message: String)?
-    /// Plain-video playback is embedded directly in the loupe aperture. Live uses its key-photo scrub.
+    /// Plain-video playback is embedded directly in the loupe aperture. Live uses key-photo scrub + X5 long-press.
     @StateObject private var videoSurface = EmbeddedRenderMovieController()
+    /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the loupe.
+    @StateObject private var liveAperture = LivePhotoApertureController()
 
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
 
@@ -599,6 +601,7 @@ struct LightTableInspectEditor: View {
         }
         .onDisappear {
             videoSurface.tearDown()
+            liveAperture.tearDown()
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -818,7 +821,21 @@ struct LightTableInspectEditor: View {
         .overlay {
             LoupeTapCatcher(
                 onTap: { local in handleCatcherTap(local, screen: screen, region: region) },
-                onDoubleTap: { local in handleCatcherDoubleTap(local, screen: screen, region: region) }
+                onDoubleTap: { local in handleCatcherDoubleTap(local, screen: screen, region: region) },
+                onLivePressChanged: { pressing in
+                    guard LivePhotoApertureChrome.loupePressEnabled(
+                        isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering) else { return }
+                    // Don't steal Live press while a brush is painting.
+                    if pressing, LoupeBrushGesturePolicy.brushArmed(
+                        editable: true,
+                        dofBrushMode: session.dofBrushMode,
+                        dofOnThisPhoto: session.isDepthOfField(frame.id),
+                        removeMode: session.removeMode,
+                        removeBrushMode: session.removeBrushMode) { return }
+                    liveAperture.setPressing(pressing)
+                },
+                livePressEnabled: LivePhotoApertureChrome.loupePressEnabled(
+                    isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering)
             )
             // Fill the SAME true-glass container so a tap's overlay-local point IS loupe-space (item 22): the
             // catcher lays out against `screen`, centred in the phantom geo exactly like `trueGlass`.
@@ -949,12 +966,21 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
-                        .opacity(isEmbeddedVideo && videoSurface.isReady ? 0 : 1)
+                        .opacity((isEmbeddedVideo && videoSurface.isReady) || liveAperture.isPlaying ? 0 : 1)
                     if isEmbeddedVideo, let player = videoSurface.player {
                         EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
                             .frame(width: fit.width, height: fit.height)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
+                    }
+                    // X5 — long-press Live playback in loupe aperture (PHLivePhotoView); release stops.
+                    // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only.
+                    if LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                                isRendering: frame.isRendering) {
+                        LivePhotoAperturePressHost(controller: liveAperture,
+                                                   surface: .loupe,
+                                                   videoGravityFill: false)
+                            .frame(width: fit.width, height: fit.height)
                     }
                     // K17 — WHILE MOVING / RESIZING a manual blur, reveal the face UNDER it so the element can be
                     // placed accurately: the unobscured original, clipped to the live dashed ellipse, drawn over
@@ -2652,11 +2678,23 @@ struct LightTableInspectEditor: View {
         }
     }
 
+    /// Prefetch X5 Live long-press resources for the loupe aperture; tear down when not a Live item.
+    private func loadLiveAperture() {
+        guard LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                        isRendering: frame.isRendering) else {
+            liveAperture.tearDown()
+            return
+        }
+        liveAperture.prepare(frameID: frame.id, session: session,
+                             placeholderImage: displayedImage)
+    }
+
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
         videoSurface.tearDown()
+        liveAperture.tearDown()
         handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
         feedHaptics.prepare()     // AH26/#277 — warm the sustained feed-buzz engine so the up-feed shred is felt with no spin-up
         display = nil
@@ -2686,6 +2724,7 @@ struct LightTableInspectEditor: View {
             decryptFailed = true
             dofBrush = PersonBrushMask()
             loadEmbeddedVideoSurface()
+            liveAperture.tearDown()
             return
         }
         do {
@@ -2706,6 +2745,7 @@ struct LightTableInspectEditor: View {
             dofBrush = PersonBrushMask()
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
+        loadLiveAperture()
     }
 
     /// Rebuild the cached re-obscured render from the original + the current hidden-face rects, but only

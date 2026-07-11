@@ -1,0 +1,67 @@
+import Photos
+import XCTest
+@testable import MyClick
+
+/// X5 — in-aperture Live Photo long-press chrome + press/playback state machine.
+final class LivePhotoAperturePlaybackTests: XCTestCase {
+
+    func test_stripPressEnabled_requiresLitCentredLiveNotInspecting() {
+        XCTAssertTrue(LivePhotoApertureChrome.stripPressEnabled(
+            roomLit: true, inspecting: false, isLivePhoto: true, isRendering: false))
+        XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
+            roomLit: false, inspecting: false, isLivePhoto: true, isRendering: false))
+        XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
+            roomLit: true, inspecting: true, isLivePhoto: true, isRendering: false))
+        XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
+            roomLit: true, inspecting: false, isLivePhoto: false, isRendering: false))
+        XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
+            roomLit: true, inspecting: false, isLivePhoto: true, isRendering: true))
+    }
+
+    func test_loupePressEnabled_liveOnlyNotRendering() {
+        XCTAssertTrue(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: true, isRendering: false))
+        XCTAssertFalse(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: false, isRendering: false))
+        XCTAssertFalse(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: true, isRendering: true))
+    }
+
+    func test_accessibilityIdentifiers_stripAndLoupe() {
+        XCTAssertEqual(
+            LivePhotoApertureChrome.accessibilityIdentifier(surface: .strip, isPlaying: false),
+            "lighttable.live.ready")
+        XCTAssertEqual(
+            LivePhotoApertureChrome.accessibilityIdentifier(surface: .strip, isPlaying: true),
+            "lighttable.live.playing")
+        XCTAssertEqual(
+            LivePhotoApertureChrome.accessibilityIdentifier(surface: .loupe, isPlaying: true),
+            "loupe.live.playing")
+    }
+
+    @MainActor
+    func test_controller_setPressing_requiresReadyLivePhoto() {
+        let controller = LivePhotoApertureController()
+        controller.setPressing(true)
+        XCTAssertTrue(controller.isPressing)
+        XCTAssertFalse(controller.isPlaying)   // not ready yet — no play
+
+        controller.setPressing(false)
+        XCTAssertFalse(controller.isPressing)
+        XCTAssertFalse(controller.isPlaying)
+    }
+
+    @MainActor
+    func test_controller_tearDown_clearsPressAndReady() {
+        let controller = LivePhotoApertureController()
+        controller.setPressing(true)
+        controller.tearDown()
+        XCTAssertFalse(controller.isPressing)
+        XCTAssertFalse(controller.isPlaying)
+        XCTAssertFalse(controller.isReady)
+        XCTAssertNil(controller.livePhoto)
+        XCTAssertNil(controller.loadedFrameID)
+    }
+
+    func test_minimumPressDuration_matchesAppleStyleHold() {
+        XCTAssertEqual(LivePhotoApertureChrome.minimumPressDuration, 0.35, accuracy: 0.001)
+        XCTAssertEqual(LivePhotoApertureChrome.maximumMovement, 14, accuracy: 0.1)
+    }
+}
