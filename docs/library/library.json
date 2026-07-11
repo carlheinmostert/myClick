@@ -500,6 +500,11 @@
      "file": "docs/adr/0037-structured-help-contracts-and-evidence-projection.md",
      "title": "ADR 0037 — Structured Help contracts and evidence projection",
      "desc": "Accepted (2026-07-10). Module-local Help contracts record implemented user-visible behavior and evidence beside code; a deterministic allowlisted projection feeds human-authored Help through visible linked PRs. Planned work and private evidence stay out. Fact hashes and Help acknowledgements expose drift. Full existing-feature backfill, load-bearing tests, resolved discrepancies and private cross-repo credentials are mandatory before the Help contract merge gate activates."
+    },
+    {
+     "file": "docs/adr/0038-stream-envelope-preproduction-bridges.md",
+     "title": "Stream envelope pre-production bridges",
+     "desc": "Named interim bridges for Stream-epoch bootstrap and transport binding until §6.2.2 recipient wraps and delivery-record-v1; stills+video share envelope plane."
     }
    ]
   },
