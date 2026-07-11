@@ -1107,7 +1107,7 @@
             "count": 36,
             "building": 2
           },
-          "notes": "",
+          "notes": "tip 364cdd20: stills+video stream-envelope-v1; ADR-0038 bridges; build 1627 ready; phones offline",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1286,7 +1286,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "990c51e2",
+      "tip": "e7f83277",
       "deviceBuild": null
     }
   ],
