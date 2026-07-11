@@ -12,9 +12,11 @@ import UIKit
 // reuse on Light Table armed lanes and streaming Clicks rows.
 //
 // Hub scroll (X12): live per-row `TimelineView(.animation)` DURING scroll starves UITableView. Build 1598
-// over-corrected by permanently `.frozen(at: 0)` (prewarm bitmap) — rain never resumed. Correct pattern
-// matches Stream X31: keep ONE TimelineView+Canvas identity and **pause the schedule** while scrolling;
-// never swap Canvas ↔ CachedImage on scroll begin/end (that view-tree swap hitches the pan).
+// over-corrected by permanently `.frozen(at: 0)` (prewarm bitmap) — rain never resumed. Build 1602 paused
+// via `onScrollPhaseChange`, which is silent on automatic `List` (FB15595530) — rain never froze. Correct
+// pattern matches Stream X31: keep ONE TimelineView+Canvas identity and **pause the schedule** while
+// scrolling (detect via `onScrollGeometryChange` / contentOffset); never swap Canvas ↔ CachedImage on
+// scroll begin/end (that view-tree swap hitches the pan).
 
 /// Controls whether a Matrix surface owns animation work or renders one stable frame.
 ///
@@ -112,8 +114,14 @@ private enum StreamingClickRowBackdropStyle {
 ///
 /// History: build 1595 `DragGesture` hide-while-drag never fired on `List` and fought the pan. Build
 /// 1598 permanently froze rain to a prewarmed bitmap — scroll still hitchy, rain never resumed (Fail).
-/// Policy now: rain stays visible; clocks animate only while the list is idle.
+/// Build 1602 used `onScrollPhaseChange` — that API does **not** fire on `List` with `.automatic`
+/// style (Apple Forums FB15595530); rain stayed animated mid-scroll. Policy now: rain stays visible;
+/// clocks pause on real offset motion (`onScrollGeometryChange` + contentOffset KVO) and resume after
+/// `rainResumeDelay`.
 enum HubScrollDecorationPolicy {
+    /// How long after the last scroll offset delta before Matrix clocks resume (~0.2s per X12).
+    static let rainResumeDelay: TimeInterval = 0.2
+
     /// Streaming rows keep the glyph field visible while scrolling (freeze-in-place, don't tear down).
     static func showsMatrixRain(streamingEnabled: Bool, isScrolling: Bool) -> Bool {
         _ = isScrolling
@@ -126,37 +134,79 @@ enum HubScrollDecorationPolicy {
     }
 }
 
-/// Reads `List` / `UIScrollView` scroll phase so Hub can pause Matrix clocks without a competing
-/// `DragGesture` (that approach failed on device @1595).
+/// Reads Hub `List` scroll motion so Matrix clocks can pause without a competing `DragGesture`
+/// (Fail @1595) and without `onScrollPhaseChange` (silent on automatic List @1602 / FB15595530).
+///
+/// iOS 18+: `onScrollGeometryChange` (fires on List; phase change does not).
+/// All OS: contentOffset KVO backup (List background may sit outside the scroll subtree — KVO
+/// attach retries; geometry path covers modern devices).
 struct HubListScrollPhaseModifier: ViewModifier {
     @Binding var isScrolling: Bool
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                let scrolling = phase != .idle
-                if isScrolling != scrolling {
-                    isScrolling = scrolling
-                }
-            }
-        } else {
-            content.background(
-                HubScrollViewOffsetObserver(isScrolling: $isScrolling)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            )
+        HubListScrollPhaseReader(isScrolling: $isScrolling) {
+            content
         }
     }
 }
 
-/// iOS 17 fallback — KVO `contentOffset` on the enclosing `UIScrollView`, clear after a short idle
-/// window (same pattern as Stream's eager-path `noteEagerFeedScrolling`).
-private struct HubScrollViewOffsetObserver: UIViewRepresentable {
+private struct HubListScrollPhaseReader<Content: View>: View {
     @Binding var isScrolling: Bool
+    @ViewBuilder var content: () -> Content
+    @State private var idleWork: DispatchWorkItem?
+
+    var body: some View {
+        geometryWired
+            .background(
+                HubScrollViewOffsetObserver(onOffsetActivity: noteActivity)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            )
+            .onDisappear {
+                idleWork?.cancel()
+                idleWork = nil
+                if isScrolling { isScrolling = false }
+            }
+    }
+
+    @ViewBuilder
+    private var geometryWired: some View {
+        if #available(iOS 18.0, *) {
+            // FB15595530: onScrollPhaseChange is silent on automatic List; geometry change fires.
+            content()
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    geo.contentOffset.y
+                } action: { old, new in
+                    guard abs(old - new) > 0.5 else { return }
+                    noteActivity()
+                }
+        } else {
+            content()
+        }
+    }
+
+    private func noteActivity() {
+        if !isScrolling {
+            isScrolling = true
+        }
+        idleWork?.cancel()
+        let work = DispatchWorkItem {
+            isScrolling = false
+        }
+        idleWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + HubScrollDecorationPolicy.rainResumeDelay,
+            execute: work)
+    }
+}
+
+/// KVO `contentOffset` on the enclosing `UIScrollView` — iOS 17 primary path and iOS 18 backup.
+private struct HubScrollViewOffsetObserver: UIViewRepresentable {
+    var onOffsetActivity: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isScrolling: $isScrolling)
+        Coordinator(onOffsetActivity: onOffsetActivity)
     }
 
     func makeUIView(context: Context) -> UIView {
@@ -167,50 +217,62 @@ private struct HubScrollViewOffsetObserver: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.isScrolling = $isScrolling
+        context.coordinator.onOffsetActivity = onOffsetActivity
         context.coordinator.attachIfNeeded()
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.tearDown()
+    }
+
     final class Coordinator {
-        var isScrolling: Binding<Bool>
+        var onOffsetActivity: () -> Void
         weak var probe: UIView?
         weak var observed: UIScrollView?
         var observation: NSKeyValueObservation?
-        var idleWork: DispatchWorkItem?
-        private let idleDelay: TimeInterval = 0.15
+        private var attachAttempts = 0
 
-        init(isScrolling: Binding<Bool>) {
-            self.isScrolling = isScrolling
+        init(onOffsetActivity: @escaping () -> Void) {
+            self.onOffsetActivity = onOffsetActivity
         }
 
         func attachIfNeeded() {
             guard observed == nil, probe != nil else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, let probe = self.probe, self.observed == nil else { return }
-                var walker: UIView? = probe.superview
-                while let view = walker {
-                    if let scroll = view as? UIScrollView {
-                        self.observed = scroll
-                        self.observation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
-                            self?.noteScrollActivity()
-                        }
-                        return
-                    }
-                    walker = view.superview
-                }
+                self?.findAndAttach()
             }
         }
 
-        func noteScrollActivity() {
-            if !isScrolling.wrappedValue {
-                isScrolling.wrappedValue = true
+        private func findAndAttach() {
+            guard observed == nil, let probe else { return }
+            var walker: UIView? = probe.superview
+            while let view = walker {
+                if let scroll = view as? UIScrollView {
+                    observed = scroll
+                    observation = scroll.observe(\.contentOffset, options: [.new, .old]) { [weak self] _, change in
+                        let oldY = change.oldValue?.y
+                        let newY = change.newValue?.y
+                        if let oldY, let newY, abs(oldY - newY) < 0.5 { return }
+                        DispatchQueue.main.async {
+                            self?.onOffsetActivity()
+                        }
+                    }
+                    return
+                }
+                walker = view.superview
             }
-            idleWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.isScrolling.wrappedValue = false
+            // List's UIScrollView may not be in the hierarchy on the first pass — retry briefly.
+            attachAttempts += 1
+            guard attachAttempts < 8 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.findAndAttach()
             }
-            idleWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + idleDelay, execute: work)
+        }
+
+        func tearDown() {
+            observation?.invalidate()
+            observation = nil
+            observed = nil
         }
     }
 }

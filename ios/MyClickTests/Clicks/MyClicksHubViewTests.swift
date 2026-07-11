@@ -40,5 +40,7 @@ final class MyClicksHubViewTests: XCTestCase {
                       "idle Hub must animate rain (Reduce Motion off)")
         XCTAssertFalse(HubScrollDecorationPolicy.matrixAnimates(isScrolling: true),
                        "active scroll must pause rain clocks")
+        XCTAssertEqual(HubScrollDecorationPolicy.rainResumeDelay, 0.2,
+                       "rain should resume ~0.2s after scroll idle")
     }
 }

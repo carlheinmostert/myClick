@@ -543,8 +543,8 @@ private struct HubRowList: View, Equatable {
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
 
-    /// X12 — true while the Hub `List` is mid-drag / decelerating. Pauses Matrix TimelineView schedules
-    /// without swapping Canvas ↔ bitmap (that swap hitched scroll on Stream; same class of bug).
+    /// X12 — true while the Hub `List` is mid-drag / decelerating (offset motion + ~0.2s idle arm).
+    /// Pauses Matrix TimelineView schedules without swapping Canvas ↔ bitmap.
     @State private var listIsScrolling = false
 
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
@@ -740,10 +740,11 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
         }
-        // X12: scroll phase via `HubListScrollPhaseModifier` (iOS 18 `onScrollPhaseChange` / iOS 17
-        // contentOffset idle timer) — never a competing DragGesture (Fail @1595). Rain stays visible;
-        // `animates` pauses TimelineView schedules only while scrolling, then resumes on idle.
-        // Reduce-Motion / permanent-frozen callers still use the raster cache + prewarm path.
+        // X12: scroll phase via `HubListScrollPhaseModifier` (iOS 18 `onScrollGeometryChange` +
+        // contentOffset KVO — NOT `onScrollPhaseChange`, which is silent on automatic List @1602).
+        // Never a competing DragGesture (Fail @1595). Rain stays visible; `animates` pauses
+        // TimelineView only while scrolling, resumes after ~0.2s idle. Reduce-Motion / permanent-
+        // frozen callers still use the raster cache + prewarm path.
     }
 
     // MARK: - Rows
