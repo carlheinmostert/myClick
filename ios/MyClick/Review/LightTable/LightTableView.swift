@@ -290,14 +290,19 @@ struct LightTableView: View {
     /// Which picker to present, or nil when none is up. Drives the `.sheet`; cleared when the picker dismisses.
     @State private var importSource: ImportSource?
 
-    /// True while any LT-owned or host-owned overlay must silence strip/plate/publish hit testing (X29).
+    /// UIKit-presented modal presence (confirmationDialog / sheet / Hub) mirrored from the window.
+    /// Catches dismiss→next-sheet gaps where SwiftUI `@State` briefly reads "idle" while a VC is still up.
+    @State private var windowModalPresented = false
+
+    /// True while any LT-owned or host-owned overlay must silence strip/plate/publish hit testing (X23/X29).
     private var overlayBlocksUnderlyingHits: Bool {
         LightTableOverlayHitGate.blocksUnderlyingHits(
             showingImportSource: showingImportSource,
             importPickerPresented: importSource != nil,
             identityMenuPresented: stripFaceMenu != nil,
             blockingAlertPresented: stripCorrectionNote != nil || importBlockedReason != nil,
-            externalModalPresented: externalModalPresented)
+            externalModalPresented: externalModalPresented,
+            windowModalPresented: windowModalPresented)
     }
     /// The plain banner shown after a successful import — the gate's "everyone obscured" note when recognition is
     /// degraded (non-nil banner), else a short "Imported N photos" confirmation. nil at rest; auto-clears.
@@ -1064,15 +1069,21 @@ var body: some View {
                                 // tool is armed (`editToolArmed` — the removal/DoF brush), DISABLE this strip pan
                                 // (`including: .subviews`) so the armed edit surface owns the drag and the film no
                                 // longer scrolls under the finger. Not armed -> full strip pan as before (`.all`).
-                                .highPriorityGesture(dragGesture,
-                                                     including: session.editToolArmed ? .subviews : .all)
+                                // X23/X29 — while Import / identity / host modals are up, disable the
+                                // strip pan AND plate taps (`.none`). `.subviews` would still let plate
+                                // `onTapGesture` fire under a confirmationDialog.
+                                .highPriorityGesture(
+                                    dragGesture,
+                                    including: overlayBlocksUnderlyingHits
+                                        ? .none
+                                        : (session.editToolArmed ? .subviews : .all))
                         }
                         // GESTURE EXCLUSIVITY while inspecting (issue #153 loupe rebuild): the loupe owns
                         // every touch, so the strip — its pan AND its full-width hit band — must receive
                         // nothing underneath the overlay. Dropping hit-testing here is the structural half of
                         // the fix (the overlay's own full-screen high-priority gesture set is the other);
                         // together no left/right swipe can leak through to page the reel behind the loupe.
-                        // X29 — same gate for Import / Who is this? / Hub / Settings: the strip's
+                        // X23/X29 — same gate for Import / Who is this? / Hub / Settings: the strip's
                         // `highPriorityGesture` otherwise steals taps from confirmationDialog + picker sheets
                         // and fires face "Who is this?" underneath.
                         .allowsHitTesting(inspecting == nil && !overlayBlocksUnderlyingHits)
@@ -1197,19 +1208,8 @@ var body: some View {
                 // the table's notices read as one. Auto-clears (the model holds the timer).
                 if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
 
-                // X23/X29 — belt-and-suspenders full-glass hit sink while any sheet/dialog/host modal is up.
-                // confirmationDialog + PHPicker can leave transparent regions; strip highPriorityGesture and
-                // sibling chrome must not receive those taps (face "Who is this?" under Import Photos).
-                // Modal presentations (dialog/sheet/Hub) sit above this sink in the window, so their controls
-                // still receive hits; only underlying LT content is silenced.
-                if overlayBlocksUnderlyingHits {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .allowsHitTesting(true)
-                        .accessibilityHidden(true)
-                        .accessibilityIdentifier("lighttable.overlay.hitSink")
-                }
+                // Hit sink mounts as an OUTER overlay (after the pill) — see `.overlay` below. Keeping
+                // it out of this ZStack avoids racing the pill / Streams overlays for hit ownership.
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
@@ -1658,10 +1658,28 @@ var body: some View {
                     // The pill measures its own rect + drag-start in this named space — now device-true sized, the
                     // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
                     .coordinateSpace(name: Self.tablePillSpace)
-                    // X29 — while Import / identity / host modals are up, do not let the pill steal or
+                    // X23/X29 — while Import / identity / host modals are up, do not let the pill steal or
                     // forward hits under the presentation.
                     .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
+            }
+            // X23/X29 — outermost full-glass UIKit hit sink. Mounted AFTER Streams / video / pill so nothing
+            // in the LT tree can claim a tap while Import Photos / Who is this? / Hub / Settings is up.
+            // System dialogs/sheets present above this view in the window, so their controls stay live.
+            .overlay {
+                if overlayBlocksUnderlyingHits {
+                    LightTableOverlayHitSink()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(true)
+                        .accessibilityHidden(true)
+                }
+            }
+            // Mirror UIKit presented-VC presence into the gate (covers confirmationDialog + sheet races).
+            .background {
+                LightTablePresentedModalReader(hasPresentedModal: $windowModalPresented)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
             .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
@@ -1901,6 +1919,9 @@ var body: some View {
             // `placeManualMask` (decrypt/obscure failure places nothing and never surfaces the clear original).
             .onTapGesture(count: 1, coordinateSpace: .local) { platePoint in
                 guard isCurrent else { return }
+                // X23/X29 — never open face "Who is this?" under Import / sheets / host modals.
+                // Belt-and-suspenders with `.allowsHitTesting(false)` on the strip container.
+                guard !overlayBlocksUnderlyingHits else { return }
                 // Un-project the plate-space tap to a FULL-RES image point (AH32). The picture area sits inset by
                 // the plate's gutter (left/right) and rebate (top/bottom), so shift the tap into picture space
                 // FIRST, then invert the SAME aspect-fill the `StripMarkerLayer` projects through — using the

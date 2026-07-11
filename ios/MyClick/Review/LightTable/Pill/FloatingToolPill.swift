@@ -76,8 +76,11 @@ enum FloatingToolbarHitChrome {
 
 private extension View {
     /// Swallow touches across the full laid-out chrome bounds — see `FloatingToolbarHitChrome`.
+    /// Nearly-invisible fill + `contentShape` so glass/padding between chips is a real hit target
+    /// (bare `contentShape` alone can still miss under translucent materials on device).
     func floatingToolbarSwallowsTouches() -> some View {
         contentShape(Rectangle())
+            .background(Color.white.opacity(0.001))
     }
 }
 
