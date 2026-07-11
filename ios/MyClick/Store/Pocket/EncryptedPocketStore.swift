@@ -353,6 +353,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 throw StoreError.blobMissing("\(id).video-timeline")
             }
             let movie = try BlobCrypto.open(try blobs.read(name: videoBlob), with: key)
+            // Byte ceiling here; full §11.2.1 duration/frame/resolution/codec caps are enforced at
+            // seal time via `StreamVideoWire.measureAndValidate` before K_blob mint.
             guard movie.count >= 1, movie.count <= Self.maxStreamVideoEncodedBytes else {
                 throw StoreError.streamVideoPublicationBlocked(id)
             }

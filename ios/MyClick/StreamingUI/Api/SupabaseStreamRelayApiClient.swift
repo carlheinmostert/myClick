@@ -308,11 +308,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             case let .video(movie, reviewedFaces, timeline):
                 let shared = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
                                                                 distributeByPerson: distribute)
-                plaintext = shared.movie
-                faces = reviewedFaces
-                blurredPersonIDs = shared.blurredPersonIDs
+                // §11.2.1: measure full caps, seal video-component-v1 CBOR (not raw MOV), and emit
+                // observation-sidecar-video-v1 CBOR (not still FaceRegionSidecar JSON).
+                do {
+                    let caps = try StreamVideoWire.measureAndValidate(movie: shared.movie)
+                    let component = try StreamVideoWire.encodeVideoComponent(movie: shared.movie, caps: caps)
+                    let videoSidecar = try StreamVideoWire.encodeObservationSidecar(
+                        movie: shared.movie, caps: caps, faces: reviewedFaces,
+                        blurredPersonIDs: shared.blurredPersonIDs, timeline: timeline)
+                    return try StreamCrypto.sealWithGroupKey(plaintext: component, faceRegions: videoSidecar,
+                                                             groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+                } catch is StreamVideoWire.WireError {
+                    throw StoreError.streamVideoPublicationBlocked(pocketID)
+                }
             }
-            // 2. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
+            // Still path: FaceRegionSidecar JSON (legacy transitional still wire).
             let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: blurredPersonIDs)
             let faceRegions = try sidecar.encoded()
             // 3. Seal: fresh per-blob key, media bytes under it, key wrapped under the recovered group key.

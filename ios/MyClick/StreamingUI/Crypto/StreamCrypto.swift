@@ -133,8 +133,9 @@ struct StreamCrypto {
                              groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
     }
 
-    /// Media-neutral seal: payload may be an already-obscured JPEG or an already-obscured MOV under the
-    /// §11.2.1 caps. Callers must not convert a movie into a poster before sealing.
+    /// Media-neutral seal: payload may be an already-obscured JPEG or a §11.2.1 `video-component-v1`
+    /// CBOR blob (never a raw MOV, never a flattened poster). Callers must not convert a movie into a
+    /// poster before sealing.
     nonisolated static func sealWithGroupKey(plaintext: Data, faceRegions: Data,
                                              groupKey: SymmetricKey, groupKeyVersionID: UUID) throws -> SealedBlob {
         // Fresh per-blob content key — one lock per published copy (PROTOCOL.md §11.3). Never reused.

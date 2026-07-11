@@ -272,15 +272,20 @@ final class StreamViewModel: ObservableObject {
                         throw StreamDisplayDecryptError.noPlaintext
                     }
                     let entry = await self.entries.first(where: { $0.id == id })
-                    // Classify OPENED bytes locally: valid images stay on the JPEG cache path; anything else
-                    // must validate as a playable movie before becoming a protected temp file. No poster fallback.
+                    // Classify OPENED bytes: §11.2.1 video-component CBOR → MOV; else JPEG still; else legacy raw MOV.
+                    // No poster fallback.
+                    if let componentMovie = try? StreamVideoWire.decodeVideoComponentMovie(plaintext) {
+                        let movieURL = try await Self.materializeValidatedMovie(componentMovie, blobID: id)
+                        return .video(url: movieURL, version: entry?.version ?? 0)
+                    }
                     if let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel) {
                         let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
                             ?? plaintext
                         return .image(display: img, jpeg: downJPEG,
                                       expiresAt: entry?.expiresAt, version: entry?.version ?? 0)
                     }
-                    let movieURL = try await Self.materializeValidatedMovie(plaintext, blobID: id)
+                    let movie = try StreamVideoWire.extractMoviePlaintext(plaintext)
+                    let movieURL = try await Self.materializeValidatedMovie(movie, blobID: id)
                     return .video(url: movieURL, version: entry?.version ?? 0)
                 }
             } catch is CancellationError {

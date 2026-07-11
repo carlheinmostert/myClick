@@ -616,7 +616,7 @@ final class LightTableSession: ObservableObject {
     func renderMovieTempFileURL(for id: UUID) throws -> URL {
         let data = try store.decryptRenderVideo(id)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(id).mov")
-        try data.write(to: url, options: .atomic)
+        try FileProtection.writeProtected(data, to: url)
         return url
     }
 
@@ -633,7 +633,9 @@ final class LightTableSession: ObservableObject {
         let rawMovie = tmp.appendingPathComponent("live-prev-raw-\(id).mov")
         let pairedStill = tmp.appendingPathComponent("live-prev-\(id).heic")
         let pairedMovie = tmp.appendingPathComponent("live-prev-\(id).mov")
-        try movieData.write(to: rawMovie, options: .atomic)
+        // Obscured preview temps still carry clear-ish media — same NSFileProtectionComplete +
+        // backup-exclusion posture as pocket / Stream receive temps (ADR-0005).
+        try FileProtection.writeProtected(movieData, to: rawMovie)
         defer { try? FileManager.default.removeItem(at: rawMovie) }
 
         let contentId = UUID().uuidString
@@ -649,7 +651,21 @@ final class LightTableSession: ObservableObject {
         try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId, to: pairedStill)
         try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
                                               keyPhotoTime: keyTime, to: pairedMovie)
+        try Self.assertPreviewTempProtection(pairedStill)
+        try Self.assertPreviewTempProtection(pairedMovie)
         return (pairedStill, pairedMovie)
+    }
+
+    /// Pairing helpers write via ImageIO / AVAssetWriter (no `.completeFileProtection` option), so
+    /// re-assert the pocket posture after they land. Fail-loud if attributes cannot be set.
+    nonisolated private static func assertPreviewTempProtection(_ url: URL) throws {
+        try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.complete],
+            ofItemAtPath: url.path)
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutable.setResourceValues(values)
     }
 
     // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
