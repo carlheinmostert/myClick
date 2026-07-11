@@ -150,9 +150,9 @@ final class LivePhotoApertureController: ObservableObject {
         ) { [weak self] livePhoto, info in
             Task { @MainActor [weak self] in
                 guard let self, self.loadedFrameID == frameID else { return }
-                let cancelled = (info?[PHLivePhotoInfoCancelledKey] as? NSNumber)?.boolValue ?? false
+                let cancelled = (info[PHLivePhotoInfoCancelledKey] as? NSNumber)?.boolValue ?? false
                 if cancelled { return }
-                if let error = info?[PHLivePhotoInfoErrorKey] as? Error {
+                if let error = info[PHLivePhotoInfoErrorKey] as? Error {
                     self.loadFailure = "Couldn't open that Live Photo for preview."
                     self.isReady = false
                     print("[LivePhotoAperture] PHLivePhoto.request error for \(frameID): \(error)")
@@ -160,7 +160,7 @@ final class LivePhotoApertureController: ObservableObject {
                 }
                 guard let livePhoto else { return }
                 self.livePhoto = livePhoto
-                let degraded = (info?[PHLivePhotoInfoIsDegradedKey] as? NSNumber)?.boolValue ?? false
+                let degraded = (info[PHLivePhotoInfoIsDegradedKey] as? NSNumber)?.boolValue ?? false
                 if !degraded {
                     self.isReady = true
                     // If the finger is already held, start as soon as the full Live is ready.
