@@ -26,6 +26,9 @@ enum LivePhotoApertureChrome {
     static let minimumPressDuration: TimeInterval = 0.35
     static let maximumMovement: CGFloat = 14
 
+    /// Idle muted strip auto-peek / auto-loop. OFF — long-press (X5) is the only play affordance (X37).
+    static let autoPeekEnabled = false
+
     static func accessibilityIdentifier(surface: Surface, isPlaying: Bool) -> String {
         "\(surface.rawValue).\(isPlaying ? "playing" : "ready")"
     }
@@ -227,9 +230,10 @@ struct LivePhotoApertureView: UIViewRepresentable {
 
 // MARK: - Long-press host
 
-/// Visual overlay for in-aperture Live playback. Hit-testing is OFF — the strip's simultaneous
-/// long-press and the loupe's `LoupeTapCatcher` long-press drive `controller.setPressing`. A hit-testable
-/// host here would starve strip page-drag / loupe pan (same class of bug as the old loupe tap overlay).
+/// Visual overlay for in-aperture Live playback. Hit-testing is OFF — the strip's
+/// `StripLivePressCatcher` and the loupe's `LoupeTapCatcher` long-press drive
+/// `controller.setPressing`. A hit-testable host here would starve strip page-drag / loupe pan
+/// (same class of bug as the old loupe tap overlay).
 struct LivePhotoAperturePressHost: View {
     @ObservedObject var controller: LivePhotoApertureController
     let surface: LivePhotoApertureChrome.Surface
@@ -251,6 +255,107 @@ struct LivePhotoAperturePressHost: View {
                 surface: surface, isPlaying: controller.isPlaying))
         .onDisappear {
             controller.setPressing(false)
+        }
+    }
+}
+
+// MARK: - Strip long-press catcher (UIKit, pass-through)
+
+/// X37 — film-strip Live long-press that does NOT starve horizontal page-drag.
+///
+/// SwiftUI `LongPressGesture.sequenced(before: DragGesture(minimumDistance: 0))` as a
+/// `.simultaneousGesture` on the strip claimed the touch and blocked paging (build 1616).
+/// Same cure as loupe `LoupeTapCatcher`: a window-level `UILongPressGestureRecognizer` on a
+/// hit-transparent view, simultaneous with SwiftUI's pan, `allowableMovement` so a real drag
+/// cancels the hold (Apple Photos style).
+struct StripLivePressCatcher: UIViewRepresentable {
+    var enabled: Bool
+    var onPressChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> PassThroughView {
+        let view = PassThroughView()
+        context.coordinator.trackedView = view
+        view.onMoveToWindow = { [weak coordinator = context.coordinator] window in
+            coordinator?.attach(to: window)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: PassThroughView, context: Context) {
+        context.coordinator.enabled = enabled
+        context.coordinator.onPressChanged = onPressChanged
+        context.coordinator.longPress?.isEnabled = enabled
+        if !enabled {
+            context.coordinator.onPressChanged(false)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(enabled: enabled, onPressChanged: onPressChanged)
+    }
+
+    final class PassThroughView: UIView {
+        var onMoveToWindow: ((UIWindow?) -> Void)?
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onMoveToWindow?(window)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled: Bool
+        var onPressChanged: (Bool) -> Void
+        weak var trackedView: PassThroughView?
+        private weak var attachedWindow: UIWindow?
+        var longPress: UILongPressGestureRecognizer?
+
+        init(enabled: Bool, onPressChanged: @escaping (Bool) -> Void) {
+            self.enabled = enabled
+            self.onPressChanged = onPressChanged
+        }
+
+        func attach(to window: UIWindow?) {
+            if attachedWindow === window { return }
+            if let old = attachedWindow, let lp = longPress {
+                old.removeGestureRecognizer(lp)
+            }
+            longPress = nil
+            attachedWindow = window
+            guard let window else { return }
+
+            let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            lp.minimumPressDuration = LivePhotoApertureChrome.minimumPressDuration
+            lp.allowableMovement = LivePhotoApertureChrome.maximumMovement
+            lp.cancelsTouchesInView = false
+            lp.delegate = self
+            lp.isEnabled = enabled
+            window.addGestureRecognizer(lp)
+            longPress = lp
+        }
+
+        @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+            guard enabled else { return }
+            switch gr.state {
+            case .began:
+                onPressChanged(true)
+            case .ended, .cancelled, .failed:
+                onPressChanged(false)
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gr: UIGestureRecognizer) -> Bool {
+            guard enabled, let v = trackedView, let window = v.window else { return false }
+            if LightTableOverlayHitGate.windowHasPresentedModal(window) { return false }
+            let p = gr.location(in: v)
+            return v.bounds.contains(p)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
         }
     }
 }

@@ -1,9 +1,10 @@
 // MyClick/Review/LightTable/LivePhotoStripPeek.swift
 //
-// Light Table strip motion peek for Live Photo items (#669). When a Live negative
-// scrolls into centre, briefly loop the OBSCURED render movie (muted) so the strip
-// shows movement — never the sealed original. Falls back to the poster when the
-// movie is unavailable. Reduce Motion → static poster only.
+// Light Table strip motion peek for Live Photo items (#669). Historically: when a Live
+// negative scrolled into centre, briefly loop the OBSCURED render movie (muted).
+// X37 — idle auto-peek / auto-loop is OFF (`LivePhotoApertureChrome.autoPeekEnabled`);
+// long-press (X5 / PHLivePhotoView) is the intentional play affordance. This surface
+// remains for chrome-free AVPlayerLayer tests and a possible future re-enable.
 //
 // IMPORTANT: do NOT use SwiftUI `VideoPlayer` / AVPlayerViewController here. That
 // control injects transport chrome (big play button) and layout that escapes the
@@ -77,6 +78,7 @@ struct LivePhotoStripPeek: View {
     }
 
     private func startIfNeeded() {
+        guard LivePhotoApertureChrome.autoPeekEnabled else { return }
         guard !reduceMotion, isActive else { return }
         if player != nil { return }
         let url: URL

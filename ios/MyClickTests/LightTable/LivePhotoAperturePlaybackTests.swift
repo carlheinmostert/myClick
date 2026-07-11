@@ -64,4 +64,9 @@ final class LivePhotoAperturePlaybackTests: XCTestCase {
         XCTAssertEqual(LivePhotoApertureChrome.minimumPressDuration, 0.35, accuracy: 0.001)
         XCTAssertEqual(LivePhotoApertureChrome.maximumMovement, 14, accuracy: 0.1)
     }
+
+    func test_autoPeekDisabled_longPressIsOnlyPlayAffordance() {
+        // X37 — idle muted strip loop must stay OFF; long-press (X5) is intentional play.
+        XCTAssertFalse(LivePhotoApertureChrome.autoPeekEnabled)
+    }
 }

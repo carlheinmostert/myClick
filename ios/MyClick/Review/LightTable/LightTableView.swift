@@ -1080,9 +1080,33 @@ var body: some View {
                                     including: overlayBlocksUnderlyingHits || stripLiveAperture.isPressing
                                         ? .none
                                         : (session.editToolArmed ? .subviews : .all))
-                                // X5 — press-and-hold Live playback (sequenced so release stops). Simultaneous
-                                // with the pan so a still finger can long-press without fighting page drag.
-                                .simultaneousGesture(stripLiveLongPressGesture)
+                                // X37 — UIKit pass-through long-press (not SwiftUI sequenced LongPress+Drag).
+                                // Window observer recognizes simultaneously with strip pan; drag past
+                                // allowableMovement cancels the hold so paging is never starved.
+                                .overlay {
+                                    StripLivePressCatcher(
+                                        enabled: LivePhotoApertureChrome.stripPressEnabled(
+                                            roomLit: roomLit,
+                                            inspecting: inspecting != nil,
+                                            isLivePhoto: centredLivePhotoFrame != nil,
+                                            isRendering: centredLivePhotoFrame?.isRendering ?? false)
+                                            && !overlayBlocksUnderlyingHits
+                                            && !session.editToolArmed,
+                                        onPressChanged: { pressing in
+                                            guard LivePhotoApertureChrome.stripPressEnabled(
+                                                roomLit: roomLit,
+                                                inspecting: inspecting != nil,
+                                                isLivePhoto: centredLivePhotoFrame != nil,
+                                                isRendering: centredLivePhotoFrame?.isRendering ?? false),
+                                                  !overlayBlocksUnderlyingHits,
+                                                  !session.editToolArmed else {
+                                                stripLiveAperture.setPressing(false)
+                                                return
+                                            }
+                                            stripLiveAperture.setPressing(pressing)
+                                        }
+                                    )
+                                }
                         }
                         // GESTURE EXCLUSIVITY while inspecting (issue #153 loupe rebuild): the loupe owns
                         // every touch, so the strip — its pan AND its full-width hit band — must receive
@@ -1990,7 +2014,7 @@ var body: some View {
                 // space the placement uses, so "on a marker" matches exactly what the `StripMarkerLayer` drew. The
                 // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
                 // Skip erased faces (`isRemoved`) — their rects still mark the inpainted hole but must NOT offer
-                // "Who is this?" (build 1616 / X33).
+                // "Who is this?" (build 1616: tap on removed/erased region).
                 if let hit = frame.faces.first(where: {
                     $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
                 }) {
@@ -2363,22 +2387,14 @@ var body: some View {
                 }
                 if frame.isLivePhoto, !frame.isRendering,
                    index == session.currentIndex, localMotionPlaybackAllowed {
-                    // Auto-peek (AVPlayerLayer loop) while idle; X5 long-press overlays PHLivePhotoView
-                    // in-aperture (press driven by stripLiveLongPressGesture) — never a sheet.
+                    // X37 — static poster only (no idle muted auto-peek / auto-loop).
+                    // X5 long-press overlays PHLivePhotoView in-aperture (press driven by
+                    // StripLivePressCatcher) — never a sheet.
                     return AnyView(
                         ZStack {
-                            LivePhotoStripPeek(frameID: frame.id,
-                                               poster: frame.displayRender,
-                                               session: session,
-                                               isActive: !stripLiveAperture.isPlaying)
-                            if session.showMarkers {
-                                StripMarkerLayer(
-                                    faces: frame.faces,
-                                    imagePixelSize: CGSize(
-                                        width: frame.displayRender.width,
-                                        height: frame.displayRender.height))
-                                    .allowsHitTesting(false)
-                            }
+                            StripPicture(image: frame.displayRender,
+                                         faces: frame.faces,
+                                         showMarkers: session.showMarkers)
                             LivePhotoAperturePressHost(controller: stripLiveAperture,
                                                        surface: .strip,
                                                        videoGravityFill: true)
@@ -3390,34 +3406,6 @@ var body: some View {
     }
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
-
-    /// X5 — long-press then hold on a centred Live plate plays in-aperture; release stops.
-    /// Sequenced Drag keeps the finger-down phase alive until lift (plain LongPress ends at recognition).
-    private var stripLiveLongPressGesture: some Gesture {
-        LongPressGesture(minimumDuration: LivePhotoApertureChrome.minimumPressDuration,
-                         maximumDistance: LivePhotoApertureChrome.maximumMovement)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                guard LivePhotoApertureChrome.stripPressEnabled(
-                    roomLit: roomLit,
-                    inspecting: inspecting != nil,
-                    isLivePhoto: centredLivePhotoFrame != nil,
-                    isRendering: false),
-                      !overlayBlocksUnderlyingHits,
-                      !session.editToolArmed else { return }
-                switch value {
-                case .first(true), .second(true, _):
-                    if !stripLiveAperture.isPressing {
-                        stripLiveAperture.setPressing(true)
-                    }
-                default:
-                    break
-                }
-            }
-            .onEnded { _ in
-                stripLiveAperture.setPressing(false)
-            }
-    }
 
     /// Axis-locked so the drag follows ONE straight line — never a diagonal. Once movement passes a small
     /// threshold the dominant direction wins and the off-axis component is zeroed for the rest of the drag,

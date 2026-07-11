@@ -6,7 +6,13 @@ import XCTest
 /// AVKit `VideoPlayer` / AVPlayerViewController chrome. That control's play button
 /// and layout escape the plate aperture and garble the STREAMS band + film strip.
 /// Peek is a clipped AVPlayerLayer only (`StripPeekPlayerUIView`).
+/// X37 — idle auto-peek is gated off (`autoPeekEnabled == false`); this suite still
+/// guards the chrome-free layer class if peek is ever re-enabled.
 final class LivePhotoStripPeekTests: XCTestCase {
+
+    func test_autoPeekPolicy_isOff() {
+        XCTAssertFalse(LivePhotoApertureChrome.autoPeekEnabled)
+    }
 
     func test_stripPeekPlayerUIView_layerClass_isAVPlayerLayer() {
         XCTAssertTrue(StripPeekPlayerUIView.layerClass == AVPlayerLayer.self)
