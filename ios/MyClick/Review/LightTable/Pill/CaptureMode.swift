@@ -28,6 +28,20 @@ enum CaptureMode: String, CaseIterable, Equatable, Codable {
         case .live:  return "Live"
         }
     }
+
+    /// Light Table media-type chip (X28): map a pocket frame's flags onto the shutter glyph family.
+    /// Live wins over plain video (`isLivePhoto` frames also carry `isVideo`).
+    static func forLightTableMedia(isVideo: Bool, isLivePhoto: Bool) -> CaptureMode {
+        if isLivePhoto { return .live }
+        if isVideo { return .video }
+        return .photo
+    }
+
+    /// VoiceOver for the combined shutter + counter chip, e.g. `"Live Photo, 4 of 6"`.
+    static func lightTableChipAccessibilityLabel(mode: CaptureMode, frameNumber: String) -> String {
+        let position = frameNumber.replacingOccurrences(of: " / ", with: " of ")
+        return "\(mode.accessibilityName), \(position)"
+    }
 }
 
 /// Pure helpers for the capture-mode selector — unit-testable with no SwiftUI host.

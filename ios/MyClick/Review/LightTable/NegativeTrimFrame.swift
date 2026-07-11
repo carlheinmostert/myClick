@@ -33,6 +33,9 @@ struct NegativeTrimFrame<Content: View>: View {
     /// nothing ever drew it — the one visible chip is `frameNumber`. Kept on the API so existing call sites
     /// and harnesses compile unchanged; callers now pass "".
     let positionLabel: String
+    /// Media-type shutter glyph beside the counter (X28). Same `ShutterModeIcon` / `CaptureMode` family as
+    /// the camera shutter and Capture L2 miniatures. Defaults to `.photo` so harnesses stay unchanged.
+    var captureMode: CaptureMode = .photo
     var trimHidden: Bool = false
     /// Where the frame-number chip rides on the picture. Defaults to TOP-TRAILING — the strip's external look,
     /// which is Carl-passed and must not move. The full-screen loupe ALSO rides TOP-TRAILING (issue #153 item 25
@@ -62,8 +65,11 @@ struct NegativeTrimFrame<Content: View>: View {
     var body: some View {
         if trimHidden {
             // Inspect mode: full-bleed photo, no film trim. Keep the slight rounding from the old design so
-            // the zoomed plate still reads as a card rather than a hard rectangle.
-            content().clipShape(RoundedRectangle(cornerRadius: 6))
+            // the zoomed plate still reads as a card rather than a hard rectangle. The media+counter chip still
+            // rides the picture (X28 / item 25) — same top-trailing seat as the strip, with loupe `chipTopInset`.
+            content()
+                .overlay(alignment: chipAlignment) { if !frameNumber.isEmpty { numberChip } }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
         } else {
             ZStack {
                 // The black film behind the image band — it shows through the horizontal GUTTERS as the
@@ -97,28 +103,40 @@ struct NegativeTrimFrame<Content: View>: View {
         }
     }
 
-    /// The frame number on the photo's top corner — TOP-RIGHT in BOTH the strip and the loupe (Carl: off the film
-    /// top, onto the picture; item 25 keeps the loupe matching the strip), the loupe merely dropping it below the
-    /// exit disc via `chipTopInset` (see `chipAlignment`). Small light monospaced text on a dark translucent chip
-    /// so it stays legible over any photo. UI-only — a display label derived from the frame's strip position; it
-    /// is never written to the encrypted pocket.
+    /// Media-type shutter + frame counter on the photo's top corner — TOP-RIGHT in BOTH the strip and the loupe
+    /// (Carl: off the film top, onto the picture; item 25 keeps the loupe matching the strip), the loupe merely
+    /// dropping it below the exit disc via `chipTopInset` (see `chipAlignment`). Shutter glyph matches camera UI
+    /// (`ShutterModeIcon`); counter is small light monospaced text. Dark translucent chip so both stay legible
+    /// over any photo. UI-only — never written to the encrypted pocket.
     private var numberChip: some View {
-        Text(frameNumber)
-            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            // 6pt margin off the picture corner everywhere; the loupe adds `chipTopInset` to the TOP so the
-            // top-trailing chip drops clear of the loupe's exit disc (the strip passes 0, so it is unchanged).
-            .padding(.top, 6 + chipTopInset)
-            .padding([.leading, .trailing, .bottom], 6)
-            // Label only — never steal hits from the picture (filmstrip brush / face taps).
-            .allowsHitTesting(false)
-            // DEVICE-TRUTH DUMP (issue #153 item 25). Report the chip's resolved on-screen frame up to the loupe
-            // when the diagnostic is enabled, so the dump records where the chip actually seated. No-op in normal
-            // builds (gated inside `reportLoupeChromeFrame`); only meaningful in the loupe, where the chip rides
-            // the named loupe coordinate space — in the strip it reports into a space nobody collects, harmlessly.
-            .modifier(LoupeChipFrameReporter())
+        HStack(spacing: 5) {
+            // Idle video shutter (red square, not recording disc) — Light Table never shows a live recording.
+            ShutterModeIcon(mode: captureMode, size: 14, isRecording: false)
+                .accessibilityHidden(true)
+            Text(frameNumber)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .accessibilityHidden(true)
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 6)
+        .padding(.vertical, 3)
+        .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        // 6pt margin off the picture corner everywhere; the loupe adds `chipTopInset` to the TOP so the
+        // top-trailing chip drops clear of the loupe's exit disc (the strip passes 0, so it is unchanged).
+        .padding(.top, 6 + chipTopInset)
+        .padding([.leading, .trailing, .bottom], 6)
+        // Label only — never steal hits from the picture (filmstrip brush / face taps).
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            CaptureMode.lightTableChipAccessibilityLabel(mode: captureMode, frameNumber: frameNumber)
+        )
+        // DEVICE-TRUTH DUMP (issue #153 item 25). Report the chip's resolved on-screen frame up to the loupe
+        // when the diagnostic is enabled, so the dump records where the chip actually seated. No-op in normal
+        // builds (gated inside `reportLoupeChromeFrame`); only meaningful in the loupe, where the chip rides
+        // the named loupe coordinate space — in the strip it reports into a space nobody collects, harmlessly.
+        .modifier(LoupeChipFrameReporter())
     }
 
     /// A single black rebate band: a continuous, full-width row of TRANSPARENT sprocket holes punched out

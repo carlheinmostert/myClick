@@ -909,6 +909,8 @@ struct LightTableInspectEditor: View {
         // disagree about the photo's dimensions.
         let shown = displayedImage
         NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+                          captureMode: CaptureMode.forLightTableMedia(
+                            isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
                           trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
@@ -1012,6 +1014,8 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
+                          captureMode: CaptureMode.forLightTableMedia(
+                            isVideo: f.isVideo, isLivePhoto: f.isLivePhoto),
                           trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in

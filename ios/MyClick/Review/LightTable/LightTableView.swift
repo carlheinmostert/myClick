@@ -2272,7 +2272,9 @@ var body: some View {
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
         NegativeTrimFrame(frameNumber: positionTop(at: index),
-                          positionLabel: positionBottom(at: index)) {
+                          positionLabel: positionBottom(at: index),
+                          captureMode: CaptureMode.forLightTableMedia(
+                            isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto)) {
             // The strip plate draws the frame's DISPLAY image (wave-lazy-render): the hydrated full render when
             // in-window, else the always-held thumbnail. A thumbnail on a ~320pt plate reads crisply; if the
             // frame hydrates while on screen the plate swaps to the full render with no layout change.
@@ -2587,7 +2589,9 @@ var body: some View {
         // The plate exactly as it sits on the table — same NegativeTrimFrame as `plate(_:at:)`, but the
         // image is ALWAYS intact here (no shred opacity gate): the snapshot is the source the strips replace.
         let plateView = NegativeTrimFrame(frameNumber: positionTop(at: index),
-                                          positionLabel: positionBottom(at: index)) {
+                                          positionLabel: positionBottom(at: index),
+                                          captureMode: CaptureMode.forLightTableMedia(
+                                            isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto)) {
             // Same fit-or-fill + clip as the resting plate (item 9) so the torn snapshot is pixel-identical to
             // what sat on the table — a landscape negative tears letterboxed, never spilling past the plate.
             StripPicture(image: source)
@@ -2657,8 +2661,14 @@ var body: some View {
             // hand-off tests pin, so it is not changed speculatively here.
             let slot = takeBackSpliceSlot ?? session.currentIndex
             let carryX = TakeBackCarry.overlayX(carryX: takeBackCarryX, pageStep: pageStep, maxStep: carryMaxStep)
+            let takeBackID = liveTakeBack?.id ?? takeBackFlight?.id
+            let takeBackFrame = takeBackID.flatMap { id in session.frames.first(where: { $0.id == id }) }
+            let takeBackMode = CaptureMode.forLightTableMedia(
+                isVideo: takeBackFrame?.isVideo ?? false,
+                isLivePhoto: takeBackFrame?.isLivePhoto ?? false)
             NegativeTrimFrame(frameNumber: positionTop(at: slot),
-                              positionLabel: positionBottom(at: slot)) {
+                              positionLabel: positionBottom(at: slot),
+                              captureMode: takeBackMode) {
                 // Same fit-or-fill + clip as the resting plate (item 9) so the returning print is pixel-identical
                 // to the real plate revealed at the swap — a landscape print rises letterboxed, never overflowing.
                 StripPicture(image: render)
