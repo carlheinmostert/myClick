@@ -61,6 +61,11 @@ final class LightTableSession: ObservableObject {
             // each frame's render remain — only the tool mode + its transient notice reset.
             dofBrushMode = false
             dofBrushRejectionNotice = nil
+            pendingFocusRefineIDs.removeAll()
+            focusRefineBaseline.removeAll()
+            focusRefinePending = false
+            pendingRemoveBrushMask = nil
+            removeBrushPending = false
             // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
             // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
             // written on every change). Carl: "if I kill the app it must remember my settings."
@@ -133,6 +138,20 @@ final class LightTableSession: ObservableObject {
     /// the stroke is refused and the region stays obscured. The view surfaces it briefly and clears it.
     /// Never names or remembers the stranger — no biometric is created (POPIA s.11 / GDPR).
     @Published var dofBrushRejectionNotice: String?
+
+    /// Photo currently targeted by Focus / Remove L2 chrome (X25 / X27).
+    var chromeTargetPhotoID: UUID?
+
+    /// X25 — photos with Refine preview strokes not yet committed via Apply refinements.
+    private var pendingFocusRefineIDs: Set<UUID> = []
+    /// Baseline brush before Refine preview began (restored on discard).
+    private var focusRefineBaseline: [UUID: PersonBrushMask?] = [:]
+    /// SwiftUI invalidation for pending Focus refinements.
+    @Published private(set) var focusRefinePending: Bool = false
+
+    /// X27 — pending erase-brush preview (not yet Apply brush).
+    private var pendingRemoveBrushMask: PersonBrushMask?
+    @Published private(set) var removeBrushPending: Bool = false
 
     /// THE USER-ADJUSTABLE BRUSH SIZE (item 4), as a fraction of the image's longest side. SHARED by BOTH the
     /// removal erase brush and the DoF refine brush (one size control for the whole "brush to indicate people"
@@ -1158,40 +1177,153 @@ final class LightTableSession: ObservableObject {
     /// also what surfaces its sub-menu. A thin alias over `isDepthOfField` so the view reads "mode" not "option".
     func isDepthOfFieldMode(_ id: UUID) -> Bool { isDepthOfField(id) }
 
-    /// Toggle the DEPTH-OF-FIELD edit mode for `id` (item 2). Turning it ON tears Remove down (mode + armed
-    /// brush + flow) and applies DoF (auto — recognised people kept sharp); turning it OFF disarms the refine
-    /// brush and removes the option. Returns the underlying `setDepthOfField` result (false = a fail-closed
-    /// refusal, e.g. the segmenter can't resolve the photo — nothing changed and the mode did not turn on).
+    /// Apply Focus (X25) — first DoF commit. Disarms Remove UI only; keeps applied removals (X27 coexistence).
+    @discardableResult
+    func applyFocus(for id: UUID) -> Bool {
+        chromeTargetPhotoID = id
+        discardPendingFocusRefinements(for: id)
+        dofBrushMode = false
+        if removeMode || removeBrushMode {
+            deactivateRemoveMode()
+        }
+        guard !isDepthOfField(id) else { return true }
+        return setDepthOfField(true, for: id, recordHistory: true)
+    }
+
+    /// Toggle Refine focus brush (X25). Arming alone never pushes undo.
+    func toggleDoFBrushMode() {
+        if dofBrushMode {
+            discardPendingFocusRefinements(for: chromeTargetPhotoID)
+            dofBrushMode = false
+        } else {
+            guard let id = chromeTargetPhotoID, isDepthOfField(id) else { return }
+            if removeMode || removeBrushMode {
+                discardPendingRemoveBrush()
+                deactivateRemoveMode()
+            }
+            focusRefineBaseline[id] = dofBrush[id]
+            pendingFocusRefineIDs.remove(id)
+            dofBrushMode = true
+        }
+    }
+
+    /// Preview-only DoF brush stroke while Refine is armed (X25). Updates render without undo.
+    @discardableResult
+    func previewDoFBrush(_ brush: PersonBrushMask, for id: UUID) -> Bool {
+        guard dofBrushMode, isDepthOfField(id) else { return false }
+        if focusRefineBaseline[id] == nil {
+            focusRefineBaseline[id] = dofBrush[id]
+        }
+        let ok = applyDoFBrush(brush, for: id, recordHistory: false)
+        if ok {
+            pendingFocusRefineIDs.insert(id)
+            focusRefinePending = true
+        }
+        return ok
+    }
+
+    var hasPendingFocusRefinements: Bool {
+        guard let id = chromeTargetPhotoID else { return false }
+        return pendingFocusRefineIDs.contains(id)
+    }
+
+    /// Commit pending Refine strokes as one undo step (X25 Apply refinements).
+    @discardableResult
+    func applyFocusRefinements(for id: UUID) -> Bool {
+        guard pendingFocusRefineIDs.contains(id), let brush = dofBrush[id] else { return false }
+        let previous = focusRefineBaseline[id] ?? nil
+        recordAppliedEdit(.focusStroke(id: UUID(), brush: brush, previous: previous), for: id)
+        pendingFocusRefineIDs.remove(id)
+        focusRefineBaseline.removeValue(forKey: id)
+        focusRefinePending = !(chromeTargetPhotoID.map { pendingFocusRefineIDs.contains($0) } ?? false)
+        return true
+    }
+
+    /// Discard pending Refine preview; restore baseline brush / render (X25 leave without Apply).
+    func discardPendingFocusRefinements(for id: UUID?) {
+        guard let id else { return }
+        guard pendingFocusRefineIDs.contains(id) || focusRefineBaseline[id] != nil else {
+            pendingFocusRefineIDs.remove(id)
+            focusRefineBaseline.removeValue(forKey: id)
+            return
+        }
+        let baseline = focusRefineBaseline[id] ?? nil
+        pendingFocusRefineIDs.remove(id)
+        focusRefineBaseline.removeValue(forKey: id)
+        focusRefinePending = !(chromeTargetPhotoID.map { pendingFocusRefineIDs.contains($0) } ?? false)
+        _ = restoreDoFBrush(baseline, for: id)
+    }
+
+    /// Toggle the DEPTH-OF-FIELD option for `id` (legacy helper / tests). Prefer `applyFocus` from L2.
     @discardableResult
     func toggleDepthOfFieldMode(for id: UUID) -> Bool {
         if isDepthOfField(id) {
+            discardPendingFocusRefinements(for: id)
             dofBrushMode = false
             return setDepthOfField(false, for: id)
         }
-        deactivateRemoveMode()          // entering DoF cleanly leaves Remove
-        return setDepthOfField(true, for: id)
+        return applyFocus(for: id)
     }
 
-    /// Toggle REMOVE edit mode (item 2). Turning it ON tears DoF down for the inspected photo (un-applies the
-    /// lens + disarms the refine brush) and opens the removal sub-menu; turning it OFF clears the mode, the armed
-    /// brush, the transient notice, and the guarded flow. `currentPhotoID` is the inspected photo whose DoF is
-    /// torn down on entry (nil on the strip, where there is no single inspected photo). The removal brush does
-    /// NOT auto-arm — the user taps the sub-menu's brush button to arm it.
-    func toggleRemoveMode(currentPhotoID: UUID?) {
-        if removeMode {
-            deactivateRemoveMode()
+    /// Arm Remove-person tap targeting (X27). Does NOT tear applied DoF. No undo.
+    func armRemovePerson() {
+        discardPendingFocusRefinements(for: chromeTargetPhotoID)
+        dofBrushMode = false
+        removeMode = true
+        removeBrushMode = false
+        discardPendingRemoveBrush()
+    }
+
+    /// Disarm Remove-person / erase brush UI without clearing applied removals.
+    func disarmRemovePerson() {
+        discardPendingRemoveBrush()
+        deactivateRemoveMode()
+    }
+
+    /// Toggle erase brush (X27). Preview strokes only until Apply brush.
+    func toggleRemoveBrushMode() {
+        if removeBrushMode {
+            discardPendingRemoveBrush()
+            removeBrushMode = false
         } else {
-            // Entering Remove cleanly leaves DoF: drop the refine brush + its notice, and un-apply the option on
-            // the inspected photo so the two modes' looks never stack under one active edit session.
+            discardPendingFocusRefinements(for: chromeTargetPhotoID)
             dofBrushMode = false
-            dofBrushRejectionNotice = nil
-            // Tear DoF down visually for mutual exclusivity, but do NOT push undo — arming Remove is UI
-            // state until the user performs a real removal/brush edit (ADR-0035).
-            if let id = currentPhotoID, isDepthOfField(id) {
-                _ = setDepthOfField(false, for: id, recordHistory: false)
-            }
-            removeMode = true
-            removeBrushMode = false     // never auto-arm — the sub-menu's brush button arms it explicitly
+            if !removeMode { removeMode = true }
+            pendingRemoveBrushMask = PersonBrushMask()
+            removeBrushPending = false
+            removeBrushMode = true
+        }
+    }
+
+    /// Accumulate a preview erase stroke (X27). No undo; no confirm yet.
+    func previewRemoveBrushStroke(_ brush: PersonBrushMask) {
+        guard removeMode, removeBrushMode else { return }
+        pendingRemoveBrushMask = brush
+        removeBrushPending = !brush.strokes.isEmpty
+    }
+
+    var hasPendingRemoveBrush: Bool { removeBrushPending }
+
+    /// Hand pending erase brush to the host for the existing resolve/confirm commit path.
+    func takePendingRemoveBrushForCommit() -> PersonBrushMask? {
+        guard removeBrushPending, let mask = pendingRemoveBrushMask, !mask.strokes.isEmpty else { return nil }
+        pendingRemoveBrushMask = nil
+        removeBrushPending = false
+        return mask
+    }
+
+    func discardPendingRemoveBrush() {
+        pendingRemoveBrushMask = nil
+        removeBrushPending = false
+    }
+
+    /// Toggle REMOVE edit mode. Arming does NOT tear applied DoF (X27 sequential applied effects).
+    func toggleRemoveMode(currentPhotoID: UUID?) {
+        chromeTargetPhotoID = currentPhotoID
+        if removeMode {
+            disarmRemovePerson()
+        } else {
+            armRemovePerson()
         }
     }
 
@@ -1247,6 +1379,12 @@ final class LightTableSession: ObservableObject {
     /// unit-tested with an injected renderer.
     @discardableResult
     func applyDoFBrush(_ brush: PersonBrushMask, for id: UUID) -> Bool {
+        applyDoFBrush(brush, for: id, recordHistory: true)
+    }
+
+    /// Internal DoF brush apply. `recordHistory:false` is used for X25 Refine preview strokes.
+    @discardableResult
+    func applyDoFBrush(_ brush: PersonBrushMask, for id: UUID, recordHistory: Bool) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
         let original: CGImage
         do {
@@ -1291,9 +1429,11 @@ final class LightTableSession: ObservableObject {
             try applyFaceFix(id: id, render: render, faces: faces, dof: true,
                              dofTier: outcome.dofTier)
             dofPhotos.insert(id)
-            recordAppliedEdit(
-                .focusStroke(id: UUID(), brush: brush, previous: previousBrush),
-                for: id)
+            if recordHistory {
+                recordAppliedEdit(
+                    .focusStroke(id: UUID(), brush: brush, previous: previousBrush),
+                    for: id)
+            }
             return true
         } catch {
             dofBrush[id] = previousBrush

@@ -155,8 +155,8 @@ final class SharedToggleStateTests: XCTestCase {
             markersOn: { true }, toggleMarkers: {},
             provenanceOn: { shown }, toggleProvenance: { shown.toggle() },
             stylesSelected: { .mosaic(.square) }, appDefaultStyle: { .mosaic(.square) }, applyStyle: { _ in },
-            dofOn: { false }, toggleDoF: {}, dofBrushOn: { false }, toggleDoFBrush: {},
-            removeOn: { false }, toggleRemove: {}, removeBrushOn: { false }, toggleRemoveBrush: {},
+            dofOn: { false }, applyFocus: {}, dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {}, removeBrushOn: { false }, toggleRemoveBrush: {},
             undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
             micEnabled: { true }, onMicToggle: {}, shredEnabled: { true }, shredCount: { 1 }, onShred: {},
             onImport: {}

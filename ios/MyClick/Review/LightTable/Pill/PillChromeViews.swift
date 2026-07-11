@@ -6,7 +6,7 @@
 
 import SwiftUI
 
-/// L1 icon-only chip — glyph in a circular well; filled when on / branch open.
+/// L1 icon-only chip — glyph in a circular well; filled when on / branch open / constrained (X20).
 struct PillL1Chip: View {
     let node: PillNode
     let size: CGFloat
@@ -15,7 +15,10 @@ struct PillL1Chip: View {
     let onTap: () -> Void
 
     var body: some View {
-        let on = node.kind == .branch ? branchOpen : node.isOn()
+        // Branches: open = accent disc; constrained (isOn or badge while closed) = filled white.
+        let constrained = node.kind == .branch && !branchOpen
+            && (node.isOn() || (node.badge?() ?? 0) > 0)
+        let on = node.kind == .branch ? (branchOpen || constrained) : node.isOn()
         let accent = node.kind == .branch && branchOpen
         Button(action: onTap) {
             ZStack(alignment: .topTrailing) {
@@ -27,19 +30,23 @@ struct PillL1Chip: View {
                 }
                 .frame(width: size, height: size)
                 if let badge = node.badge?(), badge > 0 {
+                    let constrainedBadge = node.kind == .branch && !branchOpen
                     Text("\(min(badge, 99))")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.black)
+                        .font(.system(
+                            size: 10, weight: .bold,
+                            design: constrainedBadge ? .monospaced : .default))
+                        .foregroundStyle(constrainedBadge ? Color.white : Color.black)
                         .padding(.horizontal, badge > 9 ? 4 : 5)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(.white))
+                        .background(Capsule().fill(constrainedBadge ? Color.black : Color.white))
                         .offset(x: 4, y: -4)
+                        .opacity(node.kind == .branch && branchOpen ? 0 : 1)
                 }
             }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.l1.\(node.id)")
-        .accessibilityLabel(a11yLabel(on: on))
+        .accessibilityLabel(a11yLabel(on: on, constrained: constrained))
     }
 
     @ViewBuilder
@@ -57,10 +64,16 @@ struct PillL1Chip: View {
         }
     }
 
-    private func a11yLabel(on: Bool) -> String {
+    private func a11yLabel(on: Bool, constrained: Bool) -> String {
         switch node.kind {
         case .toggle: return "\(node.label), \(on ? "on" : "off")"
-        case .branch: return "\(node.label), \(branchOpen ? "open" : "closed")"
+        case .branch:
+            if branchOpen { return "\(node.label), open" }
+            if constrained, let badge = node.badge?(), badge > 0 {
+                return "\(node.label), constrained, \(badge)"
+            }
+            if constrained { return "\(node.label), applied" }
+            return "\(node.label), closed"
         case .action: return node.label
         case .navigate: return node.label
         }

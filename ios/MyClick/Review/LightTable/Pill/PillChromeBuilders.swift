@@ -112,13 +112,21 @@ enum PillChromeBuilders {
         var appDefaultStyle: () -> ObscureStyle
         var applyStyle: (ObscureStyle) -> Void
         var dofOn: () -> Bool
-        var toggleDoF: () -> Void
+        var applyFocus: () -> Void
         var dofBrushOn: () -> Bool
         var toggleDoFBrush: () -> Void
+        var pendingFocusRefinements: () -> Bool = { false }
+        var applyFocusRefinements: () -> Void = {}
+        var discardFocusRefinements: () -> Void = {}
         var removeOn: () -> Bool
-        var toggleRemove: () -> Void
+        var armRemovePerson: () -> Void
+        var disarmRemovePerson: () -> Void
         var removeBrushOn: () -> Bool
         var toggleRemoveBrush: () -> Void
+        var pendingRemoveBrush: () -> Bool = { false }
+        var applyRemoveBrush: () -> Void = {}
+        var discardRemoveBrush: () -> Void = {}
+        var hasAppliedRemovals: () -> Bool = { false }
         var undoAvailable: () -> Bool
         var undoDepth: () -> Int
         var onUndo: () -> Void
@@ -163,50 +171,127 @@ enum PillChromeBuilders {
 
         let styles = styleBranch(i)
 
+        // X25 — L1 Focus = branch opener only. L2: Apply Focus · Refine · Apply refinements.
+        var focusChildren: [PillNode] = [
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.depthOfField.applyFocus",
+                kind: .action,
+                label: "Apply Focus",
+                glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
+                statusKind: .action,
+                statusExample: i.dofOn() ? "Applied" : "Tap",
+                isOn: i.dofOn,
+                isEnabled: { !i.dofOn() },
+                activate: i.applyFocus
+            ),
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.depthOfField.refineFocus",
+                kind: .toggle,
+                label: "Refine",
+                glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
+                statusKind: .onOff,
+                statusExample: "Preview",
+                isOn: i.dofBrushOn,
+                isEnabled: i.dofOn,
+                activate: {
+                    if i.dofBrushOn() {
+                        i.discardFocusRefinements()
+                    }
+                    i.toggleDoFBrush()
+                }
+            ),
+        ]
+        if i.pendingFocusRefinements() {
+            focusChildren.append(
+                PillNode(
+                    id: "pill.surface.lightTable.shared.l1.depthOfField.applyRefinements",
+                    kind: .action,
+                    label: "Apply refinements",
+                    glyph: .sfSymbol(on: "checkmark.circle.fill", off: nil),
+                    statusKind: .action,
+                    statusExample: "Commit",
+                    activate: i.applyFocusRefinements
+                )
+            )
+        }
         let dof = PillNode(
             id: "pill.surface.lightTable.shared.l1.depthOfField",
             kind: .branch,
-            label: "Depth of field",
+            label: "Focus",
             glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
             statusKind: .branch,
-            statusExample: "Refine focus",
-            children: [
-                PillNode(
-                    id: "pill.surface.lightTable.shared.l1.depthOfField.refineFocus",
-                    kind: .toggle,
-                    label: "Refine focus",
-                    glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
-                    statusKind: .onOff,
-                    isOn: i.dofBrushOn,
-                    activate: i.toggleDoFBrush
-                )
-            ],
+            statusExample: "Apply · Refine",
+            children: focusChildren,
             isOn: i.dofOn,
-            onBranchOpen: { if !i.dofOn() { i.toggleDoF() } },
-            onBranchClose: { if i.dofOn() { i.toggleDoF() } }
+            onBranchClose: {
+                if i.dofBrushOn() {
+                    i.discardFocusRefinements()
+                    i.toggleDoFBrush()
+                } else {
+                    i.discardFocusRefinements()
+                }
+            }
         )
 
+        // X27 — L1 Remove = branch opener only. L2: Remove person · Erase brush · Apply brush.
+        var removeChildren: [PillNode] = [
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.remove.removePerson",
+                kind: .toggle,
+                label: "Remove person",
+                glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
+                statusKind: .onOff,
+                isOn: {
+                    i.removeOn() && !i.removeBrushOn()
+                },
+                activate: {
+                    if i.removeBrushOn() {
+                        i.toggleRemoveBrush()
+                    }
+                    if i.removeOn() {
+                        i.disarmRemovePerson()
+                    } else {
+                        i.armRemovePerson()
+                    }
+                }
+            ),
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
+                kind: .toggle,
+                label: "Erase brush",
+                glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
+                statusKind: .onOff,
+                isOn: i.removeBrushOn,
+                activate: i.toggleRemoveBrush
+            ),
+        ]
+        if i.pendingRemoveBrush() {
+            removeChildren.append(
+                PillNode(
+                    id: "pill.surface.lightTable.shared.l1.remove.applyBrush",
+                    kind: .action,
+                    label: "Apply brush",
+                    glyph: .sfSymbol(on: "checkmark.circle.fill", off: nil),
+                    statusKind: .action,
+                    activate: i.applyRemoveBrush
+                )
+            )
+        }
         let remove = PillNode(
             id: "pill.surface.lightTable.shared.l1.remove",
             kind: .branch,
             label: "Remove",
             glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
             statusKind: .branch,
-            statusExample: "Erase brush",
-            children: [
-                PillNode(
-                    id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
-                    kind: .toggle,
-                    label: "Erase brush",
-                    glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
-                    statusKind: .onOff,
-                    isOn: i.removeBrushOn,
-                    activate: i.toggleRemoveBrush
-                )
-            ],
-            isOn: i.removeOn,
-            onBranchOpen: { if !i.removeOn() { i.toggleRemove() } },
-            onBranchClose: { if i.removeOn() { i.toggleRemove() } }
+            statusExample: "Person · Erase",
+            children: removeChildren,
+            isOn: { i.removeOn() || i.hasAppliedRemovals() },
+            onBranchClose: {
+                i.discardRemoveBrush()
+                if i.removeOn() || i.removeBrushOn() {
+                    i.disarmRemovePerson()
+                }
+            }
         )
 
         let undo = PillNode(

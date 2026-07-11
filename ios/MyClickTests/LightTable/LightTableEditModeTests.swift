@@ -80,19 +80,23 @@ final class LightTableEditModeTests: XCTestCase {
 
         session.toggleRemoveMode(currentPhotoID: id)
         XCTAssertTrue(session.removeMode, "Remove is now the active mode")
-        XCTAssertFalse(session.isDepthOfField(id), "entering Remove deactivates DoF")
+        // X27 — applied Focus stays; open-L2 arms are mutually exclusive (DoF brush disarmed).
+        XCTAssertTrue(session.isDepthOfField(id), "entering Remove keeps applied DoF (sequential effects)")
         XCTAssertFalse(session.dofBrushMode, "the DoF refine brush is disarmed on switch")
     }
 
-    // You are NEVER in both: at no point are DoF-applied and removeMode both true after a switch.
-    func test_neverInBothModes() throws {
+    // Applied DoF can coexist with Remove UI armed (X27). Open brushes stay mutually exclusive.
+    func test_appliedDoF_coexistsWithRemoveUI_brushExclusive() throws {
         let (session, id) = try makeSession()
         session.toggleRemoveMode(currentPhotoID: id)                 // Remove on
-        XCTAssertFalse(session.isDepthOfField(id) && session.removeMode)
-        _ = session.toggleDepthOfFieldMode(for: id)                  // switch to DoF
-        XCTAssertFalse(session.isDepthOfField(id) && session.removeMode)
-        session.toggleRemoveMode(currentPhotoID: id)                 // switch back to Remove
-        XCTAssertFalse(session.isDepthOfField(id) && session.removeMode)
+        XCTAssertFalse(session.isDepthOfField(id))
+        _ = session.toggleDepthOfFieldMode(for: id)                  // Apply Focus (disarms Remove)
+        XCTAssertTrue(session.isDepthOfField(id))
+        XCTAssertFalse(session.removeMode)
+        session.toggleRemoveMode(currentPhotoID: id)                 // arm Remove again
+        XCTAssertTrue(session.isDepthOfField(id), "applied DoF remains while Remove UI is armed")
+        XCTAssertTrue(session.removeMode)
+        XCTAssertFalse(session.dofBrushMode)
     }
 
     // Arming Remove while DoF is applied must NOT bump the photo-level undo stack — only real edits push.
@@ -103,9 +107,9 @@ final class LightTableEditModeTests: XCTestCase {
 
         session.toggleRemoveMode(currentPhotoID: id)
         XCTAssertTrue(session.removeMode)
-        XCTAssertFalse(session.isDepthOfField(id), "entering Remove still tears DoF down")
+        XCTAssertTrue(session.isDepthOfField(id), "entering Remove keeps applied DoF")
         XCTAssertEqual(session.editUndoDepth(for: id), 1,
-                       "arming Remove must not push a new undo op for the DoF teardown side-effect")
+                       "arming Remove must not push a new undo op for a DoF teardown side-effect")
     }
 
     // Toggling a mode a second time turns it OFF (a plain toggle), and the brush never auto-arms on entry.

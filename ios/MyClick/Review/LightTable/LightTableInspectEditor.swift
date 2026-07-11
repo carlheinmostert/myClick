@@ -1184,7 +1184,8 @@ struct LightTableInspectEditor: View {
     /// On failure, restore the auto-kept seed dabs and surface the reason in the hint.
     private func applyDoFBrushStroke(_ mask: PersonBrushMask, imageSize: CGSize) {
         session.lastError = nil
-        let ok = session.applyDoFBrush(mask, for: frame.id)
+        // X25 — Refine strokes are preview-only until Apply refinements.
+        let ok = session.previewDoFBrush(mask, for: frame.id)
         if ok {
             refreshDisplay()
             Haptics.tap()

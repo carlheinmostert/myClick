@@ -1725,22 +1725,46 @@ var body: some View {
                 _ = session.setStyleOverride(style, for: id)
             },
             dofOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
-            toggleDoF: {
+            applyFocus: {
                 guard let id = styleTargetFrameID else { return }
-                _ = session.toggleDepthOfFieldMode(for: id)
+                session.chromeTargetPhotoID = id
+                _ = session.applyFocus(for: id)
             },
             dofBrushOn: { session.dofBrushMode },
-            toggleDoFBrush: { session.dofBrushMode.toggle() },
+            toggleDoFBrush: {
+                session.chromeTargetPhotoID = styleTargetFrameID
+                session.toggleDoFBrushMode()
+            },
+            pendingFocusRefinements: { session.hasPendingFocusRefinements },
+            applyFocusRefinements: {
+                guard let id = styleTargetFrameID else { return }
+                _ = session.applyFocusRefinements(for: id)
+            },
+            discardFocusRefinements: {
+                session.discardPendingFocusRefinements(for: styleTargetFrameID)
+            },
             removeOn: { session.removeMode },
-            toggleRemove: { session.toggleRemoveMode(currentPhotoID: styleTargetFrameID) },
+            armRemovePerson: {
+                session.chromeTargetPhotoID = styleTargetFrameID
+                session.armRemovePerson()
+            },
+            disarmRemovePerson: { session.disarmRemovePerson() },
             removeBrushOn: { session.removeBrushMode },
             toggleRemoveBrush: {
-                if !session.removeMode {
-                    session.toggleRemoveMode(currentPhotoID: styleTargetFrameID)
-                    session.removeBrushMode = true
-                } else {
-                    session.removeBrushMode.toggle()
-                }
+                session.chromeTargetPhotoID = styleTargetFrameID
+                session.toggleRemoveBrushMode()
+            },
+            pendingRemoveBrush: { session.hasPendingRemoveBrush },
+            applyRemoveBrush: {
+                guard let brush = session.takePendingRemoveBrushForCommit(),
+                      let id = styleTargetFrameID,
+                      let frame = session.frames.first(where: { $0.id == id }) else { return }
+                commitStripRemoveBrush(brush, on: frame)
+            },
+            discardRemoveBrush: { session.discardPendingRemoveBrush() },
+            hasAppliedRemovals: {
+                guard let id = styleTargetFrameID else { return false }
+                return session.isRemoved(id)
             },
             undoAvailable: { undoAvailable },
             undoDepth: { centredEditUndoDepth },
@@ -2403,17 +2427,15 @@ var body: some View {
         .opacity(shred?.id == frame.id || takeBackFlight?.id == frame.id ? 0 : 1)
     }
 
-    /// Stroke-end on the filmstrip centre-plate brush (#676 / build 1571). DoF applies in place; removal
-    /// resolves to a strip-native confirm — stay on the filmstrip (loupe is a dedicated user action only).
+    /// Stroke-end on the filmstrip centre-plate brush (#676 / build 1571). DoF Refine is preview-only
+    /// (X25); removal erase strokes accumulate as preview until L2 Apply brush (X27).
     private func handleStripBrushStroke(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         BrushGestureDiag.log("strip-drag.brush claimed=true")
         if session.dofBrushMode, session.isDepthOfField(frame.id) {
-            // Build 1572 D2: apply, then CLEAR overlay strokes on success (photo change is the feedback);
-            // on failure re-seed auto-kept dabs so a dead stroke doesn't sit forever.
             session.lastError = nil
             let img = frame.render ?? frame.displayRender
             let size = CGSize(width: img.width, height: img.height)
-            if session.applyDoFBrush(brush, for: frame.id) {
+            if session.previewDoFBrush(brush, for: frame.id) {
                 stripBrush = PersonBrushMask()
                 Haptics.tap()
             } else {
@@ -2422,6 +2444,15 @@ var body: some View {
             return
         }
         guard session.removeMode, session.removeBrushMode else { return }
+        session.removalRejectionNotice = nil
+        session.lastError = nil
+        session.previewRemoveBrushStroke(brush)
+        stripBrush = brush
+        Haptics.tap()
+    }
+
+    /// X27 Apply brush — commit the pending erase preview via the existing strip confirm path.
+    private func commitStripRemoveBrush(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         session.removalRejectionNotice = nil
         session.lastError = nil
         let faces = frame.faces.map(FaceBridge.face)
