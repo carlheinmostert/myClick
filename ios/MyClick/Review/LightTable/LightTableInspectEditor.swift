@@ -545,6 +545,27 @@ struct LightTableInspectEditor: View {
                     .zIndex(19)
                 }
 
+                // X34 / #669 — Live key-photo scrub. Same sibling mount as video scrub above: inside
+                // `trueGlass` the loupe highPriorityGesture stole the drag and panned the photo (1616).
+                // Hidden while X5 long-press is playing so the aperture stays clean.
+                if frame.isLivePhoto && !frame.isRendering && !liveAperture.isPlaying {
+                    VStack {
+                        Spacer()
+                        LivePhotoKeyPhotoScrub(
+                            frameID: frame.id,
+                            session: session,
+                            currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                            isFullResShutter: frame.keyPhotoIsFullResShutter)
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, max(safeArea.bottom, 12) + 64)
+                    }
+                    .frame(width: screen.width, height: screen.height)
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .allowsHitTesting(true)
+                    .zIndex(19)
+                }
+
+
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
                 // Only at fit: a band rack mounted under a pixel-peeked photo would crowd the pan; at full zoom
                 // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
@@ -737,23 +758,8 @@ struct LightTableInspectEditor: View {
             // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
             chrome
 
-            // Live Photo key-photo scrub (#669 / D15) — ONLY for Live Photo items; scrubs the OBSCURED clip.
-            // TEMP: compact bottom control until #667 absorbs this into the self-expanding pill row.
-            if frame.isLivePhoto && !frame.isRendering {
-                VStack {
-                    Spacer()
-                    LivePhotoKeyPhotoScrub(
-                        frameID: frame.id,
-                        session: session,
-                        currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                        isFullResShutter: frame.keyPhotoIsFullResShutter)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 28)
-                }
-                .frame(width: region.size.width, height: region.size.height)
-                .position(x: region.midX, y: region.midY)
-                .allowsHitTesting(true)
-            }
+            // Live key-photo scrub mounts as a SIBLING of this container (see body) — same pattern as
+            // `EmbeddedVideoPlaybackControls` — so the loupe's highPriorityGesture cannot steal the drag.
         }
         // THE CONTAINER IS THE TRUE GLASS (item 22), NOT `geo.size`. Sizing the inner stack to `screen` here — and
         // establishing the named space + gestures + reporters on THIS sized stack below, before the `.position` —
