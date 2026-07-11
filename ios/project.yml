@@ -46,6 +46,8 @@ targets:
           # compile sources. Exclude its template from the compile-sources phase, exactly
           # like BuildInfo.swift.template.
           - "PendingChanges.swift.template"
+          # Local-only for X21 test verification — two README.md paths flatten into the app bundle.
+          - "**/README.md"
       - path: Shared
         name: SharedLiveActivity
     # configFiles points at Version.xcconfig (the committed MARKETING_VERSION single-source),

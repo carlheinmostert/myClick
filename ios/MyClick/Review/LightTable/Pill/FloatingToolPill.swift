@@ -579,7 +579,7 @@ struct FloatingToolPill: View {
     /// X20 Option C: when Stream filters/Clicks constrain the view, show `TOOLS › Filtered` and grow-to-fit.
     private var toolsCapsule: some View {
         let constrained = streamViewConstrained()
-        HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             Text("Tools")
                 .font(.system(size: 12, weight: .semibold))
                 .tracking(0.7)
