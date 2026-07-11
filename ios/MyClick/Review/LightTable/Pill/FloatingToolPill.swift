@@ -170,6 +170,10 @@ struct FloatingToolPill: View {
     var composeEnv: PillComposeEnv? = nil
     /// Video recording cue for Capture mode shutter glyphs (viewfinder). Ignored elsewhere.
     var isRecording: Bool = false
+    /// Light Table plate brush ownership (X32): erase brush / DoF refine. When true, the L2 dismiss
+    /// scrim must not steal plate hits, and arming from L2 retracts the branch without `onBranchClose`.
+    /// Viewfinder / Stream leave the default `{ false }`.
+    var plateBrushArmed: () -> Bool = { false }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -438,8 +442,12 @@ struct FloatingToolPill: View {
     private var chromeBarBody: some View {
         ZStack(alignment: .topLeading) {
             // Host-level scrim — tap outside an expanded L2 retracts to L1 (ToolCard parity).
-            // Not shown while collapsed (no L2 possible).
-            if openBranchID != nil && !isCollapsed {
+            // Not shown while collapsed (no L2 possible). X32: also omitted while a plate brush is
+            // armed — the full-glass scrim was swallowing erase/DoF refine strokes on the photo.
+            if FloatingToolbarBrushChromePolicy.showsDismissScrim(
+                branchOpen: openBranchID != nil,
+                isCollapsed: isCollapsed,
+                plateBrushArmed: plateBrushArmed()) {
                 Color.black.opacity(0.28)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
@@ -748,6 +756,14 @@ struct FloatingToolPill: View {
             Haptics.tap()
             node.activate()
             showBarTransientText(node.statusLine())
+            // X32 — Erase brush / Refine focus: retract L2 so the plate can paint, but skip
+            // `onBranchClose` (that would tear down Remove/DoF and disarm the brush just armed).
+            if FloatingToolbarBrushChromePolicy.shouldRetractBranchKeepingMode(
+                plateBrushArmedAfterToggle: plateBrushArmed()) {
+                openBranchID = nil
+                drillPath = []
+                disarm()
+            }
         case .action:
             // Capture-mode radio: select + collapse L1 branch.
             let isCaptureModeChild = node.id.contains(".captureMode.")

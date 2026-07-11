@@ -1656,7 +1656,10 @@ var body: some View {
                             surface: currentPillSurface,
                             context: lightTableComposeContext,
                             undoStackNonEmpty: undoAvailable
-                        )
+                        ),
+                        // X32 — while erase/DoF brush owns the plate, do not let the L2 dismiss scrim
+                        // steal strokes; arming from L2 also retracts the branch without tearing mode down.
+                        plateBrushArmed: { session.editToolArmed }
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.

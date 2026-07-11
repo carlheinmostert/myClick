@@ -48,6 +48,30 @@ final class LoupeBrushGesturePolicyTests: XCTestCase {
         XCTAssertEqual(RemovalConfirmCopy.title(personName: "   "), "Remove this person?")
     }
 
+    // MARK: - X32 floating-toolbar scrim vs plate brush
+
+    func testDismissScrim_hiddenWhilePlateBrushArmed() {
+        XCTAssertTrue(FloatingToolbarBrushChromePolicy.showsDismissScrim(
+            branchOpen: true, isCollapsed: false, plateBrushArmed: false),
+                       "open L2 without a brush still gets the dismiss scrim")
+        XCTAssertFalse(FloatingToolbarBrushChromePolicy.showsDismissScrim(
+            branchOpen: true, isCollapsed: false, plateBrushArmed: true),
+                       "armed erase/DoF brush must not leave a full-glass scrim stealing plate strokes")
+        XCTAssertFalse(FloatingToolbarBrushChromePolicy.showsDismissScrim(
+            branchOpen: false, isCollapsed: false, plateBrushArmed: false))
+        XCTAssertFalse(FloatingToolbarBrushChromePolicy.showsDismissScrim(
+            branchOpen: true, isCollapsed: true, plateBrushArmed: false))
+    }
+
+    func testRetractBranchKeepingMode_onlyWhenBrushArmedAfterToggle() {
+        XCTAssertTrue(FloatingToolbarBrushChromePolicy.shouldRetractBranchKeepingMode(
+            plateBrushArmedAfterToggle: true),
+                       "arming erase/refine from L2 retracts chrome without onBranchClose")
+        XCTAssertFalse(FloatingToolbarBrushChromePolicy.shouldRetractBranchKeepingMode(
+            plateBrushArmedAfterToggle: false),
+                       "toggling other L2 controls (or disarming the brush) leaves L2 open")
+    }
+
     func testStripPhotoFrame_portraitUsesFillLargerThanAperture() {
         // Portrait image in a portrait-ish strip aperture → aspect-fill. Height overflows; width matches aperture.
         let image = CGSize(width: 100, height: 200)
