@@ -328,6 +328,32 @@ enum PillFloat {
         return southRoom >= northRoom ? .south : .north
     }
 
+    /// Conservative L2 panel height for X26 direction choice at open (before layout measures).
+    /// Prefer slight over-estimate: under-estimating falsely picks south and clips near the bottom edge.
+    static func estimateL2PanelHeight(
+        nodeCount: Int,
+        chrome: PillL2Chrome,
+        canGoBack: Bool,
+        capsuleWidth: CGFloat = 300
+    ) -> CGFloat {
+        let back: CGFloat = canGoBack ? 42 : 0
+        switch chrome {
+        case .captionStatus:
+            // PillL2Tile: 46 glyph + 8 gap + ~28 two-line labels + 20 vertical pad ≈ 102.
+            let tileH: CGFloat = 102
+            let tileW: CGFloat = 88
+            let spacing: CGFloat = 6
+            let hPad: CGFloat = 20
+            let contentW = max(tileW, capsuleWidth - hPad)
+            let perRow = max(1, Int((contentW + spacing) / (tileW + spacing)))
+            let rows = max(1, (max(0, nodeCount) + perRow - 1) / perRow)
+            return back + CGFloat(rows) * tileH + CGFloat(max(0, rows - 1)) * 10
+        case .multiSelectCloud:
+            // One cloud row baseline; wrapped clouds run taller — over-estimate so we prefer north when tight.
+            return back + 96
+        }
+    }
+
     /// Freeze an L2-open session from the current L1-only frame (X26). Call once when a branch opens.
     static func beginL2ExpandSession(
         l1Frame: CGRect,
