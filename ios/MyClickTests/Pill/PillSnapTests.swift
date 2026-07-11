@@ -147,6 +147,43 @@ final class PillSnapTests: XCTestCase {
         XCTAssertEqual(frame.minY, desired.y - 23, accuracy: 0.001)
     }
 
+    /// X26 — prefer south when there is room below L1 for the L2 growth.
+    func test_l2Expand_prefersSouth_whenRoomBelow() {
+        let l1 = CGRect(x: 100, y: 200, width: 280, height: 46)
+        let dir = PillFloat.chooseL2ExpandDirection(
+            l1Frame: l1, expandedHeight: 160, in: safe, margin: 4)
+        XCTAssertEqual(dir, .south)
+        let session = PillFloat.beginL2ExpandSession(
+            l1Frame: l1, expandedHeight: 160, in: safe, margin: 4)
+        let frame = PillFloat.resolveFrame(session: session, size: CGSize(width: 280, height: 160))
+        XCTAssertEqual(frame.minY, l1.minY, accuracy: 0.001, "south freeze keeps L1 top edge")
+        XCTAssertEqual(frame.minX, l1.minX, accuracy: 0.001, "X never recentres")
+        XCTAssertEqual(frame.height, 160, accuracy: 0.001)
+    }
+
+    /// X26 — fall back to north when south would clip past the safe bottom.
+    func test_l2Expand_fallsBackNorth_whenNearBottom() {
+        let l1 = CGRect(x: 100, y: 720, width: 280, height: 46)
+        let dir = PillFloat.chooseL2ExpandDirection(
+            l1Frame: l1, expandedHeight: 160, in: safe, margin: 4)
+        XCTAssertEqual(dir, .north)
+        let session = PillFloat.beginL2ExpandSession(
+            l1Frame: l1, expandedHeight: 160, in: safe, margin: 4)
+        let frame = PillFloat.resolveFrame(session: session, size: CGSize(width: 280, height: 160))
+        XCTAssertEqual(frame.maxY, l1.maxY, accuracy: 0.001, "north freeze keeps L1 bottom edge")
+        XCTAssertEqual(frame.minX, l1.minX, accuracy: 0.001)
+    }
+
+    /// X26 — Island as north obstruction forces south when north room is gone.
+    func test_l2Expand_islandNorthObstruction_prefersSouth() {
+        let l1 = CGRect(x: 100, y: 80, width: 280, height: 46)
+        let islandBottom: CGFloat = 70
+        let dir = PillFloat.chooseL2ExpandDirection(
+            l1Frame: l1, expandedHeight: 200, in: safe, margin: 4,
+            northObstructionMaxY: islandBottom)
+        XCTAssertEqual(dir, .south, "Island blocking north → expand south")
+    }
+
     func test_defaultRest_isLayoutSafe_forEverySurface() {
         for surface in PillSurface.allCases {
             let rest = PillRest.defaultRest(for: surface)

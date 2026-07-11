@@ -174,6 +174,9 @@ struct FloatingToolPill: View {
     /// scrim must not steal plate hits, and arming from L2 retracts the branch without `onBranchClose`.
     /// Viewfinder / Stream leave the default `{ false }`.
     var plateBrushArmed: () -> Bool = { false }
+    /// Stream X20 — any Filters/Clicks constraint live. When true and collapsed, Tools capsule shows
+    /// `TOOLS › Filtered` and grows to fit (not a fixed width / white-dot cue).
+    var streamViewConstrained: () -> Bool = { false }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -211,6 +214,8 @@ struct FloatingToolPill: View {
     private let collapseHandleSize: CGFloat = 34  // trailing collapse chip (matches L1 discs)
     private let toolsCapsuleHeight: CGFloat = 40  // collapsed Tools Capsule
     private let toolsCapsuleWidth: CGFloat = 108
+    /// Collapsed capsule min width; grows when X20 Filtered tag is showing.
+    private let toolsCapsuleMinWidth: CGFloat = 108
 
     // MARK: drag + card state
 
@@ -237,6 +242,8 @@ struct FloatingToolPill: View {
     @State private var measuredChromeHeight: CGFloat = 46
     /// Entire FT collapsed (Tools Capsule). Seeded from per-group persistence on appear / surface change.
     @State private var isCollapsed: Bool = false
+    /// X26 — L2 dual-edge expand session. Direction + frozen L1 edge chosen at open; cleared on close.
+    @State private var l2ExpandSession: PillFloat.L2ExpandSession?
 
     /// K38 — the transient hint shown briefly when a toggle is flipped DIRECTLY on the bar (card closed). Mirrors
     /// the card's own flip-time hint (AH17 in ToolCard.swift) so a bar tap and a card tap explain the same "what
@@ -365,10 +372,15 @@ struct FloatingToolPill: View {
 
     /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
     /// Collapsed chrome → Tools Capsule only (no grip).
+    /// Collapsed Tools Capsule width — fixed when unconstrained; grow-to-fit when Filtered (X20 Option C).
+    private var collapsedCapsuleWidth: CGFloat {
+        streamViewConstrained() ? max(toolsCapsuleMinWidth, 168) : toolsCapsuleWidth
+    }
+
     private var barSize: CGSize {
         if usesChrome {
             if isCollapsed {
-                return CGSize(width: toolsCapsuleWidth, height: toolsCapsuleHeight)
+                return CGSize(width: collapsedCapsuleWidth, height: toolsCapsuleHeight)
             }
             let w = l1CapsuleWidth + gripGap + gripReach
             let h = max(chromeL1Height, measuredChromeHeight)
@@ -407,14 +419,36 @@ struct FloatingToolPill: View {
 
     /// The full rendered frame in host coordinates. Both centre clamping and top-leading conversion use the same
     /// `barSize`, so wrapped L1/L2 rows cannot spill past the top or bottom edge.
+    /// X26: while an L2 session is frozen, place from the frozen L1 edge (prefer south / fallback north) —
+    /// never recentre on the growing height.
     private var restingFrame: CGRect {
         if let dc = dragCentre {
             return PillFloat.clampedFrame(around: dc, in: safeFrame, size: barSize, margin: dropMargin)
+        }
+        if let session = l2ExpandSession, openBranchID != nil, !isCollapsed {
+            return PillFloat.resolveFrame(session: session, size: barSize)
         }
         return PillFloat.resolveFrame(
             anchorUnit: restFor(surface, orientation).anchorUnit,
             in: safeFrame,
             size: barSize,
+            margin: dropMargin
+        )
+    }
+
+    /// L1-only frame used to start an X26 expand session (centre-anchored rest at L1 height).
+    private var l1OnlyRestingFrame: CGRect {
+        let l1Size = CGSize(
+            width: l1CapsuleWidth + gripGap + gripReach,
+            height: chromeL1Height
+        )
+        if let dc = dragCentre {
+            return PillFloat.clampedFrame(around: dc, in: safeFrame, size: l1Size, margin: dropMargin)
+        }
+        return PillFloat.resolveFrame(
+            anchorUnit: restFor(surface, orientation).anchorUnit,
+            in: safeFrame,
+            size: l1Size,
             margin: dropMargin
         )
     }
@@ -490,6 +524,15 @@ struct FloatingToolPill: View {
         .onPreferenceChange(ChromeCapsuleHeightKey.self) { measuredChromeHeight = $0 }
         .onAppear { syncCollapsedFromStore() }
         .onChange(of: surface) { _, _ in syncCollapsedFromStore() }
+        .onChange(of: openBranchID) { _, next in
+            syncL2ExpandSession(openBranchID: next)
+        }
+        .onChange(of: measuredChromeHeight) { _, _ in
+            // Keep the frozen session; only the grown height is re-applied via restingFrame.
+            if openBranchID != nil, l2ExpandSession == nil {
+                syncL2ExpandSession(openBranchID: openBranchID)
+            }
+        }
     }
 
     /// Seed / refresh collapse state from per-group persistence (collapse-memory-per-surface).
@@ -512,26 +555,58 @@ struct FloatingToolPill: View {
         Haptics.tap()
     }
 
+    /// X26 — begin or clear the dual-edge L2 expand freeze. Direction chosen once at open from L1 position
+    /// + free space (Island = north obstruction via safeFrame.minY). L1 X/Y frozen until L2 closes.
+    private func syncL2ExpandSession(openBranchID next: String?) {
+        guard next != nil, !isCollapsed else {
+            l2ExpandSession = nil
+            return
+        }
+        if l2ExpandSession != nil { return }  // freeze for this open; recompute only on next open
+        let l1Frame = l1OnlyRestingFrame
+        let expandedH = max(chromeL1Height, measuredChromeHeight, l1Frame.height + 96)
+        l2ExpandSession = PillFloat.beginL2ExpandSession(
+            l1Frame: l1Frame,
+            expandedHeight: expandedH,
+            in: safeFrame,
+            margin: dropMargin,
+            northObstructionMaxY: safeFrame.minY
+        )
+    }
+
     /// Collapsed affordance — Tools Capsule (v15 lock): frosted glass, "Tools" + chevron, no grip dots.
     /// Whole surface draggable; whole surface tap-to-expand.
+    /// X20 Option C: when Stream filters/Clicks constrain the view, show `TOOLS › Filtered` and grow-to-fit.
     private var toolsCapsule: some View {
+        let constrained = streamViewConstrained()
         HStack(spacing: 8) {
             Text("Tools")
                 .font(.system(size: 12, weight: .semibold))
                 .tracking(0.7)
                 .textCase(.uppercase)
                 .foregroundStyle(.white.opacity(0.92))
+            if constrained {
+                Text("›")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                Text("Filtered")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
             Image(systemName: "chevron.up")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
         }
         .padding(.horizontal, 16)
-        .frame(width: toolsCapsuleWidth, height: toolsCapsuleHeight)
+        .frame(minWidth: toolsCapsuleMinWidth, height: toolsCapsuleHeight)
+        .frame(width: constrained ? nil : toolsCapsuleWidth, height: toolsCapsuleHeight)
+        .fixedSize(horizontal: constrained, vertical: false)
         .floatingToolsGlassChrome(Capsule(), surface: .toolsCapsule)
         .contentShape(Capsule())
         .highPriorityGesture(toolsCapsuleGesture)
         .accessibilityIdentifier("toolbar.toolsCapsule")
-        .accessibilityLabel("Tools")
+        .accessibilityLabel(constrained ? "Tools, Filtered" : "Tools")
         .accessibilityHint("Expands the floating toolbar")
         .accessibilityAddTraits(.isButton)
     }
@@ -710,10 +785,16 @@ struct FloatingToolPill: View {
             }
             if next == nil {
                 chrome.flatMap { PillComposition.find(id: node.id, in: $0.nodes) }?.onBranchClose?()
-            } else {
+                l2ExpandSession = nil
+            } else if openBranchID != next {
+                // New open (or switch): clear prior freeze so direction recomputes from current L1 seat.
+                l2ExpandSession = nil
                 node.onBranchOpen?()
             }
             openBranchID = next
+            if next != nil {
+                syncL2ExpandSession(openBranchID: next)
+            }
             drillPath = []
             disarm()
             Haptics.tap()
@@ -738,12 +819,14 @@ struct FloatingToolPill: View {
         guard let prev = openBranchID else {
             drillPath = []
             disarm()
+            l2ExpandSession = nil
             return
         }
         chrome.flatMap { PillComposition.find(id: prev, in: $0.nodes) }?.onBranchClose?()
         openBranchID = nil
         drillPath = []
         disarm()
+        l2ExpandSession = nil
     }
 
     private func handleChromeL2Tap(_ node: PillNode) {
@@ -763,6 +846,7 @@ struct FloatingToolPill: View {
                 openBranchID = nil
                 drillPath = []
                 disarm()
+                l2ExpandSession = nil
             }
         case .action:
             // Capture-mode radio: select + collapse L1 branch.

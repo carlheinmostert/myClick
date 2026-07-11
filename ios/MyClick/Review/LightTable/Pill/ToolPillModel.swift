@@ -231,6 +231,24 @@ struct PillRest: Codable, Equatable {
 /// resolve round-trip is unit-testable. All points are in the surface's own space; `safe` is the device-true
 /// safe frame the host threads in (already inset out of the shutter / power bands).
 enum PillFloat {
+    /// L2 expansion direction (X26). Prefer south (grow down from a frozen top edge); fall back to north
+    /// (grow up from a frozen bottom edge) when south would clip. Dynamic Island is a north obstruction only.
+    enum L2ExpandDirection: Equatable {
+        case south
+        case north
+    }
+
+    /// Frozen L1 edge for one L2-open session (X26). Direction chosen at open; L1 X/Y stay put until close.
+    struct L2ExpandSession: Equatable {
+        var direction: L2ExpandDirection
+        /// Absolute X of the chrome's leading edge (frozen for the open).
+        var frozenLeadingX: CGFloat
+        /// Absolute Y of the L1 TOP edge when expanding south, or L1 BOTTOM edge when expanding north.
+        var frozenEdgeY: CGFloat
+        /// L1-only height at the moment of open (used to keep the frozen edge on the L1 row).
+        var l1Height: CGFloat
+    }
+
     /// Clamp a desired CENTRE so the whole bar (half its size + margin) stays inside the safe frame. A
     /// degenerate frame returns its centre, harmlessly.
     static func clampCentre(_ c: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGPoint {
@@ -284,6 +302,69 @@ enum PillFloat {
             width: size.width,
             height: size.height
         )
+    }
+
+    /// Pick L2 expand direction from L1 frame + needed chrome height (X26). Prefers south when the space
+    /// below L1 can hold the growth; otherwise north. `northObstructionMaxY` (e.g. Dynamic Island bottom)
+    /// reduces available north room — Island in the way ⇒ south, never resize/clamp/scroll.
+    static func chooseL2ExpandDirection(
+        l1Frame: CGRect,
+        expandedHeight: CGFloat,
+        in safe: CGRect,
+        margin: CGFloat,
+        northObstructionMaxY: CGFloat? = nil
+    ) -> L2ExpandDirection {
+        let growth = max(0, expandedHeight - l1Frame.height)
+        let southRoom = max(0, safe.maxY - margin - l1Frame.maxY)
+        if growth <= southRoom + 0.5 {
+            return .south
+        }
+        let northCeiling = max(safe.minY + margin, northObstructionMaxY ?? (safe.minY + margin))
+        let northRoom = max(0, l1Frame.minY - northCeiling)
+        if growth <= northRoom + 0.5 {
+            return .north
+        }
+        // Always room N or S by toolbar position — prefer the side with more free space.
+        return southRoom >= northRoom ? .south : .north
+    }
+
+    /// Freeze an L2-open session from the current L1-only frame (X26). Call once when a branch opens.
+    static func beginL2ExpandSession(
+        l1Frame: CGRect,
+        expandedHeight: CGFloat,
+        in safe: CGRect,
+        margin: CGFloat,
+        northObstructionMaxY: CGFloat? = nil
+    ) -> L2ExpandSession {
+        let direction = chooseL2ExpandDirection(
+            l1Frame: l1Frame,
+            expandedHeight: expandedHeight,
+            in: safe,
+            margin: margin,
+            northObstructionMaxY: northObstructionMaxY
+        )
+        return L2ExpandSession(
+            direction: direction,
+            frozenLeadingX: l1Frame.minX,
+            frozenEdgeY: direction == .south ? l1Frame.minY : l1Frame.maxY,
+            l1Height: l1Frame.height
+        )
+    }
+
+    /// Place the full chrome while an L2 session is frozen — L1 edge stays put; height grows south or north.
+    /// X is never recentred. Does not clamp under Island or scroll L2.
+    static func resolveFrame(
+        session: L2ExpandSession,
+        size: CGSize
+    ) -> CGRect {
+        let y: CGFloat
+        switch session.direction {
+        case .south:
+            y = session.frozenEdgeY
+        case .north:
+            y = session.frozenEdgeY - size.height
+        }
+        return CGRect(x: session.frozenLeadingX, y: y, width: size.width, height: size.height)
     }
 }
 
