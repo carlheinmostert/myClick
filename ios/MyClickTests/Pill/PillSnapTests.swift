@@ -184,6 +184,29 @@ final class PillSnapTests: XCTestCase {
         XCTAssertEqual(dir, .south, "Island blocking north → expand south")
     }
 
+    /// X26 — More L2 (3 caption tiles) near the bottom must prefer north; the old +96pt
+    /// under-estimate falsely picked south and clipped (build 1616 Fail).
+    func test_l2Expand_moreCaptionNearBottom_usesEstimate_prefersNorth() {
+        let l1 = CGRect(x: 80, y: 700, width: 300, height: 46)
+        let l2H = PillFloat.estimateL2PanelHeight(
+            nodeCount: 3, chrome: .captionStatus, canGoBack: false, capsuleWidth: 300)
+        XCTAssertGreaterThanOrEqual(l2H, 100, "More L2 is taller than the old +96 fudge")
+        let expanded = l1.height + l2H
+        let dir = PillFloat.chooseL2ExpandDirection(
+            l1Frame: l1, expandedHeight: expanded, in: safe, margin: 4)
+        XCTAssertEqual(dir, .north)
+    }
+
+    /// X26 — mid-screen More L2 with ample south room still prefers south.
+    func test_l2Expand_moreCaptionMidScreen_prefersSouth() {
+        let l1 = CGRect(x: 80, y: 280, width: 300, height: 46)
+        let l2H = PillFloat.estimateL2PanelHeight(
+            nodeCount: 3, chrome: .captionStatus, canGoBack: false, capsuleWidth: 300)
+        let dir = PillFloat.chooseL2ExpandDirection(
+            l1Frame: l1, expandedHeight: l1.height + l2H, in: safe, margin: 4)
+        XCTAssertEqual(dir, .south)
+    }
+
     /// X35 — while L2/L3 hangs as an overlay, resting placement must keep the L1-sized frame
     /// (opening Styles must not grow the layout footprint that shoves Streams down).
     func test_l2Expand_restingFrame_staysL1Height_whenChromeOverlays() {
