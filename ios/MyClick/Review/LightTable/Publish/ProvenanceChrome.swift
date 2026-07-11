@@ -40,50 +40,91 @@ enum StripCentrePlateProvenance {
 
 /// Loupe provenance chrome layout — device-true safe-area clamping (X30).
 ///
-/// THE BUG THIS PINS. The loupe provenance pill was mounted as a `topLeading` sibling inside
-/// `inspectOverlay`'s ZStack, which inherits the nested GeometryReader's phantom-inflated width on device
-/// (~583pt vs real ~402pt — the same lie the floating tool pill and loupe chrome already correct via
-/// `pillLayoutSize` / `LoupeFrame.loupeScreenSize`). Top-leading at x=12 in phantom space lands ~90pt left of
-/// the real glass edge, clipping the pill when zoomed. This pure helper sizes the pill against the HOST's
-/// true screen width + threaded safe insets, then centres that true-glass frame inside the phantom layout
-/// (same `.position` discipline as loupe `trueGlass` / video overlay) so it stays fully readable at every
-/// loupe zoom level.
+/// THE BUG THIS PINS (build 1598 still Fail). Two stacked coordinate lies on device:
+/// 1. **Phantom width** — the LT body GeometryReader inflates (~583pt vs real ~402pt). A topLeading pill at
+///    x=12 sits in the left overhang and clips ("akak…" cut off).
+/// 2. **Safe-reduced height** — the same reader is shorter than `deviceScreenSize` because Light Table respects
+///    the safe area. Centering a full-glass-tall frame inside that shorter layout (the prior "true-glass centre"
+///    fix) yields a **negative Y origin**, shoving the pill under the Dynamic Island.
+///
+/// Fix: pin topLeading inside the host layout (same discipline as the floating tool pill overlay) — shift X by
+/// the phantom overhang so the pill rides the true-glass leading edge, never center a taller-than-parent frame
+/// on Y, and use only a small top gap when the layout is already below the Island.
 enum ProvenanceLoupeChrome {
     static let topGap: CGFloat = 10
     static let leadingInset: CGFloat = 12
     static let trailingInset: CGFloat = 12
 
     struct Layout: Equatable {
-        let topInset: CGFloat
-        let leadingInset: CGFloat
+        /// Pill content top-leading in HOST LAYOUT coordinates (not nested loupe / phantom-only space).
+        let origin: CGPoint
         let maxWidth: CGFloat
+        /// Convenience — same as `origin.y` / `origin.x` for call sites that pad instead of offset.
+        var topInset: CGFloat { origin.y }
+        var leadingInset: CGFloat { origin.x }
     }
 
-    static func layout(screenWidth: CGFloat, safeTop: CGFloat,
-                       safeLeading: CGFloat = 0, safeTrailing: CGFloat = 0) -> Layout {
-        let top = safeTop + topGap
-        let leading = safeLeading + leadingInset
-        let maxW = max(0, screenWidth - leading - safeTrailing - trailingInset)
-        return Layout(topInset: top, leadingInset: leading, maxWidth: maxW)
+    /// Horizontal overhang of phantom layout past true glass (0 when they agree or layout is narrower).
+    static func glassMinX(screenWidth: CGFloat, layoutWidth: CGFloat) -> CGFloat {
+        max(0, (layoutWidth - screenWidth) / 2)
     }
 
-    /// Top-leading of the device-true chrome frame inside a (possibly phantom-inflated) layout size.
-    /// Centres true glass in phantom geo — mirrors loupe `trueGlass` / EmbeddedVideo overlay.
+    /// Whether the host layout is already below the Island (LT safe-area-respecting overlay).
+    static func layoutAlreadyBelowIsland(screenHeight: CGFloat, layoutHeight: CGFloat) -> Bool {
+        layoutHeight + 1 < screenHeight
+    }
+
+    /// Prior buggy Y from centering a full-screen-tall frame in a shorter layout — negative on device.
+    static func buggyCenteredFrameMinY(screenHeight: CGFloat, layoutHeight: CGFloat) -> CGFloat {
+        (layoutHeight - screenHeight) / 2
+    }
+
+    static func layout(screen: CGSize, layout layoutSize: CGSize,
+                       safeTop: CGFloat,
+                       safeLeading: CGFloat = 0,
+                       safeTrailing: CGFloat = 0) -> Layout {
+        let glassX = glassMinX(screenWidth: screen.width, layoutWidth: layoutSize.width)
+        // Visible glass trailing edge in layout coords (clamped when layout is narrower than screen).
+        let glassWidth = min(screen.width, layoutSize.width)
+        let glassTrailing = glassX + glassWidth
+
+        let x = glassX + safeLeading + leadingInset
+        // Layout already safe-reduced → only a small gap. Full-bleed layout → clear Island with safeTop.
+        let y: CGFloat
+        if layoutAlreadyBelowIsland(screenHeight: screen.height, layoutHeight: layoutSize.height) {
+            y = topGap
+        } else {
+            y = safeTop + topGap
+        }
+
+        let trailingLimit = glassTrailing - safeTrailing - trailingInset
+        let maxW = max(0, trailingLimit - x)
+        return Layout(origin: CGPoint(x: x, y: y), maxWidth: maxW)
+    }
+
+    /// True when the pill's leading edge and max-width band sit inside the host layout (no left/top clip).
+    static func isFullyVisible(_ layout: Layout, in layoutSize: CGSize) -> Bool {
+        layout.origin.x >= 0
+            && layout.origin.y >= 0
+            && layout.origin.x + layout.maxWidth <= layoutSize.width + 0.5
+            && layout.maxWidth > 0
+    }
+
+    // MARK: - Legacy helpers (kept for call-site / test migration; prefer `layout(screen:layout:)`)
+
+    /// Top-leading of a device-true frame inside a (possibly phantom) layout — X only is load-bearing.
+    /// Y is clamped to ≥ 0 so a taller screen never shifts chrome under the Island.
     static func trueGlassOrigin(screen: CGSize, layout: CGSize) -> CGPoint {
-        CGPoint(x: (layout.width - screen.width) / 2,
-                y: (layout.height - screen.height) / 2)
+        CGPoint(x: glassMinX(screenWidth: screen.width, layoutWidth: layout.width),
+                y: max(0, (layout.height - screen.height) / 2))
     }
 
-    /// Pill content top-leading in layout coordinates after true-glass centring + safe-area insets.
     static func pillContentOrigin(screen: CGSize, layout: CGSize,
                                   safeTop: CGFloat,
                                   safeLeading: CGFloat = 0,
                                   safeTrailing: CGFloat = 0) -> CGPoint {
-        let origin = trueGlassOrigin(screen: screen, layout: layout)
-        let chrome = Self.layout(screenWidth: screen.width, safeTop: safeTop,
-                                 safeLeading: safeLeading, safeTrailing: safeTrailing)
-        return CGPoint(x: origin.x + chrome.leadingInset,
-                       y: origin.y + chrome.topInset)
+        Self.layout(screen: screen, layout: layout, safeTop: safeTop,
+                    safeLeading: safeLeading, safeTrailing: safeTrailing).origin
     }
 }
 

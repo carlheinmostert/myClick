@@ -1186,9 +1186,8 @@ var body: some View {
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let frame = inspecting {
                     inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets))
-                    // X30 — loupe provenance pill in device-true coordinates (not phantom geo inside inspectOverlay).
-                    loupeProvenanceOverlay(inspectingFrame: frame, geo: geo,
-                                           safeArea: effectiveSafeArea(geo.safeAreaInsets))
+                    // X30 — loupe provenance mounts as a GeometryReader overlay (below), not a ZStack sibling:
+                    // centering a full-glass-tall frame here shoved it under the Island on device (build 1598).
                 }
 
                 // FILMSTRIP-NATIVE REMOVAL (#676 / build 1571): confirm / spinner / undo stay on the strip.
@@ -1617,6 +1616,14 @@ var body: some View {
             // touches again. Orientation-independent by construction: overlay order doesn't change on rotation,
             // and the pill's resting position re-resolves against the CURRENT safe frame (`pillSafeFrame` /
             // `restingCenter`) every layout pass, so it stays on top + tappable in portrait AND landscape.
+            // X30 — loupe provenance BEFORE the floating tool pill so the toolbar stays above it; topLeading
+            // overlay (not ZStack + `.position`) so a taller-than-parent true-glass frame cannot shove Y negative.
+            .overlay(alignment: .topLeading) {
+                if let frame = inspecting {
+                    loupeProvenanceOverlay(inspectingFrame: frame, geo: geo,
+                                           safeArea: effectiveSafeArea(geo.safeAreaInsets))
+                }
+            }
             .overlay(alignment: .topLeading) {
                 // ONE DEVICE-TRUE COORDINATE BASIS for the pill (Fix 2 — the sim-invisible coordinate mismatch).
                 // The TABLE's body GeometryReader REPORTS `geo.size` as the phantom-inflated container on device
@@ -2738,11 +2745,11 @@ var body: some View {
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).
     ///
-    /// Uses the SAME device-true layout basis as the floating tool pill (`pillLayoutSize`): the nested reader
-    /// inside `inspectOverlay` reports phantom width on device, so mounting the pill there clipped it off the
-    /// top-leading edge when zoomed. This overlay sizes to the true glass, centres that frame inside the
-    /// (possibly phantom) host geo — same `.position` discipline as loupe `trueGlass` — then insets by the
-    /// threaded safe area.
+    /// Mounted as a `topLeading` overlay on the LT GeometryReader (same class as FloatingToolPill). Pads by
+    /// `ProvenanceLoupeChrome.layout` which (a) shifts past phantom-width overhang so the pill rides the true
+    /// glass leading edge, (b) uses only a small top gap when the host layout is already below the Island —
+    /// never `.position`-centres a full-glass-tall frame inside the shorter safe-area geo (that was the 1598
+    /// clip under the Dynamic Island).
     @ViewBuilder
     private func loupeProvenanceOverlay(inspectingFrame: LightTableFrame, geo: GeometryProxy,
                                         safeArea: EdgeInsets) -> some View {
@@ -2750,18 +2757,14 @@ var body: some View {
         let screen = pillLayoutSize(geo: geo)
         let live = session.currentNegativeFrame ?? inspectingFrame
         if let summary = loupeProvenance(for: live) {
-            let chrome = ProvenanceLoupeChrome.layout(screenWidth: screen.width,
+            let chrome = ProvenanceLoupeChrome.layout(screen: screen, layout: layoutSize,
                                                       safeTop: safeArea.top,
                                                       safeLeading: safeArea.leading,
                                                       safeTrailing: safeArea.trailing)
-            let glassOrigin = ProvenanceLoupeChrome.trueGlassOrigin(screen: screen, layout: layoutSize)
             ProvenancePillView(summary: summary, maxWidth: chrome.maxWidth)
                 .padding(.top, chrome.topInset)
                 .padding(.leading, chrome.leadingInset)
-                .frame(width: screen.width, height: screen.height, alignment: .topLeading)
-                // Centre true-glass chrome in the host geo (no-op when layout == screen).
-                .position(x: glassOrigin.x + screen.width / 2,
-                          y: glassOrigin.y + screen.height / 2)
+                .frame(maxWidth: chrome.maxWidth, alignment: .leading)
                 .allowsHitTesting(false)
         }
     }
