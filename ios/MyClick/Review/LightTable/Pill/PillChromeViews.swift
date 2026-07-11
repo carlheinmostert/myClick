@@ -314,7 +314,9 @@ struct PillL2Row: View {
                     .padding(.leading, 10)
                     .padding(.top, 8)
             }
-            PillFlowLayout(spacing: 6, lineSpacing: 10) {
+            // Centre tiles inside the L1-capped width (l2-no-widen). Leading pack left a strip of
+            // empty glass on the right when 3 caption tiles are narrower than L1 — the 1616 Fail look.
+            PillFlowLayout(spacing: 6, lineSpacing: 10, rowAlignment: .center) {
                 ForEach(nodes) { node in
                     PillL2Tile(
                         node: node,
@@ -346,9 +348,12 @@ struct PillL2Row: View {
 
 /// Wrapping flow layout — children left-to-right, wrap when exceeding proposed width.
 /// Used by multiSelectCloud and captionStatus L2 so the pill grows vertically, never sideways.
+/// `rowAlignment: .center` centres each wrapped row inside the proposed width (X26 — L2 tiles
+/// share L1 capsule width under l2-no-widen; centering avoids a left-biased tile strip on spare glass).
 struct PillFlowLayout: Layout {
     var spacing: CGFloat = 8
     var lineSpacing: CGFloat = 8
+    var rowAlignment: HorizontalAlignment = .leading
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -370,17 +375,33 @@ struct PillFlowLayout: Layout {
             height += rowHeight
             isFirstRow = false
         }
-        return CGSize(width: min(width, maxWidth.isFinite ? maxWidth : width), height: height)
+        // When centering inside a wider L1 capsule, report the full proposed width so the row
+        // can actually centre (otherwise the parent hugs content and centering is a no-op).
+        let cappedContent = min(width, maxWidth.isFinite ? maxWidth : width)
+        let reportedWidth: CGFloat
+        if rowAlignment == .center, maxWidth.isFinite {
+            reportedWidth = max(cappedContent, maxWidth)
+        } else {
+            reportedWidth = cappedContent
+        }
+        return CGSize(width: reportedWidth, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let rows = rowsThatFit(maxWidth: bounds.width, subviews: subviews)
         var y = bounds.minY
         for row in rows {
-            let rowHeight = row.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+            let sizes = row.map { $0.sizeThatFits(.unspecified) }
+            let rowHeight = sizes.map(\.height).max() ?? 0
+            let rowWidth = sizes.reduce(0) { $0 + $1.width }
+                + spacing * CGFloat(max(row.count - 1, 0))
             var x = bounds.minX
-            for subview in row {
-                let size = subview.sizeThatFits(.unspecified)
+            if rowAlignment == .center {
+                x = bounds.minX + max(0, (bounds.width - rowWidth) / 2)
+            } else if rowAlignment == .trailing {
+                x = bounds.minX + max(0, bounds.width - rowWidth)
+            }
+            for (subview, size) in zip(row, sizes) {
                 subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
