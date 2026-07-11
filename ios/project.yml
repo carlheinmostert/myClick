@@ -74,6 +74,15 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-version-history.sh"
+      - name: Ensure LaMa inpaint model (local-only)
+        # LaMa512.mlmodelc (~196 MB, gitignored) must sit under MyClick/Models for Remove
+        # People. New worktrees often lack it; this restores from a sibling worktree when
+        # possible. Exit 0 always so CI/simulator without the model still builds — the
+        # post-build embed + PersonRemover (LaMa ?? NoInpainter) keep device behaviour
+        # honest. See ios/MyClick/Models/README.md.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/ensure-lama-model.sh" || echo "warning: LaMa512 not restored — Remove People will refuse until the model is present (see ios/MyClick/Models/README.md)"
       - name: Generate dev app icon with build number badge
         # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
         # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
@@ -93,6 +102,27 @@ targets:
               /bin/cp -f "${src}" "${APP}/"
             fi
           done
+      - name: Embed LaMa inpaint model if present
+        # Belt-and-suspenders: even if xcodegen was last run without Models/ present
+        # (so LaMa512 is missing from Copy Bundle Resources), force the compiled model
+        # into the .app when it exists on disk. LaMaInpainter looks up Bundle.main
+        # LaMa512.mlmodelc / .mlpackage.
+        basedOnDependencyAnalysis: false
+        script: |
+          APP="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          SRC_C="${SRCROOT}/MyClick/Models/LaMa512.mlmodelc"
+          SRC_P="${SRCROOT}/MyClick/Models/LaMa512.mlpackage"
+          if [ -d "${SRC_C}" ] && [ -f "${SRC_C}/coremldata.bin" ]; then
+            /bin/rm -rf "${APP}/LaMa512.mlmodelc"
+            /bin/cp -R "${SRC_C}" "${APP}/LaMa512.mlmodelc"
+            echo "Embedded LaMa512.mlmodelc into ${WRAPPER_NAME}"
+          elif [ -d "${SRC_P}" ]; then
+            /bin/rm -rf "${APP}/LaMa512.mlpackage"
+            /bin/cp -R "${SRC_P}" "${APP}/LaMa512.mlpackage"
+            echo "Embedded LaMa512.mlpackage into ${WRAPPER_NAME}"
+          else
+            echo "warning: LaMa512 not on disk — app will refuse Remove People fills"
+          fi
     # XcodeGen generates the Info.plist from the `properties` below (the source of
     # truth) into MyClick/Info.plist; that generated file is git-ignored and recreated
     # by `xcodegen generate`, exactly like the .xcodeproj.

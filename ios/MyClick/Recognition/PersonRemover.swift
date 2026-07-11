@@ -54,13 +54,11 @@ struct PersonRemover: PersonRemoving {
     private static let modelSide = 512
     private static let log = Logger(subsystem: "camera.myclick", category: "PersonRemover")
 
-    /// Production default: the real LaMa if its (device-gated) model is bundled, else the deterministic stub —
-    /// which, being not-plausible, makes removal visibly a placeholder rather than shipping a bad fill silently.
-    /// In production, when neither a bundled model NOR a meaningful fill is available, the honest path is that
-    /// `LaMaInpainter()` is nil and this falls to the stub; a caller wanting strict "model-or-refuse" injects
-    /// `inpainter: LaMaInpainter() ?? NoInpainter()`.
+    /// Production default: real LaMa when `LaMa512` is in the app bundle, else `NoInpainter` (refuse) —
+    /// never the gray mean-fill `StubInpainter` silhouette. Stub is for unit tests only (inject explicitly).
+    /// Restore the gitignored model with `ios/scripts/ensure-lama-model.sh` (see `MyClick/Models/README.md`).
     init(masker: any PersonRemovalMasking = PersonRemovalMasker(),
-         inpainter: any Inpainting = LaMaInpainter() ?? StubInpainter(),
+         inpainter: any Inpainting = LaMaInpainter() ?? NoInpainter(),
          dilatePx: Double = 12) {
         self.masker = masker
         self.inpainter = inpainter
@@ -270,7 +268,7 @@ struct PersonRemover: PersonRemoving {
     }
 }
 
-/// A never-fills inpainter for a strict "model-or-refuse" production wiring (`LaMaInpainter() ?? NoInpainter()`)
+/// A never-fills inpainter for production's model-or-refuse path (`LaMaInpainter() ?? NoInpainter()`)
 /// and for the router's fail-closed test: `inpaint` always returns nil, so `PersonRemover` refuses.
 struct NoInpainter: Inpainting {
     func inpaint(image: CVPixelBuffer, mask: CVPixelBuffer) -> CVPixelBuffer? { nil }
