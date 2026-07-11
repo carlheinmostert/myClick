@@ -149,6 +149,36 @@ final class StreamWave3Tests: XCTestCase {
                       "a multi-day feed's single-photo header carries a day-token prefix: \(label)")
     }
 
+
+    // MARK: - X20 — Stream filter / Clicks constraint counters
+
+    func test_activeFilterToggleCount_countsHeartUnseenShowHidden() async throws {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        await vm.load()
+        XCTAssertEqual(vm.activeFilterToggleCount, 0)
+        XCTAssertFalse(vm.streamViewConstrained)
+        vm.heartFilterOn = true
+        XCTAssertEqual(vm.activeFilterToggleCount, 1)
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.activeFilterToggleCount, 2)
+        vm.showHiddenPhotos = true
+        XCTAssertEqual(vm.activeFilterToggleCount, 3)
+        XCTAssertTrue(vm.streamViewConstrained)
+    }
+
+    func test_clearAllStreamConstraints_resetsFilters() async throws {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        await vm.load()
+        vm.heartFilterOn = true
+        vm.unseenFilterOn = true
+        vm.showHiddenPhotos = true
+        vm.clearAllStreamConstraints()
+        XCTAssertFalse(vm.heartFilterOn)
+        XCTAssertFalse(vm.unseenFilterOn)
+        XCTAssertFalse(vm.showHiddenPhotos)
+        XCTAssertFalse(vm.streamViewConstrained)
+    }
+
     // MARK: - Item 6 — the heart LEVEL is identical between the grid and Focus
 
     func test_heartLevel_isOneSourceOfTruth_gridAndFocusReadTheSame() async throws {

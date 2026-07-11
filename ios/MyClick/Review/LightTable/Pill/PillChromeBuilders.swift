@@ -546,7 +546,16 @@ enum PillChromeBuilders {
                     isOn: i.unseenOn,
                     activate: { i.setUnseen(!i.unseenOn()) }
                 ),
-            ]
+            ],
+            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON.
+            badge: {
+                var n = 0
+                if i.heartOn() { n += 1 }
+                if i.unseenOn() { n += 1 }
+                if i.showHiddenOn() { n += 1 }
+                return min(n, 3)
+            },
+            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() }
         )
         // multiSelectCloud: All (#71) slot 0 + per-Click chips. Contrast-only On/Off.
         let allChip = PillNode(
@@ -592,7 +601,18 @@ enum PillChromeBuilders {
             statusKind: .branch,
             statusExample: "Wrapping cloud · All + per-Click",
             l2Chrome: .multiSelectCloud,
-            children: clickChildren
+            children: clickChildren,
+            // X20 Option A — badge = excluded Click count when not all selected.
+            badge: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return 0 }
+                return chips.filter { !$0.on }.count
+            },
+            isOn: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return false }
+                return chips.contains { !$0.on }
+            }
         )
         let miscPrefix = "pill.surface.stream.l1.misc"
         let misc = PillNode(

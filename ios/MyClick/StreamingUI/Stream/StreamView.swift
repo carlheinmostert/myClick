@@ -475,7 +475,7 @@ struct StreamView: View {
     /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
     /// so the eager feed's gates still show via the flag-OFF path.
     private var useGridFeed: Bool {
-        !model.entitlementGated && !model.heartFilterEmpty
+        !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty
     }
 
     /// Spine is hidden only during the unified 1-up overlay — NOT at the Feed floor.
@@ -728,7 +728,6 @@ struct StreamView: View {
         }
     }
 
-
     /// The cold-start spinner: a centered `ProgressView` over the (otherwise black) Stream background, so a
     /// fresh launch reads as "loading" while the K37 retry loop waits for the session/Click-world to become
     /// ready AND while the first tiles decrypt — never a bare black screen that then suddenly pops photos in.
@@ -774,8 +773,10 @@ struct StreamView: View {
                         composeEnv: PillComposeEnv(
                             surface: .stream,
                             selectionCount: model.batchDownloadCount
-                        )
+                        ),
+                        streamViewConstrained: { model.streamViewConstrained }
                     )
+                    .id(model.toolbarChromeEpoch)
                     .coordinateSpace(name: Self.streamPillSpace)
                 }
                 .ignoresSafeArea()
@@ -1207,8 +1208,10 @@ struct StreamView: View {
                 entitlementGate
             } else if model.heartFilterEmpty {
                 // HONEST EMPTY STATE (Heart Slice A) — the heart filter is on but nothing is hearted yet. Never
-                // a blank feed.
+                // a blank feed. Kept distinct from X20 Option D constraint empty.
                 heartFilterEmptyState
+            } else if model.constraintFilterEmpty {
+                constraintFilterEmptyState
             } else if model.isFeedLevel {
                 feedLevel
             } else {
@@ -1371,6 +1374,49 @@ struct StreamView: View {
         }
         .frame(maxWidth: .infinity).padding(.vertical, 60)
         .accessibilityIdentifier("stream-heart-filter-empty")
+    }
+
+    /// X20 Option D — filters and/or hidden Clicks hide every photo. Names the cause; Show everything resets.
+    private var constraintFilterEmptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text(model.constraintEmptySummary)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text("Nothing matches the filters you have on.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 10) {
+                Button {
+                    withAnimation { model.clearAllStreamConstraints() }
+                } label: {
+                    Text("Show everything")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: 260)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stream-constraint-empty.show-everything")
+                Button {
+                    AppSettings.storedSetPillCollapsed(false, for: .stream)
+                    model.toolbarChromeEpoch &+= 1
+                } label: {
+                    Text("Change filters")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("stream-constraint-empty.change-filters")
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-constraint-filter-empty")
     }
 
     @ViewBuilder private var feedLevel: some View {

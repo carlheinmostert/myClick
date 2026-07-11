@@ -457,6 +457,9 @@ final class StreamViewModel: ObservableObject {
         didSet { AppSettings.storeStreamShowHiddenPhotos(showHiddenPhotos) }
     }
 
+    /// Bumped to remount Stream floating toolbar after Show everything / Change filters (X20).
+    @Published var toolbarChromeEpoch: Int = 0
+
     /// TRANSIENT "arrivals" display FILTER (Live Activity tile Tap-to-View): when non-nil, `visible`
     /// shows ONLY these blob ids — the exact set the tile announced. A pure display filter, never
     /// persisted (unlike the click/heart/hide filters), never changes what is received. Set when the
@@ -1372,6 +1375,65 @@ final class StreamViewModel: ObservableObject {
             .filter { !hiddenClicks.contains($0.clickID) }
             .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
         return !preHeartFilter.contains { effectiveHearted($0.id) }
+    }
+
+    /// X20 — count of ON toggles among Heart + Unseen + Show Hidden (max 3).
+    var activeFilterToggleCount: Int {
+        var n = 0
+        if heartFilterOn { n += 1 }
+        if unseenFilterOn { n += 1 }
+        if showHiddenPhotos { n += 1 }
+        return min(n, 3)
+    }
+
+    /// X20 — excluded Click count (Clicks L2 constrained badge).
+    var excludedClickCount: Int {
+        guard !clicks.isEmpty else { return 0 }
+        return clicks.filter { hiddenClicks.contains($0.id) }.count
+    }
+
+    /// X20 — any Filters or Clicks constraint live (Tools capsule Filtered tag).
+    var streamViewConstrained: Bool {
+        activeFilterToggleCount > 0 || excludedClickCount > 0
+    }
+
+    /// X20 Option D — constraints hide all photos, but this is NOT the Heart-only empty (kept separate).
+    var constraintFilterEmpty: Bool {
+        guard visible.isEmpty, !entries.isEmpty, streamViewConstrained else { return false }
+        // Heart-only empty keeps existing "No hearts yet".
+        if heartFilterEmpty && activeFilterToggleCount == 1 && heartFilterOn && excludedClickCount == 0 {
+            return false
+        }
+        return true
+    }
+
+    /// Plain-English cause line for the constraint empty state (X20 Option D).
+    var constraintEmptySummary: String {
+        let filters = activeFilterToggleCount
+        let hidden = excludedClickCount
+        switch (filters, hidden) {
+        case (0, 1): return "1 hidden Click"
+        case (0, let h) where h > 1: return "\(h) hidden Clicks"
+        case (1, 0) where unseenFilterOn: return "Nothing unseen"
+        case (1, 0) where showHiddenPhotos: return "Nothing matches Show Hidden"
+        case (1, 0): return "1 filter is hiding photos"
+        case (let f, 0) where f > 1: return "\(f) filters are hiding photos"
+        case (let f, let h) where f > 0 && h > 0:
+            let fWord = f == 1 ? "1 filter" : "\(f) filters"
+            let hWord = h == 1 ? "1 hidden Click" : "\(h) hidden Clicks"
+            return "\(fWord) and \(hWord)"
+        default: return "Filters are hiding photos"
+        }
+    }
+
+    /// Reset all Stream display constraints (X20 Show everything).
+    func clearAllStreamConstraints() {
+        heartFilterOn = false
+        unseenFilterOn = false
+        showHiddenPhotos = false
+        for click in clicks where hiddenClicks.contains(click.id) {
+            toggleHidden(click.id)
+        }
     }
 
     var unseenVisibleCount: Int { visible.filter { isUnseen($0.id) }.count }
