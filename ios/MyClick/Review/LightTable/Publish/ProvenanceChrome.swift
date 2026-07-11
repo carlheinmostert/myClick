@@ -29,6 +29,15 @@ struct ProvenancePillContent: Equatable {
     }
 }
 
+/// Pure gate for centre-plate provenance mounting — keeps strip brush vs browse paths testable (X2 build 1594).
+enum StripCentrePlateProvenance {
+    /// Provenance chrome wraps the centre plate whenever the toolbar toggle produced a summary for this frame.
+    /// Independent of edit-tool state: browse, DoF brush, and removal brush all use the same `pictured` path.
+    static func mountsOverlay(isCentre: Bool, hasSummary: Bool) -> Bool {
+        isCentre && hasSummary
+    }
+}
+
 /// Compact popup pill — same visual language as `LensCornerLabelView` (As Taken).
 struct ProvenancePillView: View {
     let summary: ProvenanceOverlaySummary

@@ -1520,19 +1520,20 @@ var body: some View {
             // Offset by `centreOffset` so the glyph sits on the lifted plate aperture (build 1593: a raw
             // screen-centre mount parked the control in the Streams band). No VideoPlayer sheet.
             .overlay(alignment: .center) {
-                if roomLit, inspecting == nil,
-                   centredPlayableVideoFrame != nil, stripVideoSurface.isReady {
+                if EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
+                    roomLit: roomLit,
+                    inspecting: inspecting != nil,
+                    hasPlayableVideo: centredPlayableVideoFrame != nil,
+                    surfaceReady: stripVideoSurface.isReady) {
                     EmbeddedVideoPlayPauseControl(
                         isPlaying: stripVideoSurface.isPlaying,
                         surface: .strip,
                         onToggle: { stripVideoSurface.togglePlayPause() }
                     )
-                    .frame(width: EmbeddedVideoPlayPauseChrome.minimumHitSize,
-                           height: EmbeddedVideoPlayPauseChrome.minimumHitSize)
-                    .shadow(radius: 6)
                     .offset(y: EmbeddedVideoPlayPauseChrome.stripControlOffsetY(
                         plateCentreOffsetY: centreOffset))
                     .allowsHitTesting(true)
+                    .zIndex(25)
                 }
             }
             // Build 899: the ROOT teleport coordinate space — encloses the strip negative AND the lanes AND the
@@ -1654,7 +1655,14 @@ var body: some View {
             removeOn: { session.removeMode },
             toggleRemove: { session.toggleRemoveMode(currentPhotoID: styleTargetFrameID) },
             removeBrushOn: { session.removeBrushMode },
-            toggleRemoveBrush: { session.removeBrushMode.toggle() },
+            toggleRemoveBrush: {
+                if !session.removeMode {
+                    session.toggleRemoveMode(currentPhotoID: styleTargetFrameID)
+                    session.removeBrushMode = true
+                } else {
+                    session.removeBrushMode.toggle()
+                }
+            },
             undoAvailable: { undoAvailable },
             undoDepth: { centredEditUndoDepth },
             onUndo: { performUndo() },
@@ -2253,8 +2261,10 @@ var body: some View {
             // X2 redesign: provenance is an As Taken–style popup pill on the CURRENT plate only (not a baked
             // watermark, not on neighbour plates). Toolbar toggle show/hides; content rebinds per photo.
             let pictured: AnyView = {
-                guard index == session.currentIndex,
-                      let summary = stripProvenance(for: frame) else { return picture }
+                guard StripCentrePlateProvenance.mountsOverlay(
+                    isCentre: index == session.currentIndex,
+                    hasSummary: stripProvenance(for: frame) != nil
+                ), let summary = stripProvenance(for: frame) else { return picture }
                 return AnyView(
                     picture
                         .overlay(alignment: .topLeading) {
@@ -2295,7 +2305,7 @@ var body: some View {
                 }
                 .clipped()
             } else {
-                picture
+                pictured
             }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the

@@ -66,6 +66,44 @@ final class ProvenanceChromeTests: XCTestCase {
         XCTAssertEqual(content.lines.count, 3, "timestamp only after counts when no Click names")
     }
 
+    func test_stripCentrePlate_mountsProvenanceIndependentlyOfBrush() {
+        XCTAssertTrue(StripCentrePlateProvenance.mountsOverlay(isCentre: true, hasSummary: true))
+        XCTAssertFalse(StripCentrePlateProvenance.mountsOverlay(isCentre: false, hasSummary: true))
+        XCTAssertFalse(StripCentrePlateProvenance.mountsOverlay(isCentre: true, hasSummary: false))
+    }
+
+    func test_presentation_provenanceHiddenWhenToggleOff_evenIfBrushWouldArm() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [], mode: "c", styleToken: "mosaic.square")
+        let session = LightTableSession(store: s, defaults: defaults)
+        try session.load()
+
+        session.removeMode = true
+        session.removeBrushMode = true
+        session.showProvenance = false
+
+        XCTAssertNil(ProvenanceOverlayPresentation.strip(
+            isVisible: session.showProvenance,
+            frame: try XCTUnwrap(session.currentNegativeFrame),
+            clickName: { _ in nil }))
+    }
+
+    func test_presentation_provenanceVisibleWhenToggleOn_independentOfRemoveBrush() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [], mode: "c", styleToken: "mosaic.square")
+        let session = LightTableSession(store: s, defaults: defaults)
+        try session.load()
+
+        session.removeMode = true
+        session.removeBrushMode = true
+        session.showProvenance = true
+
+        XCTAssertNotNil(ProvenanceOverlayPresentation.strip(
+            isVisible: session.showProvenance,
+            frame: try XCTUnwrap(session.currentNegativeFrame),
+            clickName: { _ in nil }))
+    }
+
     func test_presentation_centreOnlyWhenVisible_rebindsOnPage() throws {
         let s = try store()
         _ = try s.putUndecided(original: img(), render: img(), faces: [],

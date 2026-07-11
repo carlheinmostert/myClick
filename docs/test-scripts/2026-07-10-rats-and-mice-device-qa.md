@@ -13,8 +13,8 @@ Branch `feat/rats-and-mice` (tip `19323171` + UI wave `f4106288`). PROTOCOL main
 
 ## B. Light Table provenance (X2)
 
-- [ ] 5. Floating toolbar Misc — Provenance toggle present.
-- [ ] 6. Toggle ON — As Taken–style popup pill on the focused/current photo (mode/style/kept-obscured/Click names/time only).
+- [ ] 5. Expand **TOOLS** if collapsed → L1 **Misc** (ellipsis) → L2 **Provenance** toggle present.
+- [ ] 6. Toggle ON — As Taken–style popup pill on the centred photo or video (mode/style/kept-obscured/Click names/time only). Plain video omits bottom **Lens: As Taken**; provenance pill still shows when ON.
 - [ ] 7. Scroll film strip — pill updates for each centred photo (not only when nothing is focused).
 - [ ] 8. Loupe / pinch zoom / pan — pill stays as chrome over the current photo (not baked into pixels).
 - [ ] 9. Toggle OFF — pill gone. Develop a photo — JPEG in Photos has no baked-in provenance overlay.
