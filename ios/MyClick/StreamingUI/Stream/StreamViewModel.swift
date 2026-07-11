@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 import os
 
 // MARK: - StreamViewModel — all receive-side Stream logic (no business logic in the view)
@@ -64,6 +65,11 @@ enum StreamZoom: Int, CaseIterable, Sendable {
 protocol StreamGridScrolling: AnyObject {
     /// Scroll the grid so `frac` (0 = newest/top, 1 = oldest/bottom) maps onto the collection view's offset.
     func scrollGrid(toFraction frac: CGFloat)
+}
+
+private enum StreamDisplayMediaResult {
+    case image(display: UIImage, jpeg: Data, expiresAt: Date?, version: Int)
+    case video(url: URL, version: Int)
 }
 
 @MainActor
@@ -158,6 +164,12 @@ final class StreamViewModel: ObservableObject {
 
     func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
 
+    /// Decrypted video posts as protected temporary movies only (never JPEG cache / poster).
+    @Published private(set) var decryptedVideoURLs: [BlobID: URL] = [:]
+    private var decryptedVideoVersions: [BlobID: Int] = [:]
+
+    func decryptedVideoURL(_ id: BlobID) -> URL? { decryptedVideoURLs[id] }
+
     /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
     /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
     /// a duplicate fetch.
@@ -213,7 +225,10 @@ final class StreamViewModel: ObservableObject {
     /// `DecryptLimiter.maxConcurrent` run at once; `displayDecrypting` stays the per-blob de-dupe. `priority`
     /// is `.userInitiated` for a visible row and `.utility` for a prefetched look-ahead.
     func ensureDecryptedForDisplay(_ id: BlobID, priority: TaskPriority = .userInitiated) {
-        guard bytesEncrypted, decryptedImages[id] == nil, !displayDecrypting.contains(id) else { return }
+        guard bytesEncrypted,
+              decryptedImages[id] == nil,
+              decryptedVideoURLs[id] == nil,
+              !displayDecrypting.contains(id) else { return }
         displayDecrypting.insert(id)
         // A fresh attempt clears any prior failure mark so the cell reads "decrypting" again (a retry, or a
         // re-appear after a transient failure), not stuck on the FAILED state.
@@ -248,42 +263,36 @@ final class StreamViewModel: ObservableObject {
             // shows a "Couldn't decrypt — tap to retry" affordance, not a permanent blank) AND record the
             // concrete details to the diagnostic channel. A benign limiter cancellation is distinguished and
             // left as a normal pending row (logged at debug only).
-            let result: (display: UIImage, jpeg: Data, expiresAt: Date?, version: Int)?
+            let result: StreamDisplayMediaResult?
             do {
-                result = try await decryptLimiter.withPermit { [weak self] () -> (UIImage, Data, Date?, Int)? in
+                result = try await decryptLimiter.withPermit { [weak self] () -> StreamDisplayMediaResult? in
                     guard let self else { return nil }
-                    // The fetch/decrypt throws LOUD (e.g. `.cannotDecrypt`) — let it propagate to the classifier
-                    // below rather than swallowing it. A ref with a nil `decryptedJPEG` is the stub / no-plaintext
-                    // path; signal it as a distinct thrown reason so the diagnostic can name it.
                     let ref = try await self.api.fetchStreamBlobCiphertext(blobID: id, knownClickID: knownClickID)
                     guard let plaintext = ref.decryptedJPEG else {
                         throw StreamDisplayDecryptError.noPlaintext
                     }
-                    // Task B — DISPLAY downsample: cap the cached + shown image at a sensible on-screen size.
-                    // The feed's big rows are ~full-width and the cluster thumbs are 34-104pt, so a
-                    // longest-side ~1024px cap is ample yet far cheaper to decode + hold than a multi-MB
-                    // full-res frame. SHOULD-FIX: cache the downsampled JPEG BYTES (JPEG-to-JPEG once), not a
-                    // re-encode of the UIImage — one plaintext lifetime, and a byte-identical cache round-trip.
-                    guard let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
-                    else { throw StreamDisplayDecryptError.downsampleFailed }
-                    let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
-                        ?? plaintext
                     let entry = await self.entries.first(where: { $0.id == id })
-                    return (img, downJPEG, entry?.expiresAt, entry?.version ?? 0)
+                    // Classify OPENED bytes locally: valid images stay on the JPEG cache path; anything else
+                    // must validate as a playable movie before becoming a protected temp file. No poster fallback.
+                    if let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel) {
+                        let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
+                            ?? plaintext
+                        return .image(display: img, jpeg: downJPEG,
+                                      expiresAt: entry?.expiresAt, version: entry?.version ?? 0)
+                    }
+                    let movieURL = try await Self.materializeValidatedMovie(plaintext, blobID: id)
+                    return .video(url: movieURL, version: entry?.version ?? 0)
                 }
             } catch is CancellationError {
-                // Benign — a row scrolled away mid-wait, or the limiter cancelled the waiter. NOT a failure:
-                // leave the blob as a normal pending row so a re-appear re-attempts. Logged at debug only.
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .cancelled,
                                                clickIDKnown: knownClickID != nil, day: uploadedDay, error: nil)
                 return
             } catch {
-                // A REAL failure: mark it so the cell surfaces a retry affordance, and record the concrete
-                // details (stage, whether the Click was known, the error text, the day) to the diagnostic.
                 let stage: StreamDecryptDiagnostic.Stage
                 switch error {
                 case StreamDisplayDecryptError.noPlaintext:       stage = .noPlaintext
                 case StreamDisplayDecryptError.downsampleFailed:  stage = .downsampleFailed
+                case StreamDisplayDecryptError.unplayableVideo:   stage = .unplayableVideo
                 default:                                          stage = .fetchOrDecryptThrew
                 }
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: stage,
@@ -292,24 +301,56 @@ final class StreamViewModel: ObservableObject {
                 return
             }
             guard let result else {
-                // Defensive: the body returns nil only when `self` deallocated mid-flight (the view model went
-                // away). Not a decrypt failure and no cell remains to show a retry — record and return.
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .fetchOrDecryptThrew,
                                                clickIDKnown: knownClickID != nil, day: uploadedDay, error: nil)
                 return
             }
-            decryptedImages[id] = result.display
-            markFirstPhotoRenderedIfNeeded()   // K37b — first real pixels ⇒ drop the cold-start overlay
-            // (3) POPULATE the on-disk cache (SOFT — must-fix 2: display is non-load-bearing). Keyed with
-            // the relay's per-blob version (must-fix 4) so a later re-blur supersede's version bump
-            // invalidates this copy.
-            try? cache?.store(blobID: id, displayJPEG: result.jpeg,
-                              expiresAt: result.expiresAt, version: result.version)
-            // FIRST-decrypt aspect record (true-aspect crop-relax) — AFTER `store`, so the sidecar exists to
-            // re-seal the aspect onto. The masonry layout (<=2 cols) reads this so a never-yet-cached photo,
-            // which fell back to 1:1, relayouts to its true aspect the instant this first decrypt lands +
-            // records it. ON-DEVICE ONLY — never synced, never EXIF/XMP; the server never sees dimensions.
-            recordDisplayAspect(id, from: result.display)
+            switch result {
+            case let .image(display, jpeg, expiresAt, version):
+                decryptedImages[id] = display
+                markFirstPhotoRenderedIfNeeded()
+                try? cache?.store(blobID: id, displayJPEG: jpeg, expiresAt: expiresAt, version: version)
+                recordDisplayAspect(id, from: display)
+            case let .video(url, version):
+                decryptedVideoURLs[id] = url
+                decryptedVideoVersions[id] = version
+                markFirstPhotoRenderedIfNeeded()
+            }
+        }
+    }
+
+    /// Materialize already-obscured received video as a protected temp MOV for AVPlayer (§8.10.1).
+    nonisolated private static func materializeValidatedMovie(_ plaintext: Data, blobID: BlobID) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("stream-receive-\(blobID.uuidString)-\(UUID().uuidString).mov")
+            do {
+                try FileProtection.writeProtected(plaintext, to: url)
+                let asset = AVURLAsset(url: url)
+                let playable = try await asset.load(.isPlayable)
+                let videoTrack = try await asset.loadTracks(withMediaType: .video).first
+                guard playable, videoTrack != nil else { throw StreamDisplayDecryptError.unplayableVideo }
+                return url
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw error
+            }
+        }.value
+    }
+
+    private func discardVideo(_ id: BlobID) {
+        guard let url = decryptedVideoURLs.removeValue(forKey: id) else { return }
+        decryptedVideoVersions.removeValue(forKey: id)
+        do { try FileManager.default.removeItem(at: url) }
+        catch {
+            Self.cacheLog.error("stream video temp removal failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Drop every protected receive temp (Stream exit / model teardown).
+    func discardAllDecryptedVideos() {
+        for id in Array(decryptedVideoURLs.keys) {
+            discardVideo(id)
         }
     }
 
@@ -1151,6 +1192,15 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        for id in Array(decryptedVideoURLs.keys) {
+            guard let entry = raw.first(where: { $0.id == id }) else {
+                discardVideo(id)
+                continue
+            }
+            if decryptedVideoVersions[id] != entry.version {
+                discardVideo(id)
+            }
+        }
         logLoadingState("reload-entries-set")
         // K27 INSTRUMENT — summarise this reload's aggregate shape (total, per-side split, oldest day, and the
         // Click-world fan-out size) so a device read can cross-check it against `StreamListDiagnostic`'s
@@ -1956,6 +2006,7 @@ final class StreamViewModel: ObservableObject {
                 if peekedID == id { peekedID = nil }
                 readState.purgeSeen(id)
                 decryptedImages.removeValue(forKey: id)
+                discardVideo(id)
                 // Crypto-shred the on-disk cache copy of a retracted blob — LOUD, never `try?` (must-fix 2:
                 // every shred path fails loud). A failed shred surfaces in the dev log and is retried by the
                 // next reconcile (it is still in the cache, no longer in the live set, so the receiver-side

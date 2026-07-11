@@ -190,11 +190,13 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Pass 1 (analyse) then Pass 2 (render). Peak memory stays flat at one frame.
     /// Audio is copied through unchanged (PROTOCOL §8.18 — faces only, not voices).
     /// `shutterStill` (Live Photo): when present, obscured as the full-res default key/poster.
-    private static func renderMovie(at inURL: URL, to outURL: URL,
-                                    engine: RecognitionEngine, obscurer: ImageObscuring,
-                                    roster: [EnrolledPerson],
-                                    timelineOverride: VideoTrackTimeline? = nil,
-                                    shutterStill: CGImage? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+    /// Shared by the capture worker and Stream recipient re-mask (`VideoStreamSharedCopy`). A
+    /// `timelineOverride` skips Pass 1 so publish can tighten consent without re-running recognition.
+    static func renderMovie(at inURL: URL, to outURL: URL,
+                            engine: RecognitionEngine, obscurer: ImageObscuring,
+                            roster: [EnrolledPerson],
+                            timelineOverride: VideoTrackTimeline? = nil,
+                            shutterStill: CGImage? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)

@@ -1,4 +1,87 @@
 import SwiftUI
+import AVFoundation
+
+/// Receives exactly one already-opened Stream payload. Images keep the existing path; movies get an
+/// in-place AVPlayerLayer with audio. A video is never shown as its poster or decoded through `UIImage`.
+struct StreamProtectedMediaContent: View {
+    @ObservedObject var model: StreamViewModel
+    let id: BlobID
+    let big: Bool
+    /// When true, the card chrome (outside the play control) may open 1-Up; the play button always
+    /// swallows its own tap (X13).
+    var opensOneUpOnBackgroundTap: Bool = false
+    var onOpenOneUp: (() -> Void)? = nil
+
+    var body: some View {
+        Group {
+            if let image = model.decryptedImage(id) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let movieURL = model.decryptedVideoURL(id) {
+                StreamProtectedVideoSurface(url: movieURL, big: big,
+                                            opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
+                                            onOpenOneUp: onOpenOneUp)
+            } else if model.bytesEncrypted {
+                EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
+                                          failed: model.displayDecryptDidFail(id),
+                                          onRetry: { model.retryDisplayDecrypt(id) })
+            }
+        }
+    }
+}
+
+/// Local-only video playback for an already recipient-masked, protected temporary movie.
+private struct StreamProtectedVideoSurface: View {
+    let url: URL
+    let big: Bool
+    var opensOneUpOnBackgroundTap: Bool = false
+    var onOpenOneUp: (() -> Void)? = nil
+    @State private var player: AVPlayer?
+    @State private var playing = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    // X13: tap on card around play opens 1-Up; play button swallows its own tap below.
+                    guard opensOneUpOnBackgroundTap else { return }
+                    onOpenOneUp?()
+                }
+            if let player {
+                EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspectFill)
+                    .allowsHitTesting(false)
+            }
+            Button {
+                guard let player else { return }
+                if playing {
+                    player.pause()
+                } else {
+                    player.play()
+                }
+                playing.toggle()
+            } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: big ? 22 : 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(big ? 12 : 7)
+                    .background(.black.opacity(0.55), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "Pause video" : "Play video")
+        }
+        .onAppear {
+            guard player == nil else { return }
+            let item = AVPlayerItem(url: url)
+            let player = AVPlayer(playerItem: item)
+            player.allowsExternalPlayback = false
+            self.player = player
+        }
+        .onDisappear {
+            player?.pause()
+            playing = false
+        }
+    }
+}
 
 // MARK: - StreamView — the STREAM (receive) production surface
 //
@@ -394,6 +477,7 @@ struct StreamView: View {
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
+                model.discardAllDecryptedVideos()
                 backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
                 feedScrollIdleWork?.cancel()
@@ -1828,11 +1912,8 @@ private struct BigPhotoRow: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Group {
-                if let img = model.decryptedImage(entry.id) {
-                    // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id), failed: model.displayDecryptDidFail(entry.id), onRetry: { model.retryDisplayDecrypt(entry.id) })
+                if model.bytesEncrypted {
+                    StreamProtectedMediaContent(model: model, id: entry.id, big: true)
                 } else {
                     ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
                 }
@@ -2086,10 +2167,8 @@ private struct ClusterBlock: View {
     private func clusterThumb(_ p: StreamEntry) -> some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if let img = model.decryptedImage(p.id) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id), failed: model.displayDecryptDidFail(p.id), onRetry: { model.retryDisplayDecrypt(p.id) })
+                if model.bytesEncrypted {
+                    StreamProtectedMediaContent(model: model, id: p.id, big: false)
                 } else {
                     ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
                 }
@@ -2359,10 +2438,8 @@ private struct StreamPeekOverlay: View {
             topTrailingRadius: topAbove ? corner : 0,
             style: .continuous)
         return Group {
-            if let img = model.decryptedImage(id) {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else if model.bytesEncrypted {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
+            if model.bytesEncrypted {
+                StreamProtectedMediaContent(model: model, id: id, big: true)
             } else if let entry = model.visible.first(where: { $0.id == id }) {
                 ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
             } else {
@@ -2396,11 +2473,8 @@ private struct StreamPeekOverlay: View {
     @ViewBuilder
     private func photoLayer(aperture: CGSize) -> some View {
         let frame = feedFrame(for: liveID, in: aperture)
-        if let img = model.decryptedImage(liveID) {
-            Image(uiImage: img)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
+        if model.decryptedImage(liveID) != nil || model.decryptedVideoURL(liveID) != nil {
+            StreamProtectedMediaContent(model: model, id: liveID, big: true)
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)

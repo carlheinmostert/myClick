@@ -72,10 +72,13 @@ final class EncryptedPocketStoreTests: XCTestCase {
                          styleToken: "mosaic.square", dof: true)
 
         let reviewed = try store.sealableReviewedCopy(for: id)
-        XCTAssertFalse(reviewed.jpeg.isEmpty)
-        XCTAssertTrue(reviewed.faces.isEmpty)
-        XCTAssertEqual(reviewed.styleToken, "mosaic.square")
-        XCTAssertTrue(reviewed.dof)
+        guard case let .image(jpeg, faces, styleToken, dof) = reviewed else {
+            return XCTFail("expected still sealable copy")
+        }
+        XCTAssertFalse(jpeg.isEmpty)
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(styleToken, "mosaic.square")
+        XCTAssertTrue(dof)
     }
 
     func test_decryptRender_afterShred_throws() throws {
@@ -257,13 +260,30 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(receipt.styleToken, committed.styleToken)
     }
 
-    func test_sealableReviewedCopy_rejectsVideoForStream() throws {
+    func test_sealableReviewedCopy_rejectsUnrenderedVideoForStream() throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: Data([0, 1, 2, 3, 4, 5, 6, 7]),
                                              placeholderThumbnail: solid(8, 1))
         XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
             XCTAssertEqual(error as? StoreError, .streamVideoPublicationBlocked(id))
         }
+    }
+
+    func test_sealableReviewedCopy_returnsRenderedVideoMovie() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 9, count: 32),
+                                             placeholderThumbnail: solid(8, 1))
+        let movie = Data(repeating: 7, count: 64)
+        let timeline = VideoTrackTimeline(tracks: [])
+        try store.setVideoRender(id: id, renderMovie: movie, posterRender: solid(8, 2),
+                                 faces: [], videoTracks: timeline)
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .video(outMovie, faces, outTimeline) = reviewed else {
+            return XCTFail("expected video sealable copy")
+        }
+        XCTAssertEqual(outMovie, movie)
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(outTimeline, timeline)
     }
 
 }

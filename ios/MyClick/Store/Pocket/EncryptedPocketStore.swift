@@ -326,18 +326,42 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try journal.upsert(record)
     }
 
-    /// Decrypt the reviewed, obscured STILL for Stream without changing state or shredding. Returns the
-    /// JPEG + face set + persisted style/DoF inputs the seal path needs. PROTOCOL §11.2.1: Stream v1 is
-    /// stills-only — video/Live pocket items fail closed here (local Light Table develop remains allowed).
-    func sealableReviewedCopy(for id: UUID) throws -> (jpeg: Data, faces: [FaceRecord], styleToken: String?, dof: Bool) {
+    /// Reviewed obscured rendition selected for a Stream publish. Stills carry style/DoF so seal-time
+    /// consent re-blur matches the reviewed texture. Videos carry the rendered MOVIE (never the poster) plus
+    /// the track timeline needed for recipient consent re-mask. PROTOCOL §11.2.1 admits capped whole-file
+    /// video; Live aggregates remain blocked.
+    enum SealableReviewedCopy {
+        case image(jpeg: Data, faces: [FaceRecord], styleToken: String?, dof: Bool)
+        case video(movie: Data, faces: [FaceRecord], timeline: VideoTrackTimeline)
+    }
+
+    /// PROTOCOL §11.2.1 pinned provisional video encoded-byte ceiling (founder-approved 2026-07-11).
+    static let maxStreamVideoEncodedBytes = 16_777_216
+
+    /// Decrypt the reviewed, obscured rendition for Stream without changing state or shredding.
+    func sealableReviewedCopy(for id: UUID) throws -> SealableReviewedCopy {
         guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
             throw StoreError.itemNotFound(id)
         }
-        // PROTOCOL §11.2.1 measurement gate: never publish motion on Stream v1.
-        if record.renderVideoBlob != nil || record.originalVideoBlob != nil {
+        // Live aggregates are still protocol-blocked for Stream publication (§11.2.1 / §8.21).
+        if record.isLivePhoto == true {
             throw StoreError.streamVideoPublicationBlocked(id)
         }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        if let videoBlob = record.renderVideoBlob {
+            guard let timeline = record.videoTracks else {
+                throw StoreError.blobMissing("\(id).video-timeline")
+            }
+            let movie = try BlobCrypto.open(try blobs.read(name: videoBlob), with: key)
+            guard movie.count >= 1, movie.count <= Self.maxStreamVideoEncodedBytes else {
+                throw StoreError.streamVideoPublicationBlocked(id)
+            }
+            return .video(movie: movie, faces: record.faces, timeline: timeline)
+        }
+        // Unrendered / original-only video cannot publish (no poster escape hatch).
+        if record.originalVideoBlob != nil {
+            throw StoreError.streamVideoPublicationBlocked(id)
+        }
         let render = try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
         let jpeg = try ImageCodec.encodeJPEG(render)
         // Surface the frame's persisted style so the seal-time consent re-blur renders in the SAME texture the
@@ -345,7 +369,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
         // recorded style; the seal caller falls back to the app-default style, never Gaussian (fail-closed).
         // `dof` marks the reviewed render as softened, so the seal-time re-blur picks the WHOLE-BODY region
         // policy under DoF (matching the on-screen lens — see `ObscureRegionPolicy`).
-        return (jpeg, record.faces, record.styleToken, record.dof ?? false)
+        return .image(jpeg: jpeg, faces: record.faces, styleToken: record.styleToken, dof: record.dof ?? false)
     }
 
     /// Decrypt an item's original on demand (for re-review / manual face-fix).

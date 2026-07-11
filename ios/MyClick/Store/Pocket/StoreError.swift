@@ -18,7 +18,8 @@ enum StoreError: Error, Equatable {
     /// conformer was supplied. Fail loud rather than silently skip the develop (no silent fallbacks). Carries
     /// the item id. Added for the video/Live-Photo spine (Stage A).
     case videoSaverUnavailable(UUID)
-    /// Stream v1 is stills-only (PROTOCOL §11.2.1); local video develop remains allowed.
+    /// Stream publication refused for this pocket item (e.g. Live aggregate, unfinished video render, or
+    /// over §11.2.1 caps). Local Light Table develop remains separately gated.
     case streamVideoPublicationBlocked(UUID)
     /// A Live Photo pocket item was asked to develop, but no `LivePhotoSaving` conformer was supplied (#669).
     /// Fail loud — never silently fall back to plain video or still-only develop.
