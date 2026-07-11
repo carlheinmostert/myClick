@@ -138,10 +138,9 @@ struct MyClicksHubView: View {
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
 
-    /// Keep the seeded streaming glyph field as a visible state cue, but do not run a per-row animation
-    /// clock in this scrolling surface. Each visible streaming row otherwise owns a `TimelineView(.animation)`
-    /// and redraws its text-heavy Canvas continuously, which starves List scrolling on device.
-    static let rowMatrixMotion: MatrixFlowMotion = .frozen(at: 0)
+    /// Hub streaming rows keep `.animated` motion and pause via `HubScrollDecorationPolicy.matrixAnimates`
+    /// while the list is scrolling (X12 — permanent `.frozen(at: 0)` was the build-1598 resume regression).
+    static let rowMatrixMotion: MatrixFlowMotion = .animated
 
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
@@ -349,12 +348,13 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
-        // X12: raster frozen hub rain before the user scrolls so the first flick never pays
-        // UIGraphicsImageRenderer on the main thread.
+        // X12: raster Reduce-Motion / permanently-frozen rain bitmaps before the user scrolls so the
+        // first flick never pays UIGraphicsImageRenderer on the main thread.
         prewarmHubMatrixRain()
     }
 
-    /// Seeds the process-wide Matrix bitmap cache for every streaming Click currently in the hub list.
+    /// Seeds the process-wide Matrix bitmap cache for every streaming Click currently in the hub list
+    /// (Reduce Motion + any `.frozen` caller). Animated hub rows use paused TimelineView instead.
     private func prewarmHubMatrixRain() {
         let seeds = clicks.clicks
             .filter(\.streamingEnabled)
@@ -543,6 +543,10 @@ private struct HubRowList: View, Equatable {
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
 
+    /// X12 — true while the Hub `List` is mid-drag / decelerating. Pauses Matrix TimelineView schedules
+    /// without swapping Canvas ↔ bitmap (that swap hitched scroll on Stream; same class of bug).
+    @State private var listIsScrolling = false
+
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
             && lhs.counts === rhs.counts
@@ -641,6 +645,7 @@ private struct HubRowList: View, Equatable {
 
     var body: some View {
         listBody()
+            .modifier(HubListScrollPhaseModifier(isScrolling: $listIsScrolling))
     }
 
     @ViewBuilder
@@ -735,10 +740,10 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
         }
-        // X12: do NOT attach a competing DragGesture to detect scroll — UIScrollView owns the pan, the
-        // gesture never suppressed rain reliably on device (Fail @1595), and it fought List scrolling.
-        // Streaming rows use frozen + cached-bitmap Matrix rain (`rowMatrixMotion`) instead.
-        // Bitmap prewarm lives on `MyClicksHubView.reload()` after the list hydrates.
+        // X12: scroll phase via `HubListScrollPhaseModifier` (iOS 18 `onScrollPhaseChange` / iOS 17
+        // contentOffset idle timer) — never a competing DragGesture (Fail @1595). Rain stays visible;
+        // `animates` pauses TimelineView schedules only while scrolling, then resumes on idle.
+        // Reduce-Motion / permanent-frozen callers still use the raster cache + prewarm path.
     }
 
     // MARK: - Rows
@@ -748,9 +753,11 @@ private struct HubRowList: View, Equatable {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
                                   showMatrixRain: HubScrollDecorationPolicy.showsMatrixRain(
                                     streamingEnabled: row.streamingEnabled,
-                                    isScrolling: false),
+                                    isScrolling: listIsScrolling),
                                   seed: MatrixFlowView.clickSeed(for: row.clickID),
-                                  motion: MyClicksHubView.rowMatrixMotion) {
+                                  motion: MyClicksHubView.rowMatrixMotion,
+                                  animates: HubScrollDecorationPolicy.matrixAnimates(
+                                    isScrolling: listIsScrolling)) {
             HStack(spacing: 12) {
                 actionRail(for: row)
 

@@ -15,17 +15,18 @@ final class MyClicksHubViewTests: XCTestCase {
         XCTAssertNotEqual(atSync, twoMinutesLater)
     }
 
-    func test_rowMatrixMotionIsFrozenAndDoesNotRequireAnAnimationClock() {
+    func test_rowMatrixMotionIsAnimatedSoIdleRainCanResume() {
+        // Build 1598 permanently froze at t=0 — rain never resumed after scroll. Hub must keep
+        // `.animated` and pause via `matrixAnimates(isScrolling:)` instead.
         let motion = MyClicksHubView.rowMatrixMotion
 
-        XCTAssertFalse(motion.requiresAnimationClock)
-        XCTAssertEqual(motion.resolvedTime(animationTime: 123), 0)
-        XCTAssertEqual(motion.resolvedTime(animationTime: 456), 0)
+        XCTAssertTrue(motion.requiresAnimationClock)
+        XCTAssertEqual(motion.resolvedTime(animationTime: 123), 123)
+        XCTAssertEqual(motion.resolvedTime(animationTime: 456), 456)
     }
 
-    func test_scrollDecorationPolicyKeepsStaticRainVisibleWhileScrolling() {
-        // Build 1595 hide-while-dragging never fired on List; policy keeps the static cue visible.
-        // Smoothness comes from frozen + raster cache, not from tearing rain down mid-drag.
+    func test_scrollDecorationPolicyKeepsRainVisibleAndPausesOnlyWhileScrolling() {
+        // Rain stays mounted (no tear-down mid-drag); clocks pause only while scrolling.
         XCTAssertTrue(HubScrollDecorationPolicy.showsMatrixRain(streamingEnabled: true,
                                                                 isScrolling: false))
         XCTAssertTrue(HubScrollDecorationPolicy.showsMatrixRain(streamingEnabled: true,
@@ -34,5 +35,10 @@ final class MyClicksHubViewTests: XCTestCase {
                                                                  isScrolling: false))
         XCTAssertFalse(HubScrollDecorationPolicy.showsMatrixRain(streamingEnabled: false,
                                                                  isScrolling: true))
+
+        XCTAssertTrue(HubScrollDecorationPolicy.matrixAnimates(isScrolling: false),
+                      "idle Hub must animate rain (Reduce Motion off)")
+        XCTAssertFalse(HubScrollDecorationPolicy.matrixAnimates(isScrolling: true),
+                       "active scroll must pause rain clocks")
     }
 }

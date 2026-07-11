@@ -34,6 +34,12 @@ final class MatrixFlowTests: XCTestCase {
         XCTAssertEqual(motion.resolvedTime(animationTime: 123), 42)
     }
 
+    func test_scrollSurfaceAnimationIntervalIsCappedBelowDisplayRate() {
+        // Hub self-clocks must not run a full 60 Hz TimelineView per streaming row (≤30 fps).
+        XCTAssertGreaterThanOrEqual(MatrixFlowView.scrollSurfaceAnimationInterval, 1.0 / 30.0)
+        XCTAssertGreaterThan(MatrixFlowView.scrollSurfaceAnimationInterval, 0)
+    }
+
     func test_rasterCacheReturnsImageAndReusesCanonicalSize() {
         let size = MatrixFlowRasterCache.canonicalSize
         let first = MatrixFlowRasterCache.image(seed: 99, size: size, maxOpacity: 0.36, time: 0)

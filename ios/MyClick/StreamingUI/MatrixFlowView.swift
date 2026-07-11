@@ -11,14 +11,16 @@ import UIKit
 // clock. Frozen to a static frame when Reduce Motion is on. Extracted from PublishBandRack (build 893) for
 // reuse on Light Table armed lanes and streaming Clicks rows.
 //
-// Hub scroll (X12): scrollable hub rows MUST NOT host `TimelineView(.animation)` or a live `Canvas` per
-// row — both starve UITableView scrolling on device. Frozen hub rain is a cached UIImage (drawn once per
-// seed/size bucket) so List recycling only composites bitmaps.
+// Hub scroll (X12): live per-row `TimelineView(.animation)` DURING scroll starves UITableView. Build 1598
+// over-corrected by permanently `.frozen(at: 0)` (prewarm bitmap) — rain never resumed. Correct pattern
+// matches Stream X31: keep ONE TimelineView+Canvas identity and **pause the schedule** while scrolling;
+// never swap Canvas ↔ CachedImage on scroll begin/end (that view-tree swap hitches the pan).
 
 /// Controls whether a Matrix surface owns animation work or renders one stable frame.
 ///
-/// Scrollable surfaces can choose `.frozen` without removing the streaming affordance: the seeded glyph
-/// field remains visible, but there is no `TimelineView` invalidating and redrawing every visible row.
+/// Scrollable surfaces that still want idle animation should keep `.animated` and flip `animates` false
+/// while scrolling (paused TimelineView). Use `.frozen` only for permanently static surfaces (Reduce
+/// Motion path, or lists that never animate).
 enum MatrixFlowMotion: Equatable {
     case animated
     case frozen(at: TimeInterval)
@@ -39,6 +41,10 @@ enum MatrixFlowMotion: Equatable {
 }
 
 struct MatrixFlowView: View {
+    /// Cap for self-owned hub/list clocks — enough to read as rain, cheap enough that a few visible
+    /// streaming rows don't fight the main thread when idle.
+    static let scrollSurfaceAnimationInterval: TimeInterval = 1.0 / 20.0
+
     /// An external animation clock (e.g. Light Table's shared `TimelineView`). When `nil`, this view hosts
     /// its own `TimelineView(.animation)` only when `motion` is `.animated`.
     var now: TimeInterval? = nil
@@ -47,9 +53,11 @@ struct MatrixFlowView: View {
     var seed: Int = 0
     /// Caps the brightest glyph alpha. Hub rows use a lower value so labels stay legible.
     var maxOpacity: Double = 0.95
-    /// Animated by default for existing non-Hub surfaces. The Hub explicitly freezes this decorative layer
-    /// so list scrolling never competes with one animation-rate Canvas redraw per streaming row.
+    /// `.animated` by default. Hub keeps this animated and pauses via `animates` while scrolling.
     var motion: MatrixFlowMotion = .animated
+    /// When false, a self-owned TimelineView keeps its last frame (paused schedule — no tick work, no
+    /// view-tree swap). Ignored when `motion` is `.frozen` or Reduce Motion is on.
+    var animates: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,16 +70,21 @@ struct MatrixFlowView: View {
                                       seed: seed,
                                       maxOpacity: maxOpacity)
             } else if let now {
+                // External clock — caller freezes `now` while paused; Canvas stays mounted (X31).
                 MatrixFlowCanvas(now: motion.resolvedTime(animationTime: now),
                                  seed: seed,
                                  maxOpacity: maxOpacity)
+                    .drawingGroup()
             } else {
-                TimelineView(.animation) { timeline in
+                // X12/X31: pause the schedule — do NOT branch to CachedImage when `animates` flips.
+                TimelineView(.animation(minimumInterval: Self.scrollSurfaceAnimationInterval,
+                                        paused: !animates)) { timeline in
                     MatrixFlowCanvas(now: motion.resolvedTime(
                                         animationTime: timeline.date.timeIntervalSinceReferenceDate),
                                      seed: seed,
                                      maxOpacity: maxOpacity)
                 }
+                .drawingGroup()
             }
         }
         .allowsHitTesting(false)
@@ -97,15 +110,108 @@ private enum StreamingClickRowBackdropStyle {
 
 /// Scroll-surface decoration policy for the Clicks Hub — testable without SwiftUI hosting.
 ///
-/// Device Fail on build 1595: a `DragGesture` "hide rain while dragging" never fired reliably on `List`
-/// (UIScrollView owns the pan), so rain stayed mounted AND the competing gesture hurt scroll feel.
-/// Hub rain is now a cached bitmap under `.frozen` motion — always visible, never animation-clocked.
+/// History: build 1595 `DragGesture` hide-while-drag never fired on `List` and fought the pan. Build
+/// 1598 permanently froze rain to a prewarmed bitmap — scroll still hitchy, rain never resumed (Fail).
+/// Policy now: rain stays visible; clocks animate only while the list is idle.
 enum HubScrollDecorationPolicy {
-    /// Hub streaming rows always keep the static glyph field. Scroll smoothness comes from the raster
-    /// cache + frozen motion, not from tearing the decoration down mid-drag.
+    /// Streaming rows keep the glyph field visible while scrolling (freeze-in-place, don't tear down).
     static func showsMatrixRain(streamingEnabled: Bool, isScrolling: Bool) -> Bool {
         _ = isScrolling
         return streamingEnabled
+    }
+
+    /// Rain clocks run only when the Hub list is idle (Reduce Motion is handled inside `MatrixFlowView`).
+    static func matrixAnimates(isScrolling: Bool) -> Bool {
+        !isScrolling
+    }
+}
+
+/// Reads `List` / `UIScrollView` scroll phase so Hub can pause Matrix clocks without a competing
+/// `DragGesture` (that approach failed on device @1595).
+struct HubListScrollPhaseModifier: ViewModifier {
+    @Binding var isScrolling: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                let scrolling = phase != .idle
+                if isScrolling != scrolling {
+                    isScrolling = scrolling
+                }
+            }
+        } else {
+            content.background(
+                HubScrollViewOffsetObserver(isScrolling: $isScrolling)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            )
+        }
+    }
+}
+
+/// iOS 17 fallback — KVO `contentOffset` on the enclosing `UIScrollView`, clear after a short idle
+/// window (same pattern as Stream's eager-path `noteEagerFeedScrolling`).
+private struct HubScrollViewOffsetObserver: UIViewRepresentable {
+    @Binding var isScrolling: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isScrolling: $isScrolling)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        context.coordinator.probe = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.isScrolling = $isScrolling
+        context.coordinator.attachIfNeeded()
+    }
+
+    final class Coordinator {
+        var isScrolling: Binding<Bool>
+        weak var probe: UIView?
+        weak var observed: UIScrollView?
+        var observation: NSKeyValueObservation?
+        var idleWork: DispatchWorkItem?
+        private let idleDelay: TimeInterval = 0.15
+
+        init(isScrolling: Binding<Bool>) {
+            self.isScrolling = isScrolling
+        }
+
+        func attachIfNeeded() {
+            guard observed == nil, probe != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let probe = self.probe, self.observed == nil else { return }
+                var walker: UIView? = probe.superview
+                while let view = walker {
+                    if let scroll = view as? UIScrollView {
+                        self.observed = scroll
+                        self.observation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                            self?.noteScrollActivity()
+                        }
+                        return
+                    }
+                    walker = view.superview
+                }
+            }
+        }
+
+        func noteScrollActivity() {
+            if !isScrolling.wrappedValue {
+                isScrolling.wrappedValue = true
+            }
+            idleWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.isScrolling.wrappedValue = false
+            }
+            idleWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + idleDelay, execute: work)
+        }
     }
 }
 
@@ -123,6 +229,8 @@ struct StreamingClickRowBackdrop<Content: View>: View {
     var rainNow: TimeInterval? = nil
     /// Whether this row's decorative Matrix field moves. Defaults to animated for existing call sites.
     var motion: MatrixFlowMotion = .animated
+    /// Hub flips this false while the list is scrolling — pauses TimelineView without remounting.
+    var animates: Bool = true
     @ViewBuilder let content: () -> Content
 
     private var matrixVisible: Bool {
@@ -135,7 +243,8 @@ struct StreamingClickRowBackdrop<Content: View>: View {
             if matrixVisible {
                 MatrixFlowView(now: rainNow, seed: seed,
                                maxOpacity: StreamingClickRowBackdropStyle.hubRainMaxOpacity,
-                               motion: motion)
+                               motion: motion,
+                               animates: animates)
             }
             content()
                 .shadow(color: streamingEnabled ? .black.opacity(0.75) : .clear,
