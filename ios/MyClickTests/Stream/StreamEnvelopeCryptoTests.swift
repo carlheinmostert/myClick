@@ -1,0 +1,166 @@
+import CryptoKit
+import XCTest
+@testable import MyClick
+
+final class StreamEnvelopeCryptoTests: XCTestCase {
+
+    private let clickID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+    private let publicationID = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
+    private let accountID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+    private let deviceID = UUID(uuidString: "55555555-5555-4555-8555-555555555555")!
+    private let groupKeyVersionID = UUID(uuidString: "77777777-7777-4777-8777-777777777777")!
+    private let subjectTag = UUID(uuidString: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!
+
+    func test_encode_lengthPrefixesExactASCIILabels() {
+        let encoded = StreamEnvelopeCrypto.Canonical.encode([
+            Data("myclick.stream.publication.v1".utf8),
+            StreamEnvelopeCrypto.Canonical.u32(1),
+        ])
+        // LP("myclick.stream.publication.v1") = u32(29) || ascii
+        XCTAssertEqual(Array(encoded.prefix(4)), [0, 0, 0, 29])
+        XCTAssertEqual(Data(encoded.dropFirst(4).prefix(29)), Data("myclick.stream.publication.v1".utf8))
+        // LP(U32(1)) = u32(4) || 00 00 00 01
+        XCTAssertEqual(Array(encoded.suffix(8)), [0, 0, 0, 4, 0, 0, 0, 1])
+    }
+
+    func test_payloadAndSidecarKeys_areDistinctDomains() throws {
+        let context = try makeContext()
+        let blobKey = SymmetricKey(data: Data((0..<32).map(UInt8.init)))
+        let payload = StreamEnvelopeCrypto.derivePayloadKey(blobKey: blobKey, context: context)
+        let sidecar = StreamEnvelopeCrypto.deriveSidecarKey(blobKey: blobKey, context: context)
+        XCTAssertNotEqual(
+            payload.withUnsafeBytes { Data($0) },
+            sidecar.withUnsafeBytes { Data($0) })
+    }
+
+    func test_sealOpen_videoRoundTrip() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let blobKey = SymmetricKey(data: Data((0..<32).map(UInt8.init)))
+        let movie = Data("ftyp".utf8) + Data(repeating: 9, count: 48)
+        let caps = StreamVideoWire.MeasuredCaps(
+            width: 1280, height: 720, codec: .avc1, timescale: 600,
+            durationTicks: 1800, presentedFrames: 60, hasAudio: false)
+        let component = try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps)
+        let sidecar = try StreamVideoWire.encodeObservationSidecar(
+            movie: movie, caps: caps, faces: [], blurredPersonIDs: [],
+            timeline: VideoTrackTimeline(tracks: []))
+
+        let sealed = try StreamEnvelopeCrypto.sealVideo(
+            context: context,
+            videoComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            blobKey: blobKey,
+            payloadNonce: Data(repeating: 0x11, count: 12),
+            sidecarNonce: Data(repeating: 0x22, count: 12),
+            wrapNonce: Data(repeating: 0x33, count: 12))
+
+        XCTAssertTrue(StreamEnvelopeCrypto.looksLikeEnvelope(sealed.payloadEnvelope))
+        XCTAssertTrue(StreamEnvelopeCrypto.looksLikeEnvelope(sealed.sidecarEnvelope))
+        // Deterministic with fixed nonces + key.
+        let sealedAgain = try StreamEnvelopeCrypto.sealVideo(
+            context: context,
+            videoComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            blobKey: blobKey,
+            payloadNonce: Data(repeating: 0x11, count: 12),
+            sidecarNonce: Data(repeating: 0x22, count: 12),
+            wrapNonce: Data(repeating: 0x33, count: 12))
+        XCTAssertEqual(sealed.payloadEnvelope, sealedAgain.payloadEnvelope)
+        XCTAssertEqual(sealed.sidecarEnvelope, sealedAgain.sidecarEnvelope)
+        XCTAssertEqual(sealed.transportWrap, sealedAgain.transportWrap)
+
+        let opened = try StreamEnvelopeCrypto.openVideo(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey)
+        XCTAssertEqual(opened.mediaKind, 1)
+        XCTAssertEqual(try StreamVideoWire.decodeVideoComponentMovie(opened.mediaComponentCBOR), movie)
+        XCTAssertEqual(opened.sidecarCBOR, sidecar)
+        XCTAssertEqual(opened.context.subjectTagDigest, context.subjectTagDigest)
+    }
+
+    func test_open_wrongGroupKey_failsLoud() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let movie = Data("ftyp".utf8) + Data(repeating: 1, count: 16)
+        let caps = StreamVideoWire.MeasuredCaps(
+            width: 640, height: 360, codec: .hvc1, timescale: 600,
+            durationTicks: 600, presentedFrames: 30, hasAudio: false)
+        let component = try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps)
+        let sidecar = try StreamVideoWire.encodeObservationSidecar(
+            movie: movie, caps: caps, faces: [], blurredPersonIDs: [],
+            timeline: VideoTrackTimeline(tracks: []))
+        let sealed = try StreamEnvelopeCrypto.sealVideo(
+            context: context,
+            videoComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID)
+
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openVideo(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: SymmetricKey(data: Data((64..<96).map(UInt8.init)))
+        )) { error in
+            XCTAssertTrue(error is StreamEnvelopeCrypto.Error)
+        }
+    }
+
+    func test_open_swappedPayloadAndSidecar_failsLoud() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(size: .bits256)
+        let movie = Data("ftyp".utf8) + Data(repeating: 2, count: 16)
+        let caps = StreamVideoWire.MeasuredCaps(
+            width: 640, height: 360, codec: .avc1, timescale: 600,
+            durationTicks: 600, presentedFrames: 30, hasAudio: false)
+        let component = try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps)
+        let sidecar = try StreamVideoWire.encodeObservationSidecar(
+            movie: movie, caps: caps, faces: [], blurredPersonIDs: [],
+            timeline: VideoTrackTimeline(tracks: []))
+        let sealed = try StreamEnvelopeCrypto.sealVideo(
+            context: context,
+            videoComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID)
+
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openVideo(
+            payloadEnvelope: sealed.sidecarEnvelope,
+            sidecarEnvelope: sealed.payloadEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey))
+    }
+
+    func test_aad_bindsPublisherDevice() throws {
+        let context = try makeContext()
+        let otherDevice = UUID(uuidString: "88888888-8888-4888-8888-888888888888")!
+        let other = try StreamEnvelopeCrypto.PublicationContext(
+            clickID: clickID,
+            clientPublicationID: publicationID,
+            publisherAccountID: accountID,
+            publisherDeviceID: otherDevice,
+            rootExpiresAt: 1_700_000_000,
+            consentEpoch: 0,
+            subjectTags: [subjectTag])
+        XCTAssertNotEqual(context.baseAAD, other.baseAAD)
+        XCTAssertNotEqual(context.payloadAAD, other.payloadAAD)
+    }
+
+    private func makeContext() throws -> StreamEnvelopeCrypto.PublicationContext {
+        try StreamEnvelopeCrypto.PublicationContext(
+            clickID: clickID,
+            clientPublicationID: publicationID,
+            publisherAccountID: accountID,
+            publisherDeviceID: deviceID,
+            rootExpiresAt: 1_700_000_000,
+            consentEpoch: 0,
+            subjectTags: [subjectTag])
+    }
+}

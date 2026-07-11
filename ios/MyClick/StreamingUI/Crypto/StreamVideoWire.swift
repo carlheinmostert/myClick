@@ -6,10 +6,10 @@ import Foundation
 
 /// PROTOCOL §11.2.1 whole-file Stream video wire helpers.
 ///
-/// Caps, `video-component-v1`, and `observation-sidecar-video-v1` land here. The existing
-/// BlobCrypto + Click group-key wrap remains the outer seal (Stream-epoch HKDF/`stream-envelope-v1`
-/// AAD is not yet on this tip — stills still use the same transitional plane). Video MUST NOT seal
-/// raw MOV bytes or still `FaceRegionSidecar` JSON.
+/// Caps, `video-component-v1`, and `observation-sidecar-video-v1` land here. Outer seal for new
+/// video publishes is `StreamEnvelopeCrypto` (`stream-envelope-v1` + HKDF `K_payload`/`K_sidecar`
+/// + Stream-epoch wrap). Stills remain on the transitional BlobCrypto plane until migrated.
+/// Video MUST NOT seal raw MOV bytes or still `FaceRegionSidecar` JSON.
 enum StreamVideoWire {
 
     static let maxEncodedBytes = EncryptedPocketStore.maxStreamVideoEncodedBytes

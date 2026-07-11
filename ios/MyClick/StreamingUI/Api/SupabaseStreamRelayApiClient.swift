@@ -279,6 +279,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
         let groupKey = gkv.key.symmetricKey
         let groupKeyVersionID = gkv.versionID
+        let publisherAccountID = try await myAccountID()
+        let publisherDeviceID = StreamEnvelopeCrypto.deviceID(
+            fromIdentityPublicKey: try crypto.ownIdentityPublicKey().x963Representation)
+        let ttl = ttlDays(for: click)
+        let rootExpiresAt = UInt64(Date().addingTimeInterval(Double(ttl) * 86400).timeIntervalSince1970)
 
         // (b) The FRESH per-Click distribution read (async; not CPU-heavy) — on the main path.
         let distribute = await distributeByPerson(click)
@@ -308,21 +313,52 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             case let .video(movie, reviewedFaces, timeline):
                 let shared = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
                                                                 distributeByPerson: distribute)
-                // §11.2.1: measure full caps, seal video-component-v1 CBOR (not raw MOV), and emit
-                // observation-sidecar-video-v1 CBOR (not still FaceRegionSidecar JSON).
+                // §11.2.1: full stream-envelope-v1 (HKDF K_payload/K_sidecar + AAD + Stream-epoch wrap).
+                // Fail loud — no silent BlobCrypto / FaceRegionSidecar legacy for new video publishes.
                 do {
                     let caps = try StreamVideoWire.measureAndValidate(movie: shared.movie)
                     let component = try StreamVideoWire.encodeVideoComponent(movie: shared.movie, caps: caps)
                     let videoSidecar = try StreamVideoWire.encodeObservationSidecar(
                         movie: shared.movie, caps: caps, faces: reviewedFaces,
                         blurredPersonIDs: shared.blurredPersonIDs, timeline: timeline)
-                    return try StreamCrypto.sealWithGroupKey(plaintext: component, faceRegions: videoSidecar,
-                                                             groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+                    var tags: [UUID] = []
+                    var seen = Set<UUID>()
+                    for track in timeline.tracks {
+                        if let id = track.personID, !seen.contains(id) {
+                            seen.insert(id); tags.append(id)
+                        }
+                    }
+                    for face in reviewedFaces {
+                        if let id = face.personID, !seen.contains(id) {
+                            seen.insert(id); tags.append(id)
+                        }
+                    }
+                    let context = try StreamEnvelopeCrypto.PublicationContext(
+                        clickID: click,
+                        clientPublicationID: UUID(),
+                        publisherAccountID: publisherAccountID,
+                        publisherDeviceID: publisherDeviceID,
+                        rootExpiresAt: rootExpiresAt,
+                        consentEpoch: 0,
+                        subjectTags: tags)
+                    let env = try StreamEnvelopeCrypto.sealVideo(
+                        context: context,
+                        videoComponentCBOR: component,
+                        observationSidecarCBOR: videoSidecar,
+                        groupKey: groupKey,
+                        groupKeyVersionID: groupKeyVersionID)
+                    return StreamCrypto.SealedBlob(
+                        wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
+                        faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
+                        ciphertext: env.payloadEnvelope,
+                        groupKeyVersionID: env.groupKeyVersionID)
                 } catch is StreamVideoWire.WireError {
+                    throw StoreError.streamVideoPublicationBlocked(pocketID)
+                } catch is StreamEnvelopeCrypto.Error {
                     throw StoreError.streamVideoPublicationBlocked(pocketID)
                 }
             }
-            // Still path: FaceRegionSidecar JSON (legacy transitional still wire).
+            // Still path: FaceRegionSidecar JSON (legacy transitional still wire — same plane pending).
             let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: blurredPersonIDs)
             let faceRegions = try sidecar.encoded()
             // 3. Seal: fresh per-blob key, media bytes under it, key wrapped under the recovered group key.
@@ -508,9 +544,26 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // (b) HEAVY — OFF the main actor: download the ciphertext + the pure-symmetric unwrap+open. All
             //     captured values are Sendable (`SymmetricKey`, `Data`, `String`); no `self`, no `CryptoCore`.
             let signedURL = signed.signedURL
+            let sidecarB64 = signed.faceRegionsCiphertextB64
             do {
                 let jpeg: Data = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
+                    // §11.2.1 stream-envelope-v1 path (video): fail loud if envelope present but open fails.
+                    // Stills may still be legacy BlobCrypto combined until stills migrate to the same plane.
+                    if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext) {
+                        guard let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
+                              let sidecarB64,
+                              let sidecar = Data(base64Encoded: sidecarB64, options: .ignoreUnknownCharacters)
+                        else {
+                            throw StreamEnvelopeCrypto.Error.malformedTransport
+                        }
+                        let opened = try StreamEnvelopeCrypto.openVideo(
+                            payloadEnvelope: ciphertext,
+                            sidecarEnvelope: sidecar,
+                            transportWrap: wrap,
+                            groupKey: groupKey)
+                        return opened.mediaComponentCBOR
+                    }
                     // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
                     // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the
                     // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline.
