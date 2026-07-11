@@ -244,6 +244,8 @@ struct FloatingToolPill: View {
     @State private var isCollapsed: Bool = false
     /// X26 — L2 dual-edge expand session. Direction + frozen L1 edge chosen at open; cleared on close.
     @State private var l2ExpandSession: PillFloat.L2ExpandSession?
+    /// Measured L2/L3 overlay panel height — drives north hang offset (L2 sits above frozen L1).
+    @State private var measuredL2PanelHeight: CGFloat = 0
 
     /// K38 — the transient hint shown briefly when a toggle is flipped DIRECTLY on the bar (card closed). Mirrors
     /// the card's own flip-time hint (AH17 in ToolCard.swift) so a bar tap and a card tap explain the same "what
@@ -382,8 +384,10 @@ struct FloatingToolPill: View {
             if isCollapsed {
                 return CGSize(width: collapsedCapsuleWidth, height: toolsCapsuleHeight)
             }
+            // X35 — layout footprint is L1 only. L2/L3 hangs as an overlay (see chromeL2Overlay) so
+            // opening Styles (Watercolor/Dots) cannot grow restingFrame and shove Streams/strip down.
             let w = l1CapsuleWidth + gripGap + gripReach
-            let h = max(chromeL1Height, measuredChromeHeight)
+            let h = chromeL1Height
             return CGSize(width: w, height: h)
         }
         // STREAM bar (legacy additive): compact capsule + tool button — only when chrome is unset.
@@ -522,6 +526,7 @@ struct FloatingToolPill: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.88), value: drillPath)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCollapsed)
         .onPreferenceChange(ChromeCapsuleHeightKey.self) { measuredChromeHeight = $0 }
+        .onPreferenceChange(ChromeL2PanelHeightKey.self) { measuredL2PanelHeight = $0 }
         .onAppear { syncCollapsedFromStore() }
         .onChange(of: surface) { _, _ in syncCollapsedFromStore() }
         .onChange(of: openBranchID) { _, next in
@@ -557,14 +562,30 @@ struct FloatingToolPill: View {
 
     /// X26 — begin or clear the dual-edge L2 expand freeze. Direction chosen once at open from L1 position
     /// + free space (Island = north obstruction via safeFrame.minY). L1 X/Y frozen until L2 closes.
+    /// X35 — `expandedHeight` is only for choosing north vs south hang side; `barSize` / `restingFrame`
+    /// stay L1-sized because L2 paints as an overlay (not a layout sibling that grows the chrome).
     private func syncL2ExpandSession(openBranchID next: String?) {
         guard next != nil, !isCollapsed else {
-            l2ExpandSession = nil
+            clearL2ExpandSession()
             return
         }
         if l2ExpandSession != nil { return }  // freeze for this open; recompute only on next open
         let l1Frame = l1OnlyRestingFrame
-        let expandedH = max(chromeL1Height, measuredChromeHeight, l1Frame.height + 96)
+        // Realistic L2 height at open — the old +96 under-estimate falsely preferred south near the
+        // bottom edge (1616 Fail: More L2 hung south and clipped / looked un-oriented).
+        let l2H: CGFloat
+        if let l2 = chromeL2 {
+            l2H = PillFloat.estimateL2PanelHeight(
+                nodeCount: l2.nodes.count,
+                chrome: openBranchL2Chrome,
+                canGoBack: l2.canGoBack,
+                capsuleWidth: l1CapsuleWidth
+            )
+        } else {
+            l2H = PillFloat.estimateL2PanelHeight(
+                nodeCount: 3, chrome: .captionStatus, canGoBack: false, capsuleWidth: l1CapsuleWidth)
+        }
+        let expandedH = l1Frame.height + l2H
         l2ExpandSession = PillFloat.beginL2ExpandSession(
             l1Frame: l1Frame,
             expandedHeight: expandedH,
@@ -641,36 +662,65 @@ struct FloatingToolPill: View {
 
     private var chromeBarWithGrip: some View {
         HStack(alignment: .top, spacing: gripGap) {
-            VStack(spacing: 0) {
-                chromeL1Row
-                    .frame(width: l1CapsuleWidth, height: chromeL1Height)
-                if let l2 = chromeL2, openBranchID != nil {
-                    PillL2Row(
-                        nodes: l2.nodes,
-                        canGoBack: l2.canGoBack,
-                        chrome: openBranchL2Chrome,
-                        maxWidth: l1CapsuleWidth,
-                        armedActionID: armedActionID,
-                        armProgress: armProgress,
-                        isRecording: isRecording,
-                        onBack: { drillPath = PillComposition.drillBack(drillPath); disarm() },
-                        onTap: { handleChromeL2Tap($0) }
-                    )
-                }
-            }
-            .frame(width: l1CapsuleWidth)
-            .background(
-                GeometryReader { geo in
-                    Color.clear.preference(key: ChromeCapsuleHeightKey.self, value: geo.size.height)
-                }
-            )
-            .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
-            .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: openBranchID)
+            // L1 is the only layout participant. L2/L3 (Styles Watercolor/Dots, Faces, etc.) hang as an
+            // overlay so opening a branch cannot insert vertical space above Streams / strip content (X35).
+            chromeL1Row
+                .frame(width: l1CapsuleWidth, height: chromeL1Height)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: ChromeCapsuleHeightKey.self, value: geo.size.height)
+                    }
+                )
+                .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
+                .overlay(alignment: .topLeading) { chromeL2Overlay }
+                .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: openBranchID)
+                .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: drillPath)
+                .accessibilityIdentifier("toolpill.\(surface.rawValue)")
 
             dragGrip
         }
         .fixedSize()
         .floatingToolbarSwallowsTouches()
+    }
+
+    /// L2/L3 branch panel — frosted overlay hung off L1 (south by default; north when X26 says so).
+    /// Not a VStack sibling: must not grow `barSize` / push host content. North hang uses an explicit
+    /// upward offset so L1 icon X/Y stay frozen (VStack-below-L1 + shifting the whole chrome moved L1).
+    @ViewBuilder
+    private var chromeL2Overlay: some View {
+        if let l2 = chromeL2, openBranchID != nil {
+            let expandNorth = l2ExpandSession?.direction == .north
+            let hangHeight = measuredL2PanelHeight > 0
+                ? measuredL2PanelHeight
+                : PillFloat.estimateL2PanelHeight(
+                    nodeCount: l2.nodes.count,
+                    chrome: openBranchL2Chrome,
+                    canGoBack: l2.canGoBack,
+                    capsuleWidth: l1CapsuleWidth
+                )
+            PillL2Row(
+                nodes: l2.nodes,
+                canGoBack: l2.canGoBack,
+                chrome: openBranchL2Chrome,
+                maxWidth: l1CapsuleWidth,
+                armedActionID: armedActionID,
+                armProgress: armProgress,
+                isRecording: isRecording,
+                onBack: { drillPath = PillComposition.drillBack(drillPath); disarm() },
+                onTap: { handleChromeL2Tap($0) }
+            )
+            .frame(width: l1CapsuleWidth)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: ChromeL2PanelHeightKey.self, value: geo.size.height)
+                }
+            )
+            .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
+            .floatingToolbarSwallowsTouches()
+            // South: L2 top butts under L1. North: L2 bottom butts above L1 — L1 never moves.
+            .offset(y: expandNorth ? -hangHeight : chromeL1Height)
+            .accessibilityIdentifier("toolbar.chrome.l2")
+        }
     }
 
     private var chromeL1Row: some View {
@@ -776,6 +826,11 @@ struct FloatingToolPill: View {
             }
     }
 
+    private func clearL2ExpandSession() {
+        l2ExpandSession = nil
+        measuredL2PanelHeight = 0
+    }
+
     private func handleChromeL1Tap(_ node: PillNode) {
         switch node.kind {
         case .branch:
@@ -786,10 +841,10 @@ struct FloatingToolPill: View {
             }
             if next == nil {
                 chrome.flatMap { PillComposition.find(id: node.id, in: $0.nodes) }?.onBranchClose?()
-                l2ExpandSession = nil
+                clearL2ExpandSession()
             } else if openBranchID != next {
                 // New open (or switch): clear prior freeze so direction recomputes from current L1 seat.
-                l2ExpandSession = nil
+                clearL2ExpandSession()
                 node.onBranchOpen?()
             }
             openBranchID = next
@@ -820,14 +875,14 @@ struct FloatingToolPill: View {
         guard let prev = openBranchID else {
             drillPath = []
             disarm()
-            l2ExpandSession = nil
+            clearL2ExpandSession()
             return
         }
         chrome.flatMap { PillComposition.find(id: prev, in: $0.nodes) }?.onBranchClose?()
         openBranchID = nil
         drillPath = []
         disarm()
-        l2ExpandSession = nil
+        clearL2ExpandSession()
     }
 
     private func handleChromeL2Tap(_ node: PillNode) {
@@ -847,7 +902,7 @@ struct FloatingToolPill: View {
                 openBranchID = nil
                 drillPath = []
                 disarm()
-                l2ExpandSession = nil
+                clearL2ExpandSession()
             }
         case .action:
             // Capture-mode radio: select + collapse L1 branch.
@@ -1670,9 +1725,17 @@ private struct BarTransientHint: Equatable {
     let text: String
 }
 
-/// Preference key for the chrome capsule's measured height (L1 + wrapped L2).
+/// Preference key for the chrome capsule's measured L1 height (L2/L3 overlay is excluded — X35).
 private struct ChromeCapsuleHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 46
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Preference key for the L2/L3 overlay panel height (X26 north hang offset).
+private struct ChromeL2PanelHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }

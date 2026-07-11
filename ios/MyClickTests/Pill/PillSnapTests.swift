@@ -184,6 +184,19 @@ final class PillSnapTests: XCTestCase {
         XCTAssertEqual(dir, .south, "Island blocking north → expand south")
     }
 
+    /// X35 — while L2/L3 hangs as an overlay, resting placement must keep the L1-sized frame
+    /// (opening Styles must not grow the layout footprint that shoves Streams down).
+    func test_l2Expand_restingFrame_staysL1Height_whenChromeOverlays() {
+        let l1 = CGRect(x: 100, y: 200, width: 280, height: 46)
+        let session = PillFloat.beginL2ExpandSession(
+            l1Frame: l1, expandedHeight: 160, in: safe, margin: 4)
+        // Production chrome path passes L1 barSize into resolveFrame even while L2 is open.
+        let frame = PillFloat.resolveFrame(session: session, size: l1.size)
+        XCTAssertEqual(frame.height, l1.height, accuracy: 0.001)
+        XCTAssertEqual(frame.minY, l1.minY, accuracy: 0.001)
+        XCTAssertEqual(frame.minX, l1.minX, accuracy: 0.001)
+    }
+
     func test_defaultRest_isLayoutSafe_forEverySurface() {
         for surface in PillSurface.allCases {
             let rest = PillRest.defaultRest(for: surface)
