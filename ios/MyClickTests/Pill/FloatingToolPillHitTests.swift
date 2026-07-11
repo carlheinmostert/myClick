@@ -72,14 +72,23 @@ final class FloatingToolPillHitTests: XCTestCase {
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
 
-        // Mid-toolbar glass padding (between L1 chips) — not on a chip centre.
-        let toolbarCentre = PillFloat.resolve(
-            anchorUnit: CGPoint(x: 0.5, y: 0.42),
-            in: safe,
-            size: CGSize(width: 320, height: 46),
-            margin: 4
-        )
-        let glassPoint = CGPoint(x: toolbarCentre.x + 18, y: toolbarCentre.y)
+        // Prefer the live measured chrome (`toolpill.table`) — graduation L1/L2 chrome height
+        // changed, so a hardcoded 320×46 resolve can miss the glass and falsely fail X23.
+        let glassPoint: CGPoint
+        if let chrome = findView(withAccessibilityIdentifier: "toolpill.table", in: host.view) {
+            let frame = chrome.convert(chrome.bounds, to: host.view)
+            glassPoint = CGPoint(x: frame.midX + 18, y: frame.midY)
+            XCTAssertTrue(frame.contains(glassPoint),
+                          "probe must land inside measured toolbar chrome \(frame)")
+        } else {
+            let toolbarCentre = PillFloat.resolve(
+                anchorUnit: CGPoint(x: 0.5, y: 0.42),
+                in: safe,
+                size: CGSize(width: 320, height: 46),
+                margin: 4
+            )
+            glassPoint = CGPoint(x: toolbarCentre.x + 18, y: toolbarCentre.y)
+        }
 
         let hitView = host.view.hitTest(glassPoint, with: nil)
         XCTAssertNotNil(hitView, "toolbar chrome must register a hit target at glass padding")
@@ -112,4 +121,12 @@ private func viewHierarchyContainsTag(_ tag: Int, startingAt view: UIView?) -> B
         current = v.superview
     }
     return false
+}
+
+private func findView(withAccessibilityIdentifier id: String, in root: UIView) -> UIView? {
+    if root.accessibilityIdentifier == id { return root }
+    for child in root.subviews {
+        if let hit = findView(withAccessibilityIdentifier: id, in: child) { return hit }
+    }
+    return nil
 }
