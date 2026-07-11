@@ -703,8 +703,31 @@ struct StreamView: View {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                     .transition(.opacity)
             }
+
+            // X21 Option C — sticky top-of-feed glass strip while the spine thumb is scrubbing. Localized
+            // overlay (own host view) so empty-state work elsewhere in this ZStack merges cleanly.
+            scrubBucketStripOverlay
         }
     }
+
+    /// X21 — Option C scrub bucket strip. Grid path observes `spineScroll` so fraction ticks stay cheap;
+    /// eager path reads the local `@State` fraction.
+    @ViewBuilder
+    private var scrubBucketStripOverlay: some View {
+        if useGridFeed {
+            StreamScrubBucketStripHost(
+                model: model,
+                scroll: model.spineScroll,
+                isDragging: isDraggingThumb
+            )
+        } else {
+            StreamScrubBucketStrip(
+                label: model.scrubBucketLabel(forFraction: scrollFraction),
+                isDragging: isDraggingThumb
+            )
+        }
+    }
+
 
     /// The cold-start spinner: a centered `ProgressView` over the (otherwise black) Stream background, so a
     /// fresh launch reads as "loading" while the K37 retry loop waits for the session/Click-world to become

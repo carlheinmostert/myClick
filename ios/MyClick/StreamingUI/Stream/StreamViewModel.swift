@@ -1733,6 +1733,24 @@ final class StreamViewModel: ObservableObject {
         return "\(dayed)\(countSuffix)"
     }
 
+    /// X21 — the time label under the spine thumb at scroll `fraction` (Option C scrub strip).
+    /// Maps fraction → spine-mark index (same `TimelineSpineGeometry.index` the scrub/jump path uses), then
+    /// returns `bucketLabel` for that mark's entries: a single feed-row photo at the Feed floor, or the full
+    /// gap-cluster when zoomed out. Empty feed ⇒ empty string.
+    func scrubBucketLabel(forFraction frac: CGFloat) -> String {
+        let marks = spineMarks
+        guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: marks.count) else { return "" }
+        if isFeedLevel {
+            return bucketLabel([marks[idx].entry])
+        }
+        let groups = clusters()
+        if idx < groups.count {
+            return bucketLabel(groups[idx].entries)
+        }
+        // Defensive: marks and clusters share the same head order; fall back to the mark's head alone.
+        return bucketLabel([marks[idx].entry])
+    }
+
     /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
     /// with its day token (a single-day feed is unambiguous, so it isn't). Computed over `visible` upload dates.
     var feedSpansMultipleDays: Bool { Self.spansMultipleDays(visible.map(\.uploadedAt)) }
