@@ -599,8 +599,9 @@ struct FloatingToolPill: View {
                 .foregroundStyle(.white.opacity(0.88))
         }
         .padding(.horizontal, 16)
-        .frame(minWidth: toolsCapsuleMinWidth, height: toolsCapsuleHeight)
-        .frame(width: constrained ? nil : toolsCapsuleWidth, height: toolsCapsuleHeight)
+        .frame(height: toolsCapsuleHeight)
+        .frame(minWidth: toolsCapsuleMinWidth)
+        .frame(width: constrained ? nil : toolsCapsuleWidth)
         .fixedSize(horizontal: constrained, vertical: false)
         .floatingToolsGlassChrome(Capsule(), surface: .toolsCapsule)
         .contentShape(Capsule())
