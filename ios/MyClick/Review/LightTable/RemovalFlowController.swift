@@ -29,8 +29,8 @@ final class RemovalFlowController: ObservableObject {
     /// The face erased inside the still-open quick-undo window (spec d/e); nil when no fast undo is offered.
     @Published private(set) var undoFaceID: UUID?
 
-    /// The depleting countdown fraction for the undo affordance: 1 at arm, 0 at expiry (spec e). Drives the
-    /// ring/bar the editor draws over the on-photo Undo button.
+    /// The depleting countdown fraction for the undo affordance: 1 at arm, 0 at expiry (spec e).
+    /// Legacy quick-undo progress; photo-level stack Undo (ADR-0035 / toolbar L1) is the authority.
     @Published private(set) var undoProgress: Double = 0
 
     /// A one-shot COMMAND channel: the host toolbar's Undo sets this true; the loupe editor — which owns the
@@ -38,7 +38,7 @@ final class RemovalFlowController: ObservableObject {
     /// lets the value-type SwiftUI editor be driven from the host WITHOUT an escaping closure over its `@State`.
     @Published var undoRequested: Bool = false
 
-    /// The fast-undo window is open (drives the toolbar undo chip + the on-photo Undo affordance).
+    /// The fast-undo window is open (drives the toolbar L1 Undo chip). On-photo Undo chrome removed (X32).
     var isUndoAvailable: Bool { undoFaceID != nil }
 
     /// PROCESSING FLAG (item 2): true WHILE a LaMa erase is running. The removal UI shows a spinner over the

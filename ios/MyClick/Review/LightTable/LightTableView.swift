@@ -1190,7 +1190,8 @@ var body: some View {
                     // centering a full-glass-tall frame here shoved it under the Island on device (build 1598).
                 }
 
-                // FILMSTRIP-NATIVE REMOVAL (#676 / build 1571): confirm / spinner / undo stay on the strip.
+                // FILMSTRIP-NATIVE REMOVAL (#676 / build 1571): confirm / spinner stay on the strip.
+                // Undo lives on floating-toolbar L1 only (X32) — no duplicate on-photo Undo chrome.
                 // Mounted above the plates, below the loupe (so a deliberate loupe open still owns the glass).
                 if inspecting == nil, importProgress == nil {
                     stripRemovalChrome(screen: geo.size, safeArea: effectiveSafeArea(geo.safeAreaInsets))
@@ -1477,7 +1478,7 @@ var body: some View {
                 }
             }
             // Toolbar Undo while the strip owns the removal snapshot is retired (ADR-0035) —
-            // photo-level Undo on the pill / on-photo chip calls `session.undoEdit` directly.
+            // photo-level Undo on the pill L1 calls `session.undoEdit` directly (X32: no on-photo chip).
             .onChange(of: streamingClickIDs) { _, ids in
                 publishHost.syncStreamingDestinations(ids)
             }
@@ -2472,13 +2473,12 @@ var body: some View {
         }
     }
 
-    /// Strip-native removal chrome: centre confirm, spinner, on-photo undo — same choreography as the loupe,
-    /// without leaving the filmstrip (build 1571).
+    /// Strip-native removal chrome: centre confirm + spinner — same choreography as the loupe,
+    /// without leaving the filmstrip (build 1571). Undo is toolbar L1 only (X32).
     @ViewBuilder
     private func stripRemovalChrome(screen: CGSize, safeArea: EdgeInsets) -> some View {
         let flow = session.removalFlow
         let topY = safeArea.top + 56
-        let bottomY = screen.height - safeArea.bottom - 120
 
         if session.removeBrushMode,
            session.stripPendingRemoval == nil,
@@ -2575,30 +2575,6 @@ var body: some View {
             .position(x: screen.width / 2, y: screen.height / 2)
             .transition(.opacity)
             .accessibilityIdentifier("remove.spinner.strip")
-        }
-
-        if centredEditUndoDepth > 0, inspecting == nil {
-            Button { performUndo() } label: {
-                HStack(spacing: 9) {
-                    ZStack {
-                        Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 26, height: 26)
-                    Text(centredEditUndoDepth > 1 ? "Undo (\(centredEditUndoDepth))" : "Undo")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .padding(.leading, 12).padding(.trailing, 18).padding(.vertical, 8)
-                .background(.black.opacity(0.72), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("remove.undo.strip")
-            .position(x: screen.width / 2, y: bottomY)
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }
 

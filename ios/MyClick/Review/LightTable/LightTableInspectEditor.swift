@@ -1218,9 +1218,9 @@ struct LightTableInspectEditor: View {
     /// THE REMOVE-PERSON OVERLAY (design spec section 4.2, brush-to-trace). Laid out in TRUE-glass (`screen`)
     /// coordinates — the caller frames this to `screen`, which the parent ZStack centres in the phantom geo (the
     /// item-22 fix `trueGlass` uses), so the CENTRE-SCREEN confirm card actually lands centre-screen on device.
-    /// It hosts, in time order: the "brush to remove" surface + hint (while brushing), the confirm card (once a
-    /// target resolves), and the quick-undo with its 10s countdown (after an erase). At most one of confirm/undo
-    /// is up at a time.
+    /// It hosts, in time order: the "brush to remove" surface + hint (while brushing), brush-size control, the
+    /// confirm card (once a target resolves), and the processing spinner. Undo is toolbar L1 only (X32).
+    /// At most one of confirm/spinner is up at a time.
     @ViewBuilder
     private func removalOverlay(screen: CGSize, region: CGRect, imageSize: CGSize) -> some View {
         let flow = session.removalFlow
@@ -1359,36 +1359,11 @@ struct LightTableInspectEditor: View {
                     .accessibilityIdentifier("remove.refusal")
             }
 
-            // Photo-level Undo (ADR-0035) — on-photo affordance while this frame has Applied edits.
-            // Same stack as the pill badge; no 10s countdown.
-            if session.isEditUndoAvailable(for: frame.id) {
-                let depth = session.editUndoDepth(for: frame.id)
-                Button { performRemovalUndo() } label: {
-                    HStack(spacing: 9) {
-                        ZStack {
-                            Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(width: 26, height: 26)
-                        Text(depth > 1 ? "Undo (\(depth))" : "Undo")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.leading, 12).padding(.trailing, 18).padding(.vertical, 8)
-                    .background(.black.opacity(0.72), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .position(x: screen.width / 2, y: bottomY)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .accessibilityIdentifier("remove.undo.photo")
-            }
+            // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only
+            // (`performRemovalUndo` still consumes host `undoRequested`). Brush-size slider stays above.
         }
         .animation(.easeOut(duration: 0.2), value: session.removeMode)
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
-        .animation(.easeOut(duration: 0.2), value: session.editUndoDepth(for: frame.id))
         .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
         .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
     }
@@ -2486,8 +2461,8 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// UNDO via the photo-level stack (ADR-0035). Driven by BOTH the on-photo Undo overlay and the host
-    /// toolbar. The 10s countdown path is retired — stack undo is the authority.
+    /// UNDO via the photo-level stack (ADR-0035). Driven by the host toolbar (L1 Undo / `undoRequested`).
+    /// On-photo Undo chrome was removed (X32). The 10s countdown path is retired — stack undo is the authority.
     private func performRemovalUndo() {
         defer {
             session.removalFlow.clearUndo()
