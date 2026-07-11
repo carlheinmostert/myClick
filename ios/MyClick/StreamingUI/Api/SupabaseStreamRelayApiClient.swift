@@ -297,9 +297,6 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // 1. The reviewed obscured rendition + face set (no Photos write, no shred). Videos return the
             // render MOVIE — never the poster (poster escape would silently flatten motion to a still).
             let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-            let plaintext: Data
-            let faces: [FaceRecord]
-            let blurredPersonIDs: Set<UUID>
             switch reviewed {
             case let .image(jpeg, reviewedFaces, styleToken, dof):
                 let style = styleToken.flatMap(ObscureStyle.init(token:))
@@ -307,9 +304,39 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 let shared = try StreamSharedCopy().build(reviewedJPEG: jpeg, faces: reviewedFaces,
                                                           distributeByPerson: distribute, style: style,
                                                           dofApplied: dof)
-                plaintext = shared.jpeg
-                faces = reviewedFaces
-                blurredPersonIDs = shared.blurredPersonIDs
+                // §11.2.1: full stream-envelope-v1 for stills (same plane as video).
+                // Fail loud — no silent BlobCrypto / FaceRegionSidecar JSON for new still publishes.
+                let caps = try StreamStillWire.measureAndValidate(image: shared.jpeg)
+                let component = try StreamStillWire.encodeStillComponent(image: shared.jpeg, caps: caps)
+                let stillSidecar = try StreamStillWire.encodeObservationSidecar(
+                    image: shared.jpeg, caps: caps, faces: reviewedFaces,
+                    blurredPersonIDs: shared.blurredPersonIDs)
+                var tags: [UUID] = []
+                var seen = Set<UUID>()
+                for face in reviewedFaces {
+                    if let id = face.personID, !seen.contains(id) {
+                        seen.insert(id); tags.append(id)
+                    }
+                }
+                let context = try StreamEnvelopeCrypto.PublicationContext(
+                    clickID: click,
+                    clientPublicationID: UUID(),
+                    publisherAccountID: publisherAccountID,
+                    publisherDeviceID: publisherDeviceID,
+                    rootExpiresAt: rootExpiresAt,
+                    consentEpoch: 0,
+                    subjectTags: tags)
+                let env = try StreamEnvelopeCrypto.sealStill(
+                    context: context,
+                    stillComponentCBOR: component,
+                    observationSidecarCBOR: stillSidecar,
+                    groupKey: groupKey,
+                    groupKeyVersionID: groupKeyVersionID)
+                return StreamCrypto.SealedBlob(
+                    wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
+                    faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
+                    ciphertext: env.payloadEnvelope,
+                    groupKeyVersionID: env.groupKeyVersionID)
             case let .video(movie, reviewedFaces, timeline):
                 let shared = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
                                                                 distributeByPerson: distribute)
@@ -358,12 +385,6 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     throw StoreError.streamVideoPublicationBlocked(pocketID)
                 }
             }
-            // Still path: FaceRegionSidecar JSON (legacy transitional still wire — same plane pending).
-            let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: blurredPersonIDs)
-            let faceRegions = try sidecar.encoded()
-            // 3. Seal: fresh per-blob key, media bytes under it, key wrapped under the recovered group key.
-            return try StreamCrypto.sealWithGroupKey(plaintext: plaintext, faceRegions: faceRegions,
-                                                     groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
         }.value
 
         // (d) Signed upload slot from the edge fn, then upload the ciphertext to the bucket. The upload reports
@@ -548,8 +569,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             do {
                 let jpeg: Data = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
-                    // §11.2.1 stream-envelope-v1 path (video): fail loud if envelope present but open fails.
-                    // Stills may still be legacy BlobCrypto combined until stills migrate to the same plane.
+                    // §11.2.1 stream-envelope-v1 path (still + video): fail loud if envelope present but open fails.
+                    // Pre-break BlobCrypto stills remain openable until the destructive §11.2.1 wipe (ADR-0038).
                     if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext) {
                         guard let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
                               let sidecarB64,
@@ -557,12 +578,19 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         else {
                             throw StreamEnvelopeCrypto.Error.malformedTransport
                         }
-                        let opened = try StreamEnvelopeCrypto.openVideo(
+                        let opened = try StreamEnvelopeCrypto.openPublication(
                             payloadEnvelope: ciphertext,
                             sidecarEnvelope: sidecar,
                             transportWrap: wrap,
                             groupKey: groupKey)
-                        return opened.mediaComponentCBOR
+                        switch opened.mediaKind {
+                        case 0:
+                            return try StreamStillWire.decodeStillComponentJPEG(opened.mediaComponentCBOR)
+                        case 1:
+                            return opened.mediaComponentCBOR
+                        default:
+                            throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
+                        }
                     }
                     // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
                     // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the

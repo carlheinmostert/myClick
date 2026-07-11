@@ -8,7 +8,7 @@ import Foundation
 ///
 /// Caps, `video-component-v1`, and `observation-sidecar-video-v1` land here. Outer seal for new
 /// video publishes is `StreamEnvelopeCrypto` (`stream-envelope-v1` + HKDF `K_payload`/`K_sidecar`
-/// + Stream-epoch wrap). Stills remain on the transitional BlobCrypto plane until migrated.
+/// + Stream-epoch wrap). Stills use the same envelope plane via `StreamStillWire`.
 /// Video MUST NOT seal raw MOV bytes or still `FaceRegionSidecar` JSON.
 enum StreamVideoWire {
 

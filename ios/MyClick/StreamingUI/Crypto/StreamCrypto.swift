@@ -9,7 +9,11 @@ import CryptoKit
 // ratchet, identity-key ECDH on the Secure Enclave). It does NO networking; the relay client owns the
 // upload/download and hands StreamCrypto only bytes + ids.
 //
-// THE TWO HALVES (PROTOCOL.md §11.3):
+// THE TWO HALVES (PROTOCOL.md §11.3 — **legacy BlobCrypto plane**):
+//
+//   New Stream publishes (still + video) MUST use `StreamEnvelopeCrypto` (§11.2.1).
+//   This type remains for (a) unit tests of the old plane and (b) receive of pre-break
+//   BlobCrypto stills until the destructive wipe (ADR-0038). Do not wire new publishes here.
 //
 //   PUBLISH (seal):  mint a fresh per-blob CONTENT key → seal the obscured JPEG under it (the ciphertext
 //                    uploaded to the `stream-blobs` bucket) → WRAP the content key under the Click's

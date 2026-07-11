@@ -1,4 +1,6 @@
+import CoreGraphics
 import CryptoKit
+import ImageIO
 import XCTest
 @testable import MyClick
 
@@ -138,6 +140,45 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
             groupKey: groupKey))
     }
 
+    func test_sealOpen_stillRoundTrip() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let blobKey = SymmetricKey(data: Data((0..<32).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 32, height: 24)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context,
+            stillComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            blobKey: blobKey,
+            payloadNonce: Data(repeating: 0x41, count: 12),
+            sidecarNonce: Data(repeating: 0x42, count: 12),
+            wrapNonce: Data(repeating: 0x43, count: 12))
+
+        XCTAssertTrue(StreamEnvelopeCrypto.looksLikeEnvelope(sealed.payloadEnvelope))
+        let opened = try StreamEnvelopeCrypto.openPublication(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey)
+        XCTAssertEqual(opened.mediaKind, 0)
+        XCTAssertEqual(try StreamStillWire.decodeStillComponentJPEG(opened.mediaComponentCBOR), jpeg)
+        XCTAssertEqual(opened.sidecarCBOR, sidecar)
+
+        // openVideo must fail-loud on still.
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openVideo(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey))
+    }
+
     func test_aad_bindsPublisherDevice() throws {
         let context = try makeContext()
         let otherDevice = UUID(uuidString: "88888888-8888-4888-8888-888888888888")!
@@ -162,5 +203,23 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
             rootExpiresAt: 1_700_000_000,
             consentEpoch: 0,
             subjectTags: [subjectTag])
+    }
+
+    private static func makeTestJPEG(width: Int, height: Int) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let image = ctx.makeImage()
+        else { throw StreamStillWire.WireError.unreadableImage }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data, "public.jpeg" as CFString, 1, nil)
+        else { throw StreamStillWire.WireError.unreadableImage }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw StreamStillWire.WireError.unreadableImage }
+        return data as Data
     }
 }

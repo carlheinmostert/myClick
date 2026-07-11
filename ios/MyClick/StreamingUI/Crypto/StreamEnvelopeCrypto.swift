@@ -6,14 +6,18 @@ import Foundation
 /// Derives `K_payload` / `K_sidecar` / `K_stream_wrap` via HKDF, authenticates with exact
 /// `ENCODE` AAD, and emits `stream-envelope-v1` + `sidecar-envelope-v1` + `stream-key-wrap-v1`.
 ///
-/// Pre-production bridges (explicit, fail-loud, not silent legacy parsers):
+/// Pre-production bridges (explicit, fail-loud — see ADR-0038):
 /// - **Stream epoch bootstrap:** `K_stream_epoch` is HKDF-derived from the Click group key under
-///   a dedicated info label until §6.2.2 recipient wraps land. History exclusion is incomplete
-///   under this bootstrap; membership rotation must mint a real epoch before production.
+///   a dedicated info label. PROTOCOL §6.2.2 requires an independent random epoch key + recipient
+///   wraps; this bootstrap is **not** history-excluding. Real §6.2.2 must land before production.
 /// - **Transport binding:** current deliver RPC lacks full `delivery-record-v1`, so the wrap
 ///   bytes carry a cleartext binding map beside `stream-key-wrap-v1` so the recipient can
 ///   reconstruct AAD. Crypto remains AAD-bound; the binding is not secret (same fields the
-///   relay row will eventually return).
+///   delivery record will eventually return).
+///
+/// New still **and** video publishes share this plane (`media-kind` 0 / 1). Legacy BlobCrypto
+/// publish is closed for Stream; receive may still open pre-break BlobCrypto stills until the
+/// destructive §11.2.1 wipe.
 enum StreamEnvelopeCrypto {
 
     /// Deployment world id (public, immutable). Pre-production constant until multi-world exists.
@@ -37,6 +41,8 @@ enum StreamEnvelopeCrypto {
         case contextMismatch
         case malformedTransport
         case videoOnlyRequired
+        case stillOnlyRequired
+        case unsupportedMediaKind
 
         var description: String {
             switch self {
@@ -46,7 +52,9 @@ enum StreamEnvelopeCrypto {
             case .authenticationFailed: return "Stream envelope AEAD authentication failed"
             case .contextMismatch: return "Stream envelope bound context mismatch"
             case .malformedTransport: return "Stream envelope transport wrap malformed"
-            case .videoOnlyRequired: return "Stream video publish requires stream-envelope-v1 (no legacy BlobCrypto)"
+            case .videoOnlyRequired: return "Stream envelope open expected video media-kind"
+            case .stillOnlyRequired: return "Stream envelope open expected still media-kind"
+            case .unsupportedMediaKind: return "Stream envelope unsupported media-kind"
             }
         }
     }
@@ -244,6 +252,33 @@ enum StreamEnvelopeCrypto {
 
     // MARK: - Seal / open
 
+    /// Seal a still publication: media-manifest (kind=still) + observation-sidecar under HKDF keys.
+    static func sealStill(
+        context: PublicationContext,
+        stillComponentCBOR: Data,
+        observationSidecarCBOR: Data,
+        groupKey: SymmetricKey,
+        groupKeyVersionID: UUID,
+        blobKey: SymmetricKey = SymmetricKey(size: .bits256),
+        payloadNonce: Data? = nil,
+        sidecarNonce: Data? = nil,
+        wrapNonce: Data? = nil
+    ) throws -> SealedPublication {
+        let mediaDigest = try mediaDigest(fromStillComponent: stillComponentCBOR)
+        return try sealPublication(
+            context: context,
+            mediaKind: 0,
+            mediaDigest: mediaDigest,
+            componentCBOR: stillComponentCBOR,
+            observationSidecarCBOR: observationSidecarCBOR,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            blobKey: blobKey,
+            payloadNonce: payloadNonce,
+            sidecarNonce: sidecarNonce,
+            wrapNonce: wrapNonce)
+    }
+
     /// Seal a video publication: media-manifest (kind=video) + observation-sidecar-video under HKDF keys.
     static func sealVideo(
         context: PublicationContext,
@@ -257,13 +292,136 @@ enum StreamEnvelopeCrypto {
         wrapNonce: Data? = nil
     ) throws -> SealedPublication {
         let mediaDigest = try mediaDigest(fromVideoComponent: videoComponentCBOR)
-        let sidecarDigest = Data(SHA256.hash(data: observationSidecarCBOR))
-        let manifest = try encodeMediaManifest(
+        return try sealPublication(
             context: context,
             mediaKind: 1,
             mediaDigest: mediaDigest,
+            componentCBOR: videoComponentCBOR,
+            observationSidecarCBOR: observationSidecarCBOR,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            blobKey: blobKey,
+            payloadNonce: payloadNonce,
+            sidecarNonce: sidecarNonce,
+            wrapNonce: wrapNonce)
+    }
+
+    /// Open any v1 Stream envelope (still or video). Fail-loud on unknown kind.
+    static func openPublication(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let transport = try decodeTransportWrap(transportWrap)
+        let context = transport.context
+        let streamEpochKey = bootstrapStreamEpochKey(
+            groupKey: groupKey,
+            worldID: context.worldID,
+            clickID: context.clickID,
+            streamEpochID: transport.streamEpochID)
+        let kWrap = deriveWrapKey(
+            streamEpochKey: streamEpochKey,
+            context: context,
+            streamEpochID: transport.streamEpochID,
+            streamEpochGeneration: transport.streamEpochGeneration,
+            groupKeyVersionID: transport.groupKeyVersionID)
+        let blobKey = try openKeyWrap(
+            transport.keyWrap,
+            wrapKey: kWrap,
+            aad: context.wrapAAD(
+                streamEpochID: transport.streamEpochID,
+                streamEpochGeneration: transport.streamEpochGeneration,
+                groupKeyVersionID: transport.groupKeyVersionID))
+
+        let kPayload = derivePayloadKey(blobKey: blobKey, context: context)
+        let manifestPlain = try openEnvelope(
+            payloadEnvelope, key: kPayload, aad: context.payloadAAD, kind: .payload)
+        let parsed = try decodeMediaManifest(manifestPlain, expectedContext: context)
+        guard parsed.mediaKind == 0 || parsed.mediaKind == 1 else {
+            throw Error.unsupportedMediaKind
+        }
+
+        let kSidecar = deriveSidecarKey(blobKey: blobKey, context: context)
+        let sidecarPlain = try openEnvelope(
+            sidecarEnvelope,
+            key: kSidecar,
+            aad: context.sidecarAAD(mediaDigest: parsed.mediaDigest, sidecarDigest: parsed.sidecarDigest),
+            kind: .sidecar)
+        let actualSidecarDigest = Data(SHA256.hash(data: sidecarPlain))
+        guard actualSidecarDigest == parsed.sidecarDigest else { throw Error.contextMismatch }
+        guard case let .map(sideMap) = try DeterministicCBOR.decode(sidecarPlain),
+              case let .bstr(sideMediaDigest)? = sideMap[1],
+              sideMediaDigest == parsed.mediaDigest
+        else { throw Error.contextMismatch }
+
+        return OpenedPublication(
+            context: context,
+            mediaKind: parsed.mediaKind,
+            mediaComponentCBOR: parsed.componentCBOR,
+            sidecarCBOR: sidecarPlain,
+            mediaDigest: parsed.mediaDigest,
+            sidecarDigest: parsed.sidecarDigest)
+    }
+
+    static func openStill(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let opened = try openPublication(
+            payloadEnvelope: payloadEnvelope,
+            sidecarEnvelope: sidecarEnvelope,
+            transportWrap: transportWrap,
+            groupKey: groupKey)
+        guard opened.mediaKind == 0 else { throw Error.stillOnlyRequired }
+        return opened
+    }
+
+    static func openVideo(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let opened = try openPublication(
+            payloadEnvelope: payloadEnvelope,
+            sidecarEnvelope: sidecarEnvelope,
+            transportWrap: transportWrap,
+            groupKey: groupKey)
+        guard opened.mediaKind == 1 else { throw Error.videoOnlyRequired }
+        return opened
+    }
+
+    /// True when bucket bytes look like `stream-envelope-v1` (CBOR map), not legacy BlobCrypto combined.
+    static func looksLikeEnvelope(_ data: Data) -> Bool {
+        guard let first = data.first else { return false }
+        return (first >> 5) == 5
+    }
+
+    // MARK: - Shared seal
+
+    private static func sealPublication(
+        context: PublicationContext,
+        mediaKind: UInt64,
+        mediaDigest: Data,
+        componentCBOR: Data,
+        observationSidecarCBOR: Data,
+        groupKey: SymmetricKey,
+        groupKeyVersionID: UUID,
+        blobKey: SymmetricKey,
+        payloadNonce: Data?,
+        sidecarNonce: Data?,
+        wrapNonce: Data?
+    ) throws -> SealedPublication {
+        let sidecarDigest = Data(SHA256.hash(data: observationSidecarCBOR))
+        let manifest = try encodeMediaManifest(
+            context: context,
+            mediaKind: mediaKind,
+            mediaDigest: mediaDigest,
             sidecarDigest: sidecarDigest,
-            componentCBOR: videoComponentCBOR)
+            componentCBOR: componentCBOR)
 
         let streamEpochID = bootstrapStreamEpochID(forClick: context.clickID)
         let streamEpochGeneration: UInt32 = 1
@@ -315,67 +473,6 @@ enum StreamEnvelopeCrypto {
             clientPublicationID: context.clientPublicationID,
             streamEpochID: streamEpochID,
             streamEpochGeneration: streamEpochGeneration)
-    }
-
-    static func openVideo(
-        payloadEnvelope: Data,
-        sidecarEnvelope: Data,
-        transportWrap: Data,
-        groupKey: SymmetricKey
-    ) throws -> OpenedPublication {
-        let transport = try decodeTransportWrap(transportWrap)
-        let context = transport.context
-        let streamEpochKey = bootstrapStreamEpochKey(
-            groupKey: groupKey,
-            worldID: context.worldID,
-            clickID: context.clickID,
-            streamEpochID: transport.streamEpochID)
-        let kWrap = deriveWrapKey(
-            streamEpochKey: streamEpochKey,
-            context: context,
-            streamEpochID: transport.streamEpochID,
-            streamEpochGeneration: transport.streamEpochGeneration,
-            groupKeyVersionID: transport.groupKeyVersionID)
-        let blobKey = try openKeyWrap(
-            transport.keyWrap,
-            wrapKey: kWrap,
-            aad: context.wrapAAD(
-                streamEpochID: transport.streamEpochID,
-                streamEpochGeneration: transport.streamEpochGeneration,
-                groupKeyVersionID: transport.groupKeyVersionID))
-
-        let kPayload = derivePayloadKey(blobKey: blobKey, context: context)
-        let manifestPlain = try openEnvelope(
-            payloadEnvelope, key: kPayload, aad: context.payloadAAD, kind: .payload)
-        let parsed = try decodeMediaManifest(manifestPlain, expectedContext: context)
-        guard parsed.mediaKind == 1 else { throw Error.videoOnlyRequired }
-
-        let kSidecar = deriveSidecarKey(blobKey: blobKey, context: context)
-        let sidecarPlain = try openEnvelope(
-            sidecarEnvelope,
-            key: kSidecar,
-            aad: context.sidecarAAD(mediaDigest: parsed.mediaDigest, sidecarDigest: parsed.sidecarDigest),
-            kind: .sidecar)
-        let actualSidecarDigest = Data(SHA256.hash(data: sidecarPlain))
-        guard actualSidecarDigest == parsed.sidecarDigest else { throw Error.contextMismatch }
-        guard case let .map(sideMap) = try DeterministicCBOR.decode(sidecarPlain),
-              case let .bstr(sideMediaDigest)? = sideMap[1],
-              sideMediaDigest == parsed.mediaDigest
-        else { throw Error.contextMismatch }
-
-        return OpenedPublication(
-            context: context,
-            mediaKind: parsed.mediaKind,
-            mediaComponentCBOR: parsed.componentCBOR,
-            sidecarCBOR: sidecarPlain,
-            mediaDigest: parsed.mediaDigest,
-            sidecarDigest: parsed.sidecarDigest)
-    }
-
-    /// True when bucket bytes look like `stream-envelope-v1` (CBOR map), not legacy BlobCrypto combined.
-    static func looksLikeEnvelope(_ data: Data) -> Bool {
-        guard let first = data.first else { return false }
-        return (first >> 5) == 5
     }
 
     // MARK: - Envelope AEAD
@@ -554,6 +651,11 @@ enum StreamEnvelopeCrypto {
             mediaDigest: mediaDigest,
             sidecarDigest: sidecarDigest,
             componentCBOR: componentCBOR)
+    }
+
+    private static func mediaDigest(fromStillComponent componentCBOR: Data) throws -> Data {
+        let image = try StreamStillWire.decodeStillComponentJPEG(componentCBOR)
+        return Data(SHA256.hash(data: image))
     }
 
     private static func mediaDigest(fromVideoComponent componentCBOR: Data) throws -> Data {
