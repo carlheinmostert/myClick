@@ -1,7 +1,7 @@
 import XCTest
 @testable import MyClick
 
-/// X21 — Option C scrub bucket strip: fraction → `bucketLabel` mapping + settle-duration contract.
+/// X21 — Option C scrub bucket strip: fraction → `bucketLabel` mapping + settle-duration + Island / scroll contract.
 @MainActor
 final class StreamScrubBucketStripTests: XCTestCase {
 
@@ -14,6 +14,36 @@ final class StreamScrubBucketStripTests: XCTestCase {
         XCTAssertEqual(StreamScrubBucketStripTiming.settleDuration, 0.3, accuracy: 1e-9)
         XCTAssertLessThan(StreamScrubBucketStripTiming.appearDuration,
                           StreamScrubBucketStripTiming.settleDuration)
+    }
+
+    func test_scrubStripLayout_topInset_clearsIslandWithSafeTop() {
+        let screenH: CGFloat = 852
+        let safeTop: CGFloat = 59
+        let inset = StreamScrubBucketStripLayout.topInset(safeTop: safeTop, screenHeight: screenH)
+        XCTAssertEqual(inset, safeTop, accuracy: 0.01,
+                       "reported safeTop above floor must win")
+        XCTAssertGreaterThan(inset, screenH * StreamScrubBucketStripLayout.islandHeightFloorFraction)
+    }
+
+    func test_scrubStripLayout_topInset_floorsUnderReportedSafeTop() {
+        let screenH: CGFloat = 852
+        let floor = screenH * StreamScrubBucketStripLayout.islandHeightFloorFraction
+        let inset = StreamScrubBucketStripLayout.topInset(safeTop: 0, screenHeight: screenH)
+        XCTAssertEqual(inset, floor, accuracy: 0.01,
+                       "zero safeTop (nested/ignored-safe-area) still clears Island via glass-fraction floor")
+        XCTAssertEqual(
+            StreamScrubBucketStripLayout.islandHeightFloorFraction,
+            ProvenanceLoupeChrome.islandHeightFloorFraction,
+            accuracy: 1e-9,
+            "same Island floor as provenance / laser-beam")
+    }
+
+    func test_scrubStripLayout_isActive_duringThumbOrFeedScroll() {
+        XCTAssertTrue(StreamScrubBucketStripLayout.isActive(isDraggingThumb: true, feedIsScrolling: false))
+        XCTAssertTrue(StreamScrubBucketStripLayout.isActive(isDraggingThumb: false, feedIsScrolling: true),
+                      "normal finger-drag scroll must present the strip, not only spine scrub")
+        XCTAssertTrue(StreamScrubBucketStripLayout.isActive(isDraggingThumb: true, feedIsScrolling: true))
+        XCTAssertFalse(StreamScrubBucketStripLayout.isActive(isDraggingThumb: false, feedIsScrolling: false))
     }
 
     func test_scrubBucketLabel_feedLevel_mapsFractionToPhotoTime() async throws {

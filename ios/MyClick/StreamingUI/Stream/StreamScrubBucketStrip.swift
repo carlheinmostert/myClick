@@ -3,26 +3,49 @@ import UIKit
 
 // MARK: - StreamScrubBucketStrip (X21 — Option C)
 //
-// Sticky glass strip pinned under the safe area while the timeline-spine thumb is scrubbing. Shows the
-// active bucket's time label (`StreamViewModel.scrubBucketLabel`) and settles out ~0.3s on release.
-// NOT a spine-attached caption and NOT in-feed header emphasis — a dedicated top-of-feed overlay so
-// scrub context stays visible even when the active bucket header has scrolled off-screen.
+// Sticky glass strip pinned under the safe area while the timeline is being scrubbed — either via the
+// left-spine thumb OR normal finger-drag scroll on the feed. Shows the active bucket's time label
+// (`StreamViewModel.scrubBucketLabel`) and settles out ~0.3s when motion stops. NOT a spine-attached
+// caption and NOT in-feed header emphasis — a dedicated top-of-feed overlay so scrub context stays
+// visible even when the active bucket header has scrolled off-screen.
+//
+// Island clearance matches provenance / laser-beam discipline: always apply floored safe-top so a
+// nested GeometryReader reporting `.zero` insets cannot park the strip under the Dynamic Island.
 
 /// Settle / appear durations for the scrub strip. Factored so tests can pin the contract without hosting UI.
 enum StreamScrubBucketStripTiming {
-    /// Appear while the thumb is down.
+    /// Appear while scrubbing / scrolling.
     static let appearDuration: TimeInterval = 0.18
-    /// Settle back after thumb release (~0.3s; may coincide with the spine idle-collapse).
+    /// Settle back after release / scroll idle (~0.3s; may coincide with the spine idle-collapse).
     static let settleDuration: TimeInterval = 0.3
     /// Reduce Motion — opacity only, slightly snappier, no scale.
     static let reduceMotionDuration: TimeInterval = 0.25
 }
 
-/// The glass strip chrome. Parent supplies the live `label` + `isDragging` (grid path observes the spine
+/// Pure layout for pinning the strip under the Dynamic Island (X21 Fail on 1616).
+enum StreamScrubBucketStripLayout {
+    /// Same floor as `ProvenanceLoupeChrome` / Light Table laser beam — clears Island when safeTop under-reports.
+    static let islandHeightFloorFraction: CGFloat = 0.055
+
+    /// Top inset from glass top to the strip's leading edge. Always clears Island; never skips when nested
+    /// readers report zero insets.
+    static func topInset(safeTop: CGFloat, screenHeight: CGFloat) -> CGFloat {
+        max(safeTop, screenHeight * islandHeightFloorFraction)
+    }
+
+    /// Whether the strip should be presented — spine thumb scrub OR normal feed scroll (finger drag).
+    static func isActive(isDraggingThumb: Bool, feedIsScrolling: Bool) -> Bool {
+        isDraggingThumb || feedIsScrolling
+    }
+}
+
+/// The glass strip chrome. Parent supplies the live `label` + `isActive` (grid path observes the spine
 /// scroll bridge so fraction ticks don't invalidate the whole Stream).
 struct StreamScrubBucketStrip: View {
     let label: String
-    let isDragging: Bool
+    let isActive: Bool
+    /// Glass-top → strip-top clearance (Island). Parent computes via `StreamScrubBucketStripLayout.topInset`.
+    var topInset: CGFloat = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var presented = false
@@ -30,27 +53,28 @@ struct StreamScrubBucketStrip: View {
 
     var body: some View {
         stripContent
+            .padding(.top, topInset)
             .opacity(presented && !label.isEmpty ? 1 : 0)
             .allowsHitTesting(false)
             .accessibilityHidden(!(presented && !label.isEmpty))
-            .onChange(of: isDragging) { _, dragging in
+            .onChange(of: isActive) { _, active in
                 let duration = reduceMotion
                     ? StreamScrubBucketStripTiming.reduceMotionDuration
-                    : (dragging
+                    : (active
                        ? StreamScrubBucketStripTiming.appearDuration
                        : StreamScrubBucketStripTiming.settleDuration)
                 withAnimation(.easeOut(duration: duration)) {
-                    presented = dragging
+                    presented = active
                 }
-                if !dragging { lastAnnouncedLabel = "" }
+                if !active { lastAnnouncedLabel = "" }
             }
             .onChange(of: label) { _, new in
-                guard isDragging, !new.isEmpty, new != lastAnnouncedLabel else { return }
+                guard isActive, !new.isEmpty, new != lastAnnouncedLabel else { return }
                 lastAnnouncedLabel = new
                 UIAccessibility.post(notification: .announcement, argument: new)
             }
             .onAppear {
-                if isDragging { presented = true }
+                if isActive { presented = true }
             }
     }
 
@@ -91,13 +115,14 @@ struct StreamScrubBucketStrip: View {
 struct StreamScrubBucketStripHost: View {
     @ObservedObject var model: StreamViewModel
     @ObservedObject var scroll: StreamSpineScrollBridge
-    var isDragging: Bool
+    var isActive: Bool
+    var topInset: CGFloat = 0
     /// Eager-feed path: pass the local `@State` fraction so we don't need the spine bridge.
     var fractionOverride: CGFloat? = nil
 
     var body: some View {
         let frac = fractionOverride ?? scroll.fraction
         let label = model.scrubBucketLabel(forFraction: frac)
-        StreamScrubBucketStrip(label: label, isDragging: isDragging)
+        StreamScrubBucketStrip(label: label, isActive: isActive, topInset: topInset)
     }
 }

@@ -218,11 +218,16 @@ struct StreamView: View {
             // subtraction is the single feed-width source update the full-width feed needs — keep the two reads
             // identical or the marks mis-size / the zoomed clip fix breaks.)
             let gridContentWidth = max(0, root.size.width - Self.contentHPadding * 2)
+            // X21 — strip Island clearance. Prefer the root reader's safeTop; floor via
+            // `StreamScrubBucketStripLayout` when a nested/ignored-safe-area surface under-reports (same
+            // provenance / laser-beam discipline).
+            let scrubStripTopInset = StreamScrubBucketStripLayout.topInset(
+                safeTop: root.safeAreaInsets.top, screenHeight: root.size.height)
             // The Stream content ZStack and the floating-pill overlay are factored into sub-views so this `body`
             // stays a SHORT modifier chain — the prior single mega-expression here tripped SourceKit's "unable
             // to type-check this expression in reasonable time" (the Item-4 overlays + onAppear growth pushed it
             // over). Smaller, separately-typed sub-views keep the build fast and robust.
-            streamContent(gridContentWidth: gridContentWidth)
+            streamContent(gridContentWidth: gridContentWidth, scrubStripTopInset: scrubStripTopInset)
             // K37b (device retest #2) — COLD-START LOADING INDICATOR, hoisted to a BODY-LEVEL overlay so it is
             // GUARANTEED above the `UICollectionView` grid (a sibling inside `streamContent`'s ZStack, which the
             // grid's own opaque-ish tiles could otherwise sit over) and is in the tree from the first frame the
@@ -648,7 +653,7 @@ struct StreamView: View {
     /// status banner, and the DEBUG auto-track HUD. Factored out of `body` so each is its own (smaller) typed
     /// expression — the combined mega-chain tripped SourceKit's type-check timeout once the Item-4 overlays
     /// landed.
-    private func streamContent(gridContentWidth: CGFloat) -> some View {
+    private func streamContent(gridContentWidth: CGFloat, scrubStripTopInset: CGFloat) -> some View {
         ZStack(alignment: .top) {
             StreamingTheme.Palette.bg.ignoresSafeArea()
 
@@ -704,26 +709,31 @@ struct StreamView: View {
                     .transition(.opacity)
             }
 
-            // X21 Option C — sticky top-of-feed glass strip while the spine thumb is scrubbing. Localized
-            // overlay (own host view) so empty-state work elsewhere in this ZStack merges cleanly.
-            scrubBucketStripOverlay
+            // X21 Option C — sticky top-of-feed glass strip while scrubbing (spine thumb OR normal feed
+            // scroll). Localized overlay so empty-state work elsewhere in this ZStack merges cleanly.
+            scrubBucketStripOverlay(topInset: scrubStripTopInset)
         }
     }
 
-    /// X21 — Option C scrub bucket strip. Grid path observes `spineScroll` so fraction ticks stay cheap;
-    /// eager path reads the local `@State` fraction.
+    /// X21 — Option C scrub bucket strip. Active during spine-thumb scrub OR normal feed scroll
+    /// (`feedIsScrolling`). Grid path observes `spineScroll` so fraction ticks stay cheap; eager path
+    /// reads the local `@State` fraction. `topInset` clears the Dynamic Island (provenance discipline).
     @ViewBuilder
-    private var scrubBucketStripOverlay: some View {
+    private func scrubBucketStripOverlay(topInset: CGFloat) -> some View {
+        let active = StreamScrubBucketStripLayout.isActive(
+            isDraggingThumb: isDraggingThumb, feedIsScrolling: model.feedIsScrolling)
         if useGridFeed {
             StreamScrubBucketStripHost(
                 model: model,
                 scroll: model.spineScroll,
-                isDragging: isDraggingThumb
+                isActive: active,
+                topInset: topInset
             )
         } else {
             StreamScrubBucketStrip(
                 label: model.scrubBucketLabel(forFraction: scrollFraction),
-                isDragging: isDraggingThumb
+                isActive: active,
+                topInset: topInset
             )
         }
     }
