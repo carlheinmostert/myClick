@@ -363,19 +363,53 @@
     if (ev.key === "Escape") closeGlossaryPopup();
   });
 
-  function renderDiagram(pack, diagramId) {
-    const d = diagramById(pack, diagramId);
-    if (!d) return "";
+  function sanitizeSvgMarkup(svgText) {
+    const template = document.createElement("template");
+    template.innerHTML = String(svgText || "").trim();
+    const svg = template.content.querySelector("svg");
+    if (!svg) return null;
+    const banned = new Set([
+      "SCRIPT", "FOREIGNOBJECT", "IFRAME", "OBJECT", "EMBED",
+    ]);
+    Array.from(svg.querySelectorAll("*")).forEach(function (node) {
+      if (banned.has(node.tagName)) {
+        node.remove();
+        return;
+      }
+      Array.from(node.attributes).forEach(function (attribute) {
+        const name = attribute.name.toLowerCase();
+        const value = String(attribute.value || "");
+        if (name.startsWith("on") || /javascript:/i.test(value)) {
+          node.removeAttribute(attribute.name);
+          return;
+        }
+        if ((name === "href" || name === "xlink:href") && value && value.charAt(0) !== "#") {
+          node.removeAttribute(attribute.name);
+        }
+      });
+    });
+    Array.from(svg.attributes).forEach(function (attribute) {
+      const name = attribute.name.toLowerCase();
+      if (name.startsWith("on") || /javascript:/i.test(attribute.value || "")) {
+        svg.removeAttribute(attribute.name);
+      }
+    });
+    return svg;
+  }
+
+  function renderDiagramSnapshot(diagram, options) {
+    if (!diagram || !diagram.id) return document.createDocumentFragment();
+    const opts = options || {};
     const wrap = document.createElement("div");
     wrap.className = "diagram-wrap";
     wrap.setAttribute("role", "group");
-    wrap.setAttribute("aria-label", d.alt || diagramId);
-    wrap.setAttribute("data-help-block-id", d.reviewBlockId || "");
-    wrap.setAttribute("data-help-content-hash", d.contentHash || "");
-    wrap.setAttribute("data-help-media-identity", "diagram:" + d.id);
-    wrap.innerHTML = d.svg;
-    const hotspots = d.hotspots || [];
-    hotspots.forEach((hs) => {
+    wrap.setAttribute("aria-label", diagram.alt || diagram.id);
+    wrap.setAttribute("data-help-block-id", diagram.reviewBlockId || "");
+    wrap.setAttribute("data-help-content-hash", diagram.contentHash || "");
+    wrap.setAttribute("data-help-media-identity", "diagram:" + diagram.id);
+    const svg = sanitizeSvgMarkup(diagram.svg);
+    if (svg) wrap.appendChild(svg);
+    (diagram.hotspots || []).forEach(function (hs) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "diagram-hotspot";
@@ -385,7 +419,11 @@
       btn.style.height = hs.h * 100 + "%";
       btn.title = hs.label || hs.atomId;
       btn.setAttribute("aria-label", (hs.label || "Open") + ": " + hs.atomId);
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", function () {
+        if (typeof opts.onHotspot === "function") {
+          opts.onHotspot(hs);
+          return;
+        }
         location.href = atomHref(hs.atomId, true);
       });
       wrap.appendChild(btn);
@@ -393,11 +431,17 @@
     const cap = document.createElement("p");
     cap.className = "diagram-caption";
     cap.textContent =
-      d.alt || "Interactive diagram — tap a region for a related topic.";
+      diagram.alt || "Interactive diagram — tap a region for a related topic.";
     const frag = document.createDocumentFragment();
     frag.appendChild(wrap);
     frag.appendChild(cap);
     return frag;
+  }
+
+  function renderDiagram(pack, diagramId) {
+    const d = diagramById(pack, diagramId);
+    if (!d) return document.createDocumentFragment();
+    return renderDiagramSnapshot(d);
   }
 
   async function mountIndex() {
@@ -647,12 +691,15 @@
     mountAtom,
     mountArticle,
     loadPack,
+    renderDiagramSnapshot,
     _test: {
       bindGlossary,
       closeGlossaryPopup,
       indexGlossary,
       openGlossaryPopup,
       resolveGlossaryLabel,
+      renderDiagramSnapshot,
+      sanitizeSvgMarkup,
     },
   };
 

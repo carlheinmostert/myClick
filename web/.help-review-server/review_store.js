@@ -90,28 +90,27 @@ function comparisonChildAnnotation(input, comparison) {
   const after = comparison.after.atom;
   let target = (after.blocks || []).find((block) => block.id === blockId);
   let mediaIdentity = cleanString(input.mediaIdentity, 256, false);
-  if (!target && after.diagramSnapshot &&
-      after.diagramSnapshot.reviewBlockId === blockId) {
-    const expectedMedia = "diagram:" + after.diagramSnapshot.id;
+  const diagrams = diagramSnapshotsFor(after);
+  const matchedDiagram = diagrams.find((diagram) => diagram.reviewBlockId === blockId);
+  if (!target && matchedDiagram) {
+    const expectedMedia = "diagram:" + matchedDiagram.id;
     if (mediaIdentity && mediaIdentity !== expectedMedia) {
       throw new Error("media identity does not match durable After snapshot");
     }
     mediaIdentity = expectedMedia;
     target = {
       id: blockId,
-      contentHash: after.diagramSnapshot.contentHash,
-      snapshot: after.diagramSnapshot.alt || after.diagramSnapshot.id,
+      contentHash: matchedDiagram.contentHash,
+      snapshot: matchedDiagram.alt || matchedDiagram.id,
     };
   }
   if (!target) throw new Error("block is not present in the durable After snapshot");
   if (mediaIdentity) {
-    const expectedDiagram = after.diagramSnapshot &&
-      "diagram:" + after.diagramSnapshot.id;
     if (mediaIdentity.startsWith("diagram:")) {
-      if (
-        mediaIdentity !== expectedDiagram ||
-        blockId !== after.diagramSnapshot.reviewBlockId
-      ) throw new Error("media identity is not present in the durable After snapshot");
+      const diagram = diagrams.find((item) => "diagram:" + item.id === mediaIdentity);
+      if (!diagram || blockId !== diagram.reviewBlockId) {
+        throw new Error("media identity is not present in the durable After snapshot");
+      }
     } else {
       const match = /^concept-icon:([a-z0-9][a-z0-9:-]{0,127})$/.exec(mediaIdentity);
       const iconId = match && match[1];
@@ -232,25 +231,52 @@ function validateAtomSnapshot(input, expectedId) {
       };
     }),
   };
-  if (input.diagramSnapshot) {
-    const diagram = input.diagramSnapshot;
-    atom.diagramSnapshot = {
-      id: cleanString(diagram.id, 128, true),
-      alt: cleanString(diagram.alt, 4000, false),
-      svg: cleanString(diagram.svg, 120000, true),
-      reviewBlockId: cleanString(diagram.reviewBlockId, 64, true),
-      contentHash: cleanString(diagram.contentHash, 64, true),
-      hotspots: Array.isArray(diagram.hotspots) ? diagram.hotspots.slice(0, 100) : [],
-    };
-    if (
-      !ID.test(atom.diagramSnapshot.id) ||
-      !BLOCK_ID.test(atom.diagramSnapshot.reviewBlockId) ||
-      !HASH.test(atom.diagramSnapshot.contentHash)
-    ) {
-      throw new Error("invalid diagram snapshot");
-    }
+  const rawDiagrams = Array.isArray(input.diagramSnapshots)
+    ? input.diagramSnapshots
+    : input.diagramSnapshot
+      ? [input.diagramSnapshot]
+      : [];
+  if (rawDiagrams.length) {
+    if (rawDiagrams.length > 20) throw new Error("too many diagram snapshots");
+    atom.diagramSnapshots = rawDiagrams.map(validateDiagramSnapshot);
   }
   return atom;
+}
+
+function validateDiagramSnapshot(diagram) {
+  if (!diagram || typeof diagram !== "object" || Array.isArray(diagram)) {
+    throw new Error("invalid diagram snapshot");
+  }
+  const clean = {
+    id: cleanString(diagram.id, 128, true),
+    alt: cleanString(diagram.alt, 4000, false),
+    svg: cleanString(diagram.svg, 120000, true),
+    reviewBlockId: cleanString(diagram.reviewBlockId, 64, true),
+    contentHash: cleanString(diagram.contentHash, 64, true),
+    hotspots: Array.isArray(diagram.hotspots) ? diagram.hotspots.slice(0, 100) : [],
+  };
+  if (!ID.test(clean.id) || !BLOCK_ID.test(clean.reviewBlockId) || !HASH.test(clean.contentHash)) {
+    throw new Error("invalid diagram snapshot");
+  }
+  return clean;
+}
+
+function diagramSnapshotsFor(atom) {
+  if (!atom || typeof atom !== "object") return [];
+  if (Array.isArray(atom.diagramSnapshots) && atom.diagramSnapshots.length) {
+    return atom.diagramSnapshots;
+  }
+  return atom.diagramSnapshot ? [atom.diagramSnapshot] : [];
+}
+
+function isParsedComparisonMetadataComment(body) {
+  return Boolean(parseComparisonMetadata(body));
+}
+
+function visibleReviewComments(comments) {
+  return (comments || []).filter(function (comment) {
+    return !isParsedComparisonMetadataComment(comment && comment.body);
+  });
 }
 
 function reviewTargetMetadata(input, expectedId, allowedHubIds) {
@@ -617,7 +643,7 @@ async function listThreads(token, compositionId) {
         awaitingAgent: ownership.awaitingAgent,
         comparison,
         annotation,
-        comments: comments
+        comments: visibleReviewComments(comments)
           .map((comment) => ({
             id: comment.id,
             author: authorFor(comment.user, comment.author_association),
@@ -875,6 +901,9 @@ module.exports = {
   comparisonChildAnnotation,
   validateBaseline,
   validateAtomSnapshot,
+  validateDiagramSnapshot,
+  diagramSnapshotsFor,
+  visibleReviewComments,
   reviewTargetMetadata,
   previewUrlAllowed,
   validateComparisonMetadata,

@@ -105,13 +105,92 @@
         snapshot: (rendered.get(block.id) || {}).snapshot || "",
       });
     });
-    if (atom.diagram) {
-      snapshot.diagramSnapshot = JSON.parse(JSON.stringify(
-        (state.pack.diagrams || []).find(function (item) { return item.id === atom.diagram; }) || null
-      ));
+    if (atom.diagram || (Array.isArray(atom.diagrams) && atom.diagrams.length)) {
+      const ids = Array.isArray(atom.diagrams) && atom.diagrams.length
+        ? atom.diagrams
+        : [atom.diagram];
+      snapshot.diagramSnapshots = ids.map(function (diagramId) {
+        return JSON.parse(JSON.stringify(
+          (state.pack.diagrams || []).find(function (item) { return item.id === diagramId; }) || null
+        ));
+      }).filter(Boolean);
     }
     delete snapshot.diagram;
+    delete snapshot.diagrams;
     return snapshot;
+  }
+
+  function diagramSnapshotsFor(atom) {
+    if (!atom) return [];
+    if (Array.isArray(atom.diagramSnapshots) && atom.diagramSnapshots.length) {
+      return atom.diagramSnapshots;
+    }
+    return atom.diagramSnapshot ? [atom.diagramSnapshot] : [];
+  }
+
+  function sanitizeComparisonSvg(svgText) {
+    if (window.HelpApp && window.HelpApp._test && window.HelpApp._test.sanitizeSvgMarkup) {
+      return window.HelpApp._test.sanitizeSvgMarkup(svgText);
+    }
+    const template = document.createElement("template");
+    template.innerHTML = String(svgText || "").trim();
+    const svg = template.content.querySelector("svg");
+    if (!svg) return null;
+    Array.from(svg.querySelectorAll("script, foreignObject, iframe, object, embed")).forEach(
+      function (node) { node.remove(); }
+    );
+    Array.from(svg.querySelectorAll("*")).forEach(function (node) {
+      Array.from(node.attributes).forEach(function (attribute) {
+        const name = attribute.name.toLowerCase();
+        const value = String(attribute.value || "");
+        if (name.startsWith("on") || /javascript:/i.test(value)) {
+          node.removeAttribute(attribute.name);
+        }
+      });
+    });
+    return svg;
+  }
+
+  function renderDurableDiagram(diagram, options) {
+    if (window.HelpApp && typeof window.HelpApp.renderDiagramSnapshot === "function") {
+      return window.HelpApp.renderDiagramSnapshot(diagram, options);
+    }
+    if (!diagram || !diagram.id) return document.createDocumentFragment();
+    const wrap = el("div", "diagram-wrap");
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", diagram.alt || diagram.id);
+    wrap.dataset.helpBlockId = diagram.reviewBlockId || "";
+    wrap.dataset.helpContentHash = diagram.contentHash || "";
+    wrap.dataset.helpMediaIdentity = "diagram:" + diagram.id;
+    const svg = sanitizeComparisonSvg(diagram.svg);
+    if (svg) wrap.appendChild(svg);
+    (diagram.hotspots || []).forEach(function (hs) {
+      const btn = el("button", "diagram-hotspot");
+      btn.type = "button";
+      btn.style.left = hs.x * 100 + "%";
+      btn.style.top = hs.y * 100 + "%";
+      btn.style.width = hs.w * 100 + "%";
+      btn.style.height = hs.h * 100 + "%";
+      btn.title = hs.label || hs.atomId;
+      btn.setAttribute("aria-label", (hs.label || "Open") + ": " + hs.atomId);
+      btn.addEventListener("click", function () {
+        if (options && typeof options.onHotspot === "function") {
+          options.onHotspot(hs);
+          return;
+        }
+        location.href = "atom.html?id=" + encodeURIComponent(hs.atomId) +
+          "&from=" + encodeURIComponent("atom:" + (diagram.id || ""));
+      });
+      wrap.appendChild(btn);
+    });
+    const frag = document.createDocumentFragment();
+    frag.appendChild(wrap);
+    frag.appendChild(el(
+      "p",
+      "diagram-caption",
+      diagram.alt || "Interactive diagram — tap a region for a related topic."
+    ));
+    return frag;
   }
 
   function loginPrompt() {
@@ -544,21 +623,31 @@
       ));
     }
     article.appendChild(el("p", "help-summary", snapshot.summary || ""));
-    if (snapshot.diagramSnapshot) {
-      const diagram = el(
-        "p",
-        "review-comparison-diagram-note",
-        "Diagram: " + (snapshot.diagramSnapshot.alt || snapshot.diagramSnapshot.id)
-      );
-      diagram.setAttribute("role", "img");
-      if (label === "After") {
-        setTrustedReviewTarget(diagram, {
-          id: snapshot.diagramSnapshot.reviewBlockId,
-          contentHash: snapshot.diagramSnapshot.contentHash,
-          snapshot: snapshot.diagramSnapshot.alt || snapshot.diagramSnapshot.id,
-        }, "diagram:" + snapshot.diagramSnapshot.id);
-      }
-      article.appendChild(diagram);
+    const diagrams = diagramSnapshotsFor(snapshot);
+    const diagramSlot = el("div", "review-comparison-diagrams");
+    diagrams.forEach(function (diagram) {
+      diagramSlot.appendChild(renderDurableDiagram(diagram, {
+        onHotspot: function (hs) {
+          sessionStorage.setItem("helpReviewComparisonReturn", location.href);
+          location.href = "atom.html?id=" + encodeURIComponent(hs.atomId) +
+            "&from=" + encodeURIComponent("atom:" + snapshot.id) +
+            "&review=1";
+        },
+      }));
+    });
+    if (diagrams.length) article.appendChild(diagramSlot);
+    if (label === "After") {
+      diagramSlot.querySelectorAll(".diagram-wrap").forEach(function (wrap) {
+        const diagram = diagrams.find(function (item) {
+          return "diagram:" + item.id === wrap.dataset.helpMediaIdentity;
+        });
+        if (!diagram) return;
+        setTrustedReviewTarget(wrap, {
+          id: diagram.reviewBlockId,
+          contentHash: diagram.contentHash,
+          snapshot: diagram.alt || diagram.id,
+        }, "diagram:" + diagram.id);
+      });
     }
     const body = el("div", "help-prose");
     body.appendChild(safeAtomFragment(snapshot));
@@ -568,6 +657,7 @@
     }
     scroll.appendChild(article);
     pane.appendChild(scroll);
+    const isNewAtom = source === "not-present";
     rows.forEach(function (row, index) {
       const block = label === "Before" ? row.before : row.after;
       if (!block) return;
@@ -578,20 +668,13 @@
       if (label === "After") setTrustedReviewTarget(node, block, "");
       node.classList.add("review-comparison-block", "is-" + row.status);
       node.dataset.compareIndex = String(index);
-      if (row.status !== "aligned") {
-        const pin = el("button", "review-comparison-pin", String(index + 1));
-        pin.type = "button";
-        pin.setAttribute(
+      if (row.status !== "aligned" && !isNewAtom) {
+        const marker = el("span", "review-comparison-change-marker", String(index + 1));
+        marker.setAttribute(
           "aria-label",
-          label + " " + row.status + " block " + (index + 1) + "; open conversation"
+          label + " " + row.status + " block " + (index + 1)
         );
-        pin.addEventListener("click", function () {
-          const conversation = document.querySelector(".review-comparison-conversation");
-          if (conversation) conversation.scrollIntoView({ behavior: "smooth", block: "start" });
-          const reply = conversation && conversation.querySelector("textarea");
-          if (reply) reply.focus({ preventScroll: true });
-        });
-        node.appendChild(pin);
+        node.appendChild(marker);
       }
       if (issueNumber && block.id === (
         state.comparison && state.comparison.thread &&
@@ -657,6 +740,32 @@
     }
     summary.appendChild(summaryContent);
     section.appendChild(summary);
+    const afterDiagrams = diagramSnapshotsFor(after);
+    if (afterDiagrams.length) {
+      const diagramHost = el("div", "review-comparison-diagrams");
+      afterDiagrams.forEach(function (diagram) {
+        diagramHost.appendChild(renderDurableDiagram(diagram, {
+          onHotspot: function (hs) {
+            sessionStorage.setItem("helpReviewComparisonReturn", location.href);
+            location.href = "atom.html?id=" + encodeURIComponent(hs.atomId) +
+              "&from=" + encodeURIComponent("atom:" + after.id) +
+              "&review=1";
+          },
+        }));
+      });
+      diagramHost.querySelectorAll(".diagram-wrap").forEach(function (wrap) {
+        const diagram = afterDiagrams.find(function (item) {
+          return "diagram:" + item.id === wrap.dataset.helpMediaIdentity;
+        });
+        if (!diagram) return;
+        setTrustedReviewTarget(wrap, {
+          id: diagram.reviewBlockId,
+          contentHash: diagram.contentHash,
+          snapshot: diagram.alt || diagram.id,
+        }, "diagram:" + diagram.id);
+      });
+      section.appendChild(diagramHost);
+    }
     rows.forEach(function (row, index) {
       const block = el("article", "review-inline-block is-" + row.status);
       block.dataset.compareIndex = String(index);
@@ -750,6 +859,14 @@
     const heading = el("h1", "", "Compare full atom");
     heading.id = "review-comparison-title";
     title.appendChild(heading);
+    const isNewAtom = manifest.before.source === "not-present";
+    if (isNewAtom) {
+      title.appendChild(el(
+        "p",
+        "review-comparison-new-content",
+        "New content · 1 review item"
+      ));
+    }
     toolbar.appendChild(title);
     const controls = el("div", "review-comparison-controls");
     const modes = [
@@ -766,7 +883,13 @@
       issueNumber,
       manifest.before.source
     );
-    const afterPane = comparisonPane("After", after, rows, issueNumber);
+    const afterPane = comparisonPane(
+      "After",
+      after,
+      rows,
+      issueNumber,
+      manifest.before.source
+    );
     panes.append(beforePane, afterPane);
     const inline = el("div", "review-comparison-inline-host");
     renderInlineComparison(inline, before, after, rows);
@@ -838,21 +961,25 @@
     const changes = rows.map(function (row, index) {
       return row.status === "aligned" ? null : index;
     }).filter(function (value) { return value != null; });
-    ["Previous change", "Next change"].forEach(function (label, direction) {
-      const button = el("button", "review-button", label);
-      button.type = "button";
-      button.addEventListener("click", function () {
-        if (!changes.length) return;
-        changeIndex = (changeIndex + (direction ? 1 : -1) + changes.length) % changes.length;
-        overlay.querySelectorAll('[data-compare-index="' + changes[changeIndex] + '"]')
-          .forEach(function (node) {
-            node.scrollIntoView({ behavior: "smooth", block: "center" });
-            node.tabIndex = -1;
-            node.focus({ preventScroll: true });
-          });
+    if (!isNewAtom) {
+      ["Previous change", "Next change"].forEach(function (label, direction) {
+        const button = el("button", "review-button", label);
+        button.type = "button";
+        button.dataset.changeNavigation = direction ? "next" : "previous";
+        button.disabled = !changes.length;
+        button.addEventListener("click", function () {
+          if (!changes.length) return;
+          changeIndex = (changeIndex + (direction ? 1 : -1) + changes.length) % changes.length;
+          overlay.querySelectorAll('[data-compare-index="' + changes[changeIndex] + '"]')
+            .forEach(function (node) {
+              node.scrollIntoView({ behavior: "smooth", block: "center" });
+              node.tabIndex = -1;
+              node.focus({ preventScroll: true });
+            });
+        });
+        controls.appendChild(button);
       });
-      controls.appendChild(button);
-    });
+    }
     const close = el("button", "review-button", "Return to atom");
     close.type = "button";
     close.addEventListener("click", closeComparison);
@@ -1104,9 +1231,17 @@
           block.dataset.reviewComparisonSide !== "after") return;
       if (block.dataset.helpReviewControl === "1") return;
       block.dataset.helpReviewControl = "1";
-      const button = el("button", "review-block-comment", "Comment");
+      const mediaIdentity = block.dataset.helpMediaIdentity || "";
+      const isMedia = Boolean(mediaIdentity) ||
+        block.classList.contains("diagram-wrap") ||
+        block.classList.contains("concept-icon");
+      if (!isMedia) return;
+      const label = block.getAttribute("aria-label") ||
+        (mediaIdentity ? mediaIdentity.replace(/^[^:]+:/, "") : "this media");
+      const button = el("button", "review-block-comment review-media-comment", "Comment");
       button.type = "button";
-      button.setAttribute("aria-label", "Comment on this block");
+      button.tabIndex = 0;
+      button.setAttribute("aria-label", "Comment on " + label);
       button.addEventListener("click", function () { openComposer(block, null); });
       (block.namespaceURI === "http://www.w3.org/2000/svg"
         ? block.parentElement

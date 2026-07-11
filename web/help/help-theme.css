@@ -965,6 +965,19 @@ button.review-alert-badge {
   font-weight: 700;
 }
 
+.review-comparison-new-content {
+  margin: var(--help-space-2) 0 0;
+  color: var(--help-ink-soft);
+  font-size: var(--help-size-small);
+  font-weight: 600;
+}
+
+.review-comparison-diagrams {
+  display: grid;
+  gap: var(--help-space-4);
+  margin: var(--help-space-4) 0;
+}
+
 .review-comparison-block {
   position: relative;
   scroll-margin: 6rem;
@@ -996,6 +1009,23 @@ button.review-alert-badge {
   outline-offset: 3px;
 }
 
+.review-comparison-change-marker {
+  position: absolute;
+  z-index: 2;
+  top: 0.1rem;
+  right: 0.1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--help-ink-soft);
+  border: 1px solid var(--help-border-strong);
+  border-radius: 999px;
+  background: var(--help-surface);
+  font: 700 0.72rem/1 var(--help-font-body);
+}
+
 .review-comparison-pin {
   position: absolute;
   z-index: 2;
@@ -1012,6 +1042,30 @@ button.review-alert-badge {
   background: var(--review-alert-fill);
   font: 700 0.72rem/1 var(--help-font-body);
   cursor: pointer;
+}
+
+.review-media-comment {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.diagram-wrap:hover > .review-media-comment,
+.diagram-wrap:focus-within > .review-media-comment,
+[data-help-media-identity]:hover > .review-media-comment,
+[data-help-media-identity]:focus-within > .review-media-comment,
+.review-media-comment:focus,
+.review-media-comment:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .review-media-comment {
+    opacity: 1;
+    pointer-events: auto;
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .review-comparison-inline-host {
