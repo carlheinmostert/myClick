@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-10",
+    "updatedAt": "2026-07-11",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "37076ea2",
+      "tip": "7cc1a2c9",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1104,8 +1104,8 @@
           "worktree": "/Users/chm/dev/myclick-rats-and-mice",
           "tests": [],
           "stack": {
-            "count": 19,
-            "building": 16
+            "count": 36,
+            "building": 2
           },
           "notes": "",
           "onDeviceBuild": "Not merged"
@@ -1286,7 +1286,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "887cc306",
+      "tip": "990c51e2",
       "deviceBuild": null
     }
   ],
