@@ -597,7 +597,9 @@ struct RingNavShell: View {
                                onCancelImport: { model.cancelImport() },
                                // K36b: the myClick + Settings controls ride the Light Table pill too, reachable
                                // independent of surface. Same builder as the Stream panel above.
-                               systemControls: ringSystemControls)
+                               systemControls: ringSystemControls,
+                               // X29 — Hub / Settings / offline dialogs cover LT; silence strip face taps.
+                               externalModalPresented: showHub || showSettings || showOfflineOptions)
             } else {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
                 // same fail-soft state the camera shows. Calm placeholder, never a crash.

@@ -38,9 +38,39 @@ enum StripCentrePlateProvenance {
     }
 }
 
+/// Loupe provenance chrome layout — device-true safe-area clamping (X30).
+///
+/// THE BUG THIS PINS. The loupe provenance pill was mounted as a `topLeading` sibling inside
+/// `inspectOverlay`'s ZStack, which inherits the nested GeometryReader's phantom-inflated width on device
+/// (~583pt vs real ~402pt — the same lie the floating tool pill and loupe chrome already correct via
+/// `pillLayoutSize` / `LoupeFrame.loupeScreenSize`). Top-leading at x=12 in phantom space lands ~90pt left of
+/// the real glass edge, clipping the pill when zoomed. This pure helper sizes the pill against the HOST's
+/// true screen width + threaded safe insets so it stays fully readable at every loupe zoom level.
+enum ProvenanceLoupeChrome {
+    static let topGap: CGFloat = 10
+    static let leadingInset: CGFloat = 12
+    static let trailingInset: CGFloat = 12
+
+    struct Layout: Equatable {
+        let topInset: CGFloat
+        let leadingInset: CGFloat
+        let maxWidth: CGFloat
+    }
+
+    static func layout(screenWidth: CGFloat, safeTop: CGFloat,
+                       safeLeading: CGFloat = 0, safeTrailing: CGFloat = 0) -> Layout {
+        let top = safeTop + topGap
+        let leading = safeLeading + leadingInset
+        let maxW = max(0, screenWidth - leading - safeTrailing - trailingInset)
+        return Layout(topInset: top, leadingInset: leading, maxWidth: maxW)
+    }
+}
+
 /// Compact popup pill — same visual language as `LensCornerLabelView` (As Taken).
 struct ProvenancePillView: View {
     let summary: ProvenanceOverlaySummary
+    /// When set (loupe chrome), long Click-name lines wrap/truncate inside the safe band instead of overflowing.
+    var maxWidth: CGFloat? = nil
 
     private var content: ProvenancePillContent { ProvenancePillContent(summary: summary) }
 
@@ -48,7 +78,8 @@ struct ProvenancePillView: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(content.lines.enumerated()), id: \.offset) { _, line in
                 Text(line)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
             }
         }
         .font(.system(size: 11.5, weight: .medium))
@@ -64,6 +95,8 @@ struct ProvenancePillView: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1)
         )
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(content.accessibilityLabel)
         .accessibilityIdentifier("lighttable.provenance.pill")

@@ -122,8 +122,11 @@ struct LoupeTapCatcher: UIViewRepresentable {
 
         /// Only begin when the touch lands inside our tracked view's bounds — a tap on the pill / strip / chrome
         /// elsewhere in the window is ignored. This is what scopes the window-level observer to the loupe photo.
+        /// X29 — also refuse while any sheet/alert is presented over the window (Import Photos, Hub, etc.):
+        /// a window-level recognizer is not silenced by SwiftUI `.allowsHitTesting` on the strip.
         func gestureRecognizerShouldBegin(_ gr: UIGestureRecognizer) -> Bool {
-            guard let v = trackedView, v.window != nil else { return false }
+            guard let v = trackedView, let window = v.window else { return false }
+            if LightTableOverlayHitGate.windowHasPresentedModal(window) { return false }
             let p = gr.location(in: v)
             return v.bounds.contains(p)
         }

@@ -690,6 +690,23 @@ struct StreamGridView: UIViewRepresentable {
         // decrypt supply; no protocol, no server field, nothing synced.
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             publishAutoTrack(scrollView)
+            // X31 — defer the per-section layoutAttributes walk while scrolling; flush on drag/decel end.
+            if !model.feedIsScrolling { publishVisibleBlocks(scrollView) }
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            model.setFeedScrolling(true)
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                model.setFeedScrolling(false)
+                publishVisibleBlocks(scrollView)
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            model.setFeedScrolling(false)
             publishVisibleBlocks(scrollView)
         }
 

@@ -149,20 +149,59 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
             "outside 56pt target must not swallow (loupe/page gestures keep ownership)")
     }
 
-    func test_playPause_control_isExclusiveTouchUIButton() {
-        var toggled = false
-        let control = EmbeddedVideoPlayPauseControl(
-            isPlaying: false, surface: .strip, onToggle: { toggled = true })
-        let button = control.makeUIViewForTest()
-        XCTAssertTrue(button.isExclusiveTouch,
-                      "exclusive touch keeps strip pan / loupe drag from sharing the finger")
-        XCTAssertEqual(button.accessibilityIdentifier, "lighttable.video.play")
-        button.sendActions(for: .touchUpInside)
-        XCTAssertTrue(toggled, "touchUpInside must invoke onToggle")
+    func test_playPause_loupeControlCenter_usesTrueGlass_notPhantomGeo() {
+        let screen = CGSize(width: 402, height: 874)
+        let phantom = CGSize(width: 583.5, height: 892)
+        let center = EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)
+        XCTAssertEqual(center.x, 201, accuracy: 0.001)
+        XCTAssertEqual(center.y, 437, accuracy: 0.001)
+        XCTAssertNotEqual(center.x, phantom.width / 2,
+                          "phantom geo centre is the build-1594 loupe miss")
+    }
 
-        let playing = EmbeddedVideoPlayPauseControl(
-            isPlaying: true, surface: .loupe, onToggle: {})
-        playing.updateUIViewForTest(button)
-        XCTAssertEqual(button.accessibilityIdentifier, "loupe.video.pause")
+    func test_playPause_stripOverlayVisible_requiresReadyVideoAndRoomLit() {
+        XCTAssertTrue(
+            EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
+                roomLit: true, inspecting: false, hasPlayableVideo: true, surfaceReady: true))
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
+                roomLit: false, inspecting: false, hasPlayableVideo: true, surfaceReady: true),
+            "room not lit")
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
+                roomLit: true, inspecting: true, hasPlayableVideo: true, surfaceReady: true),
+            "loupe open")
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
+                roomLit: true, inspecting: false, hasPlayableVideo: false, surfaceReady: true),
+            "no centred video")
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
+                roomLit: true, inspecting: false, hasPlayableVideo: true, surfaceReady: false),
+            "player not ready — control must not mount empty")
+    }
+
+    func test_playPause_loupeOverlayVisible_requiresEmbeddedVideoReady() {
+        XCTAssertTrue(
+            EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: true, surfaceReady: true))
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: false, surfaceReady: true))
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: true, surfaceReady: false))
+    }
+
+    func test_playPause_control_accessibilityIDs_andHitSize() {
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: .strip, isPlaying: false),
+            "lighttable.video.play")
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.minimumHitSize, 56,
+            "56pt minimum matches strip/loupe overlay frame")
+        let target = EmbeddedVideoPlayPauseChrome.hitTarget(
+            center: CGPoint(x: 100, y: 200))
+        XCTAssertEqual(target.width, 56)
+        XCTAssertEqual(target.height, 56)
+        XCTAssertEqual(target.midX, 100, accuracy: 0.001)
+        XCTAssertEqual(target.midY, 200, accuracy: 0.001)
     }
 }

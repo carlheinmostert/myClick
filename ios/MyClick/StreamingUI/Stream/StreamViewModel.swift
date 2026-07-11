@@ -518,6 +518,11 @@ final class StreamViewModel: ObservableObject {
     /// seeding as the eager path — without treating the first layout sample as user scroll.
     @Published private(set) var gridScrollOffsetMinY: CGFloat = 0
 
+    /// True while the feed (`UICollectionView` or eager `ScrollView`) is in an active user scroll — tracking,
+    /// decelerating, or a recent offset delta on the eager path. Drives X31 decoration policy: freeze the
+    /// Matrix backdrop clock and defer visible-block layout publishes until scroll ends.
+    @Published private(set) var feedIsScrolling = false
+
     /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5), written by the
     /// grid's `scrollViewDidScroll` from `contentSize` vs the viewport. Read by the re-hosted spine. Mirrors the
     /// eager path's `thumbHeightFraction` `@State`.
@@ -595,6 +600,12 @@ final class StreamViewModel: ObservableObject {
     /// FEED → THUMB: the grid's `scrollViewDidScroll` publishes the live scroll fraction + thumb proportion here,
     /// computed with the SAME pure geometry the eager path uses. Stands down (no write) while the thumb is being
     /// dragged so the drag's own offset echo can't fight the auto-track. A tiny deadband avoids thrash.
+    /// X31 — feed scroll phase for decoration policy (Matrix rain freeze + deferred block publishes).
+    func setFeedScrolling(_ scrolling: Bool) {
+        guard feedIsScrolling != scrolling else { return }
+        feedIsScrolling = scrolling
+    }
+
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
         // DEADBAND (#608): this publish re-renders the whole observing SwiftUI tree, and a live scroll calls
         // here every frame. Its only reader is the spine's scroll-reveal detector (E1), which needs "the feed

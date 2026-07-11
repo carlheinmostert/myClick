@@ -1,0 +1,14 @@
+---
+description: Serve HTML mockups via localhost and open in the system browser by default.
+alwaysApply: true
+---
+
+# HTML mockups — localhost + external browser
+
+When creating or previewing HTML mockups for Carl in this repo:
+
+1. **Serve via localhost** — Start a local static server for the mockup directory (e.g. `python3 -m http.server` from `docs/engineering/` or the folder that contains the mockup). Pick a free port (e.g. 8765, 9876) and keep the server running in the background while Carl reviews.
+2. **Open in the external system browser by default** — Use macOS `open http://localhost:PORT/...` (or equivalent). Do **not** use Cursor Simple Browser or open raw HTML as an editor file unless Carl explicitly asks.
+3. **IDE preview exception** — If Carl asks for an in-IDE preview, use a **localhost URL**, not `file://` or plain HTML text in the editor.
+
+Give Carl the full localhost URL and the server port when starting a mockup session.

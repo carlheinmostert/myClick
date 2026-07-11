@@ -63,6 +63,24 @@
 
 import SwiftUI
 
+// MARK: - Hit testing (strip passthrough fix)
+
+/// Load-bearing: every floating-toolbar chrome cluster must swallow touches across its FULL laid-out
+/// bounds (glass fill, L1/L2 padding, grip arcs) — not only individual chip `Button`s. Without this,
+/// SwiftUI hit-tests only the explicit chip discs; transparent glass/padding passes taps through to
+/// Light Table face markers underneath ("Who is this?" on a toolbar tap).
+enum FloatingToolbarHitChrome {
+    /// Regression anchor — every mounted chrome cluster applies `View.floatingToolbarSwallowsTouches()`.
+    static let appliesFullBoundsContentShape = true
+}
+
+private extension View {
+    /// Swallow touches across the full laid-out chrome bounds — see `FloatingToolbarHitChrome`.
+    func floatingToolbarSwallowsTouches() -> some View {
+        contentShape(Rectangle())
+    }
+}
+
 struct FloatingToolPill: View {
     /// Which surface this instance serves (drives the persisted rest key + the host's tool registration).
     let surface: PillSurface
@@ -435,6 +453,8 @@ struct FloatingToolPill: View {
                 }
             }
             .offset(x: barTopLeading.x, y: barTopLeading.y)
+            // Above the L2 scrim in paint + hit order so toolbar chrome always owns its real estate.
+            .zIndex(1)
 
             if let hint = barTransient, !isCollapsed {
                 Text(hint.text)
@@ -563,6 +583,7 @@ struct FloatingToolPill: View {
             dragGrip
         }
         .fixedSize()
+        .floatingToolbarSwallowsTouches()
     }
 
     private var chromeL1Row: some View {
@@ -871,6 +892,7 @@ struct FloatingToolPill: View {
             dragGrip
         }
         .fixedSize()
+        .floatingToolbarSwallowsTouches()
     }
 
     /// A Stream card ACTION tap (Download / Retract) — the SAME arm-confirm gate the toggle/action card uses,
@@ -999,6 +1021,7 @@ struct FloatingToolPill: View {
             dragGrip
         }
         .fixedSize()
+        .floatingToolbarSwallowsTouches()
     }
 
     /// The bar ROW's inner content — the LEFT zone (toggles, then the temporary undo chip), the divider seam,

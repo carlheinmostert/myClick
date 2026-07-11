@@ -169,6 +169,9 @@ struct LightTableView: View {
     /// state lives on the host's viewfinder model + app-wide connectivity, not on this view. Defaulted nil so the
     /// repro harness / previews / tests compile unchanged and render the bar exactly as before (no system controls).
     var systemControls: PillSystemControls? = nil
+    /// Host-presented modals that cover this surface (Hub sheet, Settings push, offline reconnect dialog).
+    /// When true, strip / plate / publish gestures must not receive taps (X29 overlay hit-test audit).
+    var externalModalPresented: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -286,6 +289,16 @@ struct LightTableView: View {
     @State private var showingImportSource = false
     /// Which picker to present, or nil when none is up. Drives the `.sheet`; cleared when the picker dismisses.
     @State private var importSource: ImportSource?
+
+    /// True while any LT-owned or host-owned overlay must silence strip/plate/publish hit testing (X29).
+    private var overlayBlocksUnderlyingHits: Bool {
+        LightTableOverlayHitGate.blocksUnderlyingHits(
+            showingImportSource: showingImportSource,
+            importPickerPresented: importSource != nil,
+            identityMenuPresented: stripFaceMenu != nil,
+            blockingAlertPresented: stripCorrectionNote != nil || importBlockedReason != nil,
+            externalModalPresented: externalModalPresented)
+    }
     /// The plain banner shown after a successful import — the gate's "everyone obscured" note when recognition is
     /// degraded (non-nil banner), else a short "Imported N photos" confirmation. nil at rest; auto-clears.
     @State private var importBanner: String?
@@ -1059,7 +1072,10 @@ var body: some View {
                         // nothing underneath the overlay. Dropping hit-testing here is the structural half of
                         // the fix (the overlay's own full-screen high-priority gesture set is the other);
                         // together no left/right swipe can leak through to page the reel behind the loupe.
-                        .allowsHitTesting(inspecting == nil)
+                        // X29 — same gate for Import / Who is this? / Hub / Settings: the strip's
+                        // `highPriorityGesture` otherwise steals taps from confirmationDialog + picker sheets
+                        // and fires face "Who is this?" underneath.
+                        .allowsHitTesting(inspecting == nil && !overlayBlocksUnderlyingHits)
                         // Dead-centre on the FULL SCREEN, not the safe content area. The surface is pinned to
                         // `geo.size` (safe-area-reduced), so a plain centre sits low because the Dynamic
                         // Island makes the top inset larger than the bottom. Nudge up by half that asymmetry
@@ -1092,6 +1108,8 @@ var body: some View {
                     // UI docked in the lower ~38% of the glass. A fraction of the glass height above dead-centre.
                     emptyState
                         .offset(y: -geo.size.height * 0.14)
+                        // X23/X29 — Import dialog over empty table must not leave the CTA hittable under the sheet.
+                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
 
                 // ALWAYS-ON FIXTURES (issue #153 item 6). The table's permanent furniture — anything that is
@@ -1155,12 +1173,18 @@ var body: some View {
                 // renders above everything in this ZStack) — and the line's full-band `.contentShape` +
                 // `.gesture(lineDrag)` swallowed every tap on the capsule, so it never fired. It is now a
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
-                if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
+                if let frame = inspecting {
+                    inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets))
+                    // X30 — loupe provenance pill in device-true coordinates (not phantom geo inside inspectOverlay).
+                    loupeProvenanceOverlay(inspectingFrame: frame, geo: geo,
+                                           safeArea: effectiveSafeArea(geo.safeAreaInsets))
+                }
 
                 // FILMSTRIP-NATIVE REMOVAL (#676 / build 1571): confirm / spinner / undo stay on the strip.
                 // Mounted above the plates, below the loupe (so a deliberate loupe open still owns the glass).
                 if inspecting == nil, importProgress == nil {
                     stripRemovalChrome(screen: geo.size, safeArea: effectiveSafeArea(geo.safeAreaInsets))
+                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
 
                 // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
@@ -1172,6 +1196,20 @@ var body: some View {
                 // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
                 // the table's notices read as one. Auto-clears (the model holds the timer).
                 if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
+
+                // X23/X29 — belt-and-suspenders full-glass hit sink while any sheet/dialog/host modal is up.
+                // confirmationDialog + PHPicker can leave transparent regions; strip highPriorityGesture and
+                // sibling chrome must not receive those taps (face "Who is this?" under Import Photos).
+                // Modal presentations (dialog/sheet/Hub) sit above this sink in the window, so their controls
+                // still receive hits; only underlying LT content is silenced.
+                if overlayBlocksUnderlyingHits {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(true)
+                        .accessibilityHidden(true)
+                        .accessibilityIdentifier("lighttable.overlay.hitSink")
+                }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
@@ -1247,11 +1285,20 @@ var body: some View {
             // MODE B — present the chosen picker. Its `onPicked` decodes the batch and runs the import through the
             // host handler; an empty pick (cancel) is a no-op. The sheet dismisses itself; `runImport` clears
             // `importSource` so it can't re-present.
+            // X29 — wrap UIViewControllerRepresentable pickers in a full-bleed hit sink. Bare representables
+            // can leave transparent sheet regions; combined with the strip's highPriorityGesture that passed
+            // taps through to face markers ("Who is this?") on build 1595.
             .sheet(item: $importSource) { source in
-                switch source {
-                case .photos: PhotosImportPicker(onPicked: runImport)
-                case .files:  FilesImportPicker(onPicked: runImport)
+                ZStack {
+                    Color(.systemBackground)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                    switch source {
+                    case .photos: PhotosImportPicker(onPicked: runImport)
+                    case .files:  FilesImportPicker(onPicked: runImport)
+                    }
                 }
+                .presentationBackground(Color(.systemBackground))
             }
             // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" placeholder affordance while one or
             // more captured videos are still being obscured in the background. The `.rendering` items are NOT in
@@ -1500,6 +1547,7 @@ var body: some View {
                                          width: geo.size.width,
                                          frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
                                          thumbnail: { session.thumbnail(of: $0) })
+                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
             }
             // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
@@ -1532,7 +1580,7 @@ var body: some View {
                     )
                     .offset(y: EmbeddedVideoPlayPauseChrome.stripControlOffsetY(
                         plateCentreOffsetY: centreOffset))
-                    .allowsHitTesting(true)
+                    .allowsHitTesting(!overlayBlocksUnderlyingHits)
                     .zIndex(25)
                 }
             }
@@ -1610,6 +1658,9 @@ var body: some View {
                     // The pill measures its own rect + drag-start in this named space — now device-true sized, the
                     // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
                     .coordinateSpace(name: Self.tablePillSpace)
+                    // X29 — while Import / identity / host modals are up, do not let the pill steal or
+                    // forward hits under the presentation.
+                    .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
             }
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
@@ -2242,7 +2293,8 @@ var body: some View {
                                             engine: publishModel.lensEngine,
                                             frame: frame,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
-                                            showMarkers: session.showMarkers)
+                                            showMarkers: session.showMarkers,
+                                            suppressMetadataChrome: session.removeMode)
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
                             // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
                             // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
@@ -2632,43 +2684,57 @@ var body: some View {
         // loupe lays out against it (preferred over its own nested reader when they disagree) so the film + photo
         // centre on the real glass and the exit disc seats inside the real right edge.
         //
-        // X2 redesign: provenance pill is chrome over the loupe (As Taken–style), not baked into the zoomed
-        // photo. Rebinds via `session.currentNegativeFrame` as the loupe pages.
-        ZStack(alignment: .topLeading) {
-            LightTableInspectEditor(session: session,
-                                    initialFrame: frame,
-                                    frameNumberFor: { positionTop($0) },
-                                    positionLabelFor: { positionBottom($0) },
-                                    liveFrame: liveFrame,
-                                    safeArea: safeArea,
-                                    trueScreenSize: deviceScreenSize,
-                                    // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
-                                    // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
-                                    loupeZoomBinding: $loupeZoom,
-                                    // K33 — no `zoomToFitTrigger` any more: the bar's zoom-back-to-fit command is
-                                    // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
-                                    initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
-                                    onClose: { closeInspect() },
-                                    // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
-                                    // cut model the strip uses, then advancing the loupe (or closing when empty).
-                                    onKeepCurrent: { keepCurrentFromLoupe() },
-                                    onCutCurrent: { cutCurrentFromLoupe() },
-                                    // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
-                                    // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
-                                    // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
-                                    // a place you publish from — so the streams must hide the MOMENT the loupe
-                                    // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
-                                    // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
-                                    // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
-                                    // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
-                                    bottomBandRack: { AnyView(EmptyView()) })
-            if let live = session.currentNegativeFrame ?? Optional(frame),
-               let summary = loupeProvenance(for: live) {
-                ProvenancePillView(summary: summary)
-                    .padding(.top, safeArea.top + 10)
-                    .padding(.leading, 12)
-                    .allowsHitTesting(false)
-            }
+        // X2 redesign: provenance is presentation-only chrome over the loupe (not baked into zoomed pixels).
+        // X30 — the pill mounts in `loupeProvenanceOverlay` (device-true basis), not here — phantom geo clipped it.
+        LightTableInspectEditor(session: session,
+                                initialFrame: frame,
+                                frameNumberFor: { positionTop($0) },
+                                positionLabelFor: { positionBottom($0) },
+                                liveFrame: liveFrame,
+                                safeArea: safeArea,
+                                trueScreenSize: deviceScreenSize,
+                                // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
+                                // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
+                                loupeZoomBinding: $loupeZoom,
+                                // K33 — no `zoomToFitTrigger` any more: the bar's zoom-back-to-fit command is
+                                // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
+                                initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
+                                onClose: { closeInspect() },
+                                // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
+                                // cut model the strip uses, then advancing the loupe (or closing when empty).
+                                onKeepCurrent: { keepCurrentFromLoupe() },
+                                onCutCurrent: { cutCurrentFromLoupe() },
+                                // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
+                                // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
+                                // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
+                                // a place you publish from — so the streams must hide the MOMENT the loupe
+                                // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
+                                // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
+                                // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
+                                // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
+                                bottomBandRack: { AnyView(EmptyView()) })
+    }
+
+    /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).
+    ///
+    /// Uses the SAME device-true layout basis as the floating tool pill (`pillLayoutSize`): the nested reader
+    /// inside `inspectOverlay` reports phantom width on device, so mounting the pill there clipped it off the
+    /// top-leading edge when zoomed. This overlay sizes to the true glass and insets by the threaded safe area.
+    @ViewBuilder
+    private func loupeProvenanceOverlay(inspectingFrame: LightTableFrame, geo: GeometryProxy,
+                                        safeArea: EdgeInsets) -> some View {
+        let screen = pillLayoutSize(geo: geo)
+        let live = session.currentNegativeFrame ?? inspectingFrame
+        if let summary = loupeProvenance(for: live) {
+            let chrome = ProvenanceLoupeChrome.layout(screenWidth: screen.width,
+                                                      safeTop: safeArea.top,
+                                                      safeLeading: safeArea.leading,
+                                                      safeTrailing: safeArea.trailing)
+            ProvenancePillView(summary: summary, maxWidth: chrome.maxWidth)
+                .padding(.top, chrome.topInset)
+                .padding(.leading, chrome.leadingInset)
+                .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+                .allowsHitTesting(false)
         }
     }
 
@@ -4397,6 +4463,8 @@ private struct LensedCentrePicture: View {
     let frame: LightTableFrame
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
+    /// Hide the corner "Lens: As Taken" chrome during Remove edit flow — it reads like a provenance watermark (X22).
+    var suppressMetadataChrome: Bool = false
 
     /// The veil only appears once a pending render has outlived this threshold, so a cache-warm or trivially
     /// fast resolve never flickers the veil in and out.
@@ -4474,11 +4542,13 @@ private struct LensedCentrePicture: View {
         // locally) or "Lens: <Click name>" while a lens is active (plain, no popover). This replaces the
         // old top "Viewing ..." caption in the Streams header, which is gone.
         .overlay(alignment: .bottomTrailing) {
-            LensCornerLabelView(
-                label: LensCornerLabel(activeLensName: model.activeLensName),
-                context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
-                                                   resolveName: { model.name(for: $0) }))
-                .padding(6)
+            if !suppressMetadataChrome {
+                LensCornerLabelView(
+                    label: LensCornerLabel(activeLensName: model.activeLensName),
+                    context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
+                                                       resolveName: { model.name(for: $0) }))
+                    .padding(6)
+            }
         }
         .task(id: key) { await drive(key) }
         // Treat the CURRENT lens render (id = its image identity) off the main actor. Cancellation on the

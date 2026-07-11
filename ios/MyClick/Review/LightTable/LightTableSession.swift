@@ -198,7 +198,9 @@ final class LightTableSession: ObservableObject {
     /// (the loupe container drag is already suspended via the editor's `brushArmed`), so a stroke at the
     /// un-zoomed strip level paints instead of scrolling the film (memory `gotcha_swiftui_drag_starved_by_child
     /// _gestures` — a parent scroll starves a child drag). Manual-obscure is a TAP, not a drag, so it is excluded.
-    var editToolArmed: Bool { removeBrushMode || dofBrushMode }
+    /// Photo-scoped brush mount (`LoupeBrushGesturePolicy.brushArmed`) also requires `removeMode` for the
+    /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush.
+    var editToolArmed: Bool { (removeMode && removeBrushMode) || dofBrushMode }
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
     /// the zoom-gate (tap-while-zoomed-out magnifies), select -> confirm, and the ~10s quick-undo window with
@@ -1183,7 +1185,11 @@ final class LightTableSession: ObservableObject {
             // the inspected photo so the two modes' looks never stack under one active edit session.
             dofBrushMode = false
             dofBrushRejectionNotice = nil
-            if let id = currentPhotoID, isDepthOfField(id) { _ = setDepthOfField(false, for: id) }
+            // Tear DoF down visually for mutual exclusivity, but do NOT push undo — arming Remove is UI
+            // state until the user performs a real removal/brush edit (ADR-0035).
+            if let id = currentPhotoID, isDepthOfField(id) {
+                _ = setDepthOfField(false, for: id, recordHistory: false)
+            }
             removeMode = true
             removeBrushMode = false     // never auto-arm — the sub-menu's brush button arms it explicitly
         }

@@ -391,6 +391,9 @@ struct StreamView: View {
                 model.setStreamOnScreen(false)
                 backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
+                feedScrollIdleWork?.cancel()
+                feedScrollIdleWork = nil
+                model.setFeedScrolling(false)
                 model.publishTimelineSpineRingNavState(shows: false, expanded: false)
                 // Same discipline for the PAINT auto-scroll timer: a programmatic surface switch (the hoisted model
                 // survives without a re-mount, see header) can drop this view mid-sweep — with the finger parked in
@@ -657,7 +660,8 @@ struct StreamView: View {
             // cheap (a single Canvas, a fixed small column count) and PAUSES when `backdropActive` is false —
             // tied below to the same on-screen / scene-active gates the feed uses, so it never animates
             // off-screen.
-            MatrixBackdrop(active: backdropActive)
+            MatrixBackdrop(active: StreamScrollDecorationPolicy.matrixBackdropAnimates(
+                sceneActive: backdropActive, feedIsScrolling: model.feedIsScrolling))
 
             // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full width),
             // the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading edge), and the
@@ -940,10 +944,15 @@ struct StreamView: View {
             .onChange(of: isDraggingThumb) { _, dragging in
                 if dragging { cancelHideTimer() } else { expandSpine() }
             }
-            // The grid publishes its scroll fraction on every scroll tick; reveal the spine on a genuine move
-            // (mirrors the eager `applyAutoTrack` reveal) so it surfaces while the user scrolls the grid.
-            .onChange(of: model.gridScrollFraction) { _, _ in
-                if !isDraggingThumb { expandSpine() }
+            // X31 — reveal from scroll-OFFSET deltas (E1 `scrollRevealDecision`), NOT every auto-track fraction
+            // write (~120 Hz). The prior `.onChange(of: gridScrollFraction)` re-armed `expandSpine()` on each
+            // thumb tick and fought the collection view during slow drags.
+            .onChange(of: model.gridScrollOffsetMinY) { _, offset in
+                guard !isDraggingThumb, StreamScrollDecorationPolicy.gridSpineRevealUsesScrollOffset() else { return }
+                let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: offset,
+                                                                   lastOffset: lastGridRevealOffset)
+                lastGridRevealOffset = d.lastOffset
+                if d.reveal { expandSpine() }
             }
             .animation(.easeInOut(duration: 0.22), value: spineExpanded)
             .accessibilityIdentifier("stream-spine-overlay")
@@ -1121,6 +1130,14 @@ struct StreamView: View {
                 } action: { _, p in
                     applyAutoTrack(offsetMinY: -p.offsetY, viewport: p.container,
                                    content: p.content)
+                }
+                .onScrollPhaseChange { _, phase in
+                    // X31 — freeze Matrix rain while the eager ScrollView scrolls.
+                    if phase == .idle {
+                        model.setFeedScrolling(false)
+                    } else {
+                        model.setFeedScrolling(true)
+                    }
                 },
                 outer: outer, proxy: proxy)
         } else {
@@ -1228,6 +1245,7 @@ struct StreamView: View {
         if abs(offsetMinY - lastRevealOffset) > 0.5 {
             lastRevealOffset = offsetMinY
             if !isDraggingThumb && !isPaintScrolling { expandSpine() }
+            noteEagerFeedScrolling()
         }
         // Stand the auto-track DOWN during a thumb drag OR a paint sweep — both drive `scrollFraction`
         // programmatically, so the resulting offset echo must not write it back and fight them.
@@ -1239,6 +1257,14 @@ struct StreamView: View {
     /// scroll callback with an UNCHANGED offset) does not spuriously reveal the spine. Seeded to a value the
     /// first real offset (near 0) always differs from, so the first genuine scroll still reveals.
     @State private var lastRevealOffset: CGFloat = .greatestFiniteMagnitude
+
+    /// Grid-path E1 seed for `scrollRevealDecision` — mirrors `lastRevealOffset` on the eager path. Nil until the
+    /// first `gridScrollOffsetMinY` sample after mount so Stream entry does not auto-expand the spine.
+    @State private var lastGridRevealOffset: CGFloat?
+
+    /// Eager-path scroll-idle arm — clears `feedIsScrolling` shortly after the last offset delta (iOS < 18 has no
+    /// `onScrollPhaseChange`).
+    @State private var feedScrollIdleWork: DispatchWorkItem?
 
     /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
     /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the
@@ -1259,6 +1285,16 @@ struct StreamView: View {
         #else
         return nil
         #endif
+    }
+
+    /// Eager-path scroll phase — arms `feedIsScrolling` on genuine offset movement; clears after a short idle
+    /// window (iOS < 18 has no `onScrollPhaseChange`). Grid path uses `UIScrollView` delegate instead.
+    private func noteEagerFeedScrolling() {
+        model.setFeedScrolling(true)
+        feedScrollIdleWork?.cancel()
+        let work = DispatchWorkItem { model.setFeedScrolling(false) }
+        feedScrollIdleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     /// The viewport-proportional thumb height (ADR-0022 §2.5): `viewport / content`, clamped. 1.0 when

@@ -94,6 +94,9 @@ final class LightTableSessionRemovalTests: XCTestCase {
         let session = LightTableSession(store: store, defaults: defaults)
         XCTAssertFalse(session.editToolArmed, "idle: the strip scroll is live")
         session.removeBrushMode = true
+        XCTAssertFalse(session.editToolArmed,
+                       "remove brush alone must not freeze the strip — removeMode is also required")
+        session.removeMode = true
         XCTAssertTrue(session.editToolArmed, "the removal erase brush arms the gate (strip scroll disabled)")
         session.removeBrushMode = false
         XCTAssertFalse(session.editToolArmed)

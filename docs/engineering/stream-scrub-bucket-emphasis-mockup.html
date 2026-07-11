@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Stream scrub bucket emphasis (X21)</title>
+  <style>
+    :root {
+      --bg: #070809;
+      --panel: #0c0d0e;
+      --panel2: #14171b;
+      --border: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ink: #f3f3f1;
+      --ink-dim: #b9bcc0;
+      --ink-faint: #74787e;
+      --lit: rgba(255, 255, 255, 0.95);
+      --hairline: rgba(255, 255, 255, 0.07);
+      --accent: #6b9bd1;
+      --spine-w: 46px;
+      --phone-w: 320px;
+      --phone-h: 580px;
+      --safe-top: 44px;
+      --gutter: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f1114;
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--ink-dim); font-size: 13px; max-width: 820px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--ink-dim);
+      max-width: 820px;
+    }
+    .callout strong { color: var(--ink); }
+    .callout.recommended {
+      border-left-color: #40c47a;
+      background: rgba(64, 196, 122, 0.08);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+      align-items: center;
+    }
+    .toolbar button {
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-dim);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .toolbar button:hover { border-color: var(--accent); color: var(--ink); }
+    .toolbar button.active {
+      border-color: var(--accent);
+      background: #1a2433;
+      color: var(--ink);
+    }
+    .toolbar button.recommended.active {
+      border-color: #40c47a;
+      background: rgba(64, 196, 122, 0.12);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .badge.rec { background: rgba(64, 196, 122, 0.22); color: #7ee0a8; }
+    .badge.alt { background: rgba(107, 155, 209, 0.18); color: #9ec4ef; }
+
+    main { padding: 24px 20px 60px; max-width: 920px; margin: 0 auto; }
+
+    .option-panel { display: none; }
+    .option-panel.active { display: block; }
+
+    .option-head {
+      margin-bottom: 20px;
+    }
+    .option-head h2 {
+      margin: 0 0 6px;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .option-head .tradeoff {
+      margin: 0;
+      font-size: 13px;
+      color: var(--ink-dim);
+      max-width: 760px;
+    }
+    .option-head .code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+      margin-top: 8px;
+    }
+
+    .compare-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+    @media (max-width: 720px) {
+      .compare-row { grid-template-columns: 1fr; }
+    }
+
+    .state-col {}
+    .state-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-faint);
+      margin-bottom: 10px;
+    }
+    .state-note {
+      font-size: 12px;
+      color: var(--ink-faint);
+      margin-top: 10px;
+      line-height: 1.4;
+      max-width: var(--phone-w);
+    }
+
+    /* Phone chrome */
+    .phone {
+      width: var(--phone-w);
+      height: var(--phone-h);
+      background: var(--bg);
+      border-radius: 28px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .phone::before {
+      content: "";
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 88px;
+      height: 24px;
+      background: #000;
+      border-radius: 14px;
+      z-index: 20;
+    }
+    .status-bar {
+      height: var(--safe-top);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-dim);
+      position: relative;
+      z-index: 5;
+    }
+
+    /* Sticky top header — option C scrub only */
+    .sticky-header {
+      position: absolute;
+      top: var(--safe-top);
+      left: 0;
+      right: 0;
+      z-index: 15;
+      padding: 8px var(--gutter) 8px calc(var(--spine-w) + var(--gutter));
+      background: rgba(12, 13, 14, 0.72);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--hairline);
+    }
+    .sticky-header .label {
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      color: var(--lit);
+      text-align: right;
+    }
+
+    .feed-shell {
+      position: absolute;
+      top: var(--safe-top);
+      left: 0;
+      right: 0;
+      bottom: 72px;
+      display: flex;
+    }
+
+    /* Timeline spine */
+    .spine {
+      width: var(--spine-w);
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.02);
+      border-right: 1px solid var(--hairline);
+      position: relative;
+    }
+    .spine-track {
+      position: absolute;
+      top: 12px;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 8px;
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 4px;
+    }
+    .spine-mark {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 6px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .spine-mark.hot { background: rgba(255, 255, 255, 0.55); }
+    .spine-mark.warm { background: rgba(255, 255, 255, 0.28); }
+    .spine-thumb {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 22px;
+      height: 44px;
+      background: rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 6px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+    }
+    .spine-caption {
+      position: absolute;
+      left: calc(var(--spine-w) + 6px);
+      transform: translateY(-50%);
+      max-width: calc(var(--phone-w) - var(--spine-w) - 24px);
+      padding: 6px 10px;
+      background: rgba(12, 13, 14, 0.78);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--lit);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      z-index: 12;
+    }
+    .spine-caption::before {
+      content: "";
+      position: absolute;
+      left: -5px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: 5px solid transparent;
+      border-right-color: rgba(255, 255, 255, 0.12);
+    }
+
+    /* Feed grid */
+    .feed {
+      flex: 1;
+      overflow: hidden;
+      padding: 0 var(--gutter) 0 6px;
+      position: relative;
+    }
+    .bucket {
+      margin-bottom: 14px;
+    }
+    .bucket-header {
+      text-align: right;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      color: var(--ink-faint);
+      margin-bottom: 6px;
+      padding-right: 2px;
+      transition: color 0.15s, font-size 0.15s, opacity 0.15s;
+    }
+    .bucket-header.dim { opacity: 0.32; }
+    .bucket-header.active {
+      font-size: 13px;
+      color: var(--lit);
+      letter-spacing: 0.15px;
+    }
+    .bucket-header.quiet { opacity: 0.85; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+    }
+    .thumb {
+      aspect-ratio: 1;
+      border-radius: 6px;
+      border: 1px solid var(--hairline);
+      background: linear-gradient(145deg, #3a4250 0%, #1b2026 100%);
+      position: relative;
+      overflow: hidden;
+    }
+    .thumb:nth-child(2) { background: linear-gradient(145deg, #4a3f44 0%, #241d22 100%); }
+    .thumb:nth-child(3) { background: linear-gradient(145deg, #384a44 0%, #1a2622 100%); }
+    .thumb:nth-child(4) { background: linear-gradient(145deg, #454152 0%, #211f2a 100%); }
+    .thumb:nth-child(5) { background: linear-gradient(145deg, #4a473a 0%, #23211a 100%); }
+    .thumb:nth-child(6) { background: linear-gradient(145deg, #3a4650 0%, #1b2228 100%); }
+    .thumb.lit {
+      box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.95);
+    }
+
+    /* Floating toolbar hint */
+    .pill-hint {
+      position: absolute;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 32px);
+      max-width: 260px;
+      height: 44px;
+      background: rgba(0, 0, 0, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      opacity: 0.55;
+      pointer-events: none;
+    }
+    .pill-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .pill-dot.on { background: rgba(255, 255, 255, 0.22); border-color: rgba(255, 255, 255, 0.4); }
+
+    .scrub-hint {
+      position: absolute;
+      bottom: 62px;
+      right: 12px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.35);
+      pointer-events: none;
+    }
+    .scrub-hint.on { color: rgba(255, 255, 255, 0.65); }
+
+    footer {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-faint);
+    }
+    footer code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Stream scrub — bucket emphasis options</h1>
+    <p class="meta">X21 design comparison. Zoomed Stream grid with left timeline spine (~46pt). Compare idle vs spine-handle scrub for each caption strategy.</p>
+    <div class="toolbar" role="tablist" aria-label="Emphasis options">
+      <button type="button" role="tab" data-option="baseline" aria-selected="false">Baseline <span class="badge alt">current</span></button>
+      <button type="button" role="tab" data-option="b" class="recommended active" aria-selected="true">Option B <span class="badge rec">Carl · recommended</span></button>
+      <button type="button" role="tab" data-option="a" aria-selected="false">Option A <span class="badge alt">spine pill</span></button>
+      <button type="button" role="tab" data-option="c" aria-selected="false">Option C <span class="badge alt">sticky top</span></button>
+    </div>
+  </header>
+
+  <div class="callout recommended" id="rec-callout">
+    <strong>Recommended pending review: Option B</strong> — emphasize the existing right-aligned in-feed bucket header during scrub (larger, whiter). Neighbour buckets dim; at rest labels stay quiet. No new chrome on the spine rail.
+  </div>
+
+  <main>
+    <!-- BASELINE -->
+    <section class="option-panel" id="panel-baseline" data-option="baseline">
+      <div class="option-head">
+        <h2>Baseline — faint trailing headers, spine heatmap only</h2>
+        <p class="tradeoff">Tradeoff: zero new UI, but scrub context is easy to miss — the label you need is wherever the thumb landed in a long feed.</p>
+        <p class="code">StreamGridBucketHeader · 10.5pt semibold · inkFaint · trailing</p>
+      </div>
+      <div class="compare-row">
+        <div class="state-col">
+          <div class="state-label">Idle</div>
+          <div class="phone" data-variant="baseline-idle"></div>
+          <p class="state-note">All bucket headers equal weight — small, faint, right-aligned above each grid block.</p>
+        </div>
+        <div class="state-col">
+          <div class="state-label">Scrubbing</div>
+          <div class="phone" data-variant="baseline-scrub"></div>
+          <p class="state-note">Spine thumb moves; headers unchanged. User must infer position from heatmap + memory.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPTION B -->
+    <section class="option-panel active" id="panel-b" data-option="b">
+      <div class="option-head">
+        <h2>Option B — emphasize in-feed bucket header (Carl's pick)</h2>
+        <p class="tradeoff">Tradeoff: reuses existing label real estate — no spine clutter — but emphasis only helps when the active bucket is on screen (off-screen buckets need jump-to-section).</p>
+        <p class="code">Active: ~13pt · lit white · semibold · neighbours dimmed to ~32% opacity</p>
+      </div>
+      <div class="compare-row">
+        <div class="state-col">
+          <div class="state-label">Idle</div>
+          <div class="phone" data-variant="b-idle"></div>
+          <p class="state-note">Quiet at rest — same faint trailing headers as today. Spine collapsed/wide as usual.</p>
+        </div>
+        <div class="state-col">
+          <div class="state-label">Scrubbing</div>
+          <div class="phone" data-variant="b-scrub"></div>
+          <p class="state-note">Active bucket header scales up and brightens; adjacent buckets fade. Spine shows drag thumb.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPTION A -->
+    <section class="option-panel" id="panel-a" data-option="a">
+      <div class="option-head">
+        <h2>Option A — glass pill beside spine, aligned with thumb</h2>
+        <p class="tradeoff">Tradeoff: caption always rides the handle — strong scrub affordance — but competes with the spine rail and occludes the leftmost grid column.</p>
+        <p class="code">Glass pill · blur · appears only while isDraggingSpine</p>
+      </div>
+      <div class="compare-row">
+        <div class="state-col">
+          <div class="state-label">Idle</div>
+          <div class="phone" data-variant="a-idle"></div>
+          <p class="state-note">No spine caption. Feed headers stay faint; spine is heatmap + thumb at rest.</p>
+        </div>
+        <div class="state-col">
+          <div class="state-label">Scrubbing</div>
+          <div class="phone" data-variant="a-scrub"></div>
+          <p class="state-note">Floating glass pill tracks thumb Y, showing the bucket under the handle.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPTION C -->
+    <section class="option-panel" id="panel-c" data-option="c">
+      <div class="option-head">
+        <h2>Option C — sticky glass strip below safe area</h2>
+        <p class="tradeoff">Tradeoff: always-visible scrub context without covering the grid — but steals vertical space and duplicates the in-feed header semantics.</p>
+        <p class="code">Full-width glass strip · pinned under Dynamic Island · updates with scroll fraction</p>
+      </div>
+      <div class="compare-row">
+        <div class="state-col">
+          <div class="state-label">Idle</div>
+          <div class="phone" data-variant="c-idle"></div>
+          <p class="state-note">Strip hidden. Standard feed layout with faint bucket headers.</p>
+        </div>
+        <div class="state-col">
+          <div class="state-label">Scrubbing</div>
+          <div class="phone" data-variant="c-scrub"></div>
+          <p class="state-note">Glass strip slides in under the safe area, echoing the bucket at the thumb position.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Mockup only — no app changes. Open in Cursor: <code>docs/engineering/stream-scrub-bucket-emphasis-mockup.html</code>
+      · Tokens from <code>StreamingTheme</code> · Spine width 46pt · Sample label: “Yesterday · 8:52am–8:59am · 23 photos”
+    </footer>
+  </main>
+
+  <script>
+    const LABELS = {
+      above: "Yesterday · 9:14am–9:22am · 18 photos",
+      active: "Yesterday · 8:52am–8:59am · 23 photos",
+      below: "Yesterday · 8:31am–8:48am · 31 photos",
+      top: "Today · 2:04pm–2:11pm · 9 photos"
+    };
+
+    function spineHTML(thumbY, showCaption, captionText) {
+      const marks = [
+        { top: "8%", h: "14%", cls: "warm" },
+        { top: "26%", h: "18%", cls: "hot" },
+        { top: "48%", h: "22%", cls: "hot" },
+        { top: "74%", h: "16%", cls: "warm" },
+        { top: "92%", h: "6%", cls: "" }
+      ];
+      const markStr = marks.map(m =>
+        `<div class="spine-mark ${m.cls}" style="top:${m.top};height:${m.h}"></div>`
+      ).join("");
+      const thumb = thumbY != null
+        ? `<div class="spine-thumb" style="top:${thumbY}"></div>`
+        : `<div class="spine-thumb" style="top:42%"></div>`;
+      const caption = showCaption
+        ? `<div class="spine-caption" style="top:${thumbY || "42%"}">${captionText || LABELS.active}</div>`
+        : "";
+      return `<div class="spine"><div class="spine-track"></div>${markStr}${thumb}${caption}</div>`;
+    }
+
+    function bucketBlock(label, headerClass, thumbCount, litIndex) {
+      const thumbs = Array.from({ length: thumbCount }, (_, i) =>
+        `<div class="thumb${litIndex === i ? " lit" : ""}"></div>`
+      ).join("");
+      return `<div class="bucket"><div class="bucket-header ${headerClass}">${label}</div><div class="grid">${thumbs}</div></div>`;
+    }
+
+    function feedHTML(variant) {
+      const isScrub = variant.includes("scrub");
+      const opt = variant.split("-")[0];
+
+      let blocks = "";
+      if (opt === "baseline") {
+        blocks =
+          bucketBlock(LABELS.top, "", 3, null) +
+          bucketBlock(LABELS.above, "", 6, isScrub ? 2 : null) +
+          bucketBlock(LABELS.active, "", 6, isScrub ? 1 : null) +
+          bucketBlock(LABELS.below, "", 6, null);
+      } else if (opt === "b") {
+        if (isScrub) {
+          blocks =
+            bucketBlock(LABELS.above, "dim", 3, null) +
+            bucketBlock(LABELS.active, "active", 6, 3) +
+            bucketBlock(LABELS.below, "dim", 6, null);
+        } else {
+          blocks =
+            bucketBlock(LABELS.top, "quiet", 3, null) +
+            bucketBlock(LABELS.above, "quiet", 6, null) +
+            bucketBlock(LABELS.active, "quiet", 6, null) +
+            bucketBlock(LABELS.below, "quiet", 3, null);
+        }
+      } else if (opt === "a") {
+        blocks =
+          bucketBlock(LABELS.top, "", 3, null) +
+          bucketBlock(LABELS.above, "", 3, null) +
+          bucketBlock(LABELS.active, "", 6, isScrub ? 2 : null) +
+          bucketBlock(LABELS.below, "", 6, null);
+      } else if (opt === "c") {
+        blocks =
+          bucketBlock(LABELS.above, isScrub ? "dim" : "", 3, null) +
+          bucketBlock(LABELS.active, isScrub ? "active" : "", 6, isScrub ? 1 : null) +
+          bucketBlock(LABELS.below, isScrub ? "dim" : "", 6, null);
+      }
+
+      const sticky = opt === "c" && isScrub
+        ? `<div class="sticky-header"><div class="label">${LABELS.active}</div></div>`
+        : "";
+
+      const spine = spineHTML(
+        isScrub ? "38%" : null,
+        opt === "a" && isScrub,
+        LABELS.active
+      );
+
+      const scrubHint = `<div class="scrub-hint${isScrub ? " on" : ""}">${isScrub ? "scrubbing" : "at rest"}</div>`;
+
+      return `
+        <div class="status-bar">9:41</div>
+        ${sticky}
+        <div class="feed-shell">
+          ${spine}
+          <div class="feed">${blocks}</div>
+        </div>
+        ${scrubHint}
+        <div class="pill-hint" aria-hidden="true">
+          <div class="pill-dot on"></div>
+          <div class="pill-dot"></div>
+          <div class="pill-dot"></div>
+          <div class="pill-dot"></div>
+        </div>`;
+    }
+
+    document.querySelectorAll(".phone").forEach(el => {
+      el.innerHTML = feedHTML(el.dataset.variant);
+    });
+
+    const tabs = document.querySelectorAll(".toolbar button");
+    const panels = document.querySelectorAll(".option-panel");
+    const callout = document.getElementById("rec-callout");
+
+    const callouts = {
+      baseline: "Baseline — current shipped behaviour. Faint trailing bucket headers; spine is heatmap + thumb only.",
+      b: "<strong>Recommended pending review: Option B</strong> — emphasize the existing right-aligned in-feed bucket header during scrub (larger, whiter). Neighbour buckets dim; at rest labels stay quiet. No new chrome on the spine rail.",
+      a: "Option A — glass pill beside the spine, aligned with the scrub thumb. Strong handle context; competes with the rail.",
+      c: "Option C — sticky glass strip below the safe area during scrub. Always visible; consumes vertical space."
+    };
+
+    tabs.forEach(tab => {
+      tab.addEventListener("click", () => {
+        const opt = tab.dataset.option;
+        tabs.forEach(t => {
+          t.classList.toggle("active", t === tab);
+          t.setAttribute("aria-selected", t === tab ? "true" : "false");
+        });
+        panels.forEach(p => p.classList.toggle("active", p.dataset.option === opt));
+        callout.classList.toggle("recommended", opt === "b");
+        callout.innerHTML = callouts[opt];
+      });
+    });
+  </script>
+</body>
+</html>

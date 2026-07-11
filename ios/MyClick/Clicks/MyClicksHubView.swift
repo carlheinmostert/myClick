@@ -138,6 +138,11 @@ struct MyClicksHubView: View {
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
 
+    /// Keep the seeded streaming glyph field as a visible state cue, but do not run a per-row animation
+    /// clock in this scrolling surface. Each visible streaming row otherwise owns a `TimelineView(.animation)`
+    /// and redraws its text-heavy Canvas continuously, which starves List scrolling on device.
+    static let rowMatrixMotion: MatrixFlowMotion = .frozen(at: 0)
+
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
         // them to an `.equatable()` child row list. `displayImage` republishes per camera frame (~15–30 Hz)
@@ -717,6 +722,9 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
         }
+        // X12: do NOT attach a competing DragGesture to detect scroll — UIScrollView owns the pan, the
+        // gesture never suppressed rain reliably on device (Fail @1595), and it fought List scrolling.
+        // Streaming rows use frozen + cached-bitmap Matrix rain (`rowMatrixMotion`) instead.
     }
 
     // MARK: - Rows
@@ -724,7 +732,11 @@ private struct HubRowList: View, Equatable {
     @ViewBuilder private func clickRow(_ row: MyClickRow,
                                        unavailableReason: String?) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
-                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
+                                  showMatrixRain: HubScrollDecorationPolicy.showsMatrixRain(
+                                    streamingEnabled: row.streamingEnabled,
+                                    isScrolling: false),
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID),
+                                  motion: MyClicksHubView.rowMatrixMotion) {
             HStack(spacing: 12) {
                 actionRail(for: row)
 

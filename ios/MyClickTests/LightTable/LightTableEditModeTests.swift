@@ -95,6 +95,19 @@ final class LightTableEditModeTests: XCTestCase {
         XCTAssertFalse(session.isDepthOfField(id) && session.removeMode)
     }
 
+    // Arming Remove while DoF is applied must NOT bump the photo-level undo stack — only real edits push.
+    func test_enteringRemove_withDoFApplied_doesNotBumpEditUndoDepth() throws {
+        let (session, id) = try makeSession()
+        XCTAssertTrue(session.toggleDepthOfFieldMode(for: id))
+        XCTAssertEqual(session.editUndoDepth(for: id), 1, "applying DoF is a real edit")
+
+        session.toggleRemoveMode(currentPhotoID: id)
+        XCTAssertTrue(session.removeMode)
+        XCTAssertFalse(session.isDepthOfField(id), "entering Remove still tears DoF down")
+        XCTAssertEqual(session.editUndoDepth(for: id), 1,
+                       "arming Remove must not push a new undo op for the DoF teardown side-effect")
+    }
+
     // Toggling a mode a second time turns it OFF (a plain toggle), and the brush never auto-arms on entry.
     func test_modesToggleOff_andBrushNeverAutoArms() throws {
         let (session, id) = try makeSession()

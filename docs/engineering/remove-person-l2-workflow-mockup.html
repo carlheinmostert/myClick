@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Remove People L2 workflow (X27)</title>
+  <style>
+    :root {
+      --bg: #070809;
+      --panel: #0c0d0e;
+      --panel2: #14171b;
+      --border: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ink: #f3f3f1;
+      --ink-dim: #b9bcc0;
+      --ink-faint: #74787e;
+      --accent: #6b9bd1;
+      --accent-dim: rgba(107, 155, 209, 0.22);
+      --ok: #40c47a;
+      --warn: #e6a23c;
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --caption: rgba(255, 255, 255, 0.92);
+      --status: rgba(255, 255, 255, 0.55);
+      --phone-w: 320px;
+      --phone-h: 620px;
+      --safe-top: 44px;
+      --erase: #c47a9a;
+      --erase-dim: rgba(196, 122, 154, 0.22);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f1114;
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--ink-dim); font-size: 13px; max-width: 900px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--ink-dim);
+      max-width: 900px;
+    }
+    .callout strong { color: var(--ink); }
+    .callout.ok { border-left-color: var(--ok); background: rgba(64, 196, 122, 0.08); }
+    .callout.warn { border-left-color: var(--warn); background: rgba(230, 162, 60, 0.08); }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .toolbar button {
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-dim);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .toolbar button:hover { border-color: var(--accent); color: var(--ink); }
+    .toolbar button.active {
+      border-color: var(--accent);
+      background: #1a2433;
+      color: var(--ink);
+    }
+    main { padding: 24px 20px 60px; max-width: 960px; margin: 0 auto; }
+    .state-panel { display: none; }
+    .state-panel.active { display: block; }
+    .state-head { margin-bottom: 20px; }
+    .state-head h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+    .state-head p { margin: 0; font-size: 13px; color: var(--ink-dim); max-width: 760px; }
+    .state-head .flow {
+      margin-top: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: var(--phone-w) 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 760px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .phone {
+      width: var(--phone-w);
+      height: var(--phone-h);
+      background: var(--bg);
+      border-radius: 28px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .phone::before {
+      content: "";
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 88px;
+      height: 24px;
+      background: #000;
+      border-radius: 14px;
+      z-index: 20;
+    }
+    .status-bar {
+      height: var(--safe-top);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-dim);
+      position: relative;
+      z-index: 5;
+    }
+    .lt-strip {
+      position: absolute;
+      inset: var(--safe-top) 0 120px;
+      background:
+        radial-gradient(ellipse 70% 40% at 50% 35%, #2a3340 0%, transparent 55%),
+        linear-gradient(180deg, #0a0c0f 0%, #070809 100%);
+    }
+    .photo-plate {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -52%);
+      width: 220px;
+      height: 280px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+    }
+    .photo-plate .bg {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, #3d4a5c 0%, #1a2230 40%, #6b7a8f 100%);
+    }
+    .photo-plate .bg.blurred {
+      filter: blur(6px) brightness(0.85);
+    }
+    .photo-plate .subject {
+      position: absolute;
+      left: 50%;
+      bottom: 18%;
+      transform: translateX(-50%);
+      width: 72px;
+      height: 88px;
+      border-radius: 50% 50% 42% 42%;
+      background: linear-gradient(180deg, #d4a574 0%, #8b6914 100%);
+      box-shadow: 0 0 0 3px rgba(255,255,255,0.15);
+      z-index: 2;
+    }
+    .photo-plate .stranger {
+      position: absolute;
+      width: 48px;
+      height: 58px;
+      border-radius: 50% 50% 42% 42%;
+      background: linear-gradient(180deg, #a89078 0%, #5c4a38 100%);
+      z-index: 2;
+    }
+    .photo-plate .stranger.s-a { top: 22%; left: 14%; }
+    .photo-plate .stranger.s-b { top: 30%; right: 12%; }
+    .photo-plate .stranger.gone {
+      opacity: 0;
+      filter: blur(8px);
+      transform: scale(0.85);
+    }
+    .photo-plate .stranger.target {
+      box-shadow: 0 0 0 2px rgba(196, 122, 154, 0.9);
+    }
+    .photo-plate .stranger.obscured {
+      filter: blur(10px) brightness(0.55);
+      box-shadow: none;
+    }
+    .brush-stroke {
+      position: absolute;
+      border: 2px dashed rgba(196, 122, 154, 0.9);
+      border-radius: 50%;
+      background: rgba(196, 122, 154, 0.18);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .brush-stroke.s1 { width: 40px; height: 40px; top: 24%; left: 12%; }
+    .brush-stroke.s2 { width: 32px; height: 32px; top: 34%; right: 10%; }
+    .brush-stroke.s3 { width: 36px; height: 36px; bottom: 36%; left: 42%; }
+    .preview-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: rgba(196, 122, 154, 0.28);
+      color: #e8b4c8;
+      border: 1px solid rgba(196, 122, 154, 0.45);
+      z-index: 4;
+    }
+    .mode-hint {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: rgba(0,0,0,0.55);
+      color: var(--ink-dim);
+      border: 1px solid var(--border-strong);
+      z-index: 4;
+    }
+    .film-rail {
+      position: absolute;
+      bottom: 108px;
+      left: 0;
+      right: 0;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      opacity: 0.45;
+    }
+    .film-rail span {
+      width: 34px;
+      height: 44px;
+      border-radius: 4px;
+      background: var(--panel2);
+      border: 1px solid var(--border);
+    }
+    .film-rail span.on {
+      width: 40px;
+      height: 50px;
+      opacity: 1;
+      border-color: var(--border-strong);
+    }
+    .pill-wrap {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 24px);
+      display: flex;
+      justify-content: center;
+    }
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      max-width: 100%;
+    }
+    .pill-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-row + .pill-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .l1-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 44px;
+      background: none;
+      border: none;
+      padding: 0;
+      color: inherit;
+      position: relative;
+    }
+    .l1-chip .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+      font-size: 16px;
+      line-height: 1;
+    }
+    .l1-chip .glyph img {
+      width: 20px;
+      height: 20px;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l1-chip.open .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.open .glyph img { filter: none; opacity: 1; }
+    .l1-chip.applied .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.applied .glyph img { filter: none; opacity: 1; }
+    .l1-chip .applied-dot {
+      position: absolute;
+      top: -1px;
+      right: 4px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      border: 2px solid #111;
+    }
+    .l1-chip .undo-badge {
+      position: absolute;
+      top: -4px;
+      right: 0;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 8px;
+      background: #fff;
+      color: #111;
+      font-size: 10px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      border: 1px solid rgba(0,0,0,0.2);
+    }
+    .l2-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 88px;
+      gap: 8px;
+      background: none;
+      border: none;
+      padding: 0 2px;
+      color: inherit;
+    }
+    .l2-tile .glyph {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l2-tile .glyph img {
+      width: 24px;
+      height: 24px;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l2-tile.on .glyph,
+    .l2-tile.primary .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l2-tile.on .glyph img,
+    .l2-tile.primary .glyph img { filter: none; opacity: 1; }
+    .l2-tile.pending .glyph {
+      background: var(--erase-dim);
+      border-color: var(--erase);
+      box-shadow: 0 0 0 2px rgba(196, 122, 154, 0.35);
+    }
+    .l2-tile.disabled { opacity: 0.38; }
+    .l2-tile.hidden { display: none; }
+    .l2-tile .labels {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .l2-tile .caption {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--caption);
+      text-align: center;
+      line-height: 1.15;
+    }
+    .l2-tile .status {
+      font-size: 11px;
+      color: var(--status);
+      text-align: center;
+    }
+    .anno {
+      font-size: 13px;
+      color: var(--ink-dim);
+    }
+    .anno h3 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .anno ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+    .anno li { margin: 8px 0; line-height: 1.45; }
+    .anno .undo-yes { color: var(--ok); font-weight: 600; }
+    .anno .undo-no { color: var(--ink-faint); }
+    .anno .tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin-left: 4px;
+      vertical-align: middle;
+    }
+    .anno .tag.undo { background: rgba(64, 196, 122, 0.2); color: #7ee0a8; }
+    .anno .tag.no-undo { background: rgba(255,255,255,0.08); color: var(--ink-faint); }
+    .anno .tag.l1 { background: rgba(107, 155, 209, 0.18); color: #9ec4ef; }
+    .anno .tag.l2 { background: rgba(230, 162, 60, 0.18); color: #f0c070; }
+    .anno .tag.bug { background: rgba(196, 122, 154, 0.2); color: #e8b4c8; }
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin: 14px 20px 0;
+      font-size: 12px;
+      color: var(--ink-dim);
+    }
+    .legend-row span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1px solid var(--chip-ring);
+      background: var(--chip-hollow);
+    }
+    .dot.on { background: #fff; border-color: transparent; }
+    footer {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-faint);
+    }
+    footer code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Remove People — L1 / L2 workflow</h1>
+    <p class="meta">X27 design mock (parallel to approved X25 Focus). L1 opens the branch only — no auto-arm, no undo. L2 separates <strong>Remove person</strong> (tap mode), <strong>Erase brush</strong> (multi-stroke preview), and <strong>Apply brush</strong> (batch commit). Undo only on real commits — never on arming (X24).</p>
+    <div class="toolbar" role="tablist" aria-label="Workflow states">
+      <button type="button" role="tab" data-state="idle" class="active" aria-selected="true">1 · Branch open (idle)</button>
+      <button type="button" role="tab" data-state="armed" aria-selected="false">2 · Remove person armed</button>
+      <button type="button" role="tab" data-state="brush" aria-selected="false">3 · Erase brush (preview)</button>
+      <button type="button" role="tab" data-state="pending" aria-selected="false">4 · Brush pending Apply</button>
+      <button type="button" role="tab" data-state="applied" aria-selected="false">5 · Applied + undo</button>
+      <button type="button" role="tab" data-state="coexist" aria-selected="false">6 · vs Focus</button>
+    </div>
+  </header>
+
+  <div class="callout ok">
+    <strong>Proposed model (mirrors X25 Focus)</strong> — L1 Remove People = branch opener only. L2 <strong>Remove person</strong> arms tap-to-remove (no undo). Each confirmed person tap commits immediately (undo +1). L2 <strong>Erase brush</strong> arms multi-stroke preview (no undo per stroke — X22 must enter drawing mode, never provenance). <strong>Apply brush</strong> commits the stroke batch (undo +1). Arming alone never pushes undo (X24).
+  </div>
+
+  <div class="callout warn">
+    <strong>Why not “Apply Remove” like Apply Focus?</strong> Focus has one whole-photo first pass (melt background). Remove has no equivalent auto-pass — strangers are already obscured by recognition; Remove is corrective (tap a person or paint). So the first L2 action is <em>arm a tool</em>, not Apply. Commits happen on person tap and on Apply brush.
+  </div>
+
+  <div class="legend-row">
+    <span><i class="dot"></i> L1 branch open (hollow → white when expanded)</span>
+    <span><i class="dot on"></i> L2 tool ON / primary</span>
+    <span>Dashed pink circles = uncommitted erase-brush strokes</span>
+  </div>
+
+  <main>
+    <!-- State 1 -->
+    <section class="state-panel active" id="panel-idle" data-state="idle">
+      <div class="state-head">
+        <h2>Branch open — pre-arm (idle)</h2>
+        <p>User tapped Remove People L1. L2 opens below. Photo unchanged. Remove mode not armed. Undo depth unchanged — this is the X24 fix in product language.</p>
+        <p class="flow">L1 Remove People (open) → L2: Remove person · Erase brush (neither armed)</p>
+      </div>
+      <div class="layout">
+        <div class="phone" aria-label="Light Table, Remove People branch open, pre-arm">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg"></div>
+            <div class="subject"></div>
+            <div class="stranger s-a"></div>
+            <div class="stranger s-b"></div>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/paintpalette.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile primary">
+                  <div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Remove person</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Erase brush</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>L1 vs L2</h3>
+          <ul>
+            <li><span class="tag l1">L1</span> Remove People = branch opener only (white disc = expanded, not “mode ON”).</li>
+            <li><span class="tag l2">L2</span> <strong>Remove person</strong> / <strong>Erase brush</strong> = explicit arm actions — not implied by opening the branch.</li>
+            <li><span class="tag no-undo">No undo</span> Opening or closing the branch without arming — no stack push (X24).</li>
+            <li>Unlike Focus, there is no “Apply Remove” first pass — recognition already obscured strangers; this branch is for corrective edits.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 2 -->
+    <section class="state-panel" id="panel-armed" data-state="armed">
+      <div class="state-head">
+        <h2>Remove person armed — tap mode</h2>
+        <p>User tapped Remove person. Tap-to-remove is ON. Undo still unchanged until a person is confirmed removed. Target ring shows who would be hit.</p>
+        <p class="flow">Remove person (armed, ON) → tap stranger → commit that removal (undo +1)</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg"></div>
+            <div class="subject"></div>
+            <div class="stranger s-a target"></div>
+            <div class="stranger s-b"></div>
+            <span class="mode-hint">Tap to remove</span>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile on">
+                  <div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Remove person</span>
+                    <span class="status">Armed</span>
+                  </div>
+                </div>
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Erase brush</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Undo behaviour (X24)</h3>
+          <ul>
+            <li><span class="tag no-undo">No undo</span> Arming Remove person — mode switch only.</li>
+            <li><span class="tag undo">Undo +1</span> Confirming a person removal (tap) — one discrete edit.</li>
+            <li>Disarm / close branch without tapping anyone — no stack push; photo unchanged.</li>
+            <li>Arming Erase brush while Remove person is on — switches tool; still no undo (mutual tool exclusivity inside the branch).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 3 -->
+    <section class="state-panel" id="panel-brush" data-state="brush">
+      <div class="state-head">
+        <h2>Erase brush — armed, preview strokes</h2>
+        <p>User tapped Erase brush. Brush enters manual obscure drawing mode (X22). Strokes update live preview only — not committed. Apply brush hidden until at least one pending stroke.</p>
+        <p class="flow">Erase brush (armed) → paint obscure dabs → preview only (no provenance pill)</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg"></div>
+            <div class="subject"></div>
+            <div class="stranger s-a"></div>
+            <div class="stranger s-b"></div>
+            <div class="brush-stroke s1"></div>
+            <div class="brush-stroke s2"></div>
+            <span class="preview-badge">Preview</span>
+            <span class="mode-hint">Erase brush</span>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Remove person</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+                <div class="l2-tile on">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Erase brush</span>
+                    <span class="status">Armed</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Preview vs commit + X22</h3>
+          <ul>
+            <li><span class="tag bug">X22</span> Erase brush must enter drawing mode — never show provenance/metadata pill as a side effect.</li>
+            <li><span class="tag no-undo">No undo</span> Each brush stroke during Erase brush — preview layer only (same grammar as Focus Refine).</li>
+            <li><strong>Apply brush</strong> tile absent until strokes pending (see state 4).</li>
+            <li>Disarm / close without Apply brush → preview strokes discarded.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 4 -->
+    <section class="state-panel" id="panel-pending" data-state="pending">
+      <div class="state-head">
+        <h2>Brush strokes pending — batch commit</h2>
+        <p>User painted multiple preview strokes. Apply brush appears as secondary primary action. Erase brush stays armed until disarmed or committed.</p>
+        <p class="flow">Strokes pending → Apply brush visible → tap commits batch (undo +1)</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg"></div>
+            <div class="subject"></div>
+            <div class="stranger s-a"></div>
+            <div class="stranger s-b"></div>
+            <div class="brush-stroke s1"></div>
+            <div class="brush-stroke s2"></div>
+            <div class="brush-stroke s3"></div>
+            <span class="preview-badge">3 pending</span>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile on">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Erase brush</span>
+                    <span class="status">Armed</span>
+                  </div>
+                </div>
+                <div class="l2-tile pending primary">
+                  <div class="glyph"><img src="floating-toolbar-icons/checkmark_circle_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Apply brush</span>
+                    <span class="status">3 strokes</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Batch commit</h3>
+          <ul>
+            <li><span class="tag undo">Undo +1</span> <strong>Apply brush</strong> commits all pending strokes as one edit (parallel to Focus Apply refinements).</li>
+            <li>Status line shows stroke count.</li>
+            <li><span class="tag no-undo">No undo</span> Painting more strokes before Apply — still preview only.</li>
+            <li>After Apply brush: tile hides; Erase brush may stay armed for another round.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 5 -->
+    <section class="state-panel" id="panel-applied" data-state="applied">
+      <div class="state-head">
+        <h2>Applied — undo badge reflects real edits</h2>
+        <p>User applied a brush batch (and/or tapped a person earlier). Strangers obscured. Undo chip shows depth from real commits only — never from arming.</p>
+        <p class="flow">Apply brush committed · L1 may collapse with applied cue · Undo badge = real edit count</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg"></div>
+            <div class="subject"></div>
+            <div class="stranger s-a obscured"></div>
+            <div class="stranger s-b obscured"></div>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip applied">
+                  <div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div>
+                  <span class="applied-dot" title="Removals applied this session"></span>
+                </div>
+                <div class="l1-chip">
+                  <div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div>
+                  <span class="undo-badge">2</span>
+                </div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Undo badge grammar</h3>
+          <ul>
+            <li>Badge count = committed edits only (person taps + Apply brush batches).</li>
+            <li>Example path to “2”: one person tap (+1) + one Apply brush batch (+1).</li>
+            <li><span class="tag no-undo">No undo</span> Never from: open L1, arm Remove person, arm Erase brush, paint preview strokes.</li>
+            <li>L1 applied dot = optional session cue that removals exist on this photo (same family as Focus applied cue).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 6 -->
+    <section class="state-panel" id="panel-coexist" data-state="coexist">
+      <div class="state-head">
+        <h2>Focus ↔ Remove — modes exclusive, effects sequential</h2>
+        <p>Only one gesture mode at a time (Focus refine vs Remove brush). Soft focus and removals can both live on the finished photo — apply Focus first, then Remove, or the reverse. Switching modes must not push undo.</p>
+        <p class="flow">Focus applied on photo · open Remove branch · DoF stays · no undo bump (X24 + X25)</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg blurred"></div>
+            <div class="subject"></div>
+            <div class="stranger s-a obscured"></div>
+            <div class="stranger s-b"></div>
+            <span class="mode-hint">DoF + Remove</span>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip applied">
+                  <div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div>
+                  <span class="applied-dot" title="Focus applied"></span>
+                </div>
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div></div>
+                <div class="l1-chip">
+                  <div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div>
+                  <span class="undo-badge">1</span>
+                </div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile primary">
+                  <div class="glyph"><img src="floating-toolbar-icons/person_slash.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Remove person</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Erase brush</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Exclusivity clarified</h3>
+          <ul>
+            <li><strong>Gesture modes</strong> are mutually exclusive — can’t refine Focus and paint Erase brush at once (one L1 branch open).</li>
+            <li><strong>Photo effects</strong> coexist sequentially — DoF can remain while you remove people; removals can remain while you refine Focus later.</li>
+            <li><span class="tag no-undo">No undo</span> Leaving Focus prep / opening Remove — tear down preview only; do not snapshot DoF as a new undo step (X24 root cause).</li>
+            <li>Focus L1 shows applied cue while Remove L2 is open — honest about what’s already on the photo.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Mock only — not production. Source: <code>docs/engineering/remove-person-l2-workflow-mockup.html</code> · Stack item X27 · sibling of X25 Focus · bugs X22 (erase brush) · X24 (undo-on-arm) · floating-toolbar-model #63 / #64
+  </footer>
+
+  <script>
+    const tabs = document.querySelectorAll('.toolbar button[role="tab"]');
+    const panels = document.querySelectorAll('.state-panel');
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        const id = tab.dataset.state;
+        tabs.forEach(t => {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', t === tab ? 'true' : 'false');
+        });
+        panels.forEach(p => p.classList.toggle('active', p.dataset.state === id));
+      });
+    });
+  </script>
+</body>
+</html>

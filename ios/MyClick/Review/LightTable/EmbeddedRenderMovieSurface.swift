@@ -8,7 +8,6 @@
 
 import AVFoundation
 import Combine
-import ObjectiveC
 import SwiftUI
 import UIKit
 
@@ -251,6 +250,24 @@ enum EmbeddedVideoPlayPauseChrome {
         plateCentreOffsetY
     }
 
+    /// Loupe play/pause centre in true-glass / tap-catcher space (NOT phantom nested-geo width).
+    static func loupeControlCenter(screen: CGSize) -> CGPoint {
+        CGPoint(x: screen.width / 2, y: screen.height / 2)
+    }
+
+    /// Whether the strip play/pause overlay should mount (mirrors LightTableView gate).
+    static func stripOverlayVisible(roomLit: Bool,
+                                    inspecting: Bool,
+                                    hasPlayableVideo: Bool,
+                                    surfaceReady: Bool) -> Bool {
+        roomLit && !inspecting && hasPlayableVideo && surfaceReady
+    }
+
+    /// Whether the loupe play/pause overlay should mount (mirrors LightTableInspectEditor gate).
+    static func loupeOverlayVisible(isEmbeddedVideo: Bool, surfaceReady: Bool) -> Bool {
+        isEmbeddedVideo && surfaceReady
+    }
+
     static func hitTarget(center: CGPoint, minimumSize: CGFloat = minimumHitSize) -> CGRect {
         let half = minimumSize / 2
         return CGRect(x: center.x - half, y: center.y - half,
@@ -265,73 +282,33 @@ enum EmbeddedVideoPlayPauseChrome {
     }
 }
 
-/// Visible play/pause affordance for strip + loupe. Uses an exclusive-touch UIButton so the
-/// control claims the tap (does not open loupe / page the strip / fire LoupeTapCatcher routing
-/// when the caller also excludes the hit via `shouldSwallowTap`).
-struct EmbeddedVideoPlayPauseControl: UIViewRepresentable {
+/// Visible play/pause affordance for strip + loupe.
+///
+/// Pure SwiftUI (not UIViewRepresentable): build 1594's UIButton representable received zero
+/// layout from the overlay on device and painted nothing, while simulator unit tests only
+/// exercised the raw UIButton factory. SwiftUI `Button` + SF Symbol matches the pre-1594 path
+/// that Carl could see; outer overlay placement + `LoupeTapCatcher.shouldSwallowTap` keep taps
+/// from opening loupe / paging the strip.
+struct EmbeddedVideoPlayPauseControl: View {
     var isPlaying: Bool
     var surface: EmbeddedVideoPlayPauseChrome.Surface
     var onToggle: () -> Void
 
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
-        button.isExclusiveTouch = true
-        button.tintColor = .white
-        button.adjustsImageWhenHighlighted = true
-        button.addTarget(context.coordinator,
-                         action: #selector(Coordinator.tapped),
-                         for: .touchUpInside)
-        context.coordinator.onToggle = onToggle
-        applyChrome(to: button)
-        return button
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                .font(.system(size: isPlaying ? 44 : 54))
+                .foregroundStyle(.white.opacity(isPlaying ? 0.55 : 0.9))
+                .shadow(color: .black.opacity(0.55), radius: 6)
+                .frame(width: EmbeddedVideoPlayPauseChrome.minimumHitSize,
+                       height: EmbeddedVideoPlayPauseChrome.minimumHitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: surface, isPlaying: isPlaying))
+        .accessibilityLabel(isPlaying ? "Pause" : "Play")
     }
-
-    func updateUIView(_ uiView: UIButton, context: Context) {
-        context.coordinator.onToggle = onToggle
-        applyChrome(to: uiView)
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(onToggle: onToggle) }
-
-    private func applyChrome(to button: UIButton) {
-        let name = isPlaying ? "pause.circle.fill" : "play.circle.fill"
-        let size = isPlaying ? 44.0 : 54.0
-        let config = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
-        button.setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
-        button.alpha = isPlaying ? 0.55 : 0.9
-        button.accessibilityIdentifier =
-            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: surface, isPlaying: isPlaying)
-        button.accessibilityLabel = isPlaying ? "Pause" : "Play"
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.55
-        button.layer.shadowRadius = 6
-        button.layer.shadowOffset = .zero
-    }
-
-    final class Coordinator: NSObject {
-        var onToggle: () -> Void
-        init(onToggle: @escaping () -> Void) { self.onToggle = onToggle }
-        @objc func tapped() { onToggle() }
-    }
-
-    /// Test seam — builds the same UIButton `makeUIView` would, without a SwiftUI context.
-    func makeUIViewForTest() -> UIButton {
-        let coordinator = makeCoordinator()
-        let button = UIButton(type: .system)
-        button.isExclusiveTouch = true
-        button.tintColor = .white
-        button.addTarget(coordinator, action: #selector(Coordinator.tapped), for: .touchUpInside)
-        // Retain coordinator for the button's lifetime in tests.
-        objc_setAssociatedObject(button, &Self.coordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        applyChrome(to: button)
-        return button
-    }
-
-    func updateUIViewForTest(_ button: UIButton) {
-        applyChrome(to: button)
-    }
-
-    private static var coordinatorKey: UInt8 = 0
 }
 
 /// Chrome-free video surface — AVPlayerLayer only, no AVKit controls.

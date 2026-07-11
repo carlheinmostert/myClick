@@ -513,20 +513,24 @@ struct LightTableInspectEditor: View {
 
                 // X8: the loupe itself is the plain-video playback surface. No sheet or AVKit transport view.
                 // Sibling of `trueGlass` (not a descendant) so the loupe's highPriorityGesture cannot starve
-                // the control. LoupeTapCatcher still observes window taps — `handleCatcherTap` swallows hits
-                // on this control via `EmbeddedVideoPlayPauseChrome.shouldSwallowTap`.
-                if isEmbeddedVideo, videoSurface.isReady {
-                    EmbeddedVideoPlayPauseControl(
-                        isPlaying: videoSurface.isPlaying,
-                        surface: .loupe,
-                        onToggle: { videoSurface.togglePlayPause() }
-                    )
-                    .frame(width: EmbeddedVideoPlayPauseChrome.minimumHitSize,
-                           height: EmbeddedVideoPlayPauseChrome.minimumHitSize)
-                    .shadow(radius: 6)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .allowsHitTesting(true)
-                    .zIndex(20)
+                // the control. Mount in TRUE-GLASS space (item 22) — same frame + `.position` as
+                // `LoupeTapCatcher` — so the glyph lands on the video aperture and matches
+                // `EmbeddedVideoPlayPauseChrome.loupeControlCenter` for tap swallowing.
+                if EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(
+                    isEmbeddedVideo: isEmbeddedVideo,
+                    surfaceReady: videoSurface.isReady) {
+                    Color.clear
+                        .frame(width: screen.width, height: screen.height)
+                        .overlay {
+                            EmbeddedVideoPlayPauseControl(
+                                isPlaying: videoSurface.isPlaying,
+                                surface: .loupe,
+                                onToggle: { videoSurface.togglePlayPause() }
+                            )
+                        }
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .allowsHitTesting(true)
+                        .zIndex(20)
 
                     VStack {
                         Spacer()
@@ -1702,7 +1706,7 @@ struct LightTableInspectEditor: View {
         if isEmbeddedVideo, videoSurface.isReady,
            EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
                local,
-               controlCenter: CGPoint(x: screen.width / 2, y: screen.height / 2)) {
+               controlCenter: EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)) {
             LoupeTapDiag.log("video-play-pause swallow single-tap loc=\(LoupeTapDiag.p(local))")
             return
         }
@@ -1733,7 +1737,7 @@ struct LightTableInspectEditor: View {
         if isEmbeddedVideo, videoSurface.isReady,
            EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
                local,
-               controlCenter: CGPoint(x: screen.width / 2, y: screen.height / 2)) {
+               controlCenter: EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)) {
             LoupeTapDiag.log("video-play-pause swallow double-tap loc=\(LoupeTapDiag.p(local))")
             return
         }

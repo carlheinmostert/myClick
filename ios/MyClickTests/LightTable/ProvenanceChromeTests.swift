@@ -72,6 +72,35 @@ final class ProvenanceChromeTests: XCTestCase {
         XCTAssertFalse(StripCentrePlateProvenance.mountsOverlay(isCentre: true, hasSummary: false))
     }
 
+    // MARK: - X30 loupe safe-area clamping
+
+    func test_loupeChrome_layout_insetsBySafeAreaOnDeviceTruth() {
+        // iPhone 17 Pro class: real glass ~402pt wide, host safe top ~59pt (Dynamic Island).
+        let layout = ProvenanceLoupeChrome.layout(screenWidth: 402, safeTop: 59,
+                                                  safeLeading: 0, safeTrailing: 0)
+        XCTAssertEqual(layout.topInset, 59 + ProvenanceLoupeChrome.topGap)
+        XCTAssertEqual(layout.leadingInset, ProvenanceLoupeChrome.leadingInset)
+        XCTAssertEqual(layout.maxWidth, 402 - ProvenanceLoupeChrome.leadingInset - ProvenanceLoupeChrome.trailingInset)
+    }
+
+    func test_loupeChrome_layout_phantomWidthWouldClip_withoutDeviceTruth() {
+        // Nested reader lie from -LoupeDiagnostic: ~583.5pt phantom width — pill mounted there at x=12
+        // sits ~90pt left of real glass. Device-true layout uses 402pt so maxWidth stays on-screen.
+        let phantom = ProvenanceLoupeChrome.layout(screenWidth: 583.5, safeTop: 0)
+        let truth = ProvenanceLoupeChrome.layout(screenWidth: 402, safeTop: 59)
+        XCTAssertGreaterThan(phantom.maxWidth, truth.maxWidth,
+                             "phantom basis overstates readable width — the device bug")
+        XCTAssertEqual(truth.topInset, 69, "safe top + gap clears Dynamic Island")
+        XCTAssertLessThan(truth.maxWidth, 402, "pill band stays inside true glass")
+    }
+
+    func test_loupeChrome_layout_respectsHorizontalSafeInsets() {
+        let layout = ProvenanceLoupeChrome.layout(screenWidth: 402, safeTop: 50,
+                                                  safeLeading: 8, safeTrailing: 16)
+        XCTAssertEqual(layout.leadingInset, 8 + ProvenanceLoupeChrome.leadingInset)
+        XCTAssertEqual(layout.maxWidth, 402 - layout.leadingInset - 16 - ProvenanceLoupeChrome.trailingInset)
+    }
+
     func test_presentation_provenanceHiddenWhenToggleOff_evenIfBrushWouldArm() throws {
         let s = try store()
         _ = try s.putUndecided(original: img(), render: img(), faces: [], mode: "c", styleToken: "mosaic.square")

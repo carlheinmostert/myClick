@@ -850,7 +850,9 @@ struct ViewfinderView: View {
                                        // `actionableCounts` + `connectivity` sources; `onMyClick` / `onSettings`
                                        // route through THIS view's `showHub` / `showOfflineOptions` / `showSettings`
                                        // destinations, which stay mounted while the Light Table overlay is up.
-                                       systemControls: viewfinderSystemControls)
+                                       systemControls: viewfinderSystemControls,
+                                       // X29 — Hub / Settings / offline dialogs cover LT; silence strip face taps.
+                                       externalModalPresented: showHub || showSettings || showOfflineOptions)
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
