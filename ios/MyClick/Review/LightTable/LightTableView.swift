@@ -1989,7 +1989,11 @@ var body: some View {
                 // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the SAME full-res image
                 // space the placement uses, so "on a marker" matches exactly what the `StripMarkerLayer` drew. The
                 // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
-                if let hit = frame.faces.first(where: { $0.source == "detected" && $0.rect.contains(imagePoint) }) {
+                // Skip erased faces (`isRemoved`) — their rects still mark the inpainted hole but must NOT offer
+                // "Who is this?" (build 1616 / X33).
+                if let hit = frame.faces.first(where: {
+                    $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
+                }) {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
                     stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
                                                         isHidden: hit.isHidden, currentName: currentName)
@@ -4431,11 +4435,14 @@ private struct StripMarkerLayer: View {
     var body: some View {
         GeometryReader { geo in
             let picture = geo.size
+            // Erased faces stay in the face list for re-render but draw nothing — the hole is the photo itself.
             ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
-                let r = StripFaceProjection.projectedRect(imageRect: face.rect,
-                                                          imageSize: imagePixelSize,
-                                                          picture: picture)
-                marker(for: face, at: r)
+                if face.isRemoved != true {
+                    let r = StripFaceProjection.projectedRect(imageRect: face.rect,
+                                                              imageSize: imagePixelSize,
+                                                              picture: picture)
+                    marker(for: face, at: r)
+                }
             }
         }
         .clipped()   // a face cropped out of the fill window doesn't show on the strip either

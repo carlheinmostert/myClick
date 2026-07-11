@@ -565,7 +565,6 @@ struct LightTableInspectEditor: View {
                     .zIndex(19)
                 }
 
-
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
                 // Only at fit: a band rack mounted under a pixel-peeked photo would crowd the pan; at full zoom
                 // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
@@ -1107,30 +1106,33 @@ struct LightTableInspectEditor: View {
         let imageSize = displayedImageSize
         ZStack(alignment: .topLeading) {
             ForEach(editFaces) { face in
-                let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
-                // THE MARKERS TOGGLE (fail-closed). `session.showMarkers` gates whether the marker STROKE
-                // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
-                // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
-                // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
-                //
-                // ITEM E (the just-placed mask must be visible): the SELECTED manual mask ALWAYS draws its dashed
-                // outline, even with Face Markers toggled OFF. Otherwise placing a manual mask while markers are
-                // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
-                // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
-                // you are actively placing/editing is exempt so you can always see + grab it.
-                let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
-                if session.showMarkers || isActiveManualMask {
-                    MarkerShape(face: face,
-                                rect: r,
-                                selected: selectedFaceId == face.id,
-                                zoom: zoom,
-                                caption: caption(for: face))
-                        // Markers are PURELY VISUAL now (issue #153 item 17): selection + toggle are hit-tested by
-                        // the aperture tap router (`handlePhotoTap`), which un-projects the live zoom/pan and checks
-                        // EXISTING regions first in image space — reliable at any zoom, where a marker-local tap
-                        // gesture was starved/mis-placed under the scale. So the marker takes no touches; only the
-                        // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
-                        .allowsHitTesting(false)
+                // Erased faces are gone from the photo — never draw a marker over the inpainted hole.
+                if !face.isRemoved {
+                    let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
+                    // THE MARKERS TOGGLE (fail-closed). `session.showMarkers` gates whether the marker STROKE
+                    // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
+                    // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
+                    // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
+                    //
+                    // ITEM E (the just-placed mask must be visible): the SELECTED manual mask ALWAYS draws its dashed
+                    // outline, even with Face Markers toggled OFF. Otherwise placing a manual mask while markers are
+                    // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
+                    // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
+                    // you are actively placing/editing is exempt so you can always see + grab it.
+                    let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
+                    if session.showMarkers || isActiveManualMask {
+                        MarkerShape(face: face,
+                                    rect: r,
+                                    selected: selectedFaceId == face.id,
+                                    zoom: zoom,
+                                    caption: caption(for: face))
+                            // Markers are PURELY VISUAL now (issue #153 item 17): selection + toggle are hit-tested by
+                            // the aperture tap router (`handlePhotoTap`), which un-projects the live zoom/pan and checks
+                            // EXISTING regions first in image space — reliable at any zoom, where a marker-local tap
+                            // gesture was starved/mis-placed under the scale. So the marker takes no touches; only the
+                            // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             // AH25 — the SELECTED manual mask's action-button row (move / resize / delete). It draws for ANY
@@ -2322,6 +2324,8 @@ struct LightTableInspectEditor: View {
         // tolerances). Whatever the user taps ON is what gets selected, because we compare in the pixels they see.
         // Topmost (last-added) first so a newer manual ellipse over an older detected box wins the overlap.
         let onScreenHit = editFaces.reversed().first { face in
+            // Erased faces are holes — never select / never open "Who is this?" over the inpainted region.
+            guard !face.isRemoved else { return false }
             let r = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL, as drawn
             // Project the mask's fit-local centre + corners to the displayed aperture point (forward transform),
             // then test the tap against the on-screen ellipse/box grown by the select tolerance.
@@ -2350,7 +2354,10 @@ struct LightTableInspectEditor: View {
         // THE ROUTING DECISION is the pure, regression-checked `PhotoTapRouter` (item 33): a tap inside a
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
-        let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
+        let regions = editFaces.map {
+            PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual,
+                                  isRemoved: $0.isRemoved)
+        }
         // K16 — a fixed ON-SCREEN hit tolerance mapped into image pixels through the live display scale (points per
         // image-pixel = fit-scale × zoom). At fit (level-1) the scale is small so the image-space slop is generous,
         // making a small mask an easy target; zoomed-in the slop shrinks to near nothing. This stops a near-miss tap
@@ -2564,7 +2571,7 @@ struct LightTableInspectEditor: View {
     /// re-obscures it (the picker is for revealing/identifying, not for hiding a kept face). Only acts while
     /// editable (the original decrypted), so a teach always has the in-memory frame to crop against.
     private func tapDetected(id: UUID) {
-        guard editFaces.contains(where: { $0.id == id }) else { return }
+        guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
         // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
         // identity, AND the Blur/Unblur action), so a tap can never silently flip the blur. Only VIEW-ONLY (the
         // original couldn't decrypt) falls back to the plain toggle, since the menu's actions need the original.

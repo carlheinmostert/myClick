@@ -233,28 +233,9 @@ enum PillChromeBuilders {
             }
         )
 
-        // X27 — L1 Remove = branch opener only. L2: Remove person · Erase brush · Apply brush.
+        // X27 — L1 Remove = branch opener only. L2: Erase brush · Apply brush (Carl 1616 — drop Remove person;
+        // erase brush is the only remove path).
         var removeChildren: [PillNode] = [
-            PillNode(
-                id: "pill.surface.lightTable.shared.l1.remove.removePerson",
-                kind: .toggle,
-                label: "Remove person",
-                glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
-                statusKind: .onOff,
-                isOn: {
-                    i.removeOn() && !i.removeBrushOn()
-                },
-                activate: {
-                    if i.removeBrushOn() {
-                        i.toggleRemoveBrush()
-                    }
-                    if i.removeOn() {
-                        i.disarmRemovePerson()
-                    } else {
-                        i.armRemovePerson()
-                    }
-                }
-            ),
             PillNode(
                 id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
                 kind: .toggle,
@@ -283,7 +264,7 @@ enum PillChromeBuilders {
             label: "Remove",
             glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
             statusKind: .branch,
-            statusExample: "Person · Erase",
+            statusExample: "Erase",
             children: removeChildren,
             isOn: { i.removeOn() || i.hasAppliedRemovals() },
             onBranchClose: {
