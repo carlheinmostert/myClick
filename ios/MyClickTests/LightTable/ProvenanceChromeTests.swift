@@ -78,7 +78,9 @@ final class ProvenanceChromeTests: XCTestCase {
         // Full-bleed host (layout == screen): must clear Dynamic Island with safeTop + gap.
         let screen = CGSize(width: 402, height: 874)
         let chrome = ProvenanceLoupeChrome.layout(screen: screen, layout: screen, safeTop: 59)
-        XCTAssertEqual(chrome.origin.y, 59 + ProvenanceLoupeChrome.topGap)
+        let expectedY = ProvenanceLoupeChrome.islandClearance(safeTop: 59, screenHeight: screen.height)
+            + ProvenanceLoupeChrome.topGap
+        XCTAssertEqual(chrome.origin.y, expectedY)
         XCTAssertEqual(chrome.origin.x, ProvenanceLoupeChrome.leadingInset)
         XCTAssertEqual(chrome.maxWidth,
                        402 - ProvenanceLoupeChrome.leadingInset - ProvenanceLoupeChrome.trailingInset)
@@ -86,23 +88,29 @@ final class ProvenanceChromeTests: XCTestCase {
     }
 
     func test_loupeChrome_deviceCase_phantomWidthAndSafeReducedHeight_neverClips() {
-        // THE 1598 DEVICE BUG. Body geo: phantom-inflated width + safe-area-reduced height.
-        // deviceScreenSize: true glass. Prior fix centred a full-tall frame → negative Y under Island;
-        // naive x=12 in phantom → left overhang clip ("akak…").
+        // THE 1602 DEVICE BUG. Body geo: phantom-inflated width + shorter-than-glass height, while the
+        // surface top still aligns with glass top. Prior "topGap only when shorter" skipped safeTop →
+        // pill under Island/Live Activity. Prior true-glass centre → negative Y. Naive x=12 → left clip.
         let screen = CGSize(width: 402, height: 874)
-        let layout = CGSize(width: 583.5, height: 781) // safe-reduced (~874 − 59 − 34)
+        let layout = CGSize(width: 583.5, height: 781) // shorter than glass (~874 − 59 − 34)
         let buggyY = ProvenanceLoupeChrome.buggyCenteredFrameMinY(screenHeight: screen.height,
                                                                   layoutHeight: layout.height)
         XCTAssertLessThan(buggyY, 0, "prior true-glass centre produced negative Y — the Island clip")
+        XCTAssertTrue(ProvenanceLoupeChrome.layoutAlreadyBelowIsland(screenHeight: screen.height,
+                                                                     layoutHeight: layout.height),
+                      "height gap alone is NOT proof the top is below the Island")
 
         let chrome = ProvenanceLoupeChrome.layout(screen: screen, layout: layout, safeTop: 59)
         let overhang = ProvenanceLoupeChrome.glassMinX(screenWidth: screen.width, layoutWidth: layout.width)
+        let expectedY = ProvenanceLoupeChrome.islandClearance(safeTop: 59, screenHeight: screen.height)
+            + ProvenanceLoupeChrome.topGap
         XCTAssertEqual(overhang, (583.5 - 402) / 2, accuracy: 0.01)
         XCTAssertEqual(chrome.origin.x, overhang + ProvenanceLoupeChrome.leadingInset, accuracy: 0.01,
                        "pill leading must clear phantom overhang (not sit at x=12)")
-        XCTAssertEqual(chrome.origin.y, ProvenanceLoupeChrome.topGap,
-                       "layout already below Island — only topGap, not safeTop+gap (avoids double inset)")
-        XCTAssertGreaterThanOrEqual(chrome.origin.y, 0)
+        XCTAssertEqual(chrome.origin.y, expectedY, accuracy: 0.01,
+                       "shorter layout must STILL apply safeTop — topGap alone leaves pill under Island")
+        XCTAssertGreaterThan(chrome.origin.y, ProvenanceLoupeChrome.topGap,
+                             "must not regress to the 1602 topGap-only shortcut")
         XCTAssertGreaterThan(chrome.origin.x, ProvenanceLoupeChrome.leadingInset,
                              "must shift past overhang; bare leadingInset alone would still clip")
         XCTAssertTrue(ProvenanceLoupeChrome.isFullyVisible(chrome, in: layout))
@@ -133,8 +141,9 @@ final class ProvenanceChromeTests: XCTestCase {
             screen: screen, layout: phantom, safeTop: 59)
         XCTAssertGreaterThanOrEqual(origin.x, 0, "pill leading edge must clear the left glass edge")
         XCTAssertGreaterThanOrEqual(origin.y, 0, "pill top must never go negative (Island clip)")
-        // Full-bleed-tall phantom: still apply safeTop.
-        XCTAssertEqual(origin.y, 59 + ProvenanceLoupeChrome.topGap, accuracy: 0.01)
+        let expectedY = ProvenanceLoupeChrome.islandClearance(safeTop: 59, screenHeight: screen.height)
+            + ProvenanceLoupeChrome.topGap
+        XCTAssertEqual(origin.y, expectedY, accuracy: 0.01)
         let chrome = ProvenanceLoupeChrome.layout(screen: screen, layout: phantom, safeTop: 59)
         XCTAssertTrue(ProvenanceLoupeChrome.isFullyVisible(chrome, in: phantom))
         let frame = ProvenanceLoupeChrome.trueGlassOrigin(screen: screen, layout: phantom)
@@ -146,12 +155,14 @@ final class ProvenanceChromeTests: XCTestCase {
         let glass = CGSize(width: 402, height: 874)
         let origin = ProvenanceLoupeChrome.pillContentOrigin(
             screen: glass, layout: glass, safeTop: 59, safeLeading: 0, safeTrailing: 0)
+        let expectedY = ProvenanceLoupeChrome.islandClearance(safeTop: 59, screenHeight: glass.height)
+            + ProvenanceLoupeChrome.topGap
         XCTAssertEqual(origin.x, ProvenanceLoupeChrome.leadingInset, accuracy: 0.01)
-        XCTAssertEqual(origin.y, 59 + ProvenanceLoupeChrome.topGap, accuracy: 0.01)
+        XCTAssertEqual(origin.y, expectedY, accuracy: 0.01)
     }
 
-    func test_loupeChrome_safeReducedHeight_rejectsBuggyNegativeYCentering() {
-        // Pins the exact failure mode of build 1598's "true-glass centre" follow-up.
+    func test_loupeChrome_safeReducedHeight_stillAppliesSafeTop() {
+        // Build 1602 Fail: height shorter than glass must NOT drop safeTop (Island / Live Activity overlap).
         let screen = CGSize(width: 402, height: 874)
         let layout = CGSize(width: 402, height: 781)
         XCTAssertTrue(ProvenanceLoupeChrome.layoutAlreadyBelowIsland(screenHeight: screen.height,
@@ -160,9 +171,19 @@ final class ProvenanceChromeTests: XCTestCase {
         let buggyFrameMinY = ProvenanceLoupeChrome.buggyCenteredFrameMinY(
             screenHeight: screen.height, layoutHeight: layout.height)
         XCTAssertLessThan(buggyFrameMinY, 0, "centred full-tall frame overhangs above the safe layout")
-        XCTAssertEqual(chrome.origin.y, ProvenanceLoupeChrome.topGap)
-        XCTAssertGreaterThanOrEqual(chrome.origin.y, 0)
+        let expectedY = ProvenanceLoupeChrome.islandClearance(safeTop: 59, screenHeight: screen.height)
+            + ProvenanceLoupeChrome.topGap
+        XCTAssertEqual(chrome.origin.y, expectedY, accuracy: 0.01)
+        XCTAssertGreaterThan(chrome.origin.y, ProvenanceLoupeChrome.topGap)
         XCTAssertTrue(ProvenanceLoupeChrome.isFullyVisible(chrome, in: layout))
+    }
+
+    func test_loupeChrome_islandClearance_floorsUnderReportedSafeTop() {
+        let screen = CGSize(width: 402, height: 874)
+        let floor = screen.height * ProvenanceLoupeChrome.islandHeightFloorFraction
+        let chrome = ProvenanceLoupeChrome.layout(screen: screen, layout: screen, safeTop: 0)
+        XCTAssertEqual(chrome.origin.y, floor + ProvenanceLoupeChrome.topGap, accuracy: 0.01,
+                       "zero safeTop still clears Island via glass-fraction floor (laser-beam discipline)")
     }
 
     func test_presentation_provenanceHiddenWhenToggleOff_evenIfBrushWouldArm() throws {

@@ -40,20 +40,25 @@ enum StripCentrePlateProvenance {
 
 /// Loupe provenance chrome layout — device-true safe-area clamping (X30).
 ///
-/// THE BUG THIS PINS (build 1598 still Fail). Two stacked coordinate lies on device:
+/// THE BUG THIS PINS (build 1602 still Fail). Two stacked coordinate lies on device:
 /// 1. **Phantom width** — the LT body GeometryReader inflates (~583pt vs real ~402pt). A topLeading pill at
 ///    x=12 sits in the left overhang and clips ("akak…" cut off).
-/// 2. **Safe-reduced height** — the same reader is shorter than `deviceScreenSize` because Light Table respects
-///    the safe area. Centering a full-glass-tall frame inside that shorter layout (the prior "true-glass centre"
-///    fix) yields a **negative Y origin**, shoving the pill under the Dynamic Island.
+/// 2. **Island Y** — the surface top aligns with the glass top on device (see `beamYLocal` / host
+///    `.ignoresSafeArea()`), while `geo.size.height` can still read shorter than `deviceScreenSize`. The 1602
+///    "layout already below Island → topGap only" shortcut trusted that height gap and skipped `safeTop`,
+///    parking the pill under the Dynamic Island / Live Activity (Carl screenshot: black strip through Island).
+///    An earlier "true-glass centre" path also failed by centering a full-tall frame → negative Y.
 ///
 /// Fix: pin topLeading inside the host layout (same discipline as the floating tool pill overlay) — shift X by
 /// the phantom overhang so the pill rides the true-glass leading edge, never center a taller-than-parent frame
-/// on Y, and use only a small top gap when the layout is already below the Island.
+/// on Y, and **always** clear the Island with threaded `safeTop` (same chrome discipline as loupe exit/chip),
+/// floored at 5.5% of glass like the laser beam so a zero/under-reported inset still clears.
 enum ProvenanceLoupeChrome {
     static let topGap: CGFloat = 10
     static let leadingInset: CGFloat = 12
     static let trailingInset: CGFloat = 12
+    /// Same floor as `LightTableView.beamYLocal` — clears Island when safeTop under-reports.
+    static let islandHeightFloorFraction: CGFloat = 0.055
 
     struct Layout: Equatable {
         /// Pill content top-leading in HOST LAYOUT coordinates (not nested loupe / phantom-only space).
@@ -69,7 +74,13 @@ enum ProvenanceLoupeChrome {
         max(0, (layoutWidth - screenWidth) / 2)
     }
 
-    /// Whether the host layout is already below the Island (LT safe-area-respecting overlay).
+    /// Island clearance from glass top — always applied; never skipped because layout height is shorter.
+    static func islandClearance(safeTop: CGFloat, screenHeight: CGFloat) -> CGFloat {
+        max(safeTop, screenHeight * islandHeightFloorFraction)
+    }
+
+    /// Prior wrong heuristic (build 1602): treated shorter-than-screen layout as already below the Island.
+    /// Kept so tests can prove we no longer trust it for Y.
     static func layoutAlreadyBelowIsland(screenHeight: CGFloat, layoutHeight: CGFloat) -> Bool {
         layoutHeight + 1 < screenHeight
     }
@@ -89,13 +100,9 @@ enum ProvenanceLoupeChrome {
         let glassTrailing = glassX + glassWidth
 
         let x = glassX + safeLeading + leadingInset
-        // Layout already safe-reduced → only a small gap. Full-bleed layout → clear Island with safeTop.
-        let y: CGFloat
-        if layoutAlreadyBelowIsland(screenHeight: screen.height, layoutHeight: layoutSize.height) {
-            y = topGap
-        } else {
-            y = safeTop + topGap
-        }
+        // ALWAYS clear Island with safeTop (floored). Do NOT skip when layout height < screen height —
+        // on device the surface top is still glass-top while geo height can read short (build 1602 Fail).
+        let y = islandClearance(safeTop: safeTop, screenHeight: screen.height) + topGap
 
         let trailingLimit = glassTrailing - safeTrailing - trailingInset
         let maxW = max(0, trailingLimit - x)
