@@ -539,11 +539,9 @@
     const atom = atomById(pack, id);
     const main = document.getElementById("main");
     if (!atom) {
-      const reviewComparison = qs("review") === "1" &&
-        qs("compare") === "1" &&
-        /^\d+$/.test(qs("issue") || "");
-      main.innerHTML = reviewComparison
-        ? '<p class="review-comparison-loading" role="status">Loading review comparison…</p>'
+      const reviewItem = qs("review") === "1" && /^\d+$/.test(qs("issue") || "");
+      main.innerHTML = reviewItem
+        ? '<p class="review-comparison-loading" role="status">Loading review topic…</p>'
         : '<p>Topic not found. <a href="index.html">Back to Help</a></p>';
       return;
     }

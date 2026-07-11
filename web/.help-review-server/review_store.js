@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const Workflow = require("./review_workflow");
 
 const REPO = "carlheinmostert/myclick-help";
 const LABELS = {
@@ -12,6 +13,8 @@ const LABELS = {
   awaitingAgent: "help-review:awaiting-agent",
   system: "help-review:system",
 };
+const WORKFLOW_ISSUE_TITLE = "[Help review] Workflow requests";
+const WORKFLOW_EVENT = "help-review-workflow";
 const ID = /^[a-z0-9][a-z0-9:-]{0,127}$/;
 const BLOCK_ID = /^b-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -465,7 +468,13 @@ async function github(token, path, options) {
     },
     body: options && options.body ? JSON.stringify(options.body) : undefined,
   });
-  const value = await response.json().catch(() => ({}));
+  let value = {};
+  if (typeof response.text === "function") {
+    const raw = await response.text();
+    value = raw ? JSON.parse(raw) : {};
+  } else if (typeof response.json === "function") {
+    value = await response.json().catch(() => ({}));
+  }
   if (!response.ok) {
     const error = new Error("GitHub API " + response.status + ": " + (value.message || "request failed"));
     error.status = response.status;
@@ -522,10 +531,10 @@ async function ensureLabels(token) {
   }
 }
 
-async function createThread(token, annotation) {
+async function createThread(token, annotation, requester) {
   const value = validateAnnotation(annotation);
   await ensureLabels(token);
-  return github(token, "/repos/" + REPO + "/issues", {
+  const issue = await github(token, "/repos/" + REPO + "/issues", {
     method: "POST",
     body: {
       title: titleFor(value),
@@ -537,6 +546,14 @@ async function createThread(token, annotation) {
       ],
     },
   });
+  if (value.type === "discuss-this" && value.atomId) {
+    try {
+      await requestDiscussReply(token, issue.number, requester || { login: "reviewer" });
+    } catch (_) {
+      // Thread creation still succeeded; discuss queue is best-effort.
+    }
+  }
+  return issue;
 }
 
 async function createComparisonThread(token, input) {
@@ -873,6 +890,270 @@ async function markReviewed(token, input, reviewer) {
   return data.atoms[baseline.atomId];
 }
 
+async function findWorkflowIssue(token) {
+  const issues = await github(
+    token,
+    "/repos/" + REPO + "/issues?state=all&labels=" + encodeURIComponent(LABELS.system) + "&per_page=20"
+  );
+  return issues.find((issue) => issue.title === WORKFLOW_ISSUE_TITLE) || null;
+}
+
+async function loadWorkflowRequests(token) {
+  const issue = await findWorkflowIssue(token);
+  return {
+    issue,
+    store: Workflow.parseWorkflowStore(issue && issue.body),
+  };
+}
+
+async function saveWorkflowRequests(token, store, existing) {
+  await ensureLabels(token);
+  const body = JSON.stringify(store, null, 2);
+  if (existing) {
+    await github(token, "/repos/" + REPO + "/issues/" + existing.number, {
+      method: "PATCH",
+      body: { body },
+    });
+    return existing;
+  }
+  return github(token, "/repos/" + REPO + "/issues", {
+    method: "POST",
+    body: {
+      title: WORKFLOW_ISSUE_TITLE,
+      body,
+      labels: [LABELS.system],
+    },
+  });
+}
+
+async function dispatchWorkflow(token, request) {
+  const payload = {
+    request_id: request.id,
+    kind: request.kind,
+    atom_id: request.atomId,
+    issue_numbers: (request.issueNumbers || []).join(","),
+    pull_number: request.pullRequest ? String(request.pullRequest.number) : "",
+  };
+  try {
+    await github(token, "/repos/" + REPO + "/dispatches", {
+      method: "POST",
+      body: {
+        event_type: WORKFLOW_EVENT,
+        client_payload: payload,
+      },
+    });
+    return { ok: true, eventType: WORKFLOW_EVENT, payload };
+  } catch (error) {
+    // Durable queue still counts; watching agents read the system issue.
+    return {
+      ok: false,
+      eventType: WORKFLOW_EVENT,
+      payload,
+      error: error.message || "dispatch failed",
+    };
+  }
+}
+
+async function appendWorkflowRequest(token, request) {
+  const loaded = await loadWorkflowRequests(token);
+  loaded.store.requests.push(request);
+  // Keep the durable queue bounded.
+  if (loaded.store.requests.length > 200) {
+    loaded.store.requests = loaded.store.requests.slice(-200);
+  }
+  const dispatch = await dispatchWorkflow(token, request);
+  request.dispatch = dispatch;
+  request.updatedAt = new Date().toISOString();
+  loaded.store.requests[loaded.store.requests.length - 1] = request;
+  await saveWorkflowRequests(token, loaded.store, loaded.issue);
+  return request;
+}
+
+function rewriteIssueBodyType(body, nextType) {
+  const annotation = parseIssueBody(body);
+  if (!annotation) throw new Error("issue is missing review metadata");
+  annotation.type = nextType;
+  const note = parseReviewerNote(body);
+  annotation.comment = note || annotation.comment || "Promoted from Discuss this.";
+  const snapshotMatch = String(body || "").match(
+    /\n\n## Original block snapshot\n\n([\s\S]*)$/
+  );
+  const snapshot = snapshotMatch
+    ? snapshotMatch[1].replace(/^> ?/gm, "").trim()
+    : annotation.originalSnapshot || "";
+  annotation.originalSnapshot = snapshot || annotation.originalSnapshot || note || "whole block";
+  return issueBody(annotation);
+}
+
+async function promoteDiscussToFix(token, issueNumber) {
+  const issue = await requireReviewThread(token, Number(issueNumber));
+  const annotation = parseIssueBody(issue.body);
+  if (!annotation || annotation.type !== "discuss-this") {
+    const error = new Error("only an open Discuss this thread can be promoted");
+    error.status = 409;
+    throw error;
+  }
+  if (issue.state !== "open") {
+    const error = new Error("resolved threads cannot be promoted");
+    error.status = 409;
+    throw error;
+  }
+  await ensureLabels(token);
+  const nextBody = rewriteIssueBodyType(issue.body, "fix-this");
+  const labels = (issue.labels || [])
+    .map((label) => (typeof label === "string" ? label : label.name))
+    .filter((name) =>
+      name !== LABELS.discuss &&
+      name !== LABELS.fix &&
+      name !== LABELS.ready &&
+      name !== LABELS.awaitingCarl &&
+      name !== LABELS.awaitingAgent
+    );
+  labels.push(LABELS.review, LABELS.fix, LABELS.awaitingAgent);
+  await github(token, "/repos/" + REPO + "/issues/" + issue.number, {
+    method: "PATCH",
+    body: { body: nextBody, labels },
+  });
+  await github(token, "/repos/" + REPO + "/issues/" + issue.number + "/comments", {
+    method: "POST",
+    body: {
+      body:
+        "Promoted from **Discuss this** to **Fix this**. Use this thread as the brief on the next Build for this topic.",
+    },
+  });
+  return threadForCreatedIssue(await requireReviewThread(token, issue.number));
+}
+
+async function atomActions(token, atomId) {
+  const cleanAtom = cleanString(atomId, 128, true);
+  if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
+  const compositionId = "atom:" + cleanAtom;
+  const [threads, loaded] = await Promise.all([
+    listThreads(token, compositionId),
+    loadWorkflowRequests(token),
+  ]);
+  return {
+    actions: Workflow.atomActionsState(threads, loaded.store.requests, cleanAtom),
+    requests: loaded.store.requests.filter((request) => request.atomId === cleanAtom),
+  };
+}
+
+async function requestBuild(token, atomId, requester) {
+  const cleanAtom = cleanString(atomId, 128, true);
+  if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
+  const compositionId = "atom:" + cleanAtom;
+  const [threads, loaded] = await Promise.all([
+    listThreads(token, compositionId),
+    loadWorkflowRequests(token),
+  ]);
+  const state = Workflow.buildActionState(threads, loaded.store.requests, cleanAtom);
+  if (!state.enabled) {
+    const error = new Error(state.reason || "Build is not available for this topic");
+    error.status = 409;
+    throw error;
+  }
+  const request = Workflow.createWorkflowRequest({
+    id: "build-" + crypto.randomBytes(6).toString("hex"),
+    kind: "build",
+    status: "queued",
+    atomId: cleanAtom,
+    issueNumbers: state.issueNumbers,
+    requestedBy: requester && requester.login,
+    message: "Queued for agent",
+  });
+  const saved = await appendWorkflowRequest(token, request);
+  for (const number of saved.issueNumbers) {
+    await github(token, "/repos/" + REPO + "/issues/" + number + "/comments", {
+      method: "POST",
+      body: {
+        body:
+          "Build queued from Review Mode for atom `" +
+          cleanAtom +
+          "` (request `" +
+          saved.id +
+          "`). A watching agent will run atom-scoped help-handle-comments. Status: Queued for agent. " +
+          Workflow.BUILD_TIMING,
+      },
+    }).catch(() => null);
+  }
+  const refreshed = await atomActions(token, cleanAtom);
+  return {
+    request: saved,
+    actions: refreshed.actions,
+  };
+}
+
+async function requestPublish(token, atomId, requester) {
+  const cleanAtom = cleanString(atomId, 128, true);
+  if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
+  const compositionId = "atom:" + cleanAtom;
+  const [threads, loaded] = await Promise.all([
+    listThreads(token, compositionId),
+    loadWorkflowRequests(token),
+  ]);
+  const state = Workflow.publishActionState(threads, loaded.store.requests, cleanAtom);
+  if (!state.enabled || !state.pullRequest) {
+    const error = new Error(state.reason || "Publish is not available for this topic");
+    error.status = 409;
+    throw error;
+  }
+  const request = Workflow.createWorkflowRequest({
+    id: "publish-" + crypto.randomBytes(6).toString("hex"),
+    kind: "publish",
+    status: "queued",
+    atomId: cleanAtom,
+    issueNumbers: state.issueNumbers,
+    pullRequest: state.pullRequest,
+    requestedBy: requester && requester.login,
+    message: "Queued for agent publish",
+  });
+  const saved = await appendWorkflowRequest(token, request);
+  const refreshed = await atomActions(token, cleanAtom);
+  return {
+    request: saved,
+    actions: refreshed.actions,
+  };
+}
+
+async function requestDiscussReply(token, issueNumber, requester) {
+  const issue = await requireReviewThread(token, Number(issueNumber));
+  const annotation = parseIssueBody(issue.body);
+  if (!annotation || annotation.type !== "discuss-this" || issue.state !== "open") {
+    const error = new Error("only open Discuss this threads can queue a reply");
+    error.status = 409;
+    throw error;
+  }
+  const atomId = annotation.atomId;
+  if (!atomId || !ID.test(atomId)) throw new Error("discuss thread is missing atomId");
+  const loaded = await loadWorkflowRequests(token);
+  if (Workflow.activeDiscussRequest(loaded.store.requests, issue.number)) {
+    const error = new Error("A discuss reply for this thread is already queued.");
+    error.status = 409;
+    throw error;
+  }
+  const request = Workflow.createWorkflowRequest({
+    id: "discuss-" + crypto.randomBytes(6).toString("hex"),
+    kind: "discuss",
+    status: "queued",
+    atomId,
+    issueNumbers: [issue.number],
+    requestedBy: requester && requester.login,
+    message: "Queued for agent discuss reply",
+  });
+  const saved = await appendWorkflowRequest(token, request);
+  await github(token, "/repos/" + REPO + "/issues/" + issue.number + "/comments", {
+    method: "POST",
+    body: {
+      body:
+        "Discuss reply queued from Review Mode (request `" +
+        saved.id +
+        "`). " +
+        Workflow.DISCUSS_TIMING,
+    },
+  }).catch(() => null);
+  return { request: saved };
+}
+
 function sessionKey(secret) {
   if (!secret || secret.length < 32) throw new Error("HELP_REVIEW_SESSION_SECRET must be at least 32 characters");
   return crypto.createHash("sha256").update(secret).digest();
@@ -897,6 +1178,8 @@ function openSession(value, secret) {
 module.exports = {
   REPO,
   LABELS,
+  WORKFLOW_ISSUE_TITLE,
+  WORKFLOW_EVENT,
   validateAnnotation,
   comparisonChildAnnotation,
   validateBaseline,
@@ -930,6 +1213,13 @@ module.exports = {
   getBaseline,
   dashboard,
   markReviewed,
+  loadWorkflowRequests,
+  saveWorkflowRequests,
+  promoteDiscussToFix,
+  atomActions,
+  requestBuild,
+  requestPublish,
+  requestDiscussReply,
   sealSession,
   openSession,
 };

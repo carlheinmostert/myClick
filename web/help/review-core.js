@@ -246,10 +246,11 @@
     };
   }
 
+  // Lands on the normal atom reading view with Review Mode intent.
+  // Comparison overlay is opt-in via an explicit Show changes control.
   function comparisonUrl(href, issueNumber, focus) {
     const url = new URL(href, "https://help.local/");
     url.searchParams.set("review", "1");
-    url.searchParams.set("compare", "1");
     url.searchParams.set("issue", String(issueNumber));
     if (focus) url.searchParams.set("focus", focus);
     return url.pathname.replace(/^\//, "") + url.search + url.hash;

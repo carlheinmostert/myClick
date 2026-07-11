@@ -13,6 +13,11 @@ const {
   getBaseline,
   dashboard,
   markReviewed,
+  atomActions,
+  requestBuild,
+  requestPublish,
+  requestDiscussReply,
+  promoteDiscussToFix,
   sealSession,
   openSession,
 } = require("../.help-review-server/review_store");
@@ -197,7 +202,7 @@ module.exports = async function handler(req, res) {
       const input = body(req);
       const issue = input.comparisonSide || input.parentIssueNumber
         ? await createComparisonThread(auth.token, input)
-        : await createThread(auth.token, input);
+        : await createThread(auth.token, input, auth.user);
       return send(res, 201, {
         number: issue.number,
         url: issue.html_url,
@@ -221,6 +226,26 @@ module.exports = async function handler(req, res) {
     if (action === "mark-reviewed" && req.method === "POST") {
       const baseline = await markReviewed(auth.token, body(req), auth.user);
       return send(res, 200, { baseline });
+    }
+    if (action === "atom-actions" && req.method === "GET") {
+      return send(res, 200, await atomActions(auth.token, String(req.query.atomId || "")));
+    }
+    if (action === "promote-thread" && req.method === "POST") {
+      const input = body(req);
+      const thread = await promoteDiscussToFix(auth.token, Number(input.issueNumber));
+      return send(res, 200, { thread });
+    }
+    if (action === "request-build" && req.method === "POST") {
+      const input = body(req);
+      return send(res, 201, await requestBuild(auth.token, input.atomId, auth.user));
+    }
+    if (action === "request-publish" && req.method === "POST") {
+      const input = body(req);
+      return send(res, 201, await requestPublish(auth.token, input.atomId, auth.user));
+    }
+    if (action === "request-discuss" && req.method === "POST") {
+      const input = body(req);
+      return send(res, 201, await requestDiscussReply(auth.token, Number(input.issueNumber), auth.user));
     }
     return send(res, 404, { error: "Unknown Help Review action." });
   } catch (error) {

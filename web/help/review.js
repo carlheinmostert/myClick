@@ -21,6 +21,10 @@
     comparison: null,
     selectionBound: false,
     pendingThreads: [],
+    drawerMode: "browse",
+    previewHideTimer: null,
+    composerAnchorRect: null,
+    atomActions: null,
   };
 
   function api(action, options) {
@@ -49,6 +53,68 @@
     if (text !== undefined) node.textContent = text;
     return node;
   }
+
+  // Native title (hover) + aria-description (assistive tech) for review controls.
+  function setControlHint(node, hint) {
+    if (!node || !hint) return node;
+    node.setAttribute("title", hint);
+    node.setAttribute("aria-description", hint);
+    return node;
+  }
+
+  const HINTS = {
+    reviewToggleOn:
+      "Turn Review Mode off and hide review tools. Your reading view stays.",
+    reviewToggleOff:
+      "Turn Review Mode on so you can mark topics reviewed, leave comments, and compare changes.",
+    reviewCountBadge:
+      "Open the list of Help hubs that still need your review attention.",
+    startLocalReview: "Sign in locally so you can use Help Review Mode.",
+    signInGithub: "Sign in with GitHub so you can use Help Review Mode.",
+    drawerRefresh: "Reload review conversations from GitHub.",
+    drawerClose: "Close the review conversations panel.",
+    sendReply: "Post your reply to this review conversation.",
+    resolveThread:
+      "Mark this conversation done. Publishing the Help change stays a separate step.",
+    viewOnGithub: "Open this conversation on GitHub in a new tab.",
+    compareFullAtom: "Open the full before-and-after comparison for this topic.",
+    openUpdatedAtom: "Open the updated Help topic.",
+    updatedOnly: "Show only the updated version, like normal reading.",
+    sideBySide: "Show the published and updated versions next to each other.",
+    inlineDiff: "Show published and updated text mixed together with changes marked.",
+    mobileBefore: "Show the published (Before) side on this narrow screen.",
+    mobileAfter: "Show the updated (After) side on this narrow screen.",
+    syncScrolling: "Keep both panes scrolling together in side-by-side view.",
+    highlightChanges: "Turn change markings on or off in the Updated-only view.",
+    previousChange: "Jump to the previous changed block in this comparison.",
+    nextChange: "Jump to the next changed block in this comparison.",
+    returnToAtom: "Close the comparison and go back to the normal topic view.",
+    previousAttention: "Jump to the previous place that needs your attention on this page.",
+    nextAttention: "Jump to the next place that needs your attention on this page.",
+    changedOrRemoved:
+      "Open conversations whose selected text was changed or removed from this topic.",
+    mediaComment: "Leave a review comment on this diagram or media.",
+    fixThis: "Start a fix request for the selected text so it can be updated.",
+    discussThis: "Start a discussion about the selected text, without asking for a fix yet.",
+    composerCancel: "Close this comment box without posting.",
+    createThread: "Post this as a new review conversation on GitHub.",
+    markReviewed: "Save that you've reviewed this topic as it stands now.",
+    browseAll:
+      "List every review conversation on this topic. Secondary — prefer the marked text.",
+    openThread: "Open this conversation alone in the side panel.",
+    previewDismiss: "Hide this comment preview.",
+    showChanges: "Open a comparison of the published topic against the proposed update.",
+    build:
+      "Handle open Fix this comments on this topic: draft a Help PR + preview so you can Show changes. Does not publish live. Usually ~10–15 minutes — refresh when Ready appears.",
+    publish:
+      "Ship the approved Help batch for this topic to live Help. Only after you’ve resolved the Ready threads. Usually ~3–8 minutes.",
+    fixItNow:
+      "Turn this discussion into a Fix this request, using the conversation as the brief for the next Build.",
+    newContentLink: "Open this new Help topic so you can review it.",
+    dashboardAtomLink: "Open this Help topic in Review Mode.",
+    nextChangedItem: "Jump to the next Help topic that changed since you last reviewed it.",
+    dashboardFilter: "Show only topics from the selected Help hub.",
+  };
 
   function reviewUrl(href, options) {
     const url = new URL(href, location.href);
@@ -129,25 +195,37 @@
   }
 
   function sanitizeComparisonSvg(svgText) {
-    if (window.HelpApp && window.HelpApp._test && window.HelpApp._test.sanitizeSvgMarkup) {
-      return window.HelpApp._test.sanitizeSvgMarkup(svgText);
+    const key = String(svgText || "");
+    if (!key) return null;
+    if (!sanitizeComparisonSvg.cache) sanitizeComparisonSvg.cache = new Map();
+    if (sanitizeComparisonSvg.cache.has(key)) {
+      return sanitizeComparisonSvg.cache.get(key).cloneNode(true);
     }
-    const template = document.createElement("template");
-    template.innerHTML = String(svgText || "").trim();
-    const svg = template.content.querySelector("svg");
-    if (!svg) return null;
-    Array.from(svg.querySelectorAll("script, foreignObject, iframe, object, embed")).forEach(
-      function (node) { node.remove(); }
-    );
-    Array.from(svg.querySelectorAll("*")).forEach(function (node) {
-      Array.from(node.attributes).forEach(function (attribute) {
-        const name = attribute.name.toLowerCase();
-        const value = String(attribute.value || "");
-        if (name.startsWith("on") || /javascript:/i.test(value)) {
-          node.removeAttribute(attribute.name);
-        }
-      });
-    });
+    let svg = null;
+    if (window.HelpApp && window.HelpApp._test && window.HelpApp._test.sanitizeSvgMarkup) {
+      svg = window.HelpApp._test.sanitizeSvgMarkup(svgText);
+    } else {
+      const template = document.createElement("template");
+      template.innerHTML = key.trim();
+      svg = template.content.querySelector("svg");
+      if (svg) {
+        Array.from(svg.querySelectorAll("script, foreignObject, iframe, object, embed")).forEach(
+          function (node) { node.remove(); }
+        );
+        Array.from(svg.querySelectorAll("*")).forEach(function (node) {
+          Array.from(node.attributes).forEach(function (attribute) {
+            const name = attribute.name.toLowerCase();
+            const value = String(attribute.value || "");
+            if (name.startsWith("on") || /javascript:/i.test(value)) {
+              node.removeAttribute(attribute.name);
+            }
+          });
+        });
+      }
+    }
+    if (svg && typeof svg.cloneNode === "function") {
+      sanitizeComparisonSvg.cache.set(key, svg.cloneNode(true));
+    }
     return svg;
   }
 
@@ -199,9 +277,10 @@
     box.setAttribute("aria-label", "Help Review Mode");
     box.appendChild(el("strong", "", "Help Review Mode"));
     box.appendChild(el("p", "", "Sign in as an approved myclick-help collaborator."));
-    const link = el("a", "review-button", location.hostname === "localhost" || location.hostname === "127.0.0.1"
-      ? "Start local review" : "Sign in with GitHub");
+    const local = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+    const link = el("a", "review-button", local ? "Start local review" : "Sign in with GitHub");
     link.href = API + "?action=login&returnTo=" + encodeURIComponent(location.href);
+    setControlHint(link, local ? HINTS.startLocalReview : HINTS.signInGithub);
     box.appendChild(link);
     document.body.appendChild(box);
   }
@@ -214,6 +293,10 @@
     function label() {
       button.textContent = state.enabled ? "Review Mode on" : "Review Mode off";
       button.setAttribute("aria-pressed", String(state.enabled));
+      setControlHint(
+        button,
+        state.enabled ? HINTS.reviewToggleOn : HINTS.reviewToggleOff
+      );
     }
     label();
     button.addEventListener("click", function () {
@@ -228,6 +311,7 @@
     const countLink = alertBadge(0, "No review actions waiting on you", "a");
     countLink.classList.add("review-global-count");
     countLink.href = reviewUrl("index.html", { attention: 1 });
+    setControlHint(countLink, HINTS.reviewCountBadge);
     countLink.hidden = true;
     wrap.appendChild(countLink);
     state.toggleBadge = countLink;
@@ -249,10 +333,14 @@
     drawer.setAttribute("aria-hidden", "true");
     drawer.tabIndex = -1;
     const head = el("div", "review-drawer-head");
-    head.appendChild(el("h2", "", "Review"));
+    const titles = el("div", "review-drawer-titles");
+    titles.appendChild(el("h2", "", "Review"));
+    titles.appendChild(el("p", "review-drawer-sub", ""));
+    head.appendChild(titles);
     const headActions = el("div", "review-actions");
     const reload = el("button", "review-icon-button", "Refresh");
     reload.type = "button";
+    setControlHint(reload, HINTS.drawerRefresh);
     reload.addEventListener("click", function () {
       reload.disabled = true;
       reload.textContent = "Refreshing…";
@@ -261,11 +349,13 @@
         .finally(function () {
           reload.disabled = false;
           reload.textContent = "Refresh";
+          setControlHint(reload, HINTS.drawerRefresh);
         });
     });
     headActions.appendChild(reload);
     const close = el("button", "review-icon-button", "Close");
     close.type = "button";
+    setControlHint(close, HINTS.drawerClose);
     close.addEventListener("click", closeDrawer);
     headActions.appendChild(close);
     head.appendChild(headActions);
@@ -277,10 +367,18 @@
 
   function openDrawer(threadId) {
     createDrawer();
+    closePreview();
+    closeComposer();
     state.lastFocus = document.activeElement;
     state.drawer.classList.add("is-open");
     state.drawer.setAttribute("aria-hidden", "false");
-    state.activeThread = threadId || null;
+    if (threadId) {
+      state.drawerMode = "scoped";
+      state.activeThread = threadId;
+    } else {
+      state.drawerMode = "browse";
+      state.activeThread = null;
+    }
     renderDrawer(threadId);
     state.drawer.focus();
   }
@@ -289,6 +387,11 @@
     if (!state.drawer) return;
     state.drawer.classList.remove("is-open");
     state.drawer.setAttribute("aria-hidden", "true");
+    state.drawerMode = "browse";
+    state.activeThread = null;
+    document.querySelectorAll("mark.review-quote-highlight.is-open").forEach(function (node) {
+      node.classList.remove("is-open");
+    });
     if (state.lastFocus && state.lastFocus.focus) state.lastFocus.focus();
   }
 
@@ -360,6 +463,7 @@
     status.setAttribute("aria-live", "polite");
     const submit = el("button", "review-button review-primary", "Send reply");
     submit.type = "submit";
+    setControlHint(submit, HINTS.sendReply);
     form.append(status, submit);
     form.addEventListener("submit", function (event) {
       event.preventDefault();
@@ -446,6 +550,7 @@
         if (thread.annotation.atomId) {
           const updated = el("a", "", "Open updated atom");
           updated.href = "atom.html?id=" + encodeURIComponent(thread.annotation.atomId) + "&review=1";
+          setControlHint(updated, HINTS.openUpdatedAtom);
           card.appendChild(updated);
         }
       }
@@ -456,6 +561,7 @@
           "Compare full atom"
         );
         compare.type = "button";
+        setControlHint(compare, HINTS.compareFullAtom);
         compare.addEventListener("click", function () {
           openComparison(thread.number).catch(showError);
         });
@@ -468,11 +574,37 @@
       link.href = thread.url;
       link.target = "_blank";
       link.rel = "noreferrer";
+      setControlHint(link, HINTS.viewOnGithub);
       actions.appendChild(link);
+    }
+    if (
+      thread.state === "open" &&
+      thread.annotation &&
+      thread.annotation.type === "discuss-this"
+    ) {
+      const promote = el("button", "review-button review-primary", "Fix it now");
+      promote.type = "button";
+      setControlHint(promote, HINTS.fixItNow);
+      promote.addEventListener("click", function () {
+        promote.disabled = true;
+        api("promote-thread", {
+          method: "POST",
+          body: { issueNumber: thread.number },
+        })
+          .then(function () {
+            return refresh(thread.number, false);
+          })
+          .catch(function (error) {
+            promote.disabled = false;
+            showError(error);
+          });
+      });
+      actions.appendChild(promote);
     }
     if (thread.state === "open") {
       const close = el("button", "review-button", "Resolve thread");
       close.type = "button";
+      setControlHint(close, HINTS.resolveThread);
       close.addEventListener("click", function () {
         if (!confirm("Resolve this review thread? Publishing remains a separate action.")) return;
         api("close-thread", { method: "POST", body: { issueNumber: thread.number } })
@@ -489,61 +621,308 @@
   function renderDrawer(focusId) {
     const body = state.drawer.querySelector(".review-drawer-body");
     body.textContent = "";
+    const title = state.drawer.querySelector(".review-drawer-head h2");
+    const subtitle = state.drawer.querySelector(".review-drawer-sub");
+    const nodes = document.querySelectorAll("[data-help-block-id]");
+    const scopedId = state.drawerMode === "scoped"
+      ? (focusId || state.activeThread)
+      : null;
+    let threads = state.threads.slice();
+    if (scopedId) {
+      threads = threads.filter(function (thread) {
+        return Number(thread.number) === Number(scopedId);
+      });
+      state.activeThread = Number(scopedId);
+      const scoped = threads[0];
+      const type = scoped && scoped.annotation && scoped.annotation.type === "discuss-this"
+        ? "Discuss this"
+        : "Fix this";
+      if (title) title.textContent = type + " · #" + scopedId;
+      if (subtitle) {
+        subtitle.textContent = "This issue only — not every comment on the topic";
+      }
+      state.drawer.setAttribute("aria-label", "Review conversation #" + scopedId);
+    } else {
+      state.activeThread = null;
+      if (title) title.textContent = "All conversations";
+      if (subtitle) {
+        subtitle.textContent = "Every review thread on this topic";
+      }
+      state.drawer.setAttribute("aria-label", "All review conversations");
+    }
     const anchored = [];
     const orphaned = [];
-    const nodes = document.querySelectorAll("[data-help-block-id]");
-    state.threads.forEach(function (thread) {
+    threads.forEach(function (thread) {
       if (Core.resolveAnchor(thread.annotation, nodes)) anchored.push(thread);
       else orphaned.push(thread);
     });
-    if (!state.threads.length) body.appendChild(el("p", "", "No review conversations on this item."));
+    if (!threads.length) {
+      body.appendChild(el(
+        "p",
+        "",
+        scopedId
+          ? "That conversation is no longer available."
+          : "No review conversations on this item."
+      ));
+    }
     anchored.forEach(function (thread) { body.appendChild(threadCard(thread)); });
     if (orphaned.length) {
       body.appendChild(el("h3", "", "Changed or removed"));
       orphaned.forEach(function (thread) { body.appendChild(threadCard(thread)); });
     }
-    if (focusId) {
-      state.activeThread = focusId;
-      const target = body.querySelector('[data-issue="' + String(focusId) + '"]');
+    if (scopedId) {
+      const target = body.querySelector('[data-issue="' + String(scopedId) + '"]');
       if (target) target.scrollIntoView({ block: "nearest" });
     }
   }
 
+  function clearQuoteHighlights() {
+    document.querySelectorAll("mark.review-quote-highlight").forEach(function (mark) {
+      const parent = mark.parentNode;
+      if (!parent) return;
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
+      parent.normalize();
+    });
+    document.querySelectorAll(".review-media-has-comment").forEach(function (node) {
+      node.classList.remove("review-media-has-comment");
+      delete node.dataset.issue;
+      delete node.dataset.reviewType;
+      node.removeAttribute("tabindex");
+    });
+  }
+
+  function highlightQuote(block, quote, issueNumber, type) {
+    const needle = Core.normalize(quote || "");
+    if (!block || !needle) return null;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest(
+          "mark.review-quote-highlight,.review-block-comment,.review-comment-preview"
+        )) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = node.textContent || "";
+      let index = text.indexOf(quote);
+      if (index < 0 && quote) {
+        const lower = text.toLowerCase();
+        const lowerQuote = String(quote).toLowerCase();
+        index = lower.indexOf(lowerQuote);
+      }
+      if (index < 0) continue;
+      const length = quote ? String(quote).length : 0;
+      if (!length) continue;
+      try {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + length);
+        const mark = el("mark", "review-quote-highlight");
+        mark.dataset.issue = String(issueNumber);
+        mark.dataset.reviewType = type === "discuss-this" ? "discuss" : "fix";
+        range.surroundContents(mark);
+        return mark;
+      } catch (error) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function markerHostFor(block) {
+    if (!block) return null;
+    return block.namespaceURI === "http://www.w3.org/2000/svg"
+      ? block.parentElement
+      : block;
+  }
+
+  function oneLineSummary(thread) {
+    const raw = (thread && thread.annotation && thread.annotation.comment) || "";
+    const compact = Core.normalize(raw);
+    if (!compact) return "Open conversation";
+    return compact.length > 110 ? compact.slice(0, 107) + "…" : compact;
+  }
+
+  function ensurePreviewCard() {
+    let card = document.querySelector(".review-comment-preview");
+    if (card) return card;
+    card = el("div", "review-comment-preview");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", "Comment preview");
+    card.hidden = true;
+    card.addEventListener("mouseenter", function () {
+      clearTimeout(state.previewHideTimer);
+    });
+    card.addEventListener("mouseleave", hidePreviewSoon);
+    document.body.appendChild(card);
+    return card;
+  }
+
+  function positionNear(node, rect, preferBelow) {
+    if (!node || !rect) return;
+    const pad = 8;
+    const width = node.offsetWidth || 328;
+    const height = node.offsetHeight || 140;
+    let left = rect.left;
+    let top = preferBelow ? rect.bottom + 8 : rect.top - 8 - height;
+    left = Math.max(pad, Math.min(left, innerWidth - width - pad));
+    top = Math.max(pad, Math.min(top, innerHeight - Math.min(height, 80) - pad));
+    node.style.position = "fixed";
+    node.style.left = left + "px";
+    node.style.top = top + "px";
+  }
+
+  function closePreview() {
+    clearTimeout(state.previewHideTimer);
+    const card = document.querySelector(".review-comment-preview");
+    if (card) card.hidden = true;
+    document.querySelectorAll(
+      "mark.review-quote-highlight.is-open,.review-media-has-comment.is-open"
+    ).forEach(function (node) {
+      node.classList.remove("is-open");
+    });
+  }
+
+  function hidePreviewSoon() {
+    clearTimeout(state.previewHideTimer);
+    state.previewHideTimer = setTimeout(function () {
+      const card = document.querySelector(".review-comment-preview");
+      if (card && card.matches(":hover")) return;
+      closePreview();
+    }, 180);
+  }
+
+  function showPreviewForThread(thread, anchor) {
+    if (!thread || !anchor) return;
+    clearTimeout(state.previewHideTimer);
+    const card = ensurePreviewCard();
+    const typeKey = thread.annotation && thread.annotation.type === "discuss-this"
+      ? "discuss"
+      : "fix";
+    const typeLabel = typeKey === "discuss" ? "Discuss this" : "Fix this";
+    card.textContent = "";
+    const type = el("span", "review-preview-type " + typeKey, typeLabel);
+    card.appendChild(type);
+    card.appendChild(el(
+      "blockquote",
+      "review-preview-quote",
+      thread.annotation.quote || thread.annotation.mediaIdentity || "Whole block"
+    ));
+    card.appendChild(el("p", "review-preview-summary", oneLineSummary(thread)));
+    const metaBits = [
+      authorLabel(thread.author),
+      formatTime(thread.createdAt),
+      "#" + thread.number,
+    ].filter(Boolean);
+    card.appendChild(el("p", "review-preview-meta", metaBits.join(" · ")));
+    const row = el("div", "review-preview-row");
+    const dismiss = el("button", "review-button", "Dismiss");
+    dismiss.type = "button";
+    setControlHint(dismiss, HINTS.previewDismiss);
+    dismiss.addEventListener("click", closePreview);
+    const open = el("button", "review-button review-primary", "Open thread");
+    open.type = "button";
+    setControlHint(open, HINTS.openThread);
+    open.addEventListener("click", function () {
+      openDrawer(thread.number);
+    });
+    row.append(dismiss, open);
+    card.appendChild(row);
+    document.querySelectorAll(
+      "mark.review-quote-highlight.is-open,.review-media-has-comment.is-open"
+    ).forEach(function (node) {
+      node.classList.remove("is-open");
+    });
+    anchor.classList.add("is-open");
+    card.hidden = false;
+    requestAnimationFrame(function () {
+      positionNear(card, anchor.getBoundingClientRect(), true);
+    });
+  }
+
+  function wireCommentAnchor(anchor, thread) {
+    if (!anchor || !thread) return;
+    if (anchor._reviewPreviewAbort) anchor._reviewPreviewAbort.abort();
+    const ac = new AbortController();
+    anchor._reviewPreviewAbort = ac;
+    const signal = ac.signal;
+    if (!anchor.hasAttribute("tabindex")) anchor.tabIndex = 0;
+    const quoteLabel = Core.normalize(
+      (thread.annotation && (thread.annotation.quote || thread.annotation.mediaIdentity)) ||
+      "this block"
+    );
+    const type = thread.annotation && thread.annotation.type === "discuss-this"
+      ? "Discuss"
+      : "Fix";
+    anchor.setAttribute(
+      "aria-label",
+      type + " comment on \u201c" + quoteLabel + "\u201d"
+    );
+    setControlHint(
+      anchor,
+      type + " · " + quoteLabel + ". Hover for summary, then Open thread."
+    );
+    anchor.addEventListener("mouseenter", function () {
+      showPreviewForThread(thread, anchor);
+    }, { signal: signal });
+    anchor.addEventListener("mouseleave", hidePreviewSoon, { signal: signal });
+    anchor.addEventListener("focus", function () {
+      showPreviewForThread(thread, anchor);
+    }, { signal: signal });
+    anchor.addEventListener("click", function (event) {
+      event.preventDefault();
+      showPreviewForThread(thread, anchor);
+    }, { signal: signal });
+    anchor.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openDrawer(thread.number);
+    }, { signal: signal });
+  }
+
+  // Sticky in-context marks for every open comment on this atom.
+  // Primary path: hover/focus the mark → preview → Open thread (scoped drawer).
+  // No #N pins — issue number lives in the preview meta only.
   function markAnchors() {
-    document.querySelectorAll(".review-anchor-marker").forEach(function (node) { node.remove(); });
-    if (!state.rollup || state.composition.indexOf("atom:") !== 0) return;
+    closePreview();
+    clearQuoteHighlights();
+    if (state.composition.indexOf("atom:") !== 0) return;
     const atomId = state.composition.slice(5);
     const nodes = document.querySelectorAll("[data-help-block-id]");
-    const blockBuckets = (state.rollup.blocks && state.rollup.blocks[atomId]) || {};
-    Object.keys(blockBuckets).forEach(function (blockId) {
-      const bucket = blockBuckets[blockId];
-      const target = Array.from(nodes).find(function (node) {
-        return node.dataset.helpBlockId === blockId;
-      });
-      if (!target) return;
-      const button = alertBadge(
-        bucket.count,
-        Core.badgeValue(bucket.count).label + " on this block",
-        "button"
+    const openThreads = (state.threads || []).filter(function (thread) {
+      return thread &&
+        thread.state === "open" &&
+        thread.annotation &&
+        thread.annotation.atomId === atomId;
+    });
+    openThreads.forEach(function (thread) {
+      const annotation = thread.annotation;
+      const resolved = Core.resolveAnchor(annotation, nodes);
+      if (!resolved || !resolved.block) return;
+      const block = resolved.block;
+      if (!block.hasAttribute("tabindex")) block.tabIndex = -1;
+      const highlight = highlightQuote(
+        block,
+        annotation.quote,
+        thread.number,
+        annotation.type
       );
-      button.classList.add("review-anchor-marker");
-      button.type = "button";
-      button.dataset.reviewTarget = blockId;
-      button.addEventListener("click", function () {
-        const threadAction = bucket.actions.find(function (action) {
-          return action.issueNumber;
-        });
-        if (threadAction) openComparison(threadAction.issueNumber).catch(showError);
-        else {
-          target.scrollIntoView({ behavior: "smooth", block: "center" });
-          target.focus({ preventScroll: true });
-        }
-      });
-      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
-      (target.namespaceURI === "http://www.w3.org/2000/svg"
-        ? target.parentElement
-        : target
-      ).appendChild(button);
+      if (highlight) {
+        wireCommentAnchor(highlight, thread);
+        return;
+      }
+      const host = markerHostFor(block);
+      if (!host) return;
+      host.classList.add("review-media-has-comment");
+      host.dataset.issue = String(thread.number);
+      host.dataset.reviewType = annotation.type === "discuss-this" ? "discuss" : "fix";
+      wireCommentAnchor(host, thread);
     });
   }
 
@@ -826,6 +1205,7 @@
     closeDrawer();
     const previousMode = state.comparison && state.comparison.mode;
     const previousSync = state.comparison && state.comparison.syncEnabled;
+    const previousHighlight = state.comparison && state.comparison.highlightChanges;
     closeComparison();
     const result = await api("comparison", { query: { issue: issueNumber } });
     const manifest = result.comparison;
@@ -852,7 +1232,8 @@
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
     overlay.setAttribute("aria-labelledby", "review-comparison-title");
-    overlay.dataset.mode = "side-by-side";
+    overlay.dataset.mode = "updated-only";
+    overlay.dataset.highlightChanges = "false";
     const toolbar = el("header", "review-comparison-toolbar");
     const title = el("div");
     title.appendChild(el("p", "review-comparison-kicker", "Ready for review · issue #" + issueNumber));
@@ -870,51 +1251,109 @@
     toolbar.appendChild(title);
     const controls = el("div", "review-comparison-controls");
     const modes = [
-      ["side-by-side", "Side by side"],
-      ["inline", "Inline diff"],
-      ["updated-only", "Updated only"],
+      ["updated-only", "Updated only", HINTS.updatedOnly],
+      ["side-by-side", "Side by side", HINTS.sideBySide],
+      ["inline", "Inline diff", HINTS.inlineDiff],
     ];
     const content = el("div", "review-comparison-content");
     const panes = el("div", "review-comparison-panes");
-    const beforePane = comparisonPane(
-      "Before",
-      before,
-      rows,
-      issueNumber,
-      manifest.before.source
-    );
-    const afterPane = comparisonPane(
-      "After",
-      after,
-      rows,
-      issueNumber,
-      manifest.before.source
-    );
-    panes.append(beforePane, afterPane);
     const inline = el("div", "review-comparison-inline-host");
-    renderInlineComparison(inline, before, after, rows);
-    bindReviewRoot(afterPane);
-    bindReviewRoot(inline);
     content.append(panes, inline);
+    let beforePane = null;
+    let afterPane = null;
+    let inlineBuilt = false;
+
+    function markThreadTargets(root) {
+      if (!root) return;
+      comparisonThreads.forEach(function (thread) {
+        root.querySelectorAll(
+          '[data-review-comparison-side="after"][data-help-block-id="' +
+            CSS.escape(thread.annotation.blockId || "") + '"]'
+        ).forEach(function (node) { node.classList.add("has-review-thread"); });
+      });
+    }
+
+    function ensureAfterPane() {
+      if (afterPane) return afterPane;
+      afterPane = comparisonPane(
+        "After",
+        after,
+        rows,
+        issueNumber,
+        manifest.before.source
+      );
+      panes.appendChild(afterPane);
+      bindReviewRoot(afterPane);
+      markThreadTargets(afterPane);
+      return afterPane;
+    }
+
+    function ensureBeforePane() {
+      if (beforePane) return beforePane;
+      beforePane = comparisonPane(
+        "Before",
+        before,
+        rows,
+        issueNumber,
+        manifest.before.source
+      );
+      if (afterPane) panes.insertBefore(beforePane, afterPane);
+      else panes.appendChild(beforePane);
+      return beforePane;
+    }
+
+    function ensureInline() {
+      if (inlineBuilt) return;
+      renderInlineComparison(inline, before, after, rows);
+      bindReviewRoot(inline);
+      markThreadTargets(inline);
+      inlineBuilt = true;
+    }
+
     const params = new URLSearchParams(location.search);
     const rememberedMode = previousMode ||
       params.get("compareMode") ||
       sessionStorage.getItem("helpReviewComparisonMode") ||
-      "side-by-side";
+      "updated-only";
     const rememberedSync = previousSync == null
       ? sessionStorage.getItem("helpReviewComparisonSync") !== "false"
       : previousSync;
+    const rememberedHighlight = previousHighlight == null
+      ? sessionStorage.getItem("helpReviewComparisonHighlight") === "true"
+      : previousHighlight;
+    function updateChangeNavigation() {
+      const highlightOn = overlay.dataset.highlightChanges === "true";
+      const readingClean = overlay.dataset.mode === "updated-only" && !highlightOn;
+      controls.querySelectorAll("[data-change-navigation]").forEach(function (button) {
+        button.hidden = isNewAtom || !changes.length || readingClean;
+      });
+    }
+    function applyHighlight(enabled) {
+      overlay.dataset.highlightChanges = enabled ? "true" : "false";
+      if (state.comparison) state.comparison.highlightChanges = enabled;
+      sessionStorage.setItem("helpReviewComparisonHighlight", String(enabled));
+      highlight.checked = enabled;
+      updateChangeNavigation();
+    }
     function applyMode(mode, mobileSide) {
       const layout = Core.comparisonLayout(innerWidth, mode, mobileSide || "before");
+      if (layout.mode === "inline") ensureInline();
+      else if (layout.mode === "side-by-side") {
+        ensureBeforePane();
+        ensureAfterPane();
+      } else {
+        ensureAfterPane();
+      }
       overlay.dataset.mode = layout.mode;
       overlay.dataset.mobileSide = mobileSide || "before";
       state.comparison.mode = layout.mode;
-      beforePane.hidden = !layout.showBefore;
-      afterPane.hidden = !layout.showAfter;
+      if (beforePane) beforePane.hidden = !layout.showBefore;
+      if (afterPane) afterPane.hidden = !layout.showAfter;
       panes.hidden = layout.mode === "inline";
       inline.hidden = layout.mode !== "inline";
       syncLabel.hidden = layout.mode !== "side-by-side";
       sync.disabled = layout.mode !== "side-by-side";
+      highlightLabel.hidden = layout.mode !== "updated-only";
       overlay.classList.toggle("is-narrow", layout.narrow);
       controls.querySelectorAll("[data-compare-mode]").forEach(function (button) {
         button.setAttribute("aria-pressed", String(button.dataset.compareMode === layout.mode));
@@ -925,18 +1364,22 @@
       });
       sessionStorage.setItem("helpReviewComparisonMode", layout.mode);
       setSync();
+      updateChangeNavigation();
       const url = new URL(location.href);
       url.searchParams.set("review", "1");
       url.searchParams.set("compare", "1");
       url.searchParams.set("issue", String(issueNumber));
       url.searchParams.set("compareMode", layout.mode);
       history.replaceState(null, "", url.pathname + url.search + url.hash);
-      requestAnimationFrame(function () { alignComparisonPanes(overlay, rows); });
+      if (layout.mode === "side-by-side") {
+        requestAnimationFrame(function () { alignComparisonPanes(overlay, rows); });
+      }
     }
     modes.forEach(function (entry) {
       const button = el("button", "review-button", entry[1]);
       button.type = "button";
       button.dataset.compareMode = entry[0];
+      setControlHint(button, entry[2]);
       button.addEventListener("click", function () {
         applyMode(entry[0], overlay.dataset.mobileSide);
       });
@@ -946,6 +1389,7 @@
       const button = el("button", "review-button review-mobile-side", side === "before" ? "Before" : "After");
       button.type = "button";
       button.dataset.mobileSide = side;
+      setControlHint(button, side === "before" ? HINTS.mobileBefore : HINTS.mobileAfter);
       button.addEventListener("click", function () {
         applyMode("side-by-side", side);
       });
@@ -955,8 +1399,17 @@
     const sync = document.createElement("input");
     sync.type = "checkbox";
     sync.checked = rememberedSync;
+    setControlHint(sync, HINTS.syncScrolling);
     syncLabel.append(sync, document.createTextNode(" Sync scrolling"));
     controls.appendChild(syncLabel);
+    const highlightLabel = el("label", "review-highlight-toggle");
+    const highlight = document.createElement("input");
+    highlight.type = "checkbox";
+    highlight.checked = rememberedHighlight;
+    highlight.setAttribute("aria-label", "Highlight changes");
+    setControlHint(highlight, HINTS.highlightChanges);
+    highlightLabel.append(highlight, document.createTextNode(" Highlight changes"));
+    controls.appendChild(highlightLabel);
     let changeIndex = -1;
     const changes = rows.map(function (row, index) {
       return row.status === "aligned" ? null : index;
@@ -967,6 +1420,7 @@
         button.type = "button";
         button.dataset.changeNavigation = direction ? "next" : "previous";
         button.disabled = !changes.length;
+        setControlHint(button, direction ? HINTS.nextChange : HINTS.previousChange);
         button.addEventListener("click", function () {
           if (!changes.length) return;
           changeIndex = (changeIndex + (direction ? 1 : -1) + changes.length) % changes.length;
@@ -982,6 +1436,7 @@
     }
     const close = el("button", "review-button", "Return to atom");
     close.type = "button";
+    setControlHint(close, HINTS.returnToAtom);
     close.addEventListener("click", closeComparison);
     controls.appendChild(close);
     toolbar.appendChild(controls);
@@ -1020,16 +1475,14 @@
       resizeHandler: null,
       mode: rememberedMode,
       syncEnabled: rememberedSync,
+      highlightChanges: rememberedHighlight,
     };
-    state.comparison.threads.forEach(function (thread) {
-      overlay.querySelectorAll(
-        '[data-review-comparison-side="after"][data-help-block-id="' +
-          CSS.escape(thread.annotation.blockId || "") + '"]'
-      ).forEach(function (node) { node.classList.add("has-review-thread"); });
-    });
     function setSync() {
       if (state.comparison.scrollSync) state.comparison.scrollSync.destroy();
-      state.comparison.scrollSync = sync.checked && overlay.dataset.mode === "side-by-side"
+      state.comparison.scrollSync = sync.checked &&
+        overlay.dataset.mode === "side-by-side" &&
+        beforePane &&
+        afterPane
         ? Core.synchronizeScroll(
             beforePane.querySelector(".review-comparison-scroll"),
             afterPane.querySelector(".review-comparison-scroll")
@@ -1041,6 +1494,10 @@
       sessionStorage.setItem("helpReviewComparisonSync", String(sync.checked));
       setSync();
     });
+    highlight.addEventListener("change", function () {
+      applyHighlight(highlight.checked);
+    });
+    applyHighlight(rememberedHighlight);
     applyMode(rememberedMode, "before");
     state.comparison.resizeHandler = function () {
       applyMode(overlay.dataset.mode, overlay.dataset.mobileSide);
@@ -1089,6 +1546,7 @@
     ["Previous attention", "Next attention"].forEach(function (label, direction) {
       const button = el("button", "review-button", label);
       button.type = "button";
+      setControlHint(button, direction ? HINTS.nextAttention : HINTS.previousAttention);
       button.addEventListener("click", function () {
         index = (index + (direction ? 1 : -1) + actions.length) % actions.length;
         focusAction(actions[index]);
@@ -1164,7 +1622,6 @@
         link.href = reviewUrl(link.href, {
           focus: first.target,
           issue: first.issueNumber || "",
-          compare: first.issueNumber ? 1 : "",
         });
         link.appendChild(alertBadge(
           bucket.count,
@@ -1188,6 +1645,7 @@
           orphanBucket.count,
           Core.badgeValue(orphanBucket.count).label + " with a removed anchor"
         ));
+        setControlHint(destination, HINTS.changedOrRemoved);
         destination.addEventListener("click", function () {
           const threadAction = orphanBucket.actions.find(function (action) {
             return action.issueNumber;
@@ -1207,9 +1665,13 @@
     const params = new URLSearchParams(location.search);
     const issue = Number(params.get("issue"));
     const focus = params.get("focus");
-    if (issue && params.get("compare") === "1") {
-      openComparison(issue).catch(showError);
-      return;
+    // Never auto-open the comparison overlay. Land on the normal atom with
+    // review chrome; comparison is opt-in via Show changes.
+    if (params.get("compare") === "1") {
+      const url = new URL(location.href);
+      url.searchParams.delete("compare");
+      url.searchParams.delete("compareMode");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
     if (issue) {
       openDrawer(issue);
@@ -1242,6 +1704,7 @@
       button.type = "button";
       button.tabIndex = 0;
       button.setAttribute("aria-label", "Comment on " + label);
+      setControlHint(button, HINTS.mediaComment);
       button.addEventListener("click", function () { openComposer(block, null); });
       (block.namespaceURI === "http://www.w3.org/2000/svg"
         ? block.parentElement
@@ -1291,7 +1754,9 @@
       ["Fix this", "Discuss this"].forEach(function (label, index) {
         const button = el("button", "review-button", label);
         button.type = "button";
+        setControlHint(button, index ? HINTS.discussThis : HINTS.fixThis);
         button.addEventListener("click", function () {
+          state.composerAnchorRect = toolbar.getBoundingClientRect();
           openComposer(block, Object.assign(anchor, {
             type: index ? "discuss-this" : "fix-this",
           }));
@@ -1303,15 +1768,38 @@
       toolbar.style.position = "fixed";
       toolbar.style.left = Math.max(8, Math.min(innerWidth - 220, range.left)) + "px";
       toolbar.style.top = Math.max(8, Math.min(innerHeight - 56, range.bottom + 8)) + "px";
+      state.composerAnchorRect = range;
+    });
+  }
+
+  function closeComposer() {
+    document.querySelectorAll(".review-composer").forEach(function (node) {
+      node.remove();
     });
   }
 
   function openComposer(block, selected) {
-    const dialog = el("dialog", "review-composer");
+    const anchorRect = state.composerAnchorRect;
+    closeComposer();
+    closePreview();
+    const pop = el("div", "review-composer");
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "New comment");
     const form = el("form");
-    form.method = "dialog";
-    form.appendChild(el("h2", "", "Add Help comment"));
+    form.appendChild(el("h2", "", "New comment"));
+    const quoteChip = el(
+      "div",
+      "review-composer-quote",
+      (selected && selected.quote) ||
+        block.dataset.helpMediaIdentity ||
+        Core.normalize(block.textContent).slice(0, 120) ||
+        "Selected text"
+    );
+    form.appendChild(quoteChip);
+    const typeLabel = el("label", "", "Type");
+    typeLabel.htmlFor = "review-composer-type";
     const select = el("select");
+    select.id = "review-composer-type";
     [
       ["fix-this", "Fix this"],
       ["discuss-this", "Discuss this"],
@@ -1321,23 +1809,37 @@
       select.appendChild(option);
     });
     select.value = (selected && selected.type) || "fix-this";
-    form.appendChild(select);
+    setControlHint(
+      select,
+      "Choose Fix this to request an update, or Discuss this to talk it through."
+    );
+    form.append(typeLabel, select);
+    const bodyLabel = el("label", "", "Comment");
+    bodyLabel.htmlFor = "review-composer-body";
     const textarea = el("textarea");
+    textarea.id = "review-composer-body";
     textarea.required = true;
     textarea.rows = 5;
     textarea.placeholder = "What should change, or what should we discuss?";
-    form.appendChild(textarea);
+    form.append(bodyLabel, textarea);
     const actions = el("div", "review-actions");
     const cancel = el("button", "review-button", "Cancel");
     cancel.type = "button";
-    cancel.addEventListener("click", function () { dialog.close(); });
+    setControlHint(cancel, HINTS.composerCancel);
+    cancel.addEventListener("click", function () {
+      state.composerAnchorRect = null;
+      closeComposer();
+    });
     const submit = el("button", "review-button review-primary", "Create thread");
     submit.type = "submit";
+    setControlHint(submit, HINTS.createThread);
     actions.append(cancel, submit);
     form.appendChild(actions);
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       submit.disabled = true;
+      const originalLabel = submit.textContent;
+      submit.textContent = "Creating…";
       const mediaIdentity = block.dataset.helpMediaIdentity || "";
       const snapshot = block.dataset.reviewSnapshot ||
         Core.normalize(block.textContent) || mediaIdentity;
@@ -1374,34 +1876,104 @@
       };
       api("create-thread", { method: "POST", body: payload })
         .then(function (created) {
+          if (created.thread) {
+            // Show the sticky mark immediately — GitHub list endpoints can lag
+            // a beat behind the create response.
+            state.threads = (state.threads || []).filter(function (thread) {
+              return thread.number !== created.thread.number;
+            });
+            state.threads.unshift(created.thread);
+            markAnchors();
+          }
           if (comparisonAfter && created.thread) {
             state.pendingThreads = state.pendingThreads.filter(function (thread) {
               return thread.number !== created.thread.number;
             });
             state.pendingThreads.push(created.thread);
           }
-          dialog.close();
-          dialog.remove();
-          if (!comparisonAfter) return refresh();
+          const issueNumber = created.number ||
+            (created.thread && created.thread.number) ||
+            null;
+          state.composerAnchorRect = null;
+          closeComposer();
+          if (!comparisonAfter) {
+            if (issueNumber) openDrawer(issueNumber);
+            return refresh(issueNumber).then(function () {
+              if (issueNumber) openDrawer(issueNumber);
+            });
+          }
           return refresh().then(function () {
             return openComparison(comparisonAfter.manifest.issueNumber);
           });
         })
-        .catch(function (error) { submit.disabled = false; showError(error); });
+        .catch(function (error) {
+          submit.disabled = false;
+          submit.textContent = originalLabel;
+          showError(error);
+        });
     });
-    dialog.appendChild(form);
-    document.body.appendChild(dialog);
-    dialog.addEventListener("close", function () { dialog.remove(); }, { once: true });
-    dialog.showModal();
-    textarea.focus();
+    pop.appendChild(form);
+    document.body.appendChild(pop);
+    const selection = getSelection();
+    let rect = anchorRect;
+    if (!rect && selection && selection.rangeCount) {
+      rect = selection.getRangeAt(0).getBoundingClientRect();
+    }
+    if (!rect || (!rect.width && !rect.height)) {
+      rect = block.getBoundingClientRect();
+    }
+    requestAnimationFrame(function () {
+      positionNear(pop, rect, true);
+      textarea.focus();
+    });
+  }
+
+  function currentAtomId() {
+    return state.composition.indexOf("atom:") === 0
+      ? state.composition.slice(5)
+      : "";
+  }
+
+  function renderAtomWorkflowStatus(bar, actions) {
+    const existing = bar.querySelector(".review-atom-workflow");
+    if (existing) existing.remove();
+    if (!actions) return;
+    const wrap = el("div", "review-atom-workflow");
+    const build = actions.build || {};
+    const publish = actions.publish || {};
+    if (build.statusLabel) {
+      const chip = el("span", "review-workflow-chip", "Build · " + build.statusLabel);
+      chip.dataset.status = build.status || "";
+      wrap.appendChild(chip);
+    }
+    if (publish.statusLabel) {
+      const chip = el("span", "review-workflow-chip", "Publish · " + publish.statusLabel);
+      chip.dataset.status = publish.status || "";
+      wrap.appendChild(chip);
+    }
+    if ((actions.discussQueued || []).length) {
+      const chip = el(
+        "span",
+        "review-workflow-chip",
+        "Discuss · Queued for agent"
+      );
+      chip.dataset.status = "queued";
+      wrap.appendChild(chip);
+    }
+    if (wrap.childNodes.length) bar.appendChild(wrap);
   }
 
   function addReviewActions() {
     const main = document.getElementById("main");
     if (!main || state.composition.indexOf("atom:") !== 0) return;
+    document.querySelectorAll(".review-atom-actions").forEach(function (node) {
+      node.remove();
+    });
     const bar = el("div", "review-atom-actions");
+    const primary = el("div", "review-atom-actions-primary");
     const reviewed = el("button", "review-button review-primary", "Mark reviewed");
     reviewed.type = "button";
+    setControlHint(reviewed, HINTS.markReviewed);
     reviewed.addEventListener("click", function () {
       api("mark-reviewed", {
         method: "POST",
@@ -1416,11 +1988,106 @@
         },
       }).then(refresh).catch(showError);
     });
-    const comments = el("button", "review-button", "Open comments");
+    const buildState = (state.atomActions && state.atomActions.build) || {};
+    const publishState = (state.atomActions && state.atomActions.publish) || {};
+    const build = el("button", "review-button", "Build");
+    build.type = "button";
+    build.dataset.reviewBuild = "1";
+    setControlHint(build, buildState.hint || HINTS.build);
+    build.disabled = !buildState.enabled;
+    if (!buildState.enabled && buildState.reason) {
+      build.setAttribute("title", buildState.reason);
+    }
+    build.addEventListener("click", function () {
+      if (build.disabled) return;
+      build.disabled = true;
+      build.textContent = "Queuing…";
+      api("request-build", {
+        method: "POST",
+        body: { atomId: currentAtomId() },
+      })
+        .then(function (result) {
+          state.atomActions = result.actions || state.atomActions;
+          return refresh();
+        })
+        .catch(function (error) {
+          build.disabled = false;
+          build.textContent = "Build";
+          showError(error);
+        });
+    });
+    const publish = el("button", "review-button", "Publish");
+    publish.type = "button";
+    publish.dataset.reviewPublish = "1";
+    setControlHint(publish, publishState.hint || HINTS.publish);
+    publish.disabled = !publishState.enabled;
+    if (!publishState.enabled && publishState.reason) {
+      publish.setAttribute("title", publishState.reason);
+    }
+    publish.addEventListener("click", function () {
+      if (publish.disabled) return;
+      if (!confirm(
+        "Publish the approved Help batch for this topic to live Help? Usually ~3–8 minutes."
+      )) return;
+      publish.disabled = true;
+      publish.textContent = "Queuing…";
+      api("request-publish", {
+        method: "POST",
+        body: { atomId: currentAtomId() },
+      })
+        .then(function (result) {
+          state.atomActions = result.actions || state.atomActions;
+          return refresh();
+        })
+        .catch(function (error) {
+          publish.disabled = false;
+          publish.textContent = "Publish";
+          showError(error);
+        });
+    });
+    const comments = el("button", "review-button review-secondary", "Browse all");
     comments.type = "button";
+    setControlHint(comments, HINTS.browseAll);
     comments.addEventListener("click", function () { openDrawer(); });
-    bar.append(reviewed, comments);
+    const showChanges = el("button", "review-button review-open-comparison", "Show changes");
+    showChanges.type = "button";
+    showChanges.dataset.reviewShowChanges = "1";
+    setControlHint(showChanges, HINTS.showChanges);
+    showChanges.addEventListener("click", function () {
+      const issueNumber = comparisonIssueForCurrentAtom();
+      if (!issueNumber) {
+        showError(new Error("No comparison is available for this topic yet."));
+        return;
+      }
+      openComparison(issueNumber).catch(showError);
+    });
+    primary.append(reviewed, build, publish, comments, showChanges);
+    bar.appendChild(primary);
+    renderAtomWorkflowStatus(bar, state.atomActions);
     main.appendChild(bar);
+  }
+
+  function comparisonIssueForCurrentAtom() {
+    const params = new URLSearchParams(location.search);
+    const fromUrl = Number(params.get("issue"));
+    if (fromUrl) return fromUrl;
+    const atomId = state.composition.slice(5);
+    const fromThread = (state.threads || []).find(function (thread) {
+      return thread.state === "open" &&
+        thread.annotation &&
+        thread.annotation.atomId === atomId;
+    });
+    if (fromThread) return fromThread.number;
+    const bucket = state.rollup && state.rollup.atoms && state.rollup.atoms[atomId];
+    const action = bucket && (bucket.actions || []).find(function (item) {
+      return item.issueNumber;
+    });
+    if (action) return action.issueNumber;
+    const newBucket = state.rollup && state.rollup.newContent && state.rollup.newContent[atomId];
+    const newAction = newBucket && (newBucket.actions || []).find(function (item) {
+      return item.issueNumber;
+    });
+    return newAction ? newAction.issueNumber : null;
   }
 
   function newContentList(hubId) {
@@ -1440,6 +2107,7 @@
         "atom.html?id=" + encodeURIComponent(action.atomId),
         action.issueNumber
       );
+      setControlHint(link, HINTS.newContentLink);
       item.appendChild(link);
       item.appendChild(el(
         "span",
@@ -1489,8 +2157,10 @@
       filter.appendChild(option);
     });
     panel.appendChild(filter);
+    setControlHint(filter, HINTS.dashboardFilter);
     const next = el("button", "review-button", "Next changed item");
     next.type = "button";
+    setControlHint(next, HINTS.nextChangedItem);
     next.addEventListener("click", function () {
       const item = rows.find(function (row) {
         return row.status === "Changed since review" &&
@@ -1518,6 +2188,7 @@
           if (!readyThread) {
             link.href = "atom.html?id=" + encodeURIComponent(row.atom.id) + "&review=1";
           }
+          setControlHint(link, HINTS.dashboardAtomLink);
           item.appendChild(link);
           item.appendChild(el("span", "review-status", row.status));
           list.appendChild(item);
@@ -1575,27 +2246,174 @@
     }
   }
 
+  function packHasAtom(atomId) {
+    return Boolean((state.pack.atoms || []).find(function (item) {
+      return item.id === atomId;
+    }));
+  }
+
+  function adoptAfterAtom(atom) {
+    if (!state.pack.atoms) state.pack.atoms = [];
+    if (!state.pack.diagrams) state.pack.diagrams = [];
+    const clone = JSON.parse(JSON.stringify(atom));
+    const diagrams = diagramSnapshotsFor(clone);
+    diagrams.forEach(function (diagram) {
+      if (!state.pack.diagrams.some(function (item) { return item.id === diagram.id; })) {
+        state.pack.diagrams.push(JSON.parse(JSON.stringify(diagram)));
+      }
+    });
+    if (diagrams.length) {
+      if (!clone.diagram) clone.diagram = diagrams[0].id;
+      if (!Array.isArray(clone.diagrams) || !clone.diagrams.length) {
+        clone.diagrams = diagrams.map(function (diagram) { return diagram.id; });
+      }
+    }
+    const index = state.pack.atoms.findIndex(function (item) { return item.id === clone.id; });
+    if (index >= 0) state.pack.atoms[index] = clone;
+    else state.pack.atoms.push(clone);
+  }
+
+  function renderReviewAtomBody(atom) {
+    const main = document.getElementById("main");
+    if (!main) return;
+    main.textContent = "";
+    document.title = atom.title + " — myClick Help";
+    main.appendChild(el("h1", "", atom.title));
+    main.appendChild(el("p", "help-summary", atom.summary || ""));
+    const meta = el("div", "meta-row");
+    meta.id = "meta";
+    (atom.hubs || []).forEach(function (hub) {
+      meta.appendChild(el("span", "", hub));
+    });
+    main.appendChild(meta);
+    const diagramSlot = el("div", "");
+    diagramSlot.id = "diagram-slot";
+    diagramSnapshotsFor(atom).forEach(function (diagram) {
+      diagramSlot.appendChild(renderDurableDiagram(diagram, {
+        onHotspot: function (hs) {
+          location.href = "atom.html?id=" + encodeURIComponent(hs.atomId) +
+            "&from=" + encodeURIComponent("atom:" + atom.id) +
+            "&review=1";
+        },
+      }));
+    });
+    main.appendChild(diagramSlot);
+    const prose = el("div", "help-prose");
+    prose.appendChild(safeAtomFragment(atom));
+    main.appendChild(prose);
+    if (window.HelpApp && window.HelpApp._test &&
+        typeof window.HelpApp._test.bindGlossary === "function") {
+      window.HelpApp._test.bindGlossary(main);
+    }
+    document.querySelectorAll(".review-atom-actions").forEach(function (node) {
+      node.remove();
+    });
+    addBlockControls();
+    addReviewActions();
+  }
+
+  function resolveAfterAtomForMissingPack(issueNumber) {
+    // Durable comparison After is authoritative. Never fetch an expired Vercel
+    // preview pack from the browser; the API already prefers the issue snapshot.
+    return api("comparison", { query: { issue: issueNumber } }).then(function (result) {
+      const after = result && result.comparison && result.comparison.after &&
+        result.comparison.after.atom;
+      if (after && after.id) return after;
+      const thread = result && result.thread;
+      const snapshot = thread && thread.annotation && thread.annotation.atomSnapshot;
+      if (snapshot && snapshot.id && snapshot.bodyHtml) return snapshot;
+      throw new Error(
+        "The After atom is unavailable for this review topic. " +
+        "Re-run help-handle-comments so the durable comparison snapshot is recorded."
+      );
+    });
+  }
+
+  async function ensureReviewAtomBody() {
+    if (state.composition.indexOf("atom:") !== 0) return;
+    const atomId = state.composition.slice(5);
+    if (!atomId || packHasAtom(atomId)) return;
+    const main = document.getElementById("main");
+    if (!main) return;
+    const issueNumber = comparisonIssueForCurrentAtom();
+    if (!issueNumber) {
+      const message =
+        "This review topic is not in the local Help pack and no comparison " +
+        "After snapshot is available.";
+      main.textContent = "";
+      const notice = el("p", "review-error", message);
+      notice.setAttribute("role", "alert");
+      main.appendChild(notice);
+      document.querySelectorAll(".review-atom-actions").forEach(function (node) {
+        node.remove();
+      });
+      addReviewActions();
+      throw new Error(message);
+    }
+    try {
+      const after = await resolveAfterAtomForMissingPack(issueNumber);
+      if (after.id !== atomId) {
+        throw new Error(
+          "Comparison After atom id does not match this topic (" +
+          after.id + " vs " + atomId + ")."
+        );
+      }
+      adoptAfterAtom(after);
+      renderReviewAtomBody(after);
+    } catch (error) {
+      const message = error && error.message
+        ? error.message
+        : "The After atom could not be loaded for this review topic.";
+      main.textContent = "";
+      const notice = el("p", "review-error", message);
+      notice.setAttribute("role", "alert");
+      main.appendChild(notice);
+      document.querySelectorAll(".review-atom-actions").forEach(function (node) {
+        node.remove();
+      });
+      addReviewActions();
+      throw error instanceof Error ? error : new Error(message);
+    }
+  }
+
   async function refresh(focusId, focusReply) {
-    const values = await Promise.all([
+    const atomId = currentAtomId();
+    const requests = [
       api("item", {
         headers: { "X-Help-Composition": state.composition },
       }),
       api("dashboard"),
-    ]);
+    ];
+    if (atomId) {
+      requests.push(api("atom-actions", { query: { atomId: atomId } }));
+    }
+    const values = await Promise.all(requests);
     const value = values[0];
     state.dashboard = values[1];
+    state.atomActions = atomId && values[2] ? values[2].actions : null;
     state.threads = value.threads || [];
     state.baseline = value.baseline || null;
     state.rollup = Core.actionableHierarchy(state.pack, state.dashboard);
+    try {
+      await ensureReviewAtomBody();
+    } catch (error) {
+      showError(error);
+    }
     markChanges();
     renderAttentionHierarchy();
     renderDashboard(state.dashboard);
     renderRollup(state.dashboard);
+    addReviewActions();
     if (state.drawer && state.drawer.classList.contains("is-open")) {
-      renderDrawer(focusId || state.activeThread);
-      if (focusReply) {
+      if (state.drawerMode === "scoped") {
+        renderDrawer(focusId || state.activeThread);
+      } else {
+        renderDrawer(null);
+      }
+      if (focusReply && (focusId || state.activeThread)) {
         const reply = state.drawer.querySelector(
-          '[data-issue="' + String(focusId) + '"] .review-reply-composer textarea'
+          '[data-issue="' + String(focusId || state.activeThread) +
+            '"] .review-reply-composer textarea'
         );
         if (reply) reply.focus();
       }
@@ -1610,9 +2428,12 @@
     document.documentElement.classList.remove("review-mode");
     closeDrawer();
     closeComparison();
+    closePreview();
+    closeComposer();
     document.querySelectorAll(
-      ".review-block-comment,.review-anchor-marker,.review-change-banner,.review-change-nav,.review-diff,.review-atom-actions,.review-dashboard,.review-rollup,.review-new-content"
+      ".review-block-comment,.review-comment-preview,.review-change-banner,.review-change-nav,.review-diff,.review-atom-actions,.review-dashboard,.review-rollup,.review-new-content"
     ).forEach(function (node) { node.remove(); });
+    clearQuoteHighlights();
     document.querySelectorAll(".review-alert-badge:not(.review-global-count),#review-changed-or-removed")
       .forEach(function (node) { node.remove(); });
     restoreReviewLinks();
@@ -1657,18 +2478,41 @@
       loginPrompt();
       return;
     }
-    state.enabled = sessionStorage.getItem("helpReviewEnabled") !== "false";
+    state.enabled = readEnabledPreference();
     createToggle();
     if (state.enabled) activate();
   }
 
+  // Unset preference defaults to off. Explicit "true"/"false" is preserved.
+  // An issue deep link is intent to enter Review Mode (comparison stays opt-in).
+  function readEnabledPreference() {
+    const stored = sessionStorage.getItem("helpReviewEnabled");
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+    const params = new URLSearchParams(location.search);
+    if (params.get("issue")) {
+      sessionStorage.setItem("helpReviewEnabled", "true");
+      return true;
+    }
+    return false;
+  }
+
   document.addEventListener("help:mounted", boot, { once: true });
   document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && state.comparison) {
+    if (event.key !== "Escape") return;
+    if (state.comparison) {
       closeComparison();
       return;
     }
-    if (event.key === "Escape" && state.drawer && state.drawer.classList.contains("is-open")) {
+    if (document.querySelector(".review-composer")) {
+      closeComposer();
+      return;
+    }
+    if (document.querySelector(".review-comment-preview:not([hidden])")) {
+      closePreview();
+      return;
+    }
+    if (state.drawer && state.drawer.classList.contains("is-open")) {
       closeDrawer();
     }
   });
