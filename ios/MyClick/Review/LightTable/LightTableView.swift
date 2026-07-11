@@ -1262,21 +1262,6 @@ var body: some View {
                     renderingVideoBanner(count: session.renderingVideoFrames.count)
                 }
             }
-            // Plain-video playback stays inside the centred plate. No VideoPlayer sheet is mounted.
-            .overlay(alignment: .center) {
-                if roomLit, inspecting == nil,
-                   centredPlayableVideoFrame != nil, stripVideoSurface.isReady {
-                    Button { stripVideoSurface.togglePlayPause() } label: {
-                        Image(systemName: stripVideoSurface.isPlaying
-                              ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: stripVideoSurface.isPlaying ? 44 : 54))
-                            .foregroundStyle(.white.opacity(stripVideoSurface.isPlaying ? 0.55 : 0.9))
-                            .shadow(radius: 6)
-                    }
-                    .accessibilityIdentifier(stripVideoSurface.isPlaying
-                                             ? "lighttable.video.pause" : "lighttable.video.play")
-                }
-            }
             // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
             // shown plainly rather than importing an all-blurred batch or failing silently (no silent fallbacks).
             .alert("Can't import",
@@ -1528,6 +1513,26 @@ var body: some View {
                                         geometry: geometry,
                                         thumbnail: { session.thumbnail(of: $0) })
                         .allowsHitTesting(false)
+                }
+            }
+            // Plain-video play/pause — OUTER overlay AFTER Streams/teleport so those bands cannot bury it,
+            // and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot starve it.
+            // Offset by `centreOffset` so the glyph sits on the lifted plate aperture (build 1593: a raw
+            // screen-centre mount parked the control in the Streams band). No VideoPlayer sheet.
+            .overlay(alignment: .center) {
+                if roomLit, inspecting == nil,
+                   centredPlayableVideoFrame != nil, stripVideoSurface.isReady {
+                    EmbeddedVideoPlayPauseControl(
+                        isPlaying: stripVideoSurface.isPlaying,
+                        surface: .strip,
+                        onToggle: { stripVideoSurface.togglePlayPause() }
+                    )
+                    .frame(width: EmbeddedVideoPlayPauseChrome.minimumHitSize,
+                           height: EmbeddedVideoPlayPauseChrome.minimumHitSize)
+                    .shadow(radius: 6)
+                    .offset(y: EmbeddedVideoPlayPauseChrome.stripControlOffsetY(
+                        plateCentreOffsetY: centreOffset))
+                    .allowsHitTesting(true)
                 }
             }
             // Build 899: the ROOT teleport coordinate space — encloses the strip negative AND the lanes AND the
@@ -2201,7 +2206,6 @@ var body: some View {
                         StripPicture(image: frame.displayRender,
                                      faces: frame.faces,
                                      showMarkers: session.showMarkers,
-                                     provenance: stripProvenance(for: frame),
                                      embeddedPlayer: player)
                     )
                 }
@@ -2243,8 +2247,21 @@ var body: some View {
                 return AnyView(
                     StripPicture(image: frame.displayRender,
                                  faces: frame.faces,
-                                 showMarkers: session.showMarkers,
-                                 provenance: stripProvenance(for: frame))
+                                 showMarkers: session.showMarkers)
+                )
+            }()
+            // X2 redesign: provenance is an As Taken–style popup pill on the CURRENT plate only (not a baked
+            // watermark, not on neighbour plates). Toolbar toggle show/hides; content rebinds per photo.
+            let pictured: AnyView = {
+                guard index == session.currentIndex,
+                      let summary = stripProvenance(for: frame) else { return picture }
+                return AnyView(
+                    picture
+                        .overlay(alignment: .topLeading) {
+                            ProvenancePillView(summary: summary)
+                                .padding(6)
+                                .allowsHitTesting(false)
+                        }
                 )
             }()
             // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
@@ -2267,7 +2284,7 @@ var body: some View {
                 // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
                 // owns hit-testing; clip so fill-projection strokes don't paint into the rebates.
                 ZStack {
-                    picture
+                    pictured
                     PersonBrushOverlay(imageSize: imageSize,
                                        radiusFraction: session.brushRadiusFraction,
                                        useStripProjection: true,
@@ -2604,33 +2621,45 @@ var body: some View {
         // area on device ALSO inflates the width ~45%, so we ALSO pass the host-captured `deviceScreenSize`; the
         // loupe lays out against it (preferred over its own nested reader when they disagree) so the film + photo
         // centre on the real glass and the exit disc seats inside the real right edge.
-        LightTableInspectEditor(session: session,
-                                initialFrame: frame,
-                                frameNumberFor: { positionTop($0) },
-                                positionLabelFor: { positionBottom($0) },
-                                liveFrame: liveFrame,
-                                safeArea: safeArea,
-                                trueScreenSize: deviceScreenSize,
-                                // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
-                                // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
-                                loupeZoomBinding: $loupeZoom,
-                                // K33 — no `zoomToFitTrigger` any more: the bar's zoom-back-to-fit command is
-                                // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
-                                initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
-                                onClose: { closeInspect() },
-                                // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
-                                // cut model the strip uses, then advancing the loupe (or closing when empty).
-                                onKeepCurrent: { keepCurrentFromLoupe() },
-                                onCutCurrent: { cutCurrentFromLoupe() },
-                                // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
-                                // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
-                                // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
-                                // a place you publish from — so the streams must hide the MOMENT the loupe
-                                // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
-                                // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
-                                // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
-                                // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
-                                bottomBandRack: { AnyView(EmptyView()) })
+        //
+        // X2 redesign: provenance pill is chrome over the loupe (As Taken–style), not baked into the zoomed
+        // photo. Rebinds via `session.currentNegativeFrame` as the loupe pages.
+        ZStack(alignment: .topLeading) {
+            LightTableInspectEditor(session: session,
+                                    initialFrame: frame,
+                                    frameNumberFor: { positionTop($0) },
+                                    positionLabelFor: { positionBottom($0) },
+                                    liveFrame: liveFrame,
+                                    safeArea: safeArea,
+                                    trueScreenSize: deviceScreenSize,
+                                    // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
+                                    // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
+                                    loupeZoomBinding: $loupeZoom,
+                                    // K33 — no `zoomToFitTrigger` any more: the bar's zoom-back-to-fit command is
+                                    // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
+                                    initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
+                                    onClose: { closeInspect() },
+                                    // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
+                                    // cut model the strip uses, then advancing the loupe (or closing when empty).
+                                    onKeepCurrent: { keepCurrentFromLoupe() },
+                                    onCutCurrent: { cutCurrentFromLoupe() },
+                                    // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
+                                    // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
+                                    // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
+                                    // a place you publish from — so the streams must hide the MOMENT the loupe
+                                    // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
+                                    // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
+                                    // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
+                                    // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
+                                    bottomBandRack: { AnyView(EmptyView()) })
+            if let live = session.currentNegativeFrame ?? Optional(frame),
+               let summary = loupeProvenance(for: live) {
+                ProvenancePillView(summary: summary)
+                    .padding(.top, safeArea.top + 10)
+                    .padding(.leading, 12)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
@@ -4410,7 +4439,7 @@ private struct LensedCentrePicture: View {
         }
         ZStack {
             StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
-                         showMarkers: showMarkers, provenance: nil, lensActive: lensImage != nil)
+                         showMarkers: showMarkers, lensActive: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
             // face with its LIVE verdict, computed from the CURRENT inputs by the same pure function the
@@ -4558,8 +4587,6 @@ private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
     var showMarkers: Bool = false
-    /// Presentation-only provenance watermark (X2). Never baked into develop.
-    var provenance: ProvenanceOverlaySummary? = nil
     /// True while a destination lens is presented on this plate — draws the animated liquid-glass specular
     /// SHEEN sweeping across the DRAWN photo (the "under glass" cue). Base view: false, no sheen.
     var lensActive: Bool = false
@@ -4609,11 +4636,6 @@ private struct StripPicture: View {
                         imageRect: CGRect(origin: .zero, size: imageSize),
                         imageSize: imageSize, picture: picture)
                     LensSheenOverlay(photoRect: drawn.intersection(CGRect(origin: .zero, size: picture)))
-                        .frame(width: picture.width, height: picture.height)
-                        .allowsHitTesting(false)
-                }
-                if let provenance {
-                    ProvenanceWatermark(summary: provenance)
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)
                 }
@@ -5023,39 +5045,4 @@ private struct LTBandDiagnostic: ViewModifier {
     /// Dedupe key so the dump prints once per distinct rounded geometry, not every render tick.
     nonisolated(unsafe) private static var lastSignature: String = ""
     #endif
-}
-
-struct ProvenanceWatermark: View {
-    let summary: ProvenanceOverlaySummary
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(primaryLine)
-            Text("Kept \(summary.kept)  Obscured \(summary.obscured)  Removed \(summary.removed)")
-            if !summary.clickNames.isEmpty {
-                Text(summary.clickNames.joined(separator: " · "))
-                    .lineLimit(1)
-            }
-            Text(summary.timestamp.formatted(date: .abbreviated, time: .shortened))
-        }
-        .font(.caption.weight(.semibold))
-        .monospacedDigit()
-        .foregroundStyle(.white)
-        .lineLimit(1)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(.white.opacity(0.22), lineWidth: 0.5)
-        }
-        .padding(6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Photo provenance: \(summary.accessibilityLabel)")
-        .accessibilityIdentifier("lighttable.provenance.watermark")
-    }
-
-    private var primaryLine: String {
-        [summary.mode, summary.style].compactMap { $0 }.joined(separator: " · ")
-    }
 }

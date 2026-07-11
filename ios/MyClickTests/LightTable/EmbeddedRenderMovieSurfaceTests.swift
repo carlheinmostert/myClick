@@ -102,4 +102,67 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
         XCTAssertEqual(controller.loadedFrameID, id)
         XCTAssertEqual(controller.loadedRevision, 2)
     }
+
+    // MARK: - Play/pause chrome (X8 device Fail build 1593)
+
+    func test_playPause_accessibilityIDs_matchHistoricalSeams() {
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: .strip, isPlaying: false),
+            "lighttable.video.play")
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: .strip, isPlaying: true),
+            "lighttable.video.pause")
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: .loupe, isPlaying: false),
+            "loupe.video.play")
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: .loupe, isPlaying: true),
+            "loupe.video.pause")
+    }
+
+    func test_playPause_stripOffset_tracksPlateCentreOffset_notScreenCentre() {
+        // Band layout lifts the plate; a raw screen-centre overlay misses the aperture.
+        let plateOffset: CGFloat = -139
+        XCTAssertEqual(
+            EmbeddedVideoPlayPauseChrome.stripControlOffsetY(plateCentreOffsetY: plateOffset),
+            plateOffset)
+        XCTAssertNotEqual(
+            EmbeddedVideoPlayPauseChrome.stripControlOffsetY(plateCentreOffsetY: plateOffset),
+            0,
+            "zero offset is the build-1593 bug (control parked at screen centre)")
+    }
+
+    func test_playPause_shouldSwallowTap_insideMinimumHitTarget() {
+        let center = CGPoint(x: 200, y: 300)
+        XCTAssertTrue(
+            EmbeddedVideoPlayPauseChrome.shouldSwallowTap(center, controlCenter: center),
+            "exact centre must swallow")
+        XCTAssertTrue(
+            EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
+                CGPoint(x: center.x + 20, y: center.y - 20),
+                controlCenter: center),
+            "inside 56pt target must swallow")
+        XCTAssertFalse(
+            EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
+                CGPoint(x: center.x + 40, y: center.y),
+                controlCenter: center),
+            "outside 56pt target must not swallow (loupe/page gestures keep ownership)")
+    }
+
+    func test_playPause_control_isExclusiveTouchUIButton() {
+        var toggled = false
+        let control = EmbeddedVideoPlayPauseControl(
+            isPlaying: false, surface: .strip, onToggle: { toggled = true })
+        let button = control.makeUIViewForTest()
+        XCTAssertTrue(button.isExclusiveTouch,
+                      "exclusive touch keeps strip pan / loupe drag from sharing the finger")
+        XCTAssertEqual(button.accessibilityIdentifier, "lighttable.video.play")
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(toggled, "touchUpInside must invoke onToggle")
+
+        let playing = EmbeddedVideoPlayPauseControl(
+            isPlaying: true, surface: .loupe, onToggle: {})
+        playing.updateUIViewForTest(button)
+        XCTAssertEqual(button.accessibilityIdentifier, "loupe.video.pause")
+    }
 }

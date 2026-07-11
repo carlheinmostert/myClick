@@ -66,7 +66,7 @@ final class LightTableSessionStyleTests: XCTestCase {
         XCTAssertTrue(session.setStyleOverride(.painterly(.dots), for: id))
         XCTAssertEqual(recorder.seenStyles.last, .painterly(.dots))
         XCTAssertEqual(session.effectiveStyle(for: id), .painterly(.dots))
-        // The already-mounted frame is the watermark's source: it must update before any reload.
+        // The already-mounted frame is the provenance pill's source: it must update before any reload.
         let liveFrame = try XCTUnwrap(session.visibleFrames.first { $0.id == id })
         XCTAssertEqual(liveFrame.styleToken, ObscureStyle.painterly(.dots).token)
         XCTAssertEqual(ProvenanceOverlaySummary(frame: liveFrame, clickName: { _ in nil }).style, "Paint dots")

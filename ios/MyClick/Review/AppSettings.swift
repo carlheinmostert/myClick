@@ -430,8 +430,8 @@ final class AppSettings: ObservableObject {
         defaults.set(on, forKey: showMarkersKey)
     }
 
-    /// The Light Table's provenance watermark is an opt-in review presentation. It never affects developed
-    /// pixels, so an absent key deliberately reads as OFF.
+    /// The Light Table's provenance pill is an opt-in review presentation (As Taken–style chrome). It never
+    /// affects developed pixels, so an absent key deliberately reads as OFF.
     static func storedShowProvenance(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: showProvenanceKey)
     }

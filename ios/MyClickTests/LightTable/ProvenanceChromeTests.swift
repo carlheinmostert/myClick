@@ -1,0 +1,99 @@
+import XCTest
+import CoreGraphics
+@testable import MyClick
+
+/// Pins the X2 provenance redesign: As Taken–style pill content (not an on-photo watermark), gated by the
+/// shared presentation seam, and rebound to the current photo.
+@MainActor
+final class ProvenanceChromeTests: XCTestCase {
+    private var dir: URL!
+    private let key = InMemoryStoreKeyProvider()
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("prov-pill-\(UUID().uuidString)")
+        suiteName = "prov-pill-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    private func img(_ s: Int = 8) -> CGImage {
+        let cs = CGColorSpaceCreateDeviceGray()
+        let ctx = CGContext(data: nil, width: s, height: s, bitsPerComponent: 8, bytesPerRow: s,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.fill(CGRect(x: 0, y: 0, width: s, height: s))
+        return ctx.makeImage()!
+    }
+
+    private func store() throws -> EncryptedPocketStore {
+        try EncryptedPocketStore(directory: dir, keyProvider: key)
+    }
+
+    func test_pillContent_listsStampSafeFieldsOnly() {
+        let capture = UUID()
+        let frame = LightTableFrame(
+            id: UUID(), thumbnail: img(), contributingClickIDs: [capture],
+            mode: "c", styleToken: "mosaic.hex",
+            faces: [
+                FaceRecord(rect: .zero, isMatch: true, isHidden: false, source: "detected", shape: "rect",
+                           name: "Must not appear", personID: UUID()),
+                FaceRecord(rect: .zero, isMatch: false, isHidden: true, source: "detected", shape: "rect"),
+            ],
+            createdAt: Date(timeIntervalSince1970: 0))
+        let summary = ProvenanceOverlaySummary(frame: frame, clickName: { $0 == capture ? "Greenfield 3B" : nil })
+        let content = ProvenancePillContent(summary: summary)
+
+        XCTAssertEqual(content.lines[0], "Capture · Mosaic (hex)")
+        XCTAssertEqual(content.lines[1], "Kept 1  Obscured 1  Removed 0")
+        XCTAssertEqual(content.lines[2], "Greenfield 3B")
+        XCTAssertFalse(content.accessibilityLabel.contains("Must not appear"))
+        XCTAssertTrue(content.accessibilityLabel.hasPrefix(ProvenancePillContent.accessibilityPrefix))
+    }
+
+    func test_pillContent_omitsEmptyClickLine() {
+        let frame = LightTableFrame(id: UUID(), thumbnail: img(), contributingClickIDs: [],
+                                    mode: "i", styleToken: "sticker.heart", faces: [],
+                                    createdAt: Date(timeIntervalSince1970: 0))
+        let content = ProvenancePillContent(summary: ProvenanceOverlaySummary(frame: frame, clickName: { _ in nil }))
+
+        XCTAssertEqual(content.lines[0], "Import · Sticker")
+        XCTAssertEqual(content.lines[1], "Kept 0  Obscured 0  Removed 0")
+        XCTAssertEqual(content.lines.count, 3, "timestamp only after counts when no Click names")
+    }
+
+    func test_presentation_centreOnlyWhenVisible_rebindsOnPage() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [],
+                               mode: "c", styleToken: "mosaic.square")
+        _ = try s.putUndecided(original: img(), render: img(), faces: [],
+                               mode: "i", styleToken: "paint.dots")
+        let session = LightTableSession(store: s, defaults: defaults)
+        try session.load()
+
+        XCTAssertNil(ProvenanceOverlayPresentation.strip(
+            isVisible: false,
+            frame: try XCTUnwrap(session.currentNegativeFrame),
+            clickName: { _ in nil }))
+
+        session.showProvenance = true
+        session.currentIndex = 0
+        let first = try XCTUnwrap(ProvenanceOverlayPresentation.strip(
+            isVisible: true,
+            frame: try XCTUnwrap(session.currentNegativeFrame),
+            clickName: { _ in nil }))
+        session.currentIndex = 1
+        let second = try XCTUnwrap(ProvenanceOverlayPresentation.loupe(
+            isVisible: true,
+            currentFrame: try XCTUnwrap(session.currentNegativeFrame),
+            clickName: { _ in nil }))
+
+        XCTAssertEqual(first.mode, "Capture")
+        XCTAssertEqual(second.mode, "Import")
+        XCTAssertNotEqual(ProvenancePillContent(summary: first), ProvenancePillContent(summary: second))
+    }
+}

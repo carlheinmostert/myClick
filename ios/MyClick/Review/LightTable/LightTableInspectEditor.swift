@@ -512,17 +512,21 @@ struct LightTableInspectEditor: View {
                 trueGlass(screen: screen, region: region, geo: geo)
 
                 // X8: the loupe itself is the plain-video playback surface. No sheet or AVKit transport view.
+                // Sibling of `trueGlass` (not a descendant) so the loupe's highPriorityGesture cannot starve
+                // the control. LoupeTapCatcher still observes window taps — `handleCatcherTap` swallows hits
+                // on this control via `EmbeddedVideoPlayPauseChrome.shouldSwallowTap`.
                 if isEmbeddedVideo, videoSurface.isReady {
-                    Button { videoSurface.togglePlayPause() } label: {
-                        Image(systemName: videoSurface.isPlaying
-                              ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: videoSurface.isPlaying ? 44 : 54))
-                            .foregroundStyle(.white.opacity(videoSurface.isPlaying ? 0.55 : 0.9))
-                            .shadow(radius: 6)
-                    }
-                    .accessibilityIdentifier(videoSurface.isPlaying
-                                             ? "loupe.video.pause" : "loupe.video.play")
+                    EmbeddedVideoPlayPauseControl(
+                        isPlaying: videoSurface.isPlaying,
+                        surface: .loupe,
+                        onToggle: { videoSurface.togglePlayPause() }
+                    )
+                    .frame(width: EmbeddedVideoPlayPauseChrome.minimumHitSize,
+                           height: EmbeddedVideoPlayPauseChrome.minimumHitSize)
+                    .shadow(radius: 6)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .allowsHitTesting(true)
+                    .zIndex(20)
 
                     VStack {
                         Spacer()
@@ -532,6 +536,7 @@ struct LightTableInspectEditor: View {
                     }
                     .frame(width: screen.width, height: screen.height)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .zIndex(19)
                 }
 
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
@@ -1692,6 +1697,15 @@ struct LightTableInspectEditor: View {
     /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
     private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
         LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
+        // X8 — play/pause is a sibling UIButton above trueGlass; the window catcher still observes the same
+        // touch. Swallow here so play does not also place a mask / open identity / deselect.
+        if isEmbeddedVideo, videoSurface.isReady,
+           EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
+               local,
+               controlCenter: CGPoint(x: screen.width / 2, y: screen.height / 2)) {
+            LoupeTapDiag.log("video-play-pause swallow single-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         // BUG B (K16 unification) — CONTROL TAPS FIRST, and they NEVER fall through to place/select. The catcher
         // is the SOLE tap authority: a tap on the DELETE button (reported rect grown to a >=44pt target plus the
         // handle slop) deletes; a tap on the move/resize handles is a deliberate no-op (they are drag
@@ -1715,6 +1729,14 @@ struct LightTableInspectEditor: View {
     /// toggle: zoomed past fit (via pinch) => back to FIT/100%; at fit/100% => DISMISS to the film strip (the same
     /// exit the bar out-handle does). `local` is loupe-space; anchor the zoom-in-to-fit-from-zoom on it.
     private func handleCatcherDoubleTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
+        // X8 — do not dismiss / snap-to-fit when the double-tap lands on play/pause.
+        if isEmbeddedVideo, videoSurface.isReady,
+           EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
+               local,
+               controlCenter: CGPoint(x: screen.width / 2, y: screen.height / 2)) {
+            LoupeTapDiag.log("video-play-pause swallow double-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         let aperture = apertureSize(in: region.size)
         if zoom > fitZoom + 0.001 {
             // Zoomed beyond 100% (via pinch): a double-tap returns to fit/100% first (stay in the loupe).

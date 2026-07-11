@@ -402,8 +402,8 @@ struct ToggleSpec: Equatable {
         offMeaning: "Markers hidden",
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 
-    /// The Light Table's local, presentation-only provenance watermark. It is deliberately in Misc rather
-    /// than Faces: it describes the reviewed photo; it neither changes face visibility nor writes pixels.
+    /// The Light Table's local, presentation-only provenance pill (As Taken–style chrome). It is deliberately
+    /// in Misc rather than Faces: it describes the reviewed photo; it neither changes face visibility nor writes pixels.
     static let provenance = ToggleSpec(
         id: "provenance",
         name: "Provenance",

@@ -91,7 +91,7 @@ final class LightTableSession: ObservableObject {
         didSet { AppSettings.storeShowMarkers(showMarkers, defaults: settingsDefaults) }   // AH11
     }
 
-    /// Light Table provenance watermark visibility. This is shared by filmstrip and loupe and persists across
+    /// Light Table provenance pill visibility. This is shared by filmstrip and loupe and persists across
     /// relaunches, but remains presentation-only: it never changes a render, face state, or develop output.
     @Published var showProvenance: Bool = false {
         didSet { AppSettings.storeShowProvenance(showProvenance, defaults: settingsDefaults) }
