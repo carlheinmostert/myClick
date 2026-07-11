@@ -101,6 +101,37 @@ final class ProvenanceChromeTests: XCTestCase {
         XCTAssertEqual(layout.maxWidth, 402 - layout.leadingInset - 16 - ProvenanceLoupeChrome.trailingInset)
     }
 
+    func test_loupeChrome_pillOrigin_staysOnScreenInsidePhantomGeo() {
+        // Device truth from -LoupeDiagnostic: phantom 583.5×892 centred over true 402×874 glass.
+        // Naive topLeading at (12, 10) in phantom space is ~90pt left of the real edge (the screenshot clip).
+        let screen = CGSize(width: 402, height: 874)
+        let phantom = CGSize(width: 583.5, height: 892)
+        let naiveX: CGFloat = 12
+        XCTAssertLessThan(naiveX, (phantom.width - screen.width) / 2,
+                          "naive leading inset sits in the off-screen phantom overhang")
+
+        let origin = ProvenanceLoupeChrome.pillContentOrigin(
+            screen: screen, layout: phantom, safeTop: 59)
+        XCTAssertGreaterThanOrEqual(origin.x, 0, "pill leading edge must clear the left glass edge")
+        XCTAssertGreaterThanOrEqual(origin.y, 59, "pill top must clear Dynamic Island safe top")
+        XCTAssertLessThan(origin.x + ProvenanceLoupeChrome.layout(screenWidth: screen.width, safeTop: 59).maxWidth,
+                          phantom.width,
+                          "pill trailing band stays inside layout")
+        // True-glass frame itself is centred — overhang equal on both sides.
+        let frame = ProvenanceLoupeChrome.trueGlassOrigin(screen: screen, layout: phantom)
+        XCTAssertEqual(frame.x, (phantom.width - screen.width) / 2, accuracy: 0.01)
+        XCTAssertEqual(frame.y, (phantom.height - screen.height) / 2, accuracy: 0.01)
+    }
+
+    func test_loupeChrome_pillOrigin_agreesWhenGeoIsAlreadyTrueGlass() {
+        // Sim / agree path: layout == screen — origin collapses to the safe-area insets alone.
+        let glass = CGSize(width: 402, height: 874)
+        let origin = ProvenanceLoupeChrome.pillContentOrigin(
+            screen: glass, layout: glass, safeTop: 59, safeLeading: 0, safeTrailing: 0)
+        XCTAssertEqual(origin.x, ProvenanceLoupeChrome.leadingInset, accuracy: 0.01)
+        XCTAssertEqual(origin.y, 59 + ProvenanceLoupeChrome.topGap, accuracy: 0.01)
+    }
+
     func test_presentation_provenanceHiddenWhenToggleOff_evenIfBrushWouldArm() throws {
         let s = try store()
         _ = try s.putUndecided(original: img(), render: img(), faces: [], mode: "c", styleToken: "mosaic.square")

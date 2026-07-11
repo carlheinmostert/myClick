@@ -701,12 +701,14 @@ struct StreamGridView: UIViewRepresentable {
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if !decelerate {
                 model.setFeedScrolling(false)
+                flushScrollPublish(scrollView)
                 publishVisibleBlocks(scrollView)
             }
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             model.setFeedScrolling(false)
+            flushScrollPublish(scrollView)
             publishVisibleBlocks(scrollView)
         }
 
@@ -722,6 +724,13 @@ struct StreamGridView: UIViewRepresentable {
             // growing positive as the feed scrolls up; negate to the `autoTrackFraction` convention.
             let offsetFromTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
             model.gridPublishScroll(offsetMinY: -offsetFromTop, viewport: viewport, content: content)
+        }
+
+        private func flushScrollPublish(_ scrollView: UIScrollView) {
+            let viewport = scrollView.bounds.height
+            let content = scrollView.contentSize.height
+            let offsetFromTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            model.gridFlushScrollPublish(offsetMinY: -offsetFromTop, viewport: viewport, content: content)
         }
 
         /// ViewTime area shares + spine mark HEIGHTS (the visible-cell share block). Folds the laid-out cells into

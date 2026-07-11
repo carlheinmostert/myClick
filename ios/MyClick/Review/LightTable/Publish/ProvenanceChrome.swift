@@ -45,7 +45,9 @@ enum StripCentrePlateProvenance {
 /// (~583pt vs real ~402pt — the same lie the floating tool pill and loupe chrome already correct via
 /// `pillLayoutSize` / `LoupeFrame.loupeScreenSize`). Top-leading at x=12 in phantom space lands ~90pt left of
 /// the real glass edge, clipping the pill when zoomed. This pure helper sizes the pill against the HOST's
-/// true screen width + threaded safe insets so it stays fully readable at every loupe zoom level.
+/// true screen width + threaded safe insets, then centres that true-glass frame inside the phantom layout
+/// (same `.position` discipline as loupe `trueGlass` / video overlay) so it stays fully readable at every
+/// loupe zoom level.
 enum ProvenanceLoupeChrome {
     static let topGap: CGFloat = 10
     static let leadingInset: CGFloat = 12
@@ -63,6 +65,25 @@ enum ProvenanceLoupeChrome {
         let leading = safeLeading + leadingInset
         let maxW = max(0, screenWidth - leading - safeTrailing - trailingInset)
         return Layout(topInset: top, leadingInset: leading, maxWidth: maxW)
+    }
+
+    /// Top-leading of the device-true chrome frame inside a (possibly phantom-inflated) layout size.
+    /// Centres true glass in phantom geo — mirrors loupe `trueGlass` / EmbeddedVideo overlay.
+    static func trueGlassOrigin(screen: CGSize, layout: CGSize) -> CGPoint {
+        CGPoint(x: (layout.width - screen.width) / 2,
+                y: (layout.height - screen.height) / 2)
+    }
+
+    /// Pill content top-leading in layout coordinates after true-glass centring + safe-area insets.
+    static func pillContentOrigin(screen: CGSize, layout: CGSize,
+                                  safeTop: CGFloat,
+                                  safeLeading: CGFloat = 0,
+                                  safeTrailing: CGFloat = 0) -> CGPoint {
+        let origin = trueGlassOrigin(screen: screen, layout: layout)
+        let chrome = Self.layout(screenWidth: screen.width, safeTop: safeTop,
+                                 safeLeading: safeLeading, safeTrailing: safeTrailing)
+        return CGPoint(x: origin.x + chrome.leadingInset,
+                       y: origin.y + chrome.topInset)
     }
 }
 

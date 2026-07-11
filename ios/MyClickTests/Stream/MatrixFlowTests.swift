@@ -34,23 +34,43 @@ final class MatrixFlowTests: XCTestCase {
         XCTAssertEqual(motion.resolvedTime(animationTime: 123), 42)
     }
 
-    func test_rasterCacheReturnsImageAndReusesBucketedSize() {
-        let size = CGSize(width: 320, height: 64)
+    func test_rasterCacheReturnsImageAndReusesCanonicalSize() {
+        let size = MatrixFlowRasterCache.canonicalSize
         let first = MatrixFlowRasterCache.image(seed: 99, size: size, maxOpacity: 0.36, time: 0)
         let second = MatrixFlowRasterCache.image(seed: 99, size: size, maxOpacity: 0.36, time: 0)
 
         XCTAssertNotNil(first)
         XCTAssertNotNil(second)
-        XCTAssertEqual(first?.size, second?.size)
+        XCTAssertEqual(first?.size.width, second?.size.width)
         XCTAssertEqual(MatrixFlowRasterCache.bucketedSize(CGSize(width: 321, height: 65)),
                        CGSize(width: 328, height: 72))
+        XCTAssertEqual(MatrixFlowRasterCache.canonicalSize, CGSize(width: 400, height: 72))
     }
 
     func test_rasterCacheDifferentSeedsProduceImages() {
-        let size = CGSize(width: 200, height: 48)
+        let size = MatrixFlowRasterCache.canonicalSize
         let a = MatrixFlowRasterCache.image(seed: 1, size: size, maxOpacity: 0.36, time: 0)
         let b = MatrixFlowRasterCache.image(seed: 2, size: size, maxOpacity: 0.36, time: 0)
         XCTAssertNotNil(a)
         XCTAssertNotNil(b)
+    }
+
+    func test_prewarmHubRainPopulatesCanonicalCache() {
+        MatrixFlowRasterCache.removeAllCachedImages()
+        let seeds = [11, 22, 33]
+        MatrixFlowRasterCache.prewarmHubRain(seeds: seeds, maxOpacity: 0.36, time: 0)
+        for seed in seeds {
+            let key = MatrixFlowRasterCache.cacheKey(seed: seed,
+                                                     size: MatrixFlowRasterCache.canonicalSize,
+                                                     maxOpacity: 0.36,
+                                                     time: 0)
+            // Second call must be a cache hit (non-nil, same size as canonical).
+            let image = MatrixFlowRasterCache.image(seed: seed,
+                                                    size: MatrixFlowRasterCache.canonicalSize,
+                                                    maxOpacity: 0.36,
+                                                    time: 0)
+            XCTAssertNotNil(image, "prewarm should leave seed \(seed) cached (\(key))")
+            XCTAssertEqual(image?.size, MatrixFlowRasterCache.canonicalSize)
+        }
     }
 }

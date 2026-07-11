@@ -333,6 +333,8 @@ struct MyClicksHubView: View {
             if newPath.last != .family { familyAutoEnrol = false }
         }
         .task { await reload() }
+        // X12: also prewarm from whatever the list already hydrated (ClickNameCache) before reload returns.
+        .onAppear { prewarmHubMatrixRain() }
         // Freshness (§8): reload list + counts when the hub returns to the foreground (e.g. after the
         // join sheet dismisses and a new pending row + stashed link name should appear).
         .onChange(of: scenePhase) { _, phase in
@@ -347,6 +349,17 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
+        // X12: raster frozen hub rain before the user scrolls so the first flick never pays
+        // UIGraphicsImageRenderer on the main thread.
+        prewarmHubMatrixRain()
+    }
+
+    /// Seeds the process-wide Matrix bitmap cache for every streaming Click currently in the hub list.
+    private func prewarmHubMatrixRain() {
+        let seeds = clicks.clicks
+            .filter(\.streamingEnabled)
+            .map { MatrixFlowView.clickSeed(for: $0.clickID) }
+        MatrixFlowRasterCache.prewarmHubRain(seeds: seeds)
     }
 
     /// Manual hub refresh: full encrypted snapshot bundle, then rebind list + owed badges from cache/API.
@@ -725,6 +738,7 @@ private struct HubRowList: View, Equatable {
         // X12: do NOT attach a competing DragGesture to detect scroll — UIScrollView owns the pan, the
         // gesture never suppressed rain reliably on device (Fail @1595), and it fought List scrolling.
         // Streaming rows use frozen + cached-bitmap Matrix rain (`rowMatrixMotion`) instead.
+        // Bitmap prewarm lives on `MyClicksHubView.reload()` after the list hydrates.
     }
 
     // MARK: - Rows

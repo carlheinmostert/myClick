@@ -508,25 +508,33 @@ final class StreamViewModel: ObservableObject {
     // PRIVACY: pure on-device UI plumbing — no protocol, no server field, nothing synced. Only meaningful while
     // the `UICollectionView` grid is mounted; the eager path keeps its own SwiftUI `@State` wiring untouched.
 
-    /// The grid's scroll fraction (0 = newest/top, 1 = oldest/bottom), written by the grid's `scrollViewDidScroll`
-    /// and read by the re-hosted spine. `@Published` so the spine's binding re-renders the thumb on each scroll
-    /// tick. Mirrors the eager path's `scrollFraction` `@State`, now sourced from the collection view's offset.
-    @Published var gridScrollFraction: CGFloat = 0
+    /// Spine-only scroll bridge (X31). High-frequency FEED→THUMB writes land HERE so they invalidate the spine
+    /// chrome without re-diffing the whole Stream tree (`@ObservedObject` on `StreamViewModel`).
+    let spineScroll = StreamSpineScrollBridge()
+
+    /// The grid's scroll fraction (0 = newest/top, 1 = oldest/bottom). Forwarded onto `spineScroll` so existing
+    /// call sites / tests keep working; the spine chrome observes the bridge directly.
+    var gridScrollFraction: CGFloat {
+        get { spineScroll.fraction }
+        set { spineScroll.fraction = newValue }
+    }
 
     /// The grid's live scroll offset in the `autoTrackFraction` convention (0 at top, negative as content scrolls
-    /// up). Published on every `scrollViewDidScroll` tick so the re-hosted spine can apply the same E1 entry
-    /// seeding as the eager path — without treating the first layout sample as user scroll.
-    @Published private(set) var gridScrollOffsetMinY: CGFloat = 0
+    /// up). Published via `spineScroll` so the re-hosted spine can apply E1 entry seeding without treating the
+    /// first layout sample as user scroll — and without invalidating Matrix / pill / grid host.
+    var gridScrollOffsetMinY: CGFloat { spineScroll.offsetMinY }
 
     /// True while the feed (`UICollectionView` or eager `ScrollView`) is in an active user scroll — tracking,
     /// decelerating, or a recent offset delta on the eager path. Drives X31 decoration policy: freeze the
     /// Matrix backdrop clock and defer visible-block layout publishes until scroll ends.
     @Published private(set) var feedIsScrolling = false
 
-    /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5), written by the
-    /// grid's `scrollViewDidScroll` from `contentSize` vs the viewport. Read by the re-hosted spine. Mirrors the
-    /// eager path's `thumbHeightFraction` `@State`.
-    @Published var gridThumbHeightFraction: CGFloat = 1
+    /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5). Forwarded onto
+    /// `spineScroll` (spine-only invalidation).
+    var gridThumbHeightFraction: CGFloat {
+        get { spineScroll.thumbHeightFraction }
+        set { spineScroll.thumbHeightFraction = newValue }
+    }
 
     /// The DRAG-VS-AUTO-TRACK guard for the grid spine (§2.5). True while the thumb is being dragged; the grid's
     /// `scrollViewDidScroll` then stands its FEED → THUMB write DOWN so the drag's own offset echo can't fight it.
@@ -607,16 +615,21 @@ final class StreamViewModel: ObservableObject {
     }
 
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
-        // DEADBAND (#608): this publish re-renders the whole observing SwiftUI tree, and a live scroll calls
-        // here every frame. Its only reader is the spine's scroll-reveal detector (E1), which needs "the feed
-        // moved", not sub-point precision — so don't publish sub-2pt jitter at 120Hz.
-        if abs(gridScrollOffsetMinY - offsetMinY) > 2 { gridScrollOffsetMinY = offsetMinY }
-        let thumb = TimelineSpineGeometry.thumbHeightFraction(viewport: viewport, content: content)
-        if thumb != gridThumbHeightFraction { gridThumbHeightFraction = thumb }
-        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: gridSpineIsDragging) else { return }
-        let f = TimelineSpineGeometry.autoTrackFraction(
-            offsetMinY: offsetMinY, viewport: viewport, content: content)
-        if abs(f - gridScrollFraction) > 0.002 { gridScrollFraction = f }
+        // X31 — coalesce onto the spine-only bridge. Deadband + min-interval live in
+        // `StreamScrollDecorationPolicy` so slow drags no longer 120 Hz-invalidate StreamView.
+        spineScroll.publish(offsetMinY: offsetMinY,
+                            viewport: viewport,
+                            content: content,
+                            isDraggingThumb: gridSpineIsDragging,
+                            feedIsScrolling: feedIsScrolling)
+    }
+
+    /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
+    func gridFlushScrollPublish(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+        spineScroll.flush(offsetMinY: offsetMinY,
+                          viewport: viewport,
+                          content: content,
+                          isDraggingThumb: gridSpineIsDragging)
     }
 
     /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the

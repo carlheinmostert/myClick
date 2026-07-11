@@ -24,4 +24,36 @@ final class StreamScrollDecorationPolicyTests: XCTestCase {
         XCTAssertTrue(StreamScrollDecorationPolicy.gridSpineRevealUsesScrollOffset(),
                       "spine reveal must follow scrollRevealDecision, not gridScrollFraction onChange")
     }
+
+    func test_chromeDoesNotAnimateDuringFeedScroll() {
+        XCTAssertFalse(StreamScrollDecorationPolicy.chromeAnimatesDuringFeedScroll(),
+                       "spine width / bean-hide ease must not fight UICollectionView mid-drag")
+    }
+
+    func test_scrollPublishCoalesceTightensWhileScrolling() {
+        XCTAssertGreaterThan(StreamScrollDecorationPolicy.scrollPublishMinInterval(feedIsScrolling: true), 0)
+        XCTAssertEqual(StreamScrollDecorationPolicy.scrollPublishMinInterval(feedIsScrolling: false), 0)
+        XCTAssertGreaterThan(StreamScrollDecorationPolicy.scrollOffsetPublishDeadband(feedIsScrolling: true),
+                             StreamScrollDecorationPolicy.scrollOffsetPublishDeadband(feedIsScrolling: false))
+        XCTAssertGreaterThan(StreamScrollDecorationPolicy.scrollFractionPublishDeadband(feedIsScrolling: true),
+                             StreamScrollDecorationPolicy.scrollFractionPublishDeadband(feedIsScrolling: false))
+    }
+
+    func test_spineScrollBridge_coalescesWhileScrollingThenFlushes() {
+        let bridge = StreamSpineScrollBridge()
+        bridge.publish(offsetMinY: -40, viewport: 800, content: 4000,
+                       isDraggingThumb: false, feedIsScrolling: true)
+        let first = bridge.fraction
+        XCTAssertGreaterThan(first, 0)
+
+        // Immediate second publish inside the coalesce window must not move the thumb again.
+        bridge.publish(offsetMinY: -80, viewport: 800, content: 4000,
+                       isDraggingThumb: false, feedIsScrolling: true)
+        XCTAssertEqual(bridge.fraction, first, accuracy: 0.0001,
+                       "coalesce window suppresses back-to-back scroll publishes")
+
+        bridge.flush(offsetMinY: -80, viewport: 800, content: 4000, isDraggingThumb: false)
+        XCTAssertGreaterThan(bridge.fraction, first,
+                             "flush at drag/deceleration end catches the thumb up")
+    }
 }

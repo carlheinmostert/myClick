@@ -2740,10 +2740,13 @@ var body: some View {
     ///
     /// Uses the SAME device-true layout basis as the floating tool pill (`pillLayoutSize`): the nested reader
     /// inside `inspectOverlay` reports phantom width on device, so mounting the pill there clipped it off the
-    /// top-leading edge when zoomed. This overlay sizes to the true glass and insets by the threaded safe area.
+    /// top-leading edge when zoomed. This overlay sizes to the true glass, centres that frame inside the
+    /// (possibly phantom) host geo — same `.position` discipline as loupe `trueGlass` — then insets by the
+    /// threaded safe area.
     @ViewBuilder
     private func loupeProvenanceOverlay(inspectingFrame: LightTableFrame, geo: GeometryProxy,
                                         safeArea: EdgeInsets) -> some View {
+        let layoutSize = geo.size
         let screen = pillLayoutSize(geo: geo)
         let live = session.currentNegativeFrame ?? inspectingFrame
         if let summary = loupeProvenance(for: live) {
@@ -2751,10 +2754,14 @@ var body: some View {
                                                       safeTop: safeArea.top,
                                                       safeLeading: safeArea.leading,
                                                       safeTrailing: safeArea.trailing)
+            let glassOrigin = ProvenanceLoupeChrome.trueGlassOrigin(screen: screen, layout: layoutSize)
             ProvenancePillView(summary: summary, maxWidth: chrome.maxWidth)
                 .padding(.top, chrome.topInset)
                 .padding(.leading, chrome.leadingInset)
                 .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+                // Centre true-glass chrome in the host geo (no-op when layout == screen).
+                .position(x: glassOrigin.x + screen.width / 2,
+                          y: glassOrigin.y + screen.height / 2)
                 .allowsHitTesting(false)
         }
     }

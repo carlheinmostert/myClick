@@ -149,34 +149,44 @@ struct StreamingClickRowBackdrop<Content: View>: View {
 
 // MARK: - Frozen / Reduce-Motion path — cached bitmap (List-safe)
 
-/// Renders one frozen Matrix frame as a resizable `UIImage`, cached by seed + size bucket + opacity + time.
-/// List cells then only composite bitmaps — no per-frame Text/`Canvas` work while scrolling.
+/// Renders one frozen Matrix frame as a resizable `UIImage`.
+///
+/// X12 hardening: **no `GeometryReader`**. Measuring every hub cell on each List recycle forced layout
+/// work during the scroll, and first-miss rasters ran synchronously on the main thread mid-flick.
+/// All hub/list frozen rain shares one canonical pixel size and stretches to fill — List only
+/// composites bitmaps.
 struct MatrixFlowCachedImage: View {
     let now: TimeInterval
     var seed: Int = 0
     var maxOpacity: Double = 0.95
 
     var body: some View {
-        GeometryReader { geo in
-            let bucket = MatrixFlowRasterCache.bucketedSize(geo.size)
-            if let image = MatrixFlowRasterCache.image(seed: seed,
-                                                      size: bucket,
-                                                      maxOpacity: maxOpacity,
-                                                      time: now) {
-                Image(uiImage: image)
-                    .resizable()
-                    .interpolation(.low)
-                    .frame(width: geo.size.width, height: geo.size.height)
-            }
+        // Fill the row's proposed size (from the ZStack sibling content) without measuring via
+        // GeometryReader — List recycle must not re-enter layout for decoration.
+        if let image = MatrixFlowRasterCache.image(seed: seed,
+                                                   size: MatrixFlowRasterCache.canonicalSize,
+                                                   maxOpacity: maxOpacity,
+                                                   time: now) {
+            Image(uiImage: image)
+                .resizable()
+                .interpolation(.low)
+                .scaledToFill()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
         }
     }
 }
 
-/// Process-wide cache of frozen Matrix frames. Keys bucket size so similar hub rows share one bitmap.
+/// Process-wide cache of frozen Matrix frames. Hub rows share one canonical size so recycle never
+/// re-rasters for slightly different cell widths.
 enum MatrixFlowRasterCache {
     private static let cache = NSCache<NSString, UIImage>()
 
-    /// Round to 8pt so nearby row sizes reuse the same raster.
+    /// Fixed draw size for hub/list frozen rain. Wide enough for modern phones; height matches a
+    /// typical hub card content band. Stretched via `.scaledToFill` in `MatrixFlowCachedImage`.
+    static let canonicalSize = CGSize(width: 400, height: 72)
+
+    /// Round to 8pt so callers that still pass measured sizes can share nearby buckets (tests / legacy).
     static func bucketedSize(_ size: CGSize) -> CGSize {
         let w = max(8, (size.width / 8).rounded(.up) * 8)
         let h = max(8, (size.height / 8).rounded(.up) * 8)
@@ -185,7 +195,7 @@ enum MatrixFlowRasterCache {
 
     static func image(seed: Int, size: CGSize, maxOpacity: Double, time: TimeInterval) -> UIImage? {
         guard size.width > 0, size.height > 0 else { return nil }
-        let key = "\(seed)|\(Int(size.width))x\(Int(size.height))|\(String(format: "%.3f", maxOpacity))|\(String(format: "%.3f", time))" as NSString
+        let key = cacheKey(seed: seed, size: size, maxOpacity: maxOpacity, time: time)
         if let hit = cache.object(forKey: key) { return hit }
 
         let format = UIGraphicsImageRendererFormat()
@@ -201,6 +211,21 @@ enum MatrixFlowRasterCache {
         }
         cache.setObject(image, forKey: key)
         return image
+    }
+
+    /// Warm the canonical hub bitmaps for the given Click seeds **before** the user scrolls.
+    /// Call from Hub `onAppear` / after reload so the first flick never pays UIGraphicsImageRenderer.
+    static func prewarmHubRain(seeds: [Int],
+                               maxOpacity: Double = 0.36,
+                               time: TimeInterval = 0) {
+        let size = canonicalSize
+        for seed in seeds {
+            _ = image(seed: seed, size: size, maxOpacity: maxOpacity, time: time)
+        }
+    }
+
+    static func cacheKey(seed: Int, size: CGSize, maxOpacity: Double, time: TimeInterval) -> NSString {
+        "\(seed)|\(Int(size.width))x\(Int(size.height))|\(String(format: "%.3f", maxOpacity))|\(String(format: "%.3f", time))" as NSString
     }
 
     /// Test seam — drop cached frames between cases.

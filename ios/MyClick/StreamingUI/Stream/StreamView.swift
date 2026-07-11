@@ -759,7 +759,8 @@ struct StreamView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
+        .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22),
+                   value: model.streamBeansHidden)
     }
 
     // MARK: The one floating pill — chrome consolidation (§15.2 / #494)
@@ -895,67 +896,34 @@ struct StreamView: View {
             .onChange(of: isDraggingThumb) { _, dragging in
                 if dragging { cancelHideTimer() } else { expandSpine() }
             }
-            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
+            .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22), value: spineExpanded)
             .accessibilityIdentifier("stream-spine-overlay")
     }
 
     /// The spine overlay RE-HOSTED onto the `UICollectionView` grid (Stream grid rebuild — spine re-host). It is
     /// the SAME `TimelineSpine` view + the same frosted leading-edge styling + the same sliver⇄expand lifecycle as
     /// `spineOverlay`, with TWO wires re-routed onto the grid bridge instead of the eager `@State`:
-    ///   - FEED → THUMB: the thumb position + height read `model.gridScrollFraction` / `model.gridThumbHeightFraction`,
-    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `gridScrollFraction` lets the thumb's
+    ///   - FEED → THUMB: the thumb position + height read `model.spineScroll` (X31 spine-only bridge),
+    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `fraction` lets the thumb's
     ///     drag write a target fraction the model forwards to the grid (below). `isDragging` writes the model's
     ///     drag guard so the grid stands its auto-track down during a scrub.
     ///   - DRAG → FEED / TAP-TO-JUMP: a `scrollFraction` change WHILE dragging, or a track tap, calls
     ///     `model.gridRequestScroll(toFraction:)` → the Coordinator scrolls the collection view (the grid analogue
     ///     of the eager `scrollFeed`). The reveal / idle-collapse share the SAME `spineExpanded` state + helpers.
     private func gridSpineOverlay(gridContentWidth: CGFloat) -> some View {
-        // Bind the spine's `scrollFraction` to the model bridge, but intercept WRITES (a thumb drag) to forward
-        // them to the grid: the model publishes the live fraction on scroll; the drag writes a target the grid
-        // honours. `isDragging` drives both the model's auto-track guard and the spine reveal / idle-pin.
-        let fractionBinding = Binding<CGFloat>(
-            get: { model.gridScrollFraction },
-            set: { newValue in
-                model.gridScrollFraction = newValue
-                // Only a live thumb drag should SCROLL the grid; a published auto-track write must not echo back.
-                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
-            })
-        let draggingBinding = Binding<Bool>(
-            get: { isDraggingThumb },
-            set: { dragging in
-                isDraggingThumb = dragging
-                model.gridSpineIsDragging = dragging
-            })
-        return TimelineSpine(model: model,
-                             scrollFraction: fractionBinding,
-                             thumbHeightFraction: Binding(get: { model.gridThumbHeightFraction },
-                                                          set: { model.gridThumbHeightFraction = $0 }),
-                             isDragging: draggingBinding,
-                             onSecretReset: secretViewTimeReset,
-                             feedWidth: gridContentWidth,
-                             collapsed: !spineExpanded,
-                             sliverWidth: Self.sliverWidth,
-                             // TAP-TO-JUMP: a tap on the expanded spine's cold track scrolls the grid there.
-                             onTrackJump: spineExpanded ? { frac in gridJump(to: frac) } : nil)
-            .background(.ultraThinMaterial)
-            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
-            .opacity(spineExpanded ? 1 : 0.85)
-            .padding(.top, 8)
-            .onChange(of: isDraggingThumb) { _, dragging in
-                if dragging { cancelHideTimer() } else { expandSpine() }
-            }
-            // X31 — reveal from scroll-OFFSET deltas (E1 `scrollRevealDecision`), NOT every auto-track fraction
-            // write (~120 Hz). The prior `.onChange(of: gridScrollFraction)` re-armed `expandSpine()` on each
-            // thumb tick and fought the collection view during slow drags.
-            .onChange(of: model.gridScrollOffsetMinY) { _, offset in
-                guard !isDraggingThumb, StreamScrollDecorationPolicy.gridSpineRevealUsesScrollOffset() else { return }
-                let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: offset,
-                                                                   lastOffset: lastGridRevealOffset)
-                lastGridRevealOffset = d.lastOffset
-                if d.reveal { expandSpine() }
-            }
-            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
-            .accessibilityIdentifier("stream-spine-overlay")
+        StreamGridSpineChrome(
+            model: model,
+            scroll: model.spineScroll,
+            isDraggingThumb: $isDraggingThumb,
+            spineExpanded: spineExpanded,
+            feedWidth: gridContentWidth,
+            sliverWidth: Self.sliverWidth,
+            secretReset: secretViewTimeReset,
+            onExpand: { expandSpine() },
+            onCancelHide: { cancelHideTimer() },
+            onJump: { frac in gridJump(to: frac) },
+            lastRevealOffset: $lastGridRevealOffset
+        )
     }
 
     /// TAP-TO-JUMP on the re-hosted grid spine — scroll the grid to the tapped fraction + re-arm the idle collapse.
@@ -1025,7 +993,13 @@ struct StreamView: View {
         guard showsTimelineSpine else { return }
         guard TimelineSpineGeometry.revealOnSignal() else { return }
         if !spineExpanded {
-            withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+            // X31 — mid-scroll width animation + bean-hide ease fights UICollectionView (recording: toolbar
+            // vanishes while the finger is still dragging). Snap chrome while the feed is scrolling.
+            if model.feedIsScrolling {
+                spineExpanded = true
+            } else {
+                withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+            }
         }
         // Publish immediately — do not rely on `.onChange(of: spineExpanded)` alone; bean hide must land in the
         // same runloop as the expand animation (E2, build 1173).
@@ -1479,6 +1453,68 @@ struct StreamView: View {
                 .id(clusterScrollID(cluster))
                 .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
         }
+    }
+}
+
+// MARK: - StreamGridSpineChrome (X31)
+//
+// Observes `StreamSpineScrollBridge` so FEED→THUMB publishes invalidate ONLY this chrome — not Matrix,
+// the floating pill, or the UICollectionView representable host. Parent `StreamView` still owns expand /
+// hide / jump state via closures.
+
+private struct StreamGridSpineChrome: View {
+    @ObservedObject var model: StreamViewModel
+    @ObservedObject var scroll: StreamSpineScrollBridge
+    @Binding var isDraggingThumb: Bool
+    var spineExpanded: Bool
+    var feedWidth: CGFloat
+    var sliverWidth: CGFloat
+    var secretReset: (() -> Void)?
+    var onExpand: () -> Void
+    var onCancelHide: () -> Void
+    var onJump: (CGFloat) -> Void
+    @Binding var lastRevealOffset: CGFloat?
+
+    var body: some View {
+        let fractionBinding = Binding<CGFloat>(
+            get: { scroll.fraction },
+            set: { newValue in
+                scroll.fraction = newValue
+                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
+            })
+        let draggingBinding = Binding<Bool>(
+            get: { isDraggingThumb },
+            set: { dragging in
+                isDraggingThumb = dragging
+                model.gridSpineIsDragging = dragging
+            })
+        TimelineSpine(model: model,
+                      scrollFraction: fractionBinding,
+                      thumbHeightFraction: Binding(get: { scroll.thumbHeightFraction },
+                                                   set: { scroll.thumbHeightFraction = $0 }),
+                      isDragging: draggingBinding,
+                      onSecretReset: secretReset,
+                      feedWidth: feedWidth,
+                      collapsed: !spineExpanded,
+                      sliverWidth: sliverWidth,
+                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil)
+            .background(.ultraThinMaterial)
+            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : sliverWidth)
+            .opacity(spineExpanded ? 1 : 0.85)
+            .padding(.top, 8)
+            .onChange(of: isDraggingThumb) { _, dragging in
+                if dragging { onCancelHide() } else { onExpand() }
+            }
+            // X31 — reveal from scroll-OFFSET deltas (E1), observed on the spine-only bridge.
+            .onChange(of: scroll.offsetMinY) { _, offset in
+                guard !isDraggingThumb, StreamScrollDecorationPolicy.gridSpineRevealUsesScrollOffset() else { return }
+                let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: offset,
+                                                                   lastOffset: lastRevealOffset)
+                lastRevealOffset = d.lastOffset
+                if d.reveal { onExpand() }
+            }
+            .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22), value: spineExpanded)
+            .accessibilityIdentifier("stream-spine-overlay")
     }
 }
 
