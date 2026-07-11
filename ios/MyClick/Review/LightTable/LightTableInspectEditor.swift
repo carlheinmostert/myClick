@@ -2682,12 +2682,20 @@ struct LightTableInspectEditor: View {
             videoSurface.tearDown()
             return
         }
-        do {
-            let url = try session.renderMovieTempFileURL(for: frame.id)
-            videoSurface.load(url: url, frameID: frame.id)
-        } catch {
-            videoSurface.tearDown()
-            print("[LightTable] loupe embedded video: could not decrypt render movie for \(frame.id): \(error)")
+        let id = frame.id
+        // X38 — decrypt off MainActor (same hang class as strip open / Live pairing).
+        Task { @MainActor in
+            do {
+                let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                guard frame.id == id, isEmbeddedVideo else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                videoSurface.load(url: url, frameID: id)
+            } catch {
+                videoSurface.tearDown()
+                print("[LightTable] loupe embedded video: could not decrypt render movie for \(id): \(error)")
+            }
         }
     }
 

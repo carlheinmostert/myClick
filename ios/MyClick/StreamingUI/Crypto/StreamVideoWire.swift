@@ -331,7 +331,7 @@ enum StreamVideoWire {
     private static func syncLoadTracks(_ asset: AVURLAsset, mediaType: AVMediaType) throws -> [AVAssetTrack] {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<[AVAssetTrack], Error>!
-        Task {
+        Task.detached {
             do { result = .success(try await asset.loadTracks(withMediaType: mediaType)) }
             catch { result = .failure(error) }
             sem.signal()
@@ -343,7 +343,7 @@ enum StreamVideoWire {
     private static func syncLoadDuration(_ asset: AVURLAsset) throws -> CMTime {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<CMTime, Error>!
-        Task {
+        Task.detached {
             do { result = .success(try await asset.load(.duration)) }
             catch { result = .failure(error) }
             sem.signal()
@@ -355,7 +355,7 @@ enum StreamVideoWire {
     private static func syncLoadNaturalSize(_ track: AVAssetTrack) throws -> CGSize {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<CGSize, Error>!
-        Task {
+        Task.detached {
             do { result = .success(try await track.load(.naturalSize)) }
             catch { result = .failure(error) }
             sem.signal()
@@ -367,7 +367,7 @@ enum StreamVideoWire {
     private static func syncLoadPreferredTransform(_ track: AVAssetTrack) throws -> CGAffineTransform {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<CGAffineTransform, Error>!
-        Task {
+        Task.detached {
             do { result = .success(try await track.load(.preferredTransform)) }
             catch { result = .failure(error) }
             sem.signal()
@@ -379,7 +379,7 @@ enum StreamVideoWire {
     private static func syncLoadNominalFrameRate(_ track: AVAssetTrack) throws -> Float {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<Float, Error>!
-        Task {
+        Task.detached {
             do { result = .success(try await track.load(.nominalFrameRate)) }
             catch { result = .failure(error) }
             sem.signal()
@@ -391,7 +391,7 @@ enum StreamVideoWire {
     private static func syncLoadFormatDescriptions(_ track: AVAssetTrack) throws -> [CMFormatDescription] {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<[CMFormatDescription], Error>!
-        Task {
+        Task.detached {
             do { result = .success(try await track.load(.formatDescriptions)) }
             catch { result = .failure(error) }
             sem.signal()

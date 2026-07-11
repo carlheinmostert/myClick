@@ -31,6 +31,20 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.keeperCount, 0)
     }
 
+    /// X38 — UI open path must load the pocket off the main actor; async result matches sync `load()`.
+    func test_loadFromPocketAsync_matchesSyncLoad() async throws {
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let syncSession = LightTableSession(store: s)
+        try syncSession.load()
+        let asyncSession = LightTableSession(store: s)
+        await asyncSession.loadFromPocketAsync()
+        XCTAssertEqual(asyncSession.visibleFrames.map(\.id), syncSession.visibleFrames.map(\.id))
+        XCTAssertEqual(asyncSession.visibleFrames.map(\.id), [a, b])
+        XCTAssertNil(asyncSession.lastError)
+    }
+
     func test_keep_thenUnkeep_togglesStateAndCount() throws {
         let s = try store()
         let id = try s.putUndecided(original: img(), render: img(), faces: [])

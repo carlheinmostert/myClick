@@ -195,10 +195,14 @@ enum LivePhotoPairing {
         }
     }
 
+    /// Sync bridge over async AVFoundation loads. Uses `Task.detached` (NOT an inherited-actor
+    /// `Task`) so a MainActor caller that `sem.wait()`s cannot deadlock the load continuation
+    /// (X38 Light Table bean-handle watchdog). Still blocks the *calling* thread — never call
+    /// from the main actor on a UI open path; use a detached task around the whole pairing.
     private static func syncLoadTracks(_ asset: AVURLAsset, mediaType: AVMediaType) throws -> [AVAssetTrack] {
         let sem = DispatchSemaphore(value: 0)
-        var outcome: Result<[AVAssetTrack], Error>!
-        Task {
+        nonisolated(unsafe) var outcome: Result<[AVAssetTrack], Error>!
+        Task.detached {
             do { outcome = .success(try await asset.loadTracks(withMediaType: mediaType)) }
             catch { outcome = .failure(error) }
             sem.signal()
@@ -209,8 +213,8 @@ enum LivePhotoPairing {
 
     private static func syncLoadPreferredTransform(_ track: AVAssetTrack) throws -> CGAffineTransform {
         let sem = DispatchSemaphore(value: 0)
-        var outcome: Result<CGAffineTransform, Error>!
-        Task {
+        nonisolated(unsafe) var outcome: Result<CGAffineTransform, Error>!
+        Task.detached {
             do { outcome = .success(try await track.load(.preferredTransform)) }
             catch { outcome = .failure(error) }
             sem.signal()

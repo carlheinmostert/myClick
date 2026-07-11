@@ -69,4 +69,23 @@ final class LivePhotoAperturePlaybackTests: XCTestCase {
         // X37 — idle muted strip loop must stay OFF; long-press (X5) is intentional play.
         XCTAssertFalse(LivePhotoApertureChrome.autoPeekEnabled)
     }
+
+    /// X38 — prepare must use the off-main URL builder (semaphore pairing must not run on MainActor).
+    @MainActor
+    func test_controller_prepare_doesNotBlockMainActorWhenFrameMissing() async {
+        // Empty session / unknown id: prepare fails loud without hanging the MainActor.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("live-prep-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try! EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let session = LightTableSession(store: store)
+        let controller = LivePhotoApertureController()
+        let missing = UUID()
+        controller.prepare(frameID: missing, session: session, placeholderImage: nil)
+        // Yield so the prepare Task can finish (fail-closed — no Live resources).
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(controller.loadedFrameID, missing)
+        XCTAssertFalse(controller.isReady)
+        XCTAssertNotNil(controller.loadFailure)
+        controller.tearDown()
+    }
 }

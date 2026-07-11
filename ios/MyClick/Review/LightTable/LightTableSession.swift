@@ -367,6 +367,34 @@ final class LightTableSession: ObservableObject {
     }
 
     func load() throws {
+        // Sync path for unit tests / harnesses. The Light Table UI open path MUST use
+        // `loadFromPocketAsync()` — `store.loadAll()` decrypts every thumbnail and must never
+        // run on the main actor (X38 bean-handle watchdog kill).
+        applyLoadedFrames(try Self.loadFramesFromStore(store: store, roster: rosterMembersProvider()))
+    }
+
+    /// UI open path (X38). Decrypts + heals the pocket OFF the main actor, then applies on MainActor.
+    /// Fail-loud on error — surfaces `lastError`; never hangs the bean-handle transition.
+    func loadFromPocketAsync() async {
+        let store = self.store
+        let roster = rosterMembersProvider()
+        do {
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                try Self.loadFramesFromStore(store: store, roster: roster)
+            }.value
+            applyLoadedFrames(loaded)
+        } catch {
+            lastError = "Couldn't open the Light Table. Nothing was changed on disk."
+            print("[LightTable] loadFromPocketAsync failed: \(error)")
+        }
+    }
+
+    /// Pocket → frames (thumbnail-only) + identity heal. `EncryptedPocketStore` is `@unchecked Sendable`;
+    /// safe to call from a detached task. Never call from the main actor on a large table.
+    nonisolated private static func loadFramesFromStore(
+        store: EncryptedPocketStore,
+        roster: [(id: UUID, name: String)]
+    ) throws -> [LightTableFrame] {
         var loaded = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
         // IDENTITY HEAL (build-1518 lens ledger fix). A recognised face that persisted with a name but NO
         // `personID` — a legacy pre-c7ae3a5a sidecar, or a face re-labelled by an identify path before those
@@ -376,7 +404,6 @@ final class LightTableSession: ObservableObject {
         // which reads faces from the store, not from these in-memory frames — agrees with the lens. Genuinely
         // unknown faces (stranger / hidden / ambiguous name) are untouched and stay obscured; a persist
         // failure keeps the in-memory heal and logs loud (the disk copy heals on a later load or face-fix).
-        let roster = rosterMembersProvider()
         if !roster.isEmpty {
             for i in loaded.indices {
                 let healed = FaceIdentityHydration.hydrated(loaded[i].faces, roster: roster)
@@ -387,6 +414,10 @@ final class LightTableSession: ObservableObject {
                 }
             }
         }
+        return loaded
+    }
+
+    private func applyLoadedFrames(_ loaded: [LightTableFrame]) {
         frames = loaded
         // Seed the per-photo style map from the persisted sidecar tokens, so an override (and the
         // exact style every existing render is in) survives a relaunch. Legacy/nil tokens stay out
@@ -524,7 +555,10 @@ final class LightTableSession: ObservableObject {
             frames[i].keyPhotoIsFullResShutter = (timeSeconds == nil)
             // Preview only: show the scrubbed movie frame (or clear back to pocket poster on shutter restore).
             if let timeSeconds {
-                if let still = try? keyStillFromRenderMovie(id: id, at: timeSeconds) {
+                // Key-frame extract uses sem.wait — call the nonisolated helper (still blocks this
+                // thread; setKeyPhoto is a scrub gesture, not the LT open path). Do not nest inside
+                // a MainActor Task that also needs the actor for AVFoundation loads (X38).
+                if let still = try? Self.keyStillFromRenderMovie(store: store, id: id, at: timeSeconds) {
                     frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: still)
                     frames[i].render = still
                 }
@@ -589,7 +623,10 @@ final class LightTableSession: ObservableObject {
     }
 
     /// Extract an upright still from the OBSCURED render movie at `timeSeconds` (key-photo scrub).
-    private func keyStillFromRenderMovie(id: UUID, at timeSeconds: Double) throws -> CGImage {
+    /// MUST run off the main actor — uses `DispatchSemaphore.wait` around async image generation.
+    nonisolated private static func keyStillFromRenderMovie(
+        store: EncryptedPocketStore, id: UUID, at timeSeconds: Double
+    ) throws -> CGImage {
         let data = try store.decryptRenderVideo(id)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("key-\(id).mov")
         try data.write(to: tmp, options: .atomic)
@@ -613,7 +650,20 @@ final class LightTableSession: ObservableObject {
     /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
     /// sealed original (privacy / fail-closed). The caller plays it and deletes the temp on dismiss. Throws loud
     /// if the frame is not a rendered video (no render movie yet) or the decrypt fails.
+    /// Prefer `renderMovieTempFileURLOffMain` from UI paths — this sync form blocks the calling thread.
     func renderMovieTempFileURL(for id: UUID) throws -> URL {
+        try Self.writeRenderMovieTemp(store: store, id: id)
+    }
+
+    /// UI path (X38): decrypt the obscured render movie OFF the main actor.
+    func renderMovieTempFileURLOffMain(for id: UUID) async throws -> URL {
+        let store = self.store
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.writeRenderMovieTemp(store: store, id: id)
+        }.value
+    }
+
+    nonisolated private static func writeRenderMovieTemp(store: EncryptedPocketStore, id: UUID) throws -> URL {
         let data = try store.decryptRenderVideo(id)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(id).mov")
         try FileProtection.writeProtected(data, to: url)
@@ -623,11 +673,34 @@ final class LightTableSession: ObservableObject {
     /// X5 — build paired HEIC + MOV temps from the OBSCURED still + render movie for in-aperture
     /// `PHLivePhoto` preview. Same pairing spine as develop (`LivePhotoPairing`); NEVER the sealed original.
     /// Caller must shred both URLs after stop / leave centre / dismiss loupe.
+    /// Prefer `livePhotoPreviewResourceURLsOffMain` from UI — pairing uses semaphore waits that deadlock
+    /// the MainActor when nested inside a MainActor `Task` (X38).
     func livePhotoPreviewResourceURLs(for id: UUID) throws -> (still: URL, movie: URL) {
         guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else {
             throw StoreError.itemNotFound(id)
         }
-        let frame = frames[i]
+        return try Self.buildLivePhotoPreviewResources(
+            id: id, store: store, keyPhotoTimeSeconds: frames[i].keyPhotoTimeSeconds)
+    }
+
+    /// UI path (X38): pair Live preview temps OFF the main actor.
+    func livePhotoPreviewResourceURLsOffMain(for id: UUID) async throws -> (still: URL, movie: URL) {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else {
+            throw StoreError.itemNotFound(id)
+        }
+        let keySeconds = frames[i].keyPhotoTimeSeconds
+        let store = self.store
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.buildLivePhotoPreviewResources(
+                id: id, store: store, keyPhotoTimeSeconds: keySeconds)
+        }.value
+    }
+
+    nonisolated private static func buildLivePhotoPreviewResources(
+        id: UUID,
+        store: EncryptedPocketStore,
+        keyPhotoTimeSeconds: Double?
+    ) throws -> (still: URL, movie: URL) {
         let movieData = try store.decryptRenderVideo(id)
         let tmp = FileManager.default.temporaryDirectory
         let rawMovie = tmp.appendingPathComponent("live-prev-raw-\(id).mov")
@@ -641,9 +714,9 @@ final class LightTableSession: ObservableObject {
         let contentId = UUID().uuidString
         let keyTime: CMTime
         let stillImage: CGImage
-        if let seconds = frame.keyPhotoTimeSeconds {
+        if let seconds = keyPhotoTimeSeconds {
             keyTime = CMTime(seconds: seconds, preferredTimescale: 600)
-            stillImage = try keyStillFromRenderMovie(id: id, at: seconds)
+            stillImage = try keyStillFromRenderMovie(store: store, id: id, at: seconds)
         } else {
             keyTime = .zero
             stillImage = try store.decryptRender(id)
@@ -651,8 +724,8 @@ final class LightTableSession: ObservableObject {
         try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId, to: pairedStill)
         try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
                                               keyPhotoTime: keyTime, to: pairedMovie)
-        try Self.assertPreviewTempProtection(pairedStill)
-        try Self.assertPreviewTempProtection(pairedMovie)
+        try assertPreviewTempProtection(pairedStill)
+        try assertPreviewTempProtection(pairedMovie)
         return (pairedStill, pairedMovie)
     }
 

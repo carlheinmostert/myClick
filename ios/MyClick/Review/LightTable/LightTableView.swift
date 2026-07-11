@@ -1364,13 +1364,9 @@ var body: some View {
                 // with what the strip is laid out against.
                 screenHeight = geo.size.height
                 stripCentreOffset = centreOffset
-                try? session.load()
-                // The table is now on screen — activate the hydration window (wave-lazy-render). `load()` above
-                // brought frames in thumbnail-only; this hydrates the ±radius window around the current index so
-                // the inspected frame + its neighbours have full renders ready. (While the surface is NOT mounted
-                // — during a capture burst on the viewfinder — the window is inactive and nothing hydrates, which
-                // is what keeps burst memory flat.)
-                session.setSurfaceActive(true)
+                // X38 — NEVER sync `session.load()` on the main actor here. Bean-handle open used to
+                // decrypt every pocket thumbnail on MainActor → whole-app freeze → watchdog kill.
+                // Warm the room immediately; pocket load lands async and fail-loud.
                 playActivation()
                 // §13 Publish — build the band-rack model once (mock fallback when no host context), wire its
                 // My Photos band to the leak-boundary save, and pre-arm for the centred negative.
@@ -1394,9 +1390,18 @@ var body: some View {
                                       onTeleportEnd: { frameID in
                                           healStripAfterDrain(frameID)
                                       })
-                publishHost.model?.setCurrentFrame(current)
-                syncStripEmbeddedVideo()
-                syncStripLiveAperture()
+                Task { @MainActor in
+                    await session.loadFromPocketAsync()
+                    // The table is now on screen — activate the hydration window (wave-lazy-render). `load()` above
+                    // brought frames in thumbnail-only; this hydrates the ±radius window around the current index so
+                    // the inspected frame + its neighbours have full renders ready. (While the surface is NOT mounted
+                    // — during a capture burst on the viewfinder — the window is inactive and nothing hydrates, which
+                    // is what keeps burst memory flat.)
+                    session.setSurfaceActive(true)
+                    publishHost.model?.setCurrentFrame(current)
+                    syncStripEmbeddedVideo()
+                    syncStripLiveAperture()
+                }
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
                 // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
@@ -2310,13 +2315,21 @@ var body: some View {
             return
         }
         if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady { return }
-        do {
-            let url = try session.renderMovieTempFileURL(for: frame.id)
-            stripVideoSurface.load(url: url, frameID: frame.id)
-        } catch {
-            stripVideoSurface.tearDown()
-            session.lastError = "Couldn't open that video for playback."
-            print("[LightTable] embedded video: could not decrypt render movie for \(frame.id): \(error)")
+        let id = frame.id
+        // X38 — decrypt the render movie OFF the main actor (same class of hang as pocket loadAll).
+        Task { @MainActor in
+            do {
+                let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                guard inspecting == nil, centredPlayableVideoFrame?.id == id else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                stripVideoSurface.load(url: url, frameID: id)
+            } catch {
+                stripVideoSurface.tearDown()
+                session.lastError = "Couldn't open that video for playback."
+                print("[LightTable] embedded video: could not decrypt render movie for \(id): \(error)")
+            }
         }
     }
 

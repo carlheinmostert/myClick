@@ -75,10 +75,12 @@ final class LivePhotoApertureController: ObservableObject {
         if let placeholderImage {
             placeholder = UIImage(cgImage: placeholderImage)
         }
+        // X38 — pairing decrypts + remuxes with DispatchSemaphore waits. A MainActor-inherited
+        // Task deadlocks (sem.wait blocks the actor; loadTracks Task can't run). Off-main only.
         prepareTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let resources = try session.livePhotoPreviewResourceURLs(for: frameID)
+                let resources = try await session.livePhotoPreviewResourceURLsOffMain(for: frameID)
                 guard !Task.isCancelled, self.loadedFrameID == frameID else {
                     try? FileManager.default.removeItem(at: resources.still)
                     try? FileManager.default.removeItem(at: resources.movie)
