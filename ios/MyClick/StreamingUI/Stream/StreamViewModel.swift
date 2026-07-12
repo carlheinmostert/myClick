@@ -1792,29 +1792,30 @@ final class StreamViewModel: ObservableObject {
     }
     #endif
 
-    /// The clustered groups: cluster key → entries (earliest-left within a cluster). Empty at the Feed floor (the
-    /// feed renders per-photo there). Newest cluster first (the spine + feed are top=Now).
+    /// The clustered groups: bucket key → entries (earliest-left within a bucket). Empty at the Feed floor (the
+    /// feed renders per-photo there). Newest bucket first (the spine + feed are top=Now).
     ///
-    /// GAP-BASED ADAPTIVE (replaces the fixed time-rung buckets). The grouping now EMERGES FROM THE DATA: a run
-    /// of consecutive photos stays one cluster until the gap to the next is "meaningfully larger than the LOCAL
-    /// rhythm" (`StreamGapCluster` over `StreamClusterTuning`). A burst (many photos, tiny gaps) is ONE tight
-    /// cluster; sparse photos far apart each flow alone — neither sliced by an arbitrary clock window nor forced
-    /// into an artificial group. DECOUPLED FROM ZOOM: it reads ONLY the timestamps + the tunables, NOT
-    /// `bucketSeconds` / `rungPosition`, so the clusters are STABLE as you pinch (zoom changes photo size, not
+    /// DAY-PERIOD BUCKETING (replaces the adaptive gap clustering). Each photo maps to an "activity day" + one of
+    /// three periods — Morning [05:00,12:00) / Afternoon [12:00,17:00) / Evening [17:00, 05:00 next day) — in the
+    /// device's LOCAL calendar, and a bucket = (activityDay, period). A whole morning of bursts is ONE "Morning"
+    /// bucket; the evening spans naturally into the small hours (a 01:30 photo is the PREVIOUS night's Evening).
+    /// A parent catching up thinks in "morning / afternoon / evening", not timestamp bursts (`StreamDayPeriodBucket`
+    /// over `StreamPeriodBucketTuning`). DECOUPLED FROM ZOOM: it reads ONLY the timestamps + the period cut-offs,
+    /// NOT `bucketSeconds` / `rungPosition`, so the buckets are STABLE as you pinch (zoom changes photo size, not
     /// grouping). The tuple shape `(key, entries)` is unchanged so the renderers + `BucketScrollID` are untouched;
-    /// the `key` is now the head's stable index in the newest-first order, not a clock bucket.
+    /// the `key` is the head's stable index in the newest-first order.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
         guard !isFeedLevel else { return [] }
         // MEMOIZED on the visible id ORDER (#608). `clusters()` is read on every SwiftUI render of the spine
         // (`spineMarks`, twice per body) AND every `updateUIView` section rebuild — during a scroll that is
-        // several gap-clusterings per frame over an unchanged feed. Clustering depends ONLY on the visible
+        // several bucketings per frame over an unchanged feed. Bucketing depends ONLY on the visible
         // entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache key: any
         // arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or zoom
-        // tick hits the cache. (Zoom is already decoupled from grouping — gap clustering, 2026-06-30.)
+        // tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
         let vis = visible
         let ids = vis.map { $0.id }
         if let cached = clustersCache, cached.ids == ids { return cached.clusters }
-        let result = StreamGapCluster.cluster(vis, time: { $0.uploadedAt })
+        let result = StreamDayPeriodBucket.bucket(vis, time: { $0.uploadedAt })
             .map { (key: $0.key, entries: $0.elements) }
         clustersCache = (ids, result)
         return result
@@ -1824,34 +1825,16 @@ final class StreamViewModel: ObservableObject {
     /// computed from. Pure cache; never read directly.
     private var clustersCache: (ids: [BlobID], clusters: [(key: Int, entries: [StreamEntry])])?
 
-    /// The header label for a gap-cluster — its REAL span + count, e.g. "8:52am–8:59am · 23 photos". The cluster
-    /// IS the data now (no fixed window), so its TRUE span is the honest label: a single-photo cluster shows just
-    /// its time; a multi-photo cluster shows the actual first→last range and a "· N photos" count. This
-    /// supersedes the old logical-window label (the window was the arbitrary thing we removed).
-    ///
-    /// DAY TOKEN (Stream wave-2): a sub-day range alone ("8:52am–8:59am") is ambiguous across days once the feed
-    /// spans more than one calendar day, so when it does we prefix the cluster's day — "Today · …", "Yesterday ·
-    /// …", or a short "Mon 23 · …". A single-day feed gets NO prefix. A cluster whose own span crosses a day
-    /// boundary names both ends in full ("Mon 23 8:52am – Tue 24 9:10am") so the range is never ambiguous.
+    /// The header label for a day-period bucket — its relative day + period + count, e.g. "Today · Morning ·
+    /// 3 photos", "Yesterday · Evening · 12 photos", or an older "Mon 6 · Afternoon · 3 photos" (with the year
+    /// appended when the day is in a different year). Single-line, no emoji. The day + period are derived from the
+    /// bucket's OWN representative instant, respecting the pre-05:00 → previous-day-Evening rule so the label's day
+    /// always matches the bucket. Singular "1 photo" vs plural "N photos". A single feed-row photo (Feed floor)
+    /// reads its own photo's period; a zoomed bucket reads the whole bucket. Delegates to the single-home pure
+    /// `StreamDayPeriodBucket.label` so the label can never drift from the bucketing.
     func bucketLabel(_ entries: [StreamEntry]) -> String {
         guard let first = entries.first else { return "" }
-        let count = entries.count
-        let countSuffix = count > 1 ? " · \(count) photos" : ""
-        // Single-photo cluster: just its time (with the day token on a multi-day feed).
-        guard let last = entries.last, count > 1 else {
-            return Self.subDayLabel(range: Self.fmt(first.uploadedAt), bucketDate: first.uploadedAt,
-                                    spansMultipleDays: feedSpansMultipleDays)
-        }
-        // A cluster spanning >1 calendar day names BOTH ends with their day, so the range can't be misread.
-        if !Calendar.current.isDate(first.uploadedAt, inSameDayAs: last.uploadedAt) {
-            let from = "\(Self.dayToken(first.uploadedAt)) \(Self.fmt(first.uploadedAt))"
-            let to = "\(Self.dayToken(last.uploadedAt)) \(Self.fmt(last.uploadedAt))"
-            return "\(from) – \(to)\(countSuffix)"
-        }
-        let range = "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))"
-        let dayed = Self.subDayLabel(range: range, bucketDate: first.uploadedAt,
-                                     spansMultipleDays: feedSpansMultipleDays)
-        return "\(dayed)\(countSuffix)"
+        return StreamDayPeriodBucket.label(for: first.uploadedAt, count: entries.count)
     }
 
     /// X21 — the time label under the spine thumb at scroll `fraction` (Option C scrub strip).

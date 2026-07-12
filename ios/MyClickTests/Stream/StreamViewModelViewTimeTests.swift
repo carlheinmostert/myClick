@@ -346,21 +346,22 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
     // MARK: Item 6/7a — spineMarks recompute against the CURRENT continuous granularity, not 4 fixed levels
 
-    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsGapClusters() async throws {
-        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the GAP CLUSTERS (decoupled from the
-        // zoom rung — the clustering is the same at any zoomed size). A tight pair (a,b) close in time clusters
-        // together; a far-apart photo (c, hours later) is its own cluster.
+    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsPeriodBuckets() async throws {
+        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the DAY-PERIOD BUCKETS (decoupled from
+        // the zoom rung — the bucketing is the same at any zoomed size). Two Morning photos (a,b) share a bucket;
+        // an Afternoon photo (c) is its own bucket.
         let click = UUID()
         let a = UUID(), b = UUID(), c = UUID()
         let cache = try makeCache()
-        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        // Built in the LOCAL calendar so the period math is deterministic regardless of timezone.
+        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!   // Morning
         for id in [a, b, c] {
             try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: base.addingTimeInterval(90 * 24 * 3600), version: 0)
         }
         let api = CountingFakeRelay(entries: [
-            entry(a, click: click, at: base),                            // run start
-            entry(b, click: click, at: base.addingTimeInterval(20)),     // +20s — same tight run as a
-            entry(c, click: click, at: base.addingTimeInterval(3 * 3600)) // +3h — a clear break from a/b
+            entry(a, click: click, at: base),                              // Morning
+            entry(b, click: click, at: base.addingTimeInterval(20)),       // +20s — same Morning bucket as a
+            entry(c, click: click, at: base.addingTimeInterval(6 * 3600))  // 14:00 — a separate Afternoon bucket
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
@@ -371,14 +372,14 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(vm.spineMarks.count, 3, "Feed floor ⇒ one mark per photo")
         XCTAssertTrue(vm.spineMarks.allSatisfy { $0.memberCount == 1 })
 
-        // Pinch out to ANY zoomed rung — the gap clusters are the same regardless of which rung (decoupled). a+b
-        // collapse into one cluster, c is its own.
-        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — clustering must NOT vary across them
+        // Pinch out to ANY zoomed rung — the period buckets are the same regardless of which rung (decoupled).
+        // a+b collapse into one Morning bucket, c is its own Afternoon bucket.
+        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — bucketing must NOT vary across them
             vm.setRung(rung)
             XCTAssertFalse(vm.isFeedLevel)
             let zoomed = vm.spineMarks
-            XCTAssertEqual(zoomed.count, 2, "two gap-clusters at rung \(rung) (a+b together, c apart)")
-            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b cluster carries 2 members")
+            XCTAssertEqual(zoomed.count, 2, "two period buckets at rung \(rung) (a+b together, c apart)")
+            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b bucket carries 2 members")
         }
     }
 
@@ -442,8 +443,8 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     // MARK: Build 1023 — every photo renders at every coarse rung (the drop bug) — clusters() keeps them ALL
 
     func test_clusters_atCoarsestRung_includeEveryPhoto_noDrops() async throws {
-        // NO-DROP invariant (was the build-1023 drop bug): the gap-clusters are a PARTITION of the visible set,
-        // so summing every cluster's entries is always the full feed — at any zoomed rung, no photo is dropped.
+        // NO-DROP invariant (was the build-1023 drop bug): the day-period buckets are a PARTITION of the visible
+        // set, so summing every bucket's entries is always the full feed — at any zoomed rung, no photo is dropped.
         // Replicates the mock's exact spread (20 photos, 33min … 1840min ago).
         let click = UUID()
         let now = Date()
@@ -472,9 +473,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     }
 
     func test_clusters_atEveryCoarseRung_keepEveryPhoto_andAreZoomIndependent() async throws {
-        // GAP CLUSTERING IS DECOUPLED FROM ZOOM: across the WHOLE ladder the clustering is IDENTICAL (same number
-        // of clusters, same membership) AND the union is always the full visible set — no rung drops photos and
-        // no rung re-grains the grouping. Photos spread over ~30 hours.
+        // DAY-PERIOD BUCKETING IS DECOUPLED FROM ZOOM: across the WHOLE ladder the bucketing is IDENTICAL (same
+        // number of buckets, same membership) AND the union is always the full visible set — no rung drops photos
+        // and no rung re-grains the grouping. Photos spread over ~30 hours.
         let click = UUID()
         let now = Date()
         let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,

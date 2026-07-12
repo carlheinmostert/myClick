@@ -106,11 +106,11 @@ final class StreamWave3Tests: XCTestCase {
                       "dates on different calendar days ⇒ multi-day")
     }
 
-    func test_bucketLabel_singleDayFeed_isUnprefixed_butCarriesSpanAndCount() async throws {
-        // A whole feed inside ONE calendar day: the cluster header is the real time range + count, no DAY TOKEN.
+    func test_bucketLabel_producesPeriodFormat_dayPeriodCount() async throws {
+        // The bucket header is now "<relative day> · <period> · <count>" — a day-period label, NOT a clock range.
         let click = UUID()
         let cal = Calendar.current
-        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8, minute: 52))!
+        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8, minute: 52))!   // Morning
         let a = UUID(), b = UUID()
         let api = CountingFakeRelay(entries: [
             entry(a, click: click, at: base),
@@ -118,22 +118,20 @@ final class StreamWave3Tests: XCTestCase {
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore())
         await vm.load()
-        XCTAssertFalse(vm.feedSpansMultipleDays, "the whole feed is within one day")
         let label = vm.bucketLabel(vm.visible)
-        // The honest cluster label carries the REAL span + count, e.g. "8:52am–8:53am · 2 photos".
-        XCTAssertTrue(label.contains("–"), "a multi-photo cluster shows its real time range: \(label)")
-        XCTAssertTrue(label.contains("2 photos"), "a multi-photo cluster shows its count: \(label)")
-        // A single-day feed carries NO day token — i.e. no "Today"/"Yesterday"/weekday prefix before the range.
-        XCTAssertFalse(label.contains("Today"), "a single-day feed's header carries no day token: \(label)")
-        XCTAssertFalse(label.hasPrefix("Yesterday"), "no day-token prefix on a single-day feed: \(label)")
+        let parts = label.components(separatedBy: " · ")
+        XCTAssertEqual(parts.count, 3, "period header is '<day> · <period> · <count>': \(label)")
+        XCTAssertEqual(parts[1], "Morning", "the 08:52 bucket is Morning: \(label)")
+        XCTAssertEqual(parts[2], "2 photos", "plural count, no clock range: \(label)")
+        XCTAssertFalse(label.contains("–"), "the period label carries NO time range: \(label)")
     }
 
-    func test_bucketLabel_multiDayFeed_prefixesDay() async throws {
-        // A feed spanning two calendar days: a single-photo cluster header gains its day-token prefix.
+    func test_bucketLabel_singlePhotoBucket_isSingularWithItsPeriod() async throws {
+        // A single-photo bucket reads its own photo's period with a singular count.
         let click = UUID()
         let cal = Calendar.current
-        let day1 = cal.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 9))!
-        let day2 = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 11))!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 9))!    // Morning
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 19))!   // Evening
         let a = UUID(), b = UUID()
         let api = CountingFakeRelay(entries: [
             entry(a, click: click, at: day2),
@@ -141,12 +139,11 @@ final class StreamWave3Tests: XCTestCase {
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore())
         await vm.load()
-        XCTAssertTrue(vm.feedSpansMultipleDays, "the feed spans two calendar days")
-        // The single-photo cluster for `a` is sub-day; on a multi-day feed it must carry a day-token prefix
-        // (the "·" middot separator joins the day token to the time).
         let label = vm.bucketLabel([vm.visible.first { $0.id == a }!])
-        XCTAssertTrue(label.contains("·"),
-                      "a multi-day feed's single-photo header carries a day-token prefix: \(label)")
+        let parts = label.components(separatedBy: " · ")
+        XCTAssertEqual(parts.count, 3, "period header shape '<day> · <period> · <count>': \(label)")
+        XCTAssertEqual(parts[1], "Evening", "the 19:00 photo is Evening: \(label)")
+        XCTAssertEqual(parts[2], "1 photo", "a single-photo bucket is singular: \(label)")
     }
 
 
