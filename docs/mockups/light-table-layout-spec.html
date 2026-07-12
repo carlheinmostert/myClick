@@ -44,7 +44,7 @@
 </head>
 <body>
   <h1>Light Table layout spec</h1>
-  <p class="caption">Bands as % of screen height. B1 = b1. Streams UI = header 16% + two equal 50% halves.</p>
+  <p class="caption">Bands as % of screen height. B1 = No Man's Land, so the laser is centred. Streams UI = header 16% + two equal 50% halves.</p>
   <div class="figure">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1030" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
   <defs>
@@ -58,7 +58,7 @@
   </defs>
 
   <text x="30" y="26" fill="#e9e9ec" font-size="19" font-weight="600">Light Table — target layout · Streams UI = header + two equal halves</text>
-  <text x="30" y="45" fill="#9a9aa2" font-size="13">Right column = share of screen height. Left brackets = split inside the Streams UI. B1 = b1. Tool pill excluded.</text>
+  <text x="30" y="45" fill="#9a9aa2" font-size="13">Right column = share of screen height. Left brackets = split inside the Streams UI. B1 = No Man's Land (laser centred). Tool pill excluded.</text>
 
   <rect x="52" y="42" width="456" height="969" rx="54" fill="#000000"/>
   <rect x="60" y="50" width="440" height="953" rx="46" fill="url(#backdrop)"/>
@@ -78,8 +78,9 @@
       <circle cx="80" cy="117" r="6" fill="#ff5c86" opacity="0.9"/><circle cx="118" cy="117" r="6" fill="#ff5c86" opacity="0.75"/><circle cx="156" cy="117" r="6" fill="#ff5c86" opacity="0.9"/><circle cx="194" cy="117" r="6" fill="#ff5c86" opacity="0.8"/><circle cx="232" cy="117" r="6" fill="#ff5c86" opacity="0.9"/><circle cx="270" cy="117" r="6" fill="#ff5c86" opacity="0.8"/><circle cx="308" cy="117" r="6" fill="#ff5c86" opacity="0.9"/><circle cx="346" cy="117" r="6" fill="#ff5c86" opacity="0.75"/><circle cx="384" cy="117" r="6" fill="#ff5c86" opacity="0.9"/><circle cx="422" cy="117" r="6" fill="#ff5c86" opacity="0.8"/><circle cx="460" cy="117" r="6" fill="#ff5c86" opacity="0.9"/>
     </g>
 
-    <rect x="60" y="117" width="440" height="19" fill="#3fb6a8" opacity="0.35"/>
+    <rect x="60" y="117" width="440" height="66" fill="#3fb6a8" opacity="0.35"/>
 
+    <g transform="translate(0,47)">
     <rect x="105" y="136" width="395" height="486" rx="10" fill="#141416"/>
     <g fill="#3a3a3e">
       <rect x="112" y="143" width="12" height="9" rx="2"/><rect x="140" y="143" width="12" height="9" rx="2"/><rect x="168" y="143" width="12" height="9" rx="2"/><rect x="196" y="143" width="12" height="9" rx="2"/><rect x="224" y="143" width="12" height="9" rx="2"/><rect x="252" y="143" width="12" height="9" rx="2"/><rect x="280" y="143" width="12" height="9" rx="2"/><rect x="308" y="143" width="12" height="9" rx="2"/><rect x="336" y="143" width="12" height="9" rx="2"/><rect x="364" y="143" width="12" height="9" rx="2"/><rect x="392" y="143" width="12" height="9" rx="2"/><rect x="420" y="143" width="12" height="9" rx="2"/><rect x="448" y="143" width="12" height="9" rx="2"/><rect x="476" y="143" width="12" height="9" rx="2"/>
@@ -100,19 +101,20 @@
     <rect x="388" y="166" width="58" height="26" rx="8" fill="#000000" opacity="0.55"/><text x="417" y="184" fill="#ffffff" font-size="14" text-anchor="middle">1 / 13</text>
     <rect x="52" y="508" width="46" height="60" rx="14" fill="#1c1c20"/><rect x="66" y="525" width="20" height="15" rx="3" fill="none" stroke="#d6d6da" stroke-width="1.6"/><circle cx="76" cy="532.5" r="4" fill="none" stroke="#d6d6da" stroke-width="1.6"/><text x="76" y="586" fill="#d6d6da" font-size="15" text-anchor="middle">0</text>
     <rect x="467" y="230" width="40" height="330" rx="8" fill="#0d0d0f"/><text x="486" y="258" fill="#c9c9cf" font-size="16" text-anchor="middle">···</text><text x="486" y="556" fill="#ff4d4d" font-size="17" font-weight="600" text-anchor="middle">3</text>
+    </g>
 
-    <rect x="60" y="622" width="440" height="19" fill="#3fb6a8" opacity="0.35"/>
+    <rect x="60" y="669" width="440" height="19" fill="#3fb6a8" opacity="0.35"/>
 
-    <!-- STREAMS UI 62-100% (y641-1003) -->
-    <rect x="60" y="641" width="440" height="362" fill="#0c0c0e"/>
-    <line x1="60" y1="641" x2="500" y2="641" stroke="#2a2a2e" stroke-width="1"/>
+    <!-- STREAMS UI 67-100% (y688-1003) -->
+    <rect x="60" y="688" width="440" height="315" fill="#0c0c0e"/>
+    <line x1="60" y1="688" x2="500" y2="688" stroke="#2a2a2e" stroke-width="1"/>
     <!-- header (top of pad) -->
-    <text x="78" y="676" fill="#e4e4e8" font-size="15" font-weight="600" letter-spacing="1">STREAMS</text>
-    <text x="182" y="676" fill="#8a8a90" font-size="12.5">toggle to arm · pin to hold · flick photo down to publish</text>
-    <line x1="60" y1="700" x2="500" y2="700" stroke="#3a3a40" stroke-width="1.5"/>
+    <text x="78" y="718" fill="#e4e4e8" font-size="15" font-weight="600" letter-spacing="1">STREAMS</text>
+    <text x="182" y="718" fill="#8a8a90" font-size="12.5">toggle to arm · pin to hold · flick photo down to publish</text>
+    <line x1="60" y1="739" x2="500" y2="739" stroke="#3a3a40" stroke-width="1.5"/>
 
-    <!-- section A: streams animation (50%) y700-852 -->
-    <g fill="#ffffff">
+    <!-- section A: streams animation (50%) y739-872 -->
+    <g fill="#ffffff" transform="translate(0,38)">
       <circle cx="130" cy="720" r="3.2"/><rect x="127.5" y="728" width="5" height="9" opacity="0.7"/><rect x="127.5" y="742" width="5" height="9" opacity="0.45"/><rect x="127.5" y="756" width="5" height="9" opacity="0.25"/><rect x="127.5" y="770" width="5" height="9" opacity="0.12"/>
       <circle cx="178" cy="746" r="3.2"/><rect x="175.5" y="754" width="5" height="9" opacity="0.7"/><rect x="175.5" y="768" width="5" height="9" opacity="0.45"/><rect x="175.5" y="782" width="5" height="9" opacity="0.25"/>
       <circle cx="226" cy="712" r="3.2"/><rect x="223.5" y="720" width="5" height="9" opacity="0.7"/><rect x="223.5" y="734" width="5" height="9" opacity="0.45"/><rect x="223.5" y="748" width="5" height="9" opacity="0.25"/><rect x="223.5" y="762" width="5" height="9" opacity="0.12"/>
@@ -122,65 +124,65 @@
       <circle cx="418" cy="716" r="3.2"/><rect x="415.5" y="724" width="5" height="9" opacity="0.7"/><rect x="415.5" y="738" width="5" height="9" opacity="0.45"/><rect x="415.5" y="752" width="5" height="9" opacity="0.25"/><rect x="415.5" y="766" width="5" height="9" opacity="0.12"/>
       <circle cx="462" cy="744" r="3.2"/><rect x="459.5" y="752" width="5" height="9" opacity="0.7"/><rect x="459.5" y="766" width="5" height="9" opacity="0.45"/><rect x="459.5" y="780" width="5" height="9" opacity="0.25"/>
     </g>
-    <text x="78" y="842" fill="#8a8a90" font-size="12.5">streams animation</text>
+    <text x="78" y="863" fill="#8a8a90" font-size="12.5">streams animation</text>
 
     <!-- the 50/50 divider -->
-    <line x1="60" y1="852" x2="500" y2="852" stroke="#3a3a40" stroke-width="1.5"/>
+    <line x1="60" y1="872" x2="500" y2="872" stroke="#3a3a40" stroke-width="1.5"/>
 
-    <!-- section B: click polls (50%) y852-1003 -->
-    <text x="78" y="882" fill="#8a8a90" font-size="12.5">click polls</text>
-    <rect x="78" y="905" width="200" height="54" rx="14" fill="#1a1a1e"/>
-    <path d="M96 924 l0 14 M90 931 l12 0 M92 926 l8 0 8 8 -8 8 -8 0 z" stroke="#8a8a90" stroke-width="1.4" fill="none"/>
-    <text x="120" y="937" fill="#e4e4e8" font-size="15">Apple Photos</text>
-    <rect x="236" y="920" width="34" height="21" rx="10.5" fill="#39393e"/><circle cx="247" cy="930.5" r="8" fill="#c9c9cf"/>
-    <rect x="300" y="905" width="182" height="54" rx="14" fill="#1a1a1e"/>
-    <path d="M320 924 l0 14 M314 931 l12 0 M316 926 l8 0 8 8 -8 8 -8 0 z" stroke="#8a8a90" stroke-width="1.4" fill="none"/>
-    <text x="344" y="937" fill="#e4e4e8" font-size="15">B click</text><text x="410" y="937" fill="#e4e4e8" font-size="15">0</text>
-    <rect x="440" y="920" width="34" height="21" rx="10.5" fill="#39393e"/><circle cx="451" cy="930.5" r="8" fill="#c9c9cf"/>
+    <!-- section B: click polls (50%) y872-1003 -->
+    <text x="78" y="898" fill="#8a8a90" font-size="12.5">click polls</text>
+    <rect x="78" y="918" width="200" height="54" rx="14" fill="#1a1a1e"/>
+    <path d="M96 937 l0 14 M90 944 l12 0 M92 939 l8 0 8 8 -8 8 -8 0 z" stroke="#8a8a90" stroke-width="1.4" fill="none"/>
+    <text x="120" y="950" fill="#e4e4e8" font-size="15">Apple Photos</text>
+    <rect x="236" y="933" width="34" height="21" rx="10.5" fill="#39393e"/><circle cx="247" cy="943.5" r="8" fill="#c9c9cf"/>
+    <rect x="300" y="918" width="182" height="54" rx="14" fill="#1a1a1e"/>
+    <path d="M320 937 l0 14 M314 944 l12 0 M316 939 l8 0 8 8 -8 8 -8 0 z" stroke="#8a8a90" stroke-width="1.4" fill="none"/>
+    <text x="344" y="950" fill="#e4e4e8" font-size="15">B click</text><text x="410" y="950" fill="#e4e4e8" font-size="15">0</text>
+    <rect x="440" y="933" width="34" height="21" rx="10.5" fill="#39393e"/><circle cx="451" cy="943.5" r="8" fill="#c9c9cf"/>
   </g>
 
   <!-- LEFT brackets: Streams UI internal split -->
   <g font-size="12">
-    <path d="M50 643 h-7 v54 h7" fill="none" stroke="#7d8590" stroke-width="1.4"/>
-    <text x="38" y="666" fill="#c9c9cf" text-anchor="end">header</text>
-    <text x="38" y="684" fill="#e4e4e8" text-anchor="end" font-weight="600" font-size="14">16%</text>
+    <path d="M50 690 h-7 v49 h7" fill="none" stroke="#7d8590" stroke-width="1.4"/>
+    <text x="38" y="712" fill="#c9c9cf" text-anchor="end">header</text>
+    <text x="38" y="730" fill="#e4e4e8" text-anchor="end" font-weight="600" font-size="14">16%</text>
 
-    <path d="M50 703 h-7 v146 h7" fill="none" stroke="#e0a83e" stroke-width="1.6"/>
-    <text x="38" y="769" fill="#e0c48a" text-anchor="end">animation</text>
-    <text x="38" y="787" fill="#e0a83e" text-anchor="end" font-weight="600" font-size="14">50%</text>
+    <path d="M50 741 h-7 v129 h7" fill="none" stroke="#e0a83e" stroke-width="1.6"/>
+    <text x="38" y="800" fill="#e0c48a" text-anchor="end">animation</text>
+    <text x="38" y="818" fill="#e0a83e" text-anchor="end" font-weight="600" font-size="14">50%</text>
 
-    <path d="M50 855 h-7 v145 h7" fill="none" stroke="#e0a83e" stroke-width="1.6"/>
-    <text x="38" y="921" fill="#e0c48a" text-anchor="end">polls</text>
-    <text x="38" y="939" fill="#e0a83e" text-anchor="end" font-weight="600" font-size="14">50%</text>
+    <path d="M50 874 h-7 v127 h7" fill="none" stroke="#e0a83e" stroke-width="1.6"/>
+    <text x="38" y="933" fill="#e0c48a" text-anchor="end">polls</text>
+    <text x="38" y="951" fill="#e0a83e" text-anchor="end" font-weight="600" font-size="14">50%</text>
   </g>
 
   <!-- guide lines -->
   <g stroke="#4a4a52" stroke-width="1" stroke-dasharray="4 4">
-    <line x1="500" y1="117" x2="548" y2="117"/><line x1="500" y1="136" x2="548" y2="136"/><line x1="500" y1="622" x2="548" y2="622"/><line x1="500" y1="641" x2="548" y2="641"/>
+    <line x1="500" y1="117" x2="548" y2="117"/><line x1="500" y1="183" x2="548" y2="183"/><line x1="500" y1="669" x2="548" y2="669"/><line x1="500" y1="688" x2="548" y2="688"/>
   </g>
   <text x="132" y="70" fill="#d9a6ff" font-size="12.5" font-weight="600">No Man's Land</text>
   <path d="M540 158 L 466 122" fill="none" stroke="#ff7fa1" stroke-width="1.4"/>
   <text x="544" y="150" fill="#ff7fa1" font-size="12.5" font-weight="600">laser table</text>
-  <text x="544" y="167" fill="#c9c9cf" font-size="11.5">below the island now</text>
+  <text x="544" y="167" fill="#c9c9cf" font-size="11.5">centred: 7% air each side</text>
 
   <!-- RIGHT gutter: 5 main bands -->
   <g font-size="13">
     <path d="M556 52 h-8 v63 h8" fill="none" stroke="#b06fe0" stroke-width="1.6"/>
     <text x="568" y="80" fill="#e4e4e8" font-weight="600">No Man's Land</text><text x="568" y="98" fill="#d9a6ff" font-weight="600" font-size="15">7%</text>
 
-    <path d="M556 117 h-8 v19 h8" fill="none" stroke="#3fb6a8" stroke-width="2"/>
-    <text x="568" y="132" fill="#3fd3c3" font-weight="600">B1 = 2%</text>
+    <path d="M556 117 h-8 v66 h8" fill="none" stroke="#3fb6a8" stroke-width="2"/>
+    <text x="568" y="132" fill="#3fd3c3" font-weight="600">B1 = 7%</text><text x="626" y="132" fill="#9a9aa2" font-size="11.5">(= No Man's Land)</text>
 
-    <path d="M556 136 h-8 v486 h8" fill="none" stroke="#4a90d9" stroke-width="1.6"/>
-    <text x="568" y="372" fill="#e4e4e8" font-weight="600">Film strip</text><text x="568" y="392" fill="#7fb2ea" font-weight="600" font-size="15">51%</text>
+    <path d="M556 183 h-8 v486 h8" fill="none" stroke="#4a90d9" stroke-width="1.6"/>
+    <text x="568" y="416" fill="#e4e4e8" font-weight="600">Film strip</text><text x="568" y="436" fill="#7fb2ea" font-weight="600" font-size="15">51%</text>
 
-    <path d="M556 622 h-8 v19 h8" fill="none" stroke="#3fb6a8" stroke-width="2"/>
-    <text x="568" y="637" fill="#3fd3c3" font-weight="600">b1 = 2%  (= B1)</text>
+    <path d="M556 669 h-8 v19 h8" fill="none" stroke="#3fb6a8" stroke-width="2"/>
+    <text x="568" y="684" fill="#3fd3c3" font-weight="600">b1 = 2%</text>
 
-    <path d="M556 641 h-8 v362 h8" fill="none" stroke="#4a90d9" stroke-width="1.6"/>
-    <text x="568" y="792" fill="#e4e4e8" font-weight="600">Streams UI</text><text x="568" y="812" fill="#7fb2ea" font-weight="600" font-size="15">38%</text>
-    <text x="568" y="836" fill="#9a9aa2" font-size="12">header + two equal halves</text>
-    <text x="568" y="853" fill="#9a9aa2" font-size="12">(see left brackets)</text>
+    <path d="M556 688 h-8 v315 h8" fill="none" stroke="#4a90d9" stroke-width="1.6"/>
+    <text x="568" y="838" fill="#e4e4e8" font-weight="600">Streams UI</text><text x="568" y="858" fill="#7fb2ea" font-weight="600" font-size="15">33%</text>
+    <text x="568" y="882" fill="#9a9aa2" font-size="12">header + two equal halves</text>
+    <text x="568" y="899" fill="#9a9aa2" font-size="12">(see left brackets)</text>
   </g>
 </svg>
   </div>

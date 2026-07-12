@@ -94,7 +94,7 @@
     {
      "file": "docs/light-table-layout-spec.md",
      "title": "Light Table layout spec",
-     "desc": "The locked Light Table layout ratios  five vertical bands, B1 = b1 to close the dead gap, and the Streams UI split (header + two equal halves). Locked 2026-07-01."
+     "desc": "The locked Light Table layout ratios  five vertical bands, with B1 grown to 7% so the laser table is centred between the Dynamic Island and the film strip (balance-around-laser revision), and the Streams UI split (header + two equal halves). Locked 2026-07-01, revised 2026-07-12."
     },
     {
      "file": "docs/mockups/light-table-layout-spec.html",
