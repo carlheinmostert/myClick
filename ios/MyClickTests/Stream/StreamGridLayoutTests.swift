@@ -555,11 +555,13 @@ final class StreamGridLayoutTests: XCTestCase {
     /// continuous run exactly, ready to feed the spine ticks + scrub label via `StreamBucketBoundaries` (later tasks).
     func test_sectionModel_zoomed_isSingleContinuousSection_clusterCountsStillAvailable() async throws {
         let click = UUID()
-        let day0 = Date(timeIntervalSince1970: 1_700_000_000)   // a fixed instant
-        // Two photos ~hours apart so a coarse rung still buckets them apart, plus two close together.
-        let p1 = entry(UUID(), click: click, at: day0)
-        let p2 = entry(UUID(), click: click, at: day0.addingTimeInterval(30))      // same fine bucket as p1
-        let p3 = entry(UUID(), click: click, at: day0.addingTimeInterval(4000))    // a later bucket
+        // Built in the LOCAL calendar so the day-period bucketing is deterministic regardless of timezone: two
+        // Morning photos + one Afternoon photo ⇒ two day-period buckets.
+        let cal = Calendar.current
+        let morning = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
+        let p1 = entry(UUID(), click: click, at: morning)
+        let p2 = entry(UUID(), click: click, at: morning.addingTimeInterval(30))            // same Morning bucket as p1
+        let p3 = entry(UUID(), click: click, at: morning.addingTimeInterval(6 * 3600))      // 14:00 — Afternoon bucket
         let model = await loadedModel([p1, p2, p3])
 
         // Zoom OUT to a mid rung so the photos actually cluster into >1 bucket.

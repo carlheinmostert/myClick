@@ -61,11 +61,14 @@ final class StreamScrubBucketStripTests: XCTestCase {
     func test_scrubBucketLabel_feedLevel_mapsFractionToPhotoTime() async throws {
         let click = UUID()
         let cal = Calendar.current
-        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 10))!
+        // The feed-floor scrub label reads the TOP photo's day-period. The two endpoints must land in different
+        // PERIODS to differ (the period label drops the clock time), so newest = Afternoon, oldest = Morning.
+        let newestAt = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 14))!   // Afternoon
+        let oldestAt = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 9))!     // Morning
         let newest = UUID(), oldest = UUID()
         let api = CountingFakeRelay(entries: [
-            entry(newest, click: click, at: base),
-            entry(oldest, click: click, at: base.addingTimeInterval(-600)),
+            entry(newest, click: click, at: newestAt),
+            entry(oldest, click: click, at: oldestAt),
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore())
         await vm.load()
@@ -78,18 +81,19 @@ final class StreamScrubBucketStripTests: XCTestCase {
                        "fraction 0 ⇒ newest feed-row label")
         XCTAssertEqual(bottom, vm.bucketLabel([vm.visible[1]]),
                        "fraction 1 ⇒ oldest feed-row label")
-        XCTAssertNotEqual(top, bottom, "endpoints must resolve to different photos")
+        XCTAssertNotEqual(top, bottom, "endpoints must resolve to different photos (different periods)")
     }
 
     func test_scrubBucketLabel_zoomedOut_mapsFractionToClusterLabel() async throws {
         let click = UUID()
         let cal = Calendar.current
-        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
+        // A Morning burst and an Afternoon burst on the same day ⇒ two day-period buckets.
+        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!    // Morning
         var entries: [StreamEntry] = []
         for i in 0..<5 {
             entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6)))
         }
-        let later = base.addingTimeInterval(3 * 3600)
+        let later = base.addingTimeInterval(8 * 3600)   // 16:00 — Afternoon
         for i in 0..<5 {
             entries.append(entry(UUID(), click: click, at: later.addingTimeInterval(Double(i) * 6)))
         }
@@ -99,7 +103,7 @@ final class StreamScrubBucketStripTests: XCTestCase {
         vm.setRung(3)
         XCTAssertFalse(vm.isFeedLevel)
         let groups = vm.clusters()
-        XCTAssertEqual(groups.count, 2, "two bursts ⇒ two clusters")
+        XCTAssertEqual(groups.count, 2, "Morning + Afternoon ⇒ two buckets")
         XCTAssertEqual(vm.spineMarks.count, 2)
         let top = vm.scrubBucketLabel(forFraction: 0)
         let bottom = vm.scrubBucketLabel(forFraction: 1)
@@ -121,13 +125,14 @@ final class StreamScrubBucketStripTests: XCTestCase {
         let cal = Calendar.current
         let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
         var entries: [StreamEntry] = []
-        // Three time-separated bursts (6s intra, 3h inter ⇒ three clusters). `visible` is newest-first, so the
-        // NEWEST burst is bucket 0. Sizes give feed-order cluster counts [3, 2, 8] — 13 items total.
-        for i in 0..<8 { entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6))) }          // oldest ⇒ bucket 2 (8)
-        let middle = base.addingTimeInterval(3 * 3600)
-        for i in 0..<2 { entries.append(entry(UUID(), click: click, at: middle.addingTimeInterval(Double(i) * 6))) }        // middle ⇒ bucket 1 (2)
-        let newest = base.addingTimeInterval(6 * 3600)
-        for i in 0..<3 { entries.append(entry(UUID(), click: click, at: newest.addingTimeInterval(Double(i) * 6))) }        // newest ⇒ bucket 0 (3)
+        // Three day-period bursts on one day — Morning, Afternoon, Evening (6s intra ⇒ each stays one bucket).
+        // `visible` is newest-first, so the NEWEST (Evening) burst is bucket 0. Sizes give feed-order cluster
+        // counts [3, 2, 8] — 13 items total.
+        for i in 0..<8 { entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6))) }          // Morning (oldest) ⇒ bucket 2 (8)
+        let middle = base.addingTimeInterval(6 * 3600)   // 14:00 — Afternoon
+        for i in 0..<2 { entries.append(entry(UUID(), click: click, at: middle.addingTimeInterval(Double(i) * 6))) }        // Afternoon (middle) ⇒ bucket 1 (2)
+        let newest = base.addingTimeInterval(10 * 3600)  // 18:00 — Evening
+        for i in 0..<3 { entries.append(entry(UUID(), click: click, at: newest.addingTimeInterval(Double(i) * 6))) }        // Evening (newest) ⇒ bucket 0 (3)
 
         let vm = StreamViewModel(api: CountingFakeRelay(entries: entries), readState: ReadStateStore())
         await vm.load()
@@ -170,14 +175,15 @@ final class StreamScrubBucketStripTests: XCTestCase {
     }
 
     func test_bucketBoundaryFractions_zoomedOut_matchesHelperOverClusterCounts() async throws {
-        // The same [3,2,8] fixture the scrub-label item-derivation test uses (three bursts ⇒ three clusters).
+        // The same [3,2,8] fixture the scrub-label item-derivation test uses (Morning + Afternoon + Evening ⇒
+        // three day-period buckets).
         let click = UUID()
         let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
         var entries: [StreamEntry] = []
         for i in 0..<8 { entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6))) }
-        let middle = base.addingTimeInterval(3 * 3600)
+        let middle = base.addingTimeInterval(6 * 3600)   // 14:00 — Afternoon
         for i in 0..<2 { entries.append(entry(UUID(), click: click, at: middle.addingTimeInterval(Double(i) * 6))) }
-        let newest = base.addingTimeInterval(6 * 3600)
+        let newest = base.addingTimeInterval(10 * 3600)  // 18:00 — Evening
         for i in 0..<3 { entries.append(entry(UUID(), click: click, at: newest.addingTimeInterval(Double(i) * 6))) }
 
         let vm = StreamViewModel(api: CountingFakeRelay(entries: entries), readState: ReadStateStore())

@@ -1,10 +1,10 @@
 import CoreGraphics
 
-// MARK: - StreamBucketBoundaries — gap-cluster sizes → boundary positions (pure value logic)
+// MARK: - StreamBucketBoundaries — bucket sizes → boundary positions (pure value logic)
 //
 // The continuous Stream grid lays every photo out in one flowing strip, but the underlying data is grouped
-// into time-buckets (adaptive gap-clusters — see `StreamGapCluster`). Three readers need to know WHERE one
-// bucket ends and the next begins, expressed against the flat item list:
+// into day-period buckets (Morning / Afternoon / Evening — see `StreamDayPeriodBucket`). Three readers need to
+// know WHERE one bucket ends and the next begins, expressed against the flat item list:
 //   • the grid draws a soft break at each bucket start,
 //   • the timeline spine drops a tick at each bucket start,
 //   • the scrub label names the bucket under the current position.
