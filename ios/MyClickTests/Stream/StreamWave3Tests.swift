@@ -10,6 +10,20 @@ import UniformTypeIdentifiers
 @MainActor
 final class StreamWave3Tests: XCTestCase {
 
+    /// Hermetic baseline (mirrors `StreamViewModelViewTimeTests`). The VM seeds EVERY persisted Stream display
+    /// filter + side from `AppSettings` in `init`, and several tests here (e.g. `test_activeFilterToggleCount`)
+    /// FLIP + PERSIST those filters through their `didSet`. Without this reset an alphabetically-earlier test
+    /// leaks `heartFilterOn` / `unseenFilterOn` / `showHiddenPhotos` == true into the `bucketLabel` tests, whose
+    /// fresh VM then starts filtered-to-EMPTY (heart on, nothing hearted ⇒ `visible == []`) and the label reads "".
+    override func setUpWithError() throws {
+        AppSettings.storeStreamSide(.inbound)
+        AppSettings.storeStreamHiddenClicks([])
+        AppSettings.storeStreamZoom(.feed)
+        AppSettings.storeStreamHeartFilter(false)
+        AppSettings.storeStreamUnseenFilter(false)
+        AppSettings.storeStreamShowHiddenPhotos(false)
+    }
+
     private var keep: Double { StreamSettings.keepThresholdSeconds }
 
     // MARK: Fixtures
