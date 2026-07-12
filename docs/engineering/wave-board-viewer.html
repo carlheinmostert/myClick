@@ -1294,17 +1294,18 @@
             {
               "id": "X38",
               "text": "Light Table peanut open — no MainActor freeze / no Publishing-changes-from-within-view-updates flood",
-              "status": "Pending",
-              "notes": "Root cause: PreferenceKey/@Published writes during SwiftUI view updates on LT bean open (FloatingToolPill chrome height, TeleportGeometry, PresentedModalReader Binding in updateUIView, publishHost.configure + roomLit onAppear). Camera displayImage republishes amplified the loop. Fix: defer preference/@State/@Published past update cycle; gate Streams on roomLit; stub→hydrate; stop camera on LT open. Retest after next install — peanut→LT must paint without freeze; Console must not flood runtime-issues Publishing-changes; X38 breadcrumbs should appear."
+              "status": "Pass",
+              "notes": "build 1650, Carl device-confirmed 2026-07-12 — no freeze/watchdog kill"
             }
           ],
           "stack": {
-            "count": 36,
+            "count": 40,
             "building": 2
           },
-          "notes": "Build 1644 installed on iPhone CHM (tip 26998a7b). STREAM CONTINUOUS-GRID REDESIGN landed (7 tasks + review rework): grid=one continuous section (no bucket headers/ragged rows); floating date bubble kept + inset to clear spine; faint bucket-boundary ticks on spine; scrubBucketLabel from scroll item; per-bucket ViewTime blocks restored at zoom (adversarial review caught single-block fold -> ballooning newest mark, reworked). 143 Stream tests green, CI-clean. Spec+plan in scratchpad, spec->main OWED. Awaiting Carl device verdict on the Stream visuals. Also still carries X38/L2-pill/stub fixes.",
+          "notes": "Build 1650 on iPhone CHM (tip 5b26c7ff). Carl device-verified 2026-07-12: ALL 1650 items PASS — Stream continuous-grid redesign (continuous grid / day-period buckets / spine ticks / scrub pill / state mnemonic / ViewTime-across-grid / no-balloon zoomed spine), X38 freeze fix, L2-pill fix, stub cleanup, and the 12 awaiting-retest items (X9/X10/X13/X15/X21/X25/X26/X33/X34/X35/X36/X37). Now BUILDING video-cap (recording countdown HUD + honest publish-trim gate + single cap constant; spec on main) in background — sim/unit verify, device build on Carl's go. OWED: Stream continuous-grid spec->main. X11 (Live Photo pre-roll Flow B #689) not implemented this run.",
           "onDeviceBuild": "Not merged",
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
+          "build": "1650"
         },
         {
           "label": "O2",
@@ -1482,7 +1483,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6f4c3681",
+      "tip": "6d50b957",
       "deviceBuild": null
     }
   ],
