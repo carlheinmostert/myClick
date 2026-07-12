@@ -711,6 +711,21 @@
      "file": "docs/test-scripts/2026-07-10-floating-toolbar-collapse-tools-capsule.md",
      "title": "Floating toolbar X2/X17/X18/X19 — device QA",
      "desc": "Deterministic device matrix, fixtures, numbered checks, output verification, and reset procedure for Hub placement, narrow layouts, shared glass, bean handles, landscape hiding, and presentation-only provenance."
+    },
+    {
+     "file": "docs/superpowers/specs/2026-07-12-stream-continuous-grid-redesign.md",
+     "title": "Spec — Stream continuous grid",
+     "desc": "Make the zoomed Stream grid one continuous edge-to-edge surface (no per-bucket section headers, no ragged rows). Bucket divisions move off the grid — carried by faint spine ticks and the existing floating date bubble. Records the settled bucketing decision (day-periods: Morning 05:00–12:00, Afternoon 12:00–17:00, Evening 17:00–05:00-next-day, pre-05:00 folds into the prior day's Evening), the per-photo state mnemonic (unseen dot → heart on seen, crossed-eye + heart on hidden), and the scrub-strip-must-clear-the-spine fix — all one wave. Approved 2026-07-12."
+    },
+    {
+     "file": "docs/superpowers/plans/2026-07-12-stream-continuous-grid.md",
+     "title": "Plan — Stream continuous grid",
+     "desc": "Bite-sized TDD plan for the continuous Stream grid: extract a pure bucket-boundary→position mapping (unit-tested), vend one continuous UICollectionView section, rewrite the layout to a single continuous run (no headers, no ragged rows), resolve the scrub bucket from scroll offset, add faint spine boundary ticks, inset the scrub strip to clear the spine, and integration-verify. Seven tasks on the iPhone 17 Pro sim."
+    },
+    {
+     "file": "docs/superpowers/specs/2026-07-12-video-cap-countdown-and-publish-trim.md",
+     "title": "Spec — Stream video cap (countdown + publish trim)",
+     "desc": "Reframes the §11.2.1 video caps (10s / 1080p / 16MB) as a DISTRIBUTION rule that bites only on the Stream publish path, never on capture or the user's own copy. Recording is never auto-stopped: a viewfinder HUD shows a countdown that runs into negative-red plus a 1080p badge; Develop always saves the full obscured clip to Apple Photos; an honest publish gate (replacing the dishonest fake-Retry) offers 'publish the first 10 seconds' (trim) or upgrade. One named cap constant read by the countdown, the gate/trim, and the validator. Approved 2026-07-12."
     }
    ]
   },

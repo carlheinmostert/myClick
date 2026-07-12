@@ -136,6 +136,8 @@ Slices A–D plus a follow-up live-refresh wave (branch `feat/stream-viewtime-li
 - **Heatmap colour (the §7 tunable, settled on-device).** Gamma **0.7**; black-to-blue stops `r = 0.05*shaped`, `g = 0.35*shaped`, `b = 0.30 + 0.70*shaped` (intensity 0 = pure black; intensity 1 = luminous blue). The glow shadow appears only above 0.4 of peak. Inbound-only — the outbound strip keeps its monochrome soonest-to-expire treatment.
 - **Dev-only reset.** A double-tap on the spine thumb zeroes all ViewTime (memory + disk). It is compiled in under `#if DEBUG` only, so it is absent from production / TestFlight builds.
 
+**2026-07-12 — ViewTime accrual now applies area-weighted at ALL zoom levels** (the zoomed grid earns per-bucket area-weighted ViewTime), reverting an interim 1-up-only cap. Implemented on `feat/rats-and-mice`.
+
 ## 8. References
 
 - `ios/MyClick/StreamingUI/Stream/TimelineSpine.swift` — the Spine view (binary heatmap + dead drag handle today).
