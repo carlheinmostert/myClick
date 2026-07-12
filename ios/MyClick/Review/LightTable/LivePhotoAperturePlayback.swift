@@ -103,6 +103,10 @@ final class LivePhotoApertureController: ObservableObject {
 
     /// Finger-down after long-press duration (`true`) / release or cancel (`false`).
     func setPressing(_ pressing: Bool) {
+        // X38 — ignore a redundant release when already fully idle (defense-in-depth against the
+        // @Published false->false republish storm). Never short-circuits a real press or a release
+        // that still needs to stop playback.
+        if !pressing && !isPressing && !isPlaying { return }
         isPressing = pressing
         if pressing {
             guard isReady, livePhoto != nil else { return }
@@ -284,10 +288,15 @@ struct StripLivePressCatcher: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PassThroughView, context: Context) {
+        let wasEnabled = context.coordinator.enabled
         context.coordinator.enabled = enabled
         context.coordinator.onPressChanged = onPressChanged
         context.coordinator.longPress?.isEnabled = enabled
-        if !enabled {
+        // X38 — only cancel an in-progress press on the actual enabled->disabled EDGE, not on every
+        // representable update. Firing onPressChanged(false) every pass drove a @Published false->false
+        // republish storm (setPressing -> objectWillChange -> body -> updateUIView -> ...) that wedged
+        // the main thread on Light Table open for non-Live-Photo (still) centred frames.
+        if !enabled && wasEnabled {
             context.coordinator.onPressChanged(false)
         }
     }
