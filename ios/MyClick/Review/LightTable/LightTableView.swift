@@ -1150,10 +1150,11 @@ var body: some View {
                         .offset(y: centreOffset)
                         .allowsHitTesting(false)
                     } // roomLit — X38 deferred filmstrip mount
-                } else {
+                } else if roomLit {
                     // K18 — lift the empty cluster (glyph + "Nothing left on the table" + Import) UP to just
                     // NORTH of screen centre so it stands proud in its own space instead of crowding the Streams
                     // UI docked in the lower ~38% of the glass. A fraction of the glass height above dead-centre.
+                    // X38 — also gated on roomLit so dark first paint stays empty black.
                     emptyState
                         .offset(y: -geo.size.height * 0.14)
                         // X23/X29 — Import dialog over empty table must not leave the CTA hittable under the sheet.
@@ -1166,8 +1167,10 @@ var body: some View {
                 // washing line is a fixture too but keeps its own bottom overlay (below) for its safe-area
                 // pinning; lane A's laser curtain is wired as its own sibling layer above (it needs the beam
                 // geometry + live feed), so `fixtures` is the generic seam for any FUTURE always-on layer.
-                fixtures
-                    .opacity(roomLit ? 1 : 0)
+                // X38 — mount only when lit (same class as filmstrip / LaserCurtain).
+                if roomLit {
+                    fixtures
+                }
 
                 // LASER CURTAIN (issue #153 item 4) — the trimmer's beam comb. A row of RED laser dots (a
                 // white-hot core in a red bloom — the one sanctioned colour, descriptive of the object) idles at
@@ -1184,6 +1187,10 @@ var body: some View {
                 // surface, matching the other room chrome. Mounted here, alongside `fixtures`, rather than
                 // inside the `current != nil` branch where it used to live — that wiring made the room's one
                 // permanent fixture disappear whenever there was no film.
+                // X38 — do NOT mount LaserCurtain while the room is dark. It owns multiple
+                // `TimelineView(.animation)` Canvas layers; mounting at opacity 0 still schedules them
+                // on the first LT body evaluation and contended with bean-tap paint.
+                if roomLit {
                 LaserCurtain(beamYLocal: beamYLocal,
                              plateWidth: plateSize.width,
                              dotCount: laserDotCount,
@@ -1199,8 +1206,9 @@ var body: some View {
                              reduceMotion: reduceMotion)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .offset(y: centreOffset)
-                    .opacity(roomLit && inspecting == nil && importProgress == nil ? 1 : 0)
+                    .opacity(inspecting == nil && importProgress == nil ? 1 : 0)
                     .allowsHitTesting(false)
+                }
 
                 // Item 8 — the hand-driven verdict HINT. Only while the FINGER is down on a vertical drag: the
                 // word grows in as |drag.height| nears the commit threshold and VANISHES the instant the hand
@@ -1230,7 +1238,7 @@ var body: some View {
                 // FILMSTRIP-NATIVE REMOVAL (#676 / build 1571): confirm / spinner stay on the strip.
                 // Undo lives on floating-toolbar L1 only (X32) — no duplicate on-photo Undo chrome.
                 // Mounted above the plates, below the loupe (so a deliberate loupe open still owns the glass).
-                if inspecting == nil, importProgress == nil {
+                if inspecting == nil, importProgress == nil, roomLit {
                     stripRemovalChrome(screen: geo.size, safeArea: effectiveSafeArea(geo.safeAreaInsets))
                         .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
@@ -1372,15 +1380,11 @@ var body: some View {
                 // with what the strip is laid out against.
                 screenHeight = geo.size.height
                 stripCentreOffset = centreOffset
-                // X38 — NEVER sync `session.load()` on the main actor here. Bean-handle open used to
-                // decrypt every pocket thumbnail on MainActor → whole-app freeze → watchdog kill.
-                // Warm the room immediately; pocket load lands async and fail-loud.
-                // Beat 1 lights an EMPTY room first (filmstrip gated on `roomLit` above) so this appear
-                // path stays paint-responsive; the strip mounts on the next turn after warm-up starts.
-                playActivation()
-                LightTableOpenTrace.checkpoint("playActivation")
-                // §13 Publish — build the band-rack model once (mock fallback when no host context), wire its
-                // My Photos band to the leak-boundary save, and pre-arm for the centred negative.
+                // X38 pass-3 — NEVER light the room / sync-load on this mount turn. Pass-2 gated filmstrip on
+                // `roomLit`, but `playActivation()` set `roomLit = true` synchronously here — remounting
+                // FrostedViewfinderBackdrop (full-frame `.blur`) + filmstrip + LaserCurtain TimelineViews on
+                // the same MainActor turn as first appear. Defer warm-up + pocket load past paint.
+                // §13 Publish — configure the rack now (cheap); warm-up + load follow after yields.
                 publishHost.configure(context: publishContext,
                                       saveToMyPhotos: { [session, saver] id in
                                           await session.saveToMyPhotos(id, using: saver)
@@ -1403,6 +1407,10 @@ var body: some View {
                                       })
                 LightTableOpenTrace.checkpoint("publishHost.configure")
                 Task { @MainActor in
+                    await Task.yield()
+                    await Task.yield()
+                    LightTableOpenTrace.checkpoint("playActivation.deferred")
+                    playActivation()
                     LightTableOpenTrace.checkpoint("loadFromPocketAsync.start")
                     await session.loadFromPocketAsync()
                     LightTableOpenTrace.checkpoint("loadFromPocketAsync.done")
@@ -1694,7 +1702,7 @@ var body: some View {
                 // `pillSafeFrame` ALL share one basis. DEVICE-VERIFY PENDING: the sim reports `geo == device`, so
                 // this correction is invisible there and can only be confirmed on real glass (drag the pill, check
                 // it stays under the finger + snaps to the true edge). Do not try to verify it on the sim.
-                if importProgress == nil {
+                if importProgress == nil, roomLit {
                     FloatingToolPill(
                         surface: currentPillSurface,
                         tools: [],

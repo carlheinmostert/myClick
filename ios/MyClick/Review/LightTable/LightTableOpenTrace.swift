@@ -3,14 +3,17 @@ import os
 
 /// X38 — fail-loud breadcrumbs for Light Table bean-handle open.
 ///
-/// Carl's hang starts the moment the LT peanut is tapped, **before the table paints**. The first
-/// fix (`loadFromPocketAsync`) only ran in `onAppear`, which never fires if the first layout never
-/// completes. This tracer stamps every step from bean tap → first appear so the next hang's Console
-/// log names the last checkpoint that ran.
+/// Carl's hang starts the moment the LT peanut is tapped, **before the table paints**. Pass-1/2
+/// deferred LT content; pass-3 still hung with **zero** Console lines containing `X38` on build 1630 —
+/// either the tap never reached `begin`, or `Logger`/`print` were filtered out of Carl's stream.
 ///
-/// Usage: `LightTableOpenTrace.begin("bean.cross")` on tap, then `checkpoint(...)` along the path,
-/// `complete("appeared")` once `LightTableView.onAppear` runs. A 2s watchdog prints loud if appear
-/// never lands.
+/// Pass-4 (this file + RingNavShell):
+/// 1. Triple-emit every line: `print` + `NSLog` + `Logger`, always with literal `X38` in the message.
+/// 2. `tapFired` runs as the **first line** of the bean Button action (before any navigation).
+/// 3. Nuclear path: bean tap paints empty black + "LT" only — no `LightTableView` hydrate.
+/// 4. Camera session stops on LT open (instrumented) so live AVFoundation cannot contend with nav paint.
+///
+/// Console filter after next install: see `consolePredicate` below (also printed once at first emit).
 enum LightTableOpenTrace {
     private static let log = Logger(subsystem: "camera.myclick", category: "X38Open")
     private static let lock = NSLock()
@@ -19,10 +22,43 @@ enum LightTableOpenTrace {
     private static var lastCheckpoint: String = "idle"
     private static var completed = true
     private static var hangTask: Task<Void, Never>?
+    private static var printedFilterHint = false
+
+    /// Exact Console.app / `log stream` predicate Carl should use after the next install.
+    static let consolePredicate =
+        #"subsystem == "camera.myclick" OR eventMessage CONTAINS[c] "X38""#
+
+    /// Last checkpoint string (thread-safe). Useful for on-screen debug / Carl's Console read.
+    static var lastCheckpointString: String {
+        lock.lock(); defer { lock.unlock() }
+        return lastCheckpoint
+    }
+
+    /// VERY FIRST line of a Light Table bean Button action — before `cross` / `wrap` / surface mutation.
+    /// Always emits even when no open is in flight, so a tap that never reaches `begin` is still visible.
+    static func tapFired(_ source: String) {
+        shout("[X38] TAP \(source)")
+    }
+
+    /// Always-on breadcrumb (camera teardown, etc.) — does not require an open in flight.
+    static func note(_ message: String) {
+        shout("[X38] \(message)")
+    }
 
     /// Start a new open attempt (bean cross / wrap → Light Table).
+    /// If an open is already in flight, this is a **continue** (does not reset the watchdog clock)
+    /// so `bean.cross` + `ring.surface.lightTable` stay one attempt.
     static func begin(_ reason: String) {
         lock.lock()
+        let alreadyInFlight = !completed
+        if alreadyInFlight {
+            lastCheckpoint = "continue:\(reason)"
+            let id = openID
+            let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+            lock.unlock()
+            emit(id, "\(lastCheckpoint) +\(String(format: "%.0f", elapsed * 1000))ms")
+            return
+        }
         hangTask?.cancel()
         openID += 1
         let id = openID
@@ -32,7 +68,7 @@ enum LightTableOpenTrace {
         lock.unlock()
         emit(id, lastCheckpoint)
         hangTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             lock.lock()
             let stuck = !completed
@@ -41,9 +77,7 @@ enum LightTableOpenTrace {
             let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
             lock.unlock()
             if stuck {
-                let msg = "[X38-HANG] Light Table open #\(oid) still not painted after \(String(format: "%.2f", elapsed))s — last checkpoint: \(cp)"
-                print(msg)
-                log.fault("\(msg, privacy: .public)")
+                shout("[X38-HANG] Light Table open #\(oid) still not painted after \(String(format: "%.2f", elapsed))s — last checkpoint: \(cp)")
             }
         }
     }
@@ -72,9 +106,52 @@ enum LightTableOpenTrace {
         emit(id, "complete:\(name) +\(String(format: "%.0f", elapsed * 1000))ms")
     }
 
+    /// Start a **fresh** open attempt even if one is in flight (hydrate phase after stub painted).
+    static func beginFresh(_ reason: String) {
+        lock.lock()
+        hangTask?.cancel()
+        openID += 1
+        let id = openID
+        startedAt = CFAbsoluteTimeGetCurrent()
+        lastCheckpoint = "begin:\(reason)"
+        completed = false
+        lock.unlock()
+        emit(id, lastCheckpoint)
+        hangTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            lock.lock()
+            let stuck = !completed
+            let cp = lastCheckpoint
+            let oid = openID
+            let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+            lock.unlock()
+            if stuck {
+                shout("[X38-HANG] Light Table open #\(oid) still not painted after \(String(format: "%.2f", elapsed))s — last checkpoint: \(cp)")
+            }
+        }
+    }
+
     private static func emit(_ id: Int, _ message: String) {
-        let line = "[X38] open#\(id) \(message)"
+        shout("[X38] open#\(id) \(message)")
+    }
+
+    /// Triple-emit so Console cannot miss the line regardless of subsystem / stdout filters.
+    private static func shout(_ line: String) {
+        lock.lock()
+        let needHint = !printedFilterHint
+        if needHint { printedFilterHint = true }
+        lock.unlock()
+        if needHint {
+            let hint = "[X38] Console filter: \(consolePredicate)"
+            print(hint)
+            fflush(stdout)
+            NSLog("%@", hint)
+            log.notice("\(hint, privacy: .public)")
+        }
         print(line)
-        log.info("\(line, privacy: .public)")
+        fflush(stdout)
+        NSLog("%@", line)
+        log.notice("\(line, privacy: .public)")
     }
 }
