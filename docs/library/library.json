@@ -505,6 +505,11 @@
      "file": "docs/adr/0038-stream-envelope-preproduction-bridges.md",
      "title": "Stream envelope pre-production bridges",
      "desc": "Named interim bridges for Stream-epoch bootstrap and transport binding until §6.2.2 recipient wraps and delivery-record-v1; stills+video share envelope plane."
+    },
+    {
+     "file": "docs/adr/0039-refine-two-way-brush-per-person-face-only-obscure-override.md",
+     "title": "ADR 0039 — Refine two-way brush, face-only override",
+     "desc": "Makes the depth-of-field Refine brush bidirectional and adds a per-photo, per-person AESTHETIC override that narrows a softened person's obscure extent from whole-body down to face-only — bringing a stranger's body back into the composition while the face stays mosaic'd. Amends the 2026-07-08 whole-body-melt policy; the face obscure stays the hard floor (never below face-only), enforced structurally by the extent type and the existing stranger-head knockout. Consent-distribution re-blur untouched; active soften-erase deferred."
     }
    ]
   },
@@ -726,6 +731,11 @@
      "file": "docs/superpowers/specs/2026-07-12-video-cap-countdown-and-publish-trim.md",
      "title": "Spec — Stream video cap (countdown + publish trim)",
      "desc": "Reframes the §11.2.1 video caps (10s / 1080p / 16MB) as a DISTRIBUTION rule that bites only on the Stream publish path, never on capture or the user's own copy. Recording is never auto-stopped: a viewfinder HUD shows a countdown that runs into negative-red plus a 1080p badge; Develop always saves the full obscured clip to Apple Photos; an honest publish gate (replacing the dishonest fake-Retry) offers 'publish the first 10 seconds' (trim) or upgrade. One named cap constant read by the countdown, the gate/trim, and the validator. Approved 2026-07-12."
+    },
+    {
+     "file": "docs/superpowers/specs/2026-07-12-refine-two-way-brush-and-face-only-mosaic-design.md",
+     "title": "Spec — Refine two-way brush & face-only mosaic",
+     "desc": "Defines myClick's two obscuring concepts and keeps them distinct: the FACE MOSAIC is the privacy floor (an unknown face is always obscured), while the OBSCURE EXTENT beyond the face (whole-body vs face-only) is aesthetic. Makes the depth-of-field Refine brush bidirectional (soften and sharpen) and specifies that sharpening a whole-body-melted stranger narrows their extent to face-only — body back in the composition, face still mosaic'd — never below. Records the invariant (face-only is the hard floor; a stranger's face is never sharp; aesthetic only; per-person independence), how it is enforced structurally, the render mechanics, scope boundaries, and the tests that prove it. Approved 2026-07-12."
     }
    ]
   },
