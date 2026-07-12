@@ -688,7 +688,7 @@ struct FloatingToolPill: View {
                         Color.clear.preference(key: ChromeCapsuleHeightKey.self, value: geo.size.height)
                     }
                 )
-                .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
+                .floatingToolsGlassChrome(chromeL1Shape, surface: .expandedToolbar)
                 // X35-fix: the L2/L3 panel is NOT an overlay here any more. Hung as an `.overlay` on this
                 // L1 row it painted OUTSIDE the row's `.floatingToolbarSwallowsTouches()` contentShape (an
                 // L1-only rectangle on a container that is itself `.offset` out of its box), so the tiles were
@@ -731,6 +731,16 @@ struct FloatingToolPill: View {
             let hangY = expandNorth
                 ? barTopLeading.y - hangHeight
                 : barTopLeading.y + chromeL1Height
+            // X43 — square the edge that BUTTS L1 so the L1 row + this panel read as ONE rounded container
+            // (a single clean four-corner outline), not two pills pinched together. South hang butts the
+            // panel's TOP against L1 → square its top; north hang butts the panel's BOTTOM → square its bottom.
+            let r = barHeight / 2
+            let l2Shape = UnevenRoundedRectangle(
+                topLeadingRadius: expandNorth ? r : 0,
+                bottomLeadingRadius: expandNorth ? 0 : r,
+                bottomTrailingRadius: expandNorth ? 0 : r,
+                topTrailingRadius: expandNorth ? r : 0,
+                style: .continuous)
             PillL2Row(
                 nodes: l2.nodes,
                 canGoBack: l2.canGoBack,
@@ -748,7 +758,7 @@ struct FloatingToolPill: View {
                     Color.clear.preference(key: ChromeL2PanelHeightKey.self, value: geo.size.height)
                 }
             )
-            .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
+            .floatingToolsGlassChrome(l2Shape, surface: .expandedToolbar)
             .floatingToolbarSwallowsTouches()
             .offset(x: barTopLeading.x, y: hangY)
             .accessibilityIdentifier("toolbar.chrome.l2")
@@ -1170,6 +1180,29 @@ struct FloatingToolPill: View {
     /// protruding top corner between the bar row and the first cascade row.
     private var pillShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: barHeight / 2, style: .continuous)
+    }
+
+    /// The redesign chrome L1 capsule shape. CLOSED (or collapsed) it is the full capsule — the pill radius on
+    /// all four corners, identical to `pillShape`. When an L2 branch is OPEN, the L2 panel hangs butted against
+    /// L1 as a separate sibling layer (X35 float — L2 must not grow `restingFrame`); left as two fully-rounded
+    /// pills their joined silhouette pinches into a bulbous six-cornered blob (X43). So the edge that BUTTS the
+    /// hung panel is SQUARED: the L1 row and the L2 panel then present ONE rounded container with a single clean
+    /// four-corner outline. South hang (panel below) squares L1's BOTTOM corners; north hang (panel above)
+    /// squares L1's TOP corners. The L2 panel squares its matching seam edge in `chromeL2HangLayer`.
+    private var chromeL1Shape: UnevenRoundedRectangle {
+        let r = barHeight / 2
+        guard openBranchID != nil, !isCollapsed else {
+            return UnevenRoundedRectangle(
+                topLeadingRadius: r, bottomLeadingRadius: r,
+                bottomTrailingRadius: r, topTrailingRadius: r, style: .continuous)
+        }
+        let north = l2ExpandSession?.direction == .north
+        return UnevenRoundedRectangle(
+            topLeadingRadius: north ? 0 : r,
+            bottomLeadingRadius: north ? r : 0,
+            bottomTrailingRadius: north ? r : 0,
+            topTrailingRadius: north ? 0 : r,
+            style: .continuous)
     }
 
     /// THE UNIFIED PILL + CASCADE CONTAINER. The bar row and the cascade rows are ONE `VStack(spacing: 0)`
