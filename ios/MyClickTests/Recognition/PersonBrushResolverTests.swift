@@ -70,6 +70,28 @@ final class PersonBrushResolverTests: XCTestCase {
         XCTAssertTrue(r.didRefineStranger)
     }
 
+    // PER-PERSON INDEPENDENCE (ADR-0039 §3.4): refining stranger A leaves stranger B whole-body (untouched)
+    // and recognised person C kept — each person's Layer-2 state is resolved independently from the brush.
+    func test_resolve_perPersonIndependence_refineOneStranger_othersUntouched() {
+        let a = UUID(), b = UUID(), c = UUID()
+        let strangerA = CGRect(x: 10, y: 10, width: 12, height: 12)
+        let strangerB = CGRect(x: 60, y: 10, width: 12, height: 12)
+        let recognisedC = CGRect(x: 10, y: 60, width: 12, height: 12)
+        // Brush covers stranger A and recognised C — but NOT stranger B.
+        var brush = PersonBrushMask()
+        brush.beginStroke(radius: 0.1)
+        brush.extend(to: CGPoint(x: strangerA.midX / size.width, y: strangerA.midY / size.height), radius: 0.1)
+        brush.extend(to: CGPoint(x: recognisedC.midX / size.width, y: recognisedC.midY / size.height), radius: 0.1)
+        let r = PersonBrushResolver.resolve(
+            brush: brush,
+            candidates: [stranger(a, strangerA), stranger(b, strangerB), recognised(c, recognisedC)],
+            imageSize: size)
+        XCTAssertEqual(r.refinedToFaceOnlyIDs, [a], "only stranger A is refined to face-only")
+        XCTAssertFalse(r.refinedToFaceOnlyIDs.contains(b), "stranger B is untouched — stays whole-body melt")
+        XCTAssertEqual(r.keptFaceIDs, [c], "recognised C is kept fully sharp, not merely face-only")
+        XCTAssertFalse(r.refinedToFaceOnlyIDs.contains(c), "a recognised person is never in the face-only set")
+    }
+
     // FAIL-CLOSED: an empty brush keeps nobody (the session treats this as "stay in auto").
     func test_resolve_emptyBrush_keepsNobody() {
         let a = UUID()
