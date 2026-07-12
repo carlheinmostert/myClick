@@ -38,6 +38,18 @@ final class StreamScrubBucketStripTests: XCTestCase {
             "same Island floor as provenance / laser-beam")
     }
 
+    func test_scrubStripLayout_leadingInset_clearsSpinePlusGap() {
+        // The whole strip (glass included) must start to the RIGHT of the left spine: spine width + a small gap.
+        XCTAssertEqual(
+            StreamScrubBucketStripLayout.leadingInset,
+            StreamingTheme.Metrics.spineWidth + StreamScrubBucketStripLayout.spineClearanceGap,
+            accuracy: 1e-9,
+            "leading inset = spine column width + clearance gap (reuses the shared spineWidth, no magic number)")
+        XCTAssertGreaterThan(StreamScrubBucketStripLayout.leadingInset, StreamingTheme.Metrics.spineWidth,
+                             "strip must begin strictly right of the spine so the two never overlap")
+        XCTAssertGreaterThan(StreamScrubBucketStripLayout.spineClearanceGap, 0, "there must be a visible gap")
+    }
+
     func test_scrubStripLayout_isActive_duringThumbOrFeedScroll() {
         XCTAssertTrue(StreamScrubBucketStripLayout.isActive(isDraggingThumb: true, feedIsScrolling: false))
         XCTAssertTrue(StreamScrubBucketStripLayout.isActive(isDraggingThumb: false, feedIsScrolling: true),

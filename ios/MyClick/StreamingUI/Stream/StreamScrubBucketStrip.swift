@@ -33,6 +33,18 @@ enum StreamScrubBucketStripLayout {
         max(safeTop, screenHeight * islandHeightFloorFraction)
     }
 
+    /// Small gap between the left timeline spine's trailing edge and the strip's leading edge, so the two are
+    /// visibly separated rather than flush.
+    static let spineClearanceGap: CGFloat = 12
+
+    /// Leading inset for the WHOLE strip (glass + hairline + label), so it starts to the RIGHT of the left
+    /// timeline spine and the two never overlap (build 1638 fix: the strip's left edge overlapped the spine
+    /// column at the top-left). Equal to the spine's column width plus `spineClearanceGap`. Reuses the shared
+    /// `StreamingTheme.Metrics.spineWidth` rather than a magic number, so the inset tracks the spine if its width
+    /// ever changes. Applied OUTSIDE the glass background (unlike the old inner text-only padding, which left the
+    /// glass extending full-width under the spine).
+    static var leadingInset: CGFloat { StreamingTheme.Metrics.spineWidth + spineClearanceGap }
+
     /// Whether the strip should be presented — spine thumb scrub OR normal feed scroll (finger drag).
     static func isActive(isDraggingThumb: Bool, feedIsScrolling: Bool) -> Bool {
         isDraggingThumb || feedIsScrolling
@@ -53,6 +65,10 @@ struct StreamScrubBucketStrip: View {
 
     var body: some View {
         stripContent
+            // Clear the left spine so the WHOLE strip — glass, hairline, and label — starts to the right of it and
+            // the two never overlap (build 1638 fix). Applied OUTSIDE the glass background here, unlike the old
+            // inner text-only padding that left the glass full-width under the spine.
+            .padding(.leading, StreamScrubBucketStripLayout.leadingInset)
             .padding(.top, topInset)
             .opacity(presented && !label.isEmpty ? 1 : 0)
             .allowsHitTesting(false)
@@ -91,8 +107,11 @@ struct StreamScrubBucketStrip: View {
         }
         .padding(.vertical, 8)
         .padding(.trailing, 12)
-        // Clear the expanded spine rail so the label sits over the photo grid, matching the mockup.
-        .padding(.leading, StreamingTheme.Metrics.spineWidth + 12)
+        // A small internal breathing gap on the leading side so a very long, down-scaled label never butts
+        // against the glass's left edge. The spine clearance itself now lives OUTSIDE the glass background
+        // (`body`'s `.padding(.leading, StreamScrubBucketStripLayout.leadingInset)`), so the glass panel no
+        // longer extends under the spine — this inner padding is purely intra-glass spacing.
+        .padding(.leading, 12)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .background {
             Rectangle()
