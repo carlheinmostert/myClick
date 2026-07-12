@@ -23,6 +23,11 @@ enum ViewfinderPhysicalOrientation {
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
 final class ViewfinderModel: NSObject, ObservableObject {
     @Published var displayImage: CGImage?
+    /// X38 — when false, camera-queue frame delivery skips `@Published displayImage` / live-frame
+    /// store writes. RingNavShell pauses this *synchronously* on Light Table bean open so the shell
+    /// stops re-rendering at preview FPS before the deferred `stop()` lands. Resume via `start()`.
+    private let previewPublishLock = NSLock()
+    private var previewPublishingEnabled: Bool = true
     /// The shared frame store the CARD SCREENS' frosted backdrop reads (Settings, Clicks, roster, premises,
     /// the hub, …). It mirrors `displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
     /// so those screens float their glass plates over the same `FrostedViewfinderBackdrop` the Light Table
@@ -694,6 +699,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // takes effect — exactly what the slider footer promises ("Applies on next camera open"). The
         // tiled detector's small-face floor (#130 / #51) is re-sourced on the same open via its matching
         // dev override.
+        resumePreviewPublishing()
         rebuildPipelines(threshold: Self.currentThreshold(),
                          minFaceRatio: Self.currentMinFaceRatio())
         // Re-source the live-detection burst-suspend lever on each camera open (wave-suspend-detect). The
@@ -702,7 +708,29 @@ final class ViewfinderModel: NSObject, ObservableObject {
         liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
         camera.configure(); camera.start()
     }
+
+    /// X38 — cheap MainActor-safe gate: stop feeding `@Published displayImage` without tearing down
+    /// AVFoundation yet (full `stop()` stays deferred past stub paint).
+    func pausePreviewPublishing() {
+        previewPublishLock.lock()
+        previewPublishingEnabled = false
+        previewPublishLock.unlock()
+    }
+
+    func resumePreviewPublishing() {
+        previewPublishLock.lock()
+        previewPublishingEnabled = true
+        previewPublishLock.unlock()
+    }
+
+    private var isPreviewPublishingEnabled: Bool {
+        previewPublishLock.lock()
+        defer { previewPublishLock.unlock() }
+        return previewPublishingEnabled
+    }
+
     func stop() {
+        pausePreviewPublishing()
         camera.stop()
         // Stop sampling GPS the instant the camera is no longer the active recognition surface (spec
         // §5.2). Without this, foreground location kept sampling after the camera screen disappeared.
@@ -2112,10 +2140,8 @@ extension ViewfinderModel: CameraSessionDelegate {
                 }
             }
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
-            DispatchQueue.main.async {
-                self.displayImage = obscured
-                self.liveFrameStore.publish(obscured)   // card frosted backdrop (1 Hz via LiveFrameStore)
-                self.debugCamera = camState
+            DispatchQueue.main.async { @MainActor in
+                self.publishPreviewFrame(obscured, camState: camState)
             }
             return
         }
@@ -2142,10 +2168,8 @@ extension ViewfinderModel: CameraSessionDelegate {
                 cachedLiveBlurBoxes = result.blurBoxes
                 hasCachedLiveDetection = true
             }
-            DispatchQueue.main.async {
-                self.displayImage = result?.image
-                self.liveFrameStore.publish(result?.image)   // card frosted backdrop (1 Hz via LiveFrameStore)
-                self.debugCamera = camState
+            DispatchQueue.main.async { @MainActor in
+                self.publishPreviewFrame(result?.image, camState: camState)
                 // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
                 // only supply `dt`). Measured from wall-clock arrival on the main thread. Now that
                 // detections arrive at the throttled cadence, the delta is ~`liveDetectionInterval`; the
@@ -2153,6 +2177,7 @@ extension ViewfinderModel: CameraSessionDelegate {
                 // fall back to `fallbackDt`, and the 0.5s cap still guards a stall. The stabilizer is
                 // stepped ONLY on detection frames (with the real detections), so the One-Euro `dt`
                 // matches the true interval between detections — preview-only frames must NOT step it.
+                guard self.isPreviewPublishingEnabled else { return }
                 let now = CACurrentMediaTime()
                 let dt: CGFloat
                 if let last = self.lastFrameClock {
@@ -2183,12 +2208,20 @@ extension ViewfinderModel: CameraSessionDelegate {
             // the last detection so they don't flicker, and the One-Euro `dt` stays measured between real
             // detections only.
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
-            DispatchQueue.main.async {
-                self.displayImage = obscured
-                self.liveFrameStore.publish(obscured)   // card frosted backdrop (1 Hz via LiveFrameStore)
-                self.debugCamera = camState
+            DispatchQueue.main.async { @MainActor in
+                self.publishPreviewFrame(obscured, camState: camState)
             }
         }
+    }
+
+    /// Main-queue preview publish — skipped while Light Table (or any non-camera surface) has paused
+    /// the ring's `@ObservedObject` re-render storm (X38).
+    @MainActor
+    private func publishPreviewFrame(_ image: CGImage?, camState: String) {
+        guard isPreviewPublishingEnabled else { return }
+        displayImage = image
+        liveFrameStore.publish(image)   // card frosted backdrop (1 Hz via LiveFrameStore)
+        debugCamera = camState
     }
 
     func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {

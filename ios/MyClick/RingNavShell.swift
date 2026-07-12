@@ -216,6 +216,9 @@ struct RingNavShell: View {
     @State private var lightTableHydrated = false
     /// Cancels the long-delay hydrate if Carl taps earlier / leaves LT.
     @State private var lightTableHydrateTask: Task<Void, Never>? = nil
+    /// X38 — freeze the overlay frame to the last GOOD glass size on LT open so a collapsing
+    /// Viewfinder cannot rewrite `model.deviceScreenSize` into a feedback loop with `.frame(width:)`.
+    @State private var frozenRingScreenSize: CGSize = .zero
     /// X38 prove-nav: how long the empty stub stays mounted before auto-hydrate (second tap is sooner).
     private static let lightTableNuclearHydrateDelay: Duration = .seconds(2.5)
 
@@ -224,7 +227,11 @@ struct RingNavShell: View {
     /// that is correct on both the simulator and device. `UIScreen.main.bounds` is the last-resort fallback
     /// ONLY until the camera's first layout pass lands — it cannot be trusted as the primary source (it
     /// reported a phantom ~655pt width on a 402pt screen, inflating the whole ring overlay in build 957).
+    /// While LT is open we prefer `frozenRingScreenSize` (captured at bean tap) so collapse cannot reframe us.
     private var ringScreenSize: CGSize {
+        if frozenRingScreenSize.width > 1, frozenRingScreenSize.height > 1 {
+            return frozenRingScreenSize
+        }
         let s = model.deviceScreenSize
         return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
     }
@@ -367,6 +374,7 @@ struct RingNavShell: View {
                     lightTableHydrateTask?.cancel()
                     lightTableHydrateTask = nil
                     lightTableHydrated = false
+                    frozenRingScreenSize = .zero
                     applyOrientationGate(for: newSurface)
                     // X38 — restart the camera when leaving LT (stopped on open so AVFoundation
                     // cannot contend with LT first paint / preference loops).
@@ -598,7 +606,10 @@ struct RingNavShell: View {
     @ViewBuilder
     private var lightTablePanel: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            // X38 — plain Color.black (NO ignoresSafeArea). The ring overlay is already
+            // full-bleed-pinned; ignoresSafeArea here collapses the live Viewfinder root
+            // (build 954) and fed the deviceScreenSize ↔ overlay.frame feedback hang.
+            Color.black
             if lightTableHydrated, let session = model.lightTable {
                 // Heavy tree — mounted only after the black stub has painted one turn (X38).
                 LightTableView(session: session,
@@ -620,7 +631,7 @@ struct RingNavShell: View {
                                    pocket: model.pocketStore),
                                streamingClickIDs: model.streamingClickIDs,
                                deviceSafeArea: model.deviceSafeArea,
-                               deviceScreenSize: model.deviceScreenSize,
+                               deviceScreenSize: ringScreenSize.width > 1 ? ringScreenSize : model.deviceScreenSize,
                                processingCount: model.processingCount,
                                micEnabled: settings.micEnabled,
                                onMicToggle: { settings.micEnabled.toggle() },
@@ -647,6 +658,9 @@ struct RingNavShell: View {
                 // X38 NUCLEAR STUB — prove ring nav before any LightTableView mount.
                 // If THIS hangs, the blocker is ring nav / camera teardown / spring remount —
                 // not matched-geometry filmstrip, publish rack, or PreferenceKey loops.
+                // NO `.ignoresSafeArea()` here: the ring overlay is already pinned to true glass;
+                // an ignoresSafeArea child is what collapses the live Viewfinder underneath
+                // (build 954) and fed the deviceScreenSize feedback loop.
                 VStack(spacing: 14) {
                     Text("LT")
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
@@ -656,6 +670,7 @@ struct RingNavShell: View {
                         .foregroundStyle(.white.opacity(0.4))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     LightTableOpenTrace.tapFired("stub.secondTap")
@@ -864,14 +879,23 @@ struct RingNavShell: View {
         }
     }
 
-    /// X38 — prove-nav open: flip to empty black LT with animations disabled, defer camera stop, leave
-    /// `LightTableView` unmounted until second tap / long delay. No peanut matched-geometry teleport on
-    /// the ring path (handles are opacity tabs only); the hang class is spring remount + LT hydrate.
+    /// X38 — prove-nav open: flip to empty black LT with animations disabled, freeze glass size,
+    /// pause preview publishes immediately, defer camera stop, leave `LightTableView` unmounted
+    /// until second tap / long delay. No peanut matched-geometry teleport on the ring path
+    /// (handles are opacity tabs only); the hang class was spring remount + size feedback +
+    /// preview-FPS shell re-renders + LT hydrate.
     private func openLightTableNuclear(reason: String) {
         LightTableOpenTrace.begin(reason)
         lightTableHydrateTask?.cancel()
         lightTableHydrateTask = nil
         lightTableHydrated = false
+        // Freeze BEFORE remount so a collapsing Viewfinder cannot rewrite the overlay frame.
+        let glass = ringScreenSize
+        frozenRingScreenSize = glass
+        LightTableOpenTrace.checkpoint("glass.frozen.\(Int(glass.width))x\(Int(glass.height))")
+        // Stop feeding @Published displayImage on this turn (no AV teardown yet).
+        model.pausePreviewPublishing()
+        LightTableOpenTrace.checkpoint("preview.publish.paused")
         var txn = Transaction()
         txn.disablesAnimations = true
         withTransaction(txn) {

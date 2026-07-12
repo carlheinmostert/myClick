@@ -514,6 +514,29 @@ struct ViewfinderView: View {
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
+    /// X38 — adopt a GeometryReader glass measurement only when DeviceGlassPolicy trusts it; a collapsed
+    /// (~265pt) or inflated (~655pt) reading against a co-mounted ring overlay is refused so it cannot feed
+    /// the deviceScreenSize <-> overlay.frame loop.
+    private func adoptDeviceGlass(size: CGSize, safeArea: EdgeInsets?) {
+        let known = CGSize(width: max(deviceScreenSize.width, model.deviceScreenSize.width),
+                           height: max(deviceScreenSize.height, model.deviceScreenSize.height))
+        guard let adopted = DeviceGlassPolicy.adopt(candidate: size,
+                                                    known: known,
+                                                    screen: UIScreen.main.bounds.size) else { return }
+        if let safeArea {
+            deviceSafeArea = safeArea
+            model.deviceSafeArea = safeArea
+        }
+        let sizeChanged = abs(adopted.width - deviceScreenSize.width) > 0.5
+            || abs(adopted.height - deviceScreenSize.height) > 0.5
+        deviceScreenSize = adopted
+        model.deviceScreenSize = adopted
+        if sizeChanged {
+            // proxy.size changes on real rotation — keep the shutter anchor honest.
+            model.refreshPhysicalOrientation()
+        }
+    }
+
     // THE DRILL-IN HANDLE STATE + its `openLightTable()` warm-up open were REMOVED in #12. The viewfinder's
     // Light Table entry no longer lives on the floating tool bar — it lives solely on RingNavShell's right-edge
     // PeanutHandle (always visible, #329), which crosses to the `.lightTable` surface. The in-place
@@ -546,18 +569,18 @@ struct ViewfinderView: View {
                     GeometryReader { proxy in
                         Color.clear
                             .onAppear {
-                                deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size
-                                // Mirror to the model so the ring's Light Table mount reads the SAME device-true
-                                // values (it can't measure its own without a camera-collapsing reader).
-                                model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
+                                adoptDeviceGlass(size: proxy.size, safeArea: proxy.safeAreaInsets)
                             }
-                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in
+                                // Safe-area alone does not drive the ring frame loop — adopt freely.
+                                deviceSafeArea = new; model.deviceSafeArea = new
+                            }
                             .onChange(of: proxy.size) { _, new in
-                                deviceScreenSize = new; model.deviceScreenSize = new
-                                // proxy.size changes exactly when the UI rotates (even with the phone held flat,
-                                // where the accelerometer reads faceUp/faceDown), so this is the reliable hook
-                                // that keeps the shutter anchor on the home-indicator edge on every real rotation.
-                                model.refreshPhysicalOrientation()
+                                // X38 — refuse collapsed/inflated measurements. Co-mounting a heavy ring
+                                // overlay (LT/Stream `.ignoresSafeArea`) collapses ViewfinderView to ~265pt;
+                                // writing that into `model.deviceScreenSize` re-frames the overlay and
+                                // re-collapses forever (MainActor event-loop hang on bean→LT).
+                                adoptDeviceGlass(size: new, safeArea: nil)
                             }
                     }
                     .ignoresSafeArea()
