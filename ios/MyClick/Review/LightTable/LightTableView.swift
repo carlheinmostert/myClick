@@ -1827,10 +1827,17 @@ var body: some View {
             },
             pendingRemoveBrush: { session.hasPendingRemoveBrush },
             applyRemoveBrush: {
+                // The pill's arm-confirm ring already gated this — the confirming SECOND tap is the approval,
+                // so resolve the brush and ERASE directly. No centre confirm card (Carl: never a modal confirm).
+                // `commitStripRemoveBrush` resolves the brush to a pending target (or leaves a rejection notice
+                // when nothing recognised-free is under it); a resolved target is executed immediately.
                 guard let brush = session.takePendingRemoveBrushForCommit(),
                       let id = styleTargetFrameID,
                       let frame = session.frames.first(where: { $0.id == id }) else { return }
                 commitStripRemoveBrush(brush, on: frame)
+                if session.stripPendingRemoval != nil {
+                    Task { @MainActor in await session.confirmStripRemoval() }
+                }
             },
             discardRemoveBrush: { session.discardPendingRemoveBrush() },
             hasAppliedRemovals: {
@@ -2596,65 +2603,10 @@ var body: some View {
                 .accessibilityIdentifier("remove.hint.strip")
         }
 
-        if let pending = session.stripPendingRemoval {
-            let cardW = min(320, screen.width - 48)
-            let frame = RemovalFlowController.confirmFrame(
-                cardSize: CGSize(width: cardW, height: 150), container: screen, safeArea: safeArea)
-            let title: String = {
-                switch pending {
-                case .face(_, let faceID):
-                    let faces = (session.frames.first(where: { $0.id == pending.photoID })?.faces ?? [])
-                        .map(FaceBridge.face)
-                    let name = faces.first(where: { $0.id == faceID }).flatMap { face -> String? in
-                        let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
-                    }
-                    return RemovalConfirmCopy.title(personName: name)
-                case .trace:
-                    return RemovalConfirmCopy.title(personName: nil)
-                }
-            }()
-            VStack(spacing: 14) {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    Button { session.cancelStripRemoval() } label: {
-                        Text("Cancel")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(.white.opacity(0.14), in: Capsule())
-                            .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.cancel.strip")
-                    Button {
-                        Task { @MainActor in await session.confirmStripRemoval() }
-                    } label: {
-                        Label("Remove", systemImage: "person.slash.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.accentColor, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.confirm.strip")
-                }
-            }
-            .padding(.horizontal, 20).padding(.vertical, 18)
-            .frame(width: cardW)
-            .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(.white.opacity(0.16), lineWidth: 1))
-            .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
-            .position(x: frame.midX, y: frame.midY)
-            .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            .accessibilityIdentifier("remove.confirmBar.strip")
-        }
+        // (No centre confirm card.) Apply brush is now gated by the pill's two-tap arm-confirm ring
+        // (`requiresConfirm: true` on the applyBrush node), so the confirming tap erases directly via
+        // `applyRemoveBrush` -> `confirmStripRemoval`. `stripPendingRemoval` is only a momentary hand-off
+        // between resolve and erase and is never surfaced as a modal (Carl: never a modal confirm).
 
         if flow.isRemoving, inspecting == nil {
             VStack(spacing: 12) {

@@ -254,6 +254,11 @@ enum PillChromeBuilders {
                     label: "Apply brush",
                     glyph: .sfSymbol(on: "checkmark.circle.fill", off: nil),
                     statusKind: .action,
+                    // Erasing a person is irreversible, so Apply brush is gated behind the SAME two-tap
+                    // arm-confirm as the Stream Download/Retract actions: first tap arms (the L2 tile's ring
+                    // races a ~3s window, status reads "Tap again"), a second tap within the window fires the
+                    // erase. There is NO modal confirm card (Carl: never a modal confirm) — the ring IS the gate.
+                    requiresConfirm: true,
                     activate: i.applyRemoveBrush
                 )
             )
