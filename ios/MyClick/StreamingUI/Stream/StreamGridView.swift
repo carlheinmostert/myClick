@@ -272,6 +272,14 @@ struct StreamGridView: UIViewRepresentable {
         /// never reads it.
         private(set) var lastBeansHiddenReconfiguredCount: Int = 0
 
+        /// TEST HOOK — the running count of Feed<->zoom ZONE-FLIP visible-cell reshapes triggered by
+        /// `refreshVisibleCellShapesIfZoneChanged` (each crossing fires exactly one `reconfigureVisibleCells`;
+        /// a call at the SAME zone fires none). Unit tests read it to assert the on-screen cells are reshaped on a
+        /// zone flip — the mechanism that keeps a portrait selfie from rendering tall among square thumbs — and
+        /// NOT within the same zone, now that this reshape lives here rather than in `rebuildSnapshot`'s
+        /// (fingerprint-gated, now single-section-inert) zone-flip follow-up. Production never reads it.
+        private(set) var zoneShapeReconfigureCount: Int = 0
+
         init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
             self.onPeek = onPeek
@@ -363,6 +371,7 @@ struct StreamGridView: UIViewRepresentable {
             let nowFeed = model.isFeedLevel
             guard lastRefreshedZoneFeed != nowFeed else { return }
             lastRefreshedZoneFeed = nowFeed
+            zoneShapeReconfigureCount += 1
             reconfigureVisibleCells()
         }
 
@@ -705,12 +714,24 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// ViewTime area shares + spine mark HEIGHTS (the visible-cell share block). Folds the laid-out cells into
-        /// one `ViewTimeBlockShare` per SECTION — its member photo ids, the section's total visible-area share of
-        /// the viewport, and the section's MEASURED rendered height (the union of its cell frames). At the Feed
-        /// level each section is one photo (a one-member block, byte-identical accrual to the eager feed row); a
-        /// bucket section carries all its photos so the dwell splits across them. Handing the MEASURED height to
-        /// `model.setVisibleBlocks` is the masonry spine fix (CROP-RELAX (b)): the spine then maps a 2-up masonry
-        /// section by its true variable-aspect column height, not the square-grid estimate.
+        /// `ViewTimeBlockShare`s — each carrying its member photo ids, its visible-area share of the viewport, and
+        /// its MEASURED rendered height (the union of its cell frames). Handing the MEASURED height to
+        /// `model.setVisibleBlocks` is the masonry spine fix (CROP-RELAX (b)): the spine maps a 2-up masonry block
+        /// by its true variable-aspect column height, not the square-grid estimate.
+        ///
+        /// BLOCK GRANULARITY IS DECOUPLED FROM THE COLLECTION-VIEW SECTION COUNT (must-fix 1). The grid is ONE
+        /// continuous `.feed` section at every zoom, but the ViewTime blocks must NOT be one giant block over the
+        /// whole feed — that folded the dwell across ALL members (so the zoomed heatmap accrued ~uniformly instead
+        /// of weighting on-screen dwell) and filed the WHOLE content height under the single newest head (so the
+        /// newest spine mark ballooned). Instead:
+        ///   • FEED FLOOR — the single continuous run is ONE block (the feed rows are one-member each, so the
+        ///     model's even split is a no-op and each feed photo accrues its own row's on-screen area). Unchanged.
+        ///   • ZOOMED — the visible items are partitioned into ONE BLOCK PER GAP-CLUSTER, using the SAME
+        ///     `model.clusters()` / `StreamBucketBoundaries` grouping the spine ticks + scrub label read (exactly
+        ///     what the per-bucket SECTIONS produced before the single-section change). Each block's dwell then
+        ///     splits across ONLY that on-screen bucket's members, and each bucket files ONE measured height under
+        ///     its head id — so per-bucket accrual + per-bucket mark heights are restored and no single mark can
+        ///     swallow the whole content height.
         private func publishVisibleBlocks(_ scrollView: UIScrollView) {
             let viewport = scrollView.bounds.height
             guard viewport > 0, let cv = collectionView else { model.setVisibleBlocks([]); return }
@@ -719,34 +740,89 @@ struct StreamGridView: UIViewRepresentable {
             let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
             let visibleBottom = visibleTop + viewport
 
+            let blocks = model.isFeedLevel
+                ? feedFloorBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
+                                  viewport: viewport)
+                : zonedBucketBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
+                                    viewport: viewport)
+            model.setVisibleBlocks(blocks)
+        }
+
+        /// FEED FLOOR blocks (unchanged): the single continuous section is ONE block over the whole visible run.
+        /// The feed rows are one-member each, so the model's even split is a no-op and each feed photo accrues its
+        /// own row's on-screen area. Byte-identical to the pre-single-section feed path (which likewise iterated
+        /// the single `.feed` section).
+        private func feedFloorBlocks(layout: UICollectionViewLayout, visibleTop: CGFloat, visibleBottom: CGFloat,
+                                     viewport: CGFloat) -> [ViewTimeBlockShare] {
             var blocks: [ViewTimeBlockShare] = []
             blocks.reserveCapacity(appliedSections.count)
-            for (sectionIndex, applied) in appliedSections.enumerated() {
-                guard !applied.items.isEmpty else { continue }
-                // Union the section's cell frames into one rect — its full rendered extent (the masonry's tallest
-                // column falls straight out of the cells' max-Y). A section whose cells are not yet laid out (just
-                // scrolled into existence) is skipped this tick; the next scroll tick measures it.
-                var sectionRect: CGRect?
-                for item in applied.items.indices {
-                    let path = IndexPath(item: item, section: sectionIndex)
-                    guard let attrs = layout.layoutAttributesForItem(at: path) else { continue }
-                    sectionRect = sectionRect.map { $0.union(attrs.frame) } ?? attrs.frame
+            var flatBase = 0
+            for applied in appliedSections {
+                let count = applied.items.count
+                let range = flatBase..<(flatBase + count)
+                flatBase += count
+                guard count > 0 else { continue }
+                if let block = blockShare(members: applied.items, itemIndices: range, layout: layout,
+                                          visibleTop: visibleTop, visibleBottom: visibleBottom, viewport: viewport) {
+                    blocks.append(block)
                 }
-                guard let rect = sectionRect else { continue }
-                // Visible-area share = the section's on-screen vertical fraction of the viewport (the same area
-                // weighting the eager `blockAreaReporter` emits — a full-bleed section ~1.0, a half-scrolled one
-                // by its visible height, an off-screen one 0).
-                let top = max(visibleTop, rect.minY)
-                let bottom = min(visibleBottom, rect.maxY)
-                let visibleH = max(0, bottom - top)
-                let share = Double(visibleH / viewport)
-                // The MEASURED rendered height (the masonry fix) — the union rect's height, the true extent the
-                // spine weights its mark by. Independent of scroll position (it is the laid-out extent, not the
-                // clipped-visible height), so a section's mark stays correctly sized whether on- or off-screen.
-                blocks.append(ViewTimeBlockShare(members: applied.items, share: max(0, share),
-                                                 height: rect.height))
             }
-            model.setVisibleBlocks(blocks)
+            return blocks
+        }
+
+        /// ZOOMED blocks (must-fix 1): partition the ONE continuous section into ONE BLOCK PER GAP-CLUSTER, using
+        /// the SAME `model.clusters()` grouping (newest-first) the spine + scrub label read. Each cluster owns a
+        /// CONTIGUOUS range of the flat visible item list (the SAME prefix-sum `StreamBucketBoundaries` walks: the
+        /// clusters are a newest-first partition of the time-sorted feed, so cluster i is the visible slots
+        /// `[base, base+count)`), so we union ONLY that bucket's cell frames. `members` is the cluster's ids in
+        /// `entries` order so `members.first == cluster head == spineMark.id` — the key `setVisibleBlocks` files
+        /// the measured height under. This restores per-bucket accrual (the dwell splits across only the on-screen
+        /// bucket's members) AND per-bucket spine mark heights (each bucket head carries its own measured height,
+        /// so the newest mark can no longer balloon).
+        private func zonedBucketBlocks(layout: UICollectionViewLayout, visibleTop: CGFloat, visibleBottom: CGFloat,
+                                       viewport: CGFloat) -> [ViewTimeBlockShare] {
+            let clusters = model.clusters()
+            var blocks: [ViewTimeBlockShare] = []
+            blocks.reserveCapacity(clusters.count)
+            var flatBase = 0
+            for cluster in clusters {
+                let count = cluster.entries.count
+                let range = flatBase..<(flatBase + count)
+                flatBase += count
+                guard count > 0 else { continue }
+                let members = cluster.entries.map { $0.id }
+                if let block = blockShare(members: members, itemIndices: range, layout: layout,
+                                          visibleTop: visibleTop, visibleBottom: visibleBottom, viewport: viewport) {
+                    blocks.append(block)
+                }
+            }
+            return blocks
+        }
+
+        /// Fold a CONTIGUOUS range of flat item indices (all in the single continuous section) into ONE
+        /// `ViewTimeBlockShare` with the given member ids: unions their laid-out cell frames, then computes the
+        /// block's on-screen area share of the viewport and its FULL measured rendered height (the union rect's
+        /// height — the true extent the spine weights its mark by, independent of scroll position). `members` is
+        /// passed EXPLICITLY (not derived from the range) so a zoomed bucket's `members.first` is the bucket HEAD
+        /// the spine keys on, even though the flat range is newest-first within the cluster. Returns nil if none
+        /// of the items are laid out yet (a bucket just scrolled into existence is measured next scroll tick).
+        private func blockShare(members: [BlobID], itemIndices: Range<Int>, layout: UICollectionViewLayout,
+                                visibleTop: CGFloat, visibleBottom: CGFloat, viewport: CGFloat) -> ViewTimeBlockShare? {
+            var rect: CGRect?
+            for item in itemIndices {
+                guard let path = flatIndexPath(forItem: item),
+                      let attrs = layout.layoutAttributesForItem(at: path) else { continue }
+                rect = rect.map { $0.union(attrs.frame) } ?? attrs.frame
+            }
+            guard let r = rect else { return nil }
+            // Visible-area share = the block's on-screen vertical fraction of the viewport (the same area weighting
+            // the eager `blockAreaReporter` emits — a full-bleed block ~1.0, a half-scrolled one by its visible
+            // height, an off-screen one 0).
+            let top = max(visibleTop, r.minY)
+            let bottom = min(visibleBottom, r.maxY)
+            let visibleH = max(0, bottom - top)
+            let share = Double(visibleH / viewport)
+            return ViewTimeBlockShare(members: members, share: max(0, share), height: r.height)
         }
 
         /// Run the FEED → THUMB + visible-block share/height publish ONCE OUTSIDE a scroll — after the first
