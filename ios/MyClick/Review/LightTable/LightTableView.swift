@@ -988,10 +988,8 @@ struct LightTableView: View {
         return name == String(id.uuidString.prefix(8)) ? nil : name
     }
 
-    private func stripProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
-        ProvenanceOverlayPresentation.strip(isVisible: session.showProvenance, frame: frame,
-                                            clickName: provenanceClickName)
-    }
+    // (`stripProvenance` retired with the on-photo pill — the band computes its own always-on summary via
+    //  `bandProvenance`, independent of the toolbar toggle.)
 
     private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
         ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
@@ -1631,25 +1629,28 @@ var body: some View {
                         .allowsHitTesting(false)
                 }
             }
-            // Plain-video play/pause — OUTER overlay AFTER Streams/teleport so those bands cannot bury it,
-            // and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot starve it.
-            // Offset by `centreOffset` so the glyph sits on the lifted plate aperture (build 1593: a raw
-            // screen-centre mount parked the control in the Streams band). No VideoPlayer sheet.
+            // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band directly below the centred photo,
+            // carrying the Lens + Provenance tap-to-popup labels, the merged Status chip, and (for video / live)
+            // a play/pause + full-width scrubber row. An OUTER overlay AFTER Streams/teleport so those bands
+            // cannot bury it, and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot
+            // starve its controls (the reason the old in-aperture play/pause lived here too). Positioned over the
+            // strip the centred plate reserves at its aperture bottom — from the SAME `LightTableControlBandLayout`
+            // numbers the plate reserves with, so the reserved space and the band can never separate.
             .overlay(alignment: .center) {
-                if EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
-                    roomLit: roomLit,
-                    inspecting: inspecting != nil,
-                    hasPlayableVideo: centredPlayableVideoFrame != nil,
-                    surfaceReady: stripVideoSurface.isReady) {
-                    EmbeddedVideoPlayPauseControl(
-                        isPlaying: stripVideoSurface.isPlaying,
-                        surface: .strip,
-                        onToggle: { stripVideoSurface.togglePlayPause() }
-                    )
-                    .offset(y: EmbeddedVideoPlayPauseChrome.stripControlOffsetY(
-                        plateCentreOffsetY: centreOffset))
-                    .allowsHitTesting(!overlayBlocksUnderlyingHits)
-                    .zIndex(25)
+                // Hidden while a drag is live (paging / keep-cut) — the band is a fixed root overlay and must not
+                // slide out of sync with the moving plate. The plate keeps its RESERVED band space during the
+                // drag (it travels with the plate), so the band simply reappears on settle with no layout jump.
+                if centreBandVisible, !dragActive, let frame = current {
+                    let kind = centreBandPlaybackKind
+                    let bandH = LightTableControlBandLayout.bandHeight(playback: kind)
+                    let bandW = LightTableControlBandLayout.bandWidth(plateSize: plateSize, gutter: plateGutter)
+                    controlBand(for: frame, kind: kind)
+                        .frame(width: bandW, height: bandH)
+                        .offset(y: LightTableControlBandLayout.bandCentreOffsetY(
+                            plateCentreOffsetY: centreOffset, plateSize: plateSize,
+                            rebate: plateRebate, bandHeight: bandH))
+                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
+                        .zIndex(25)
                 }
             }
             // Build 899: the ROOT teleport coordinate space — encloses the strip negative AND the lanes AND the
@@ -2337,6 +2338,68 @@ var body: some View {
         return publishModel.isMyPhotos(destination)
     }
 
+    // MARK: - Control band (feat/lt-overlay-band) — chrome relocated off the photo into a static band below it
+
+    /// Whether the centred plate reserves band space AND the band overlay mounts. Inside the filmstrip `roomLit`
+    /// is always true (the reel only mounts when lit), so this is really "a centred photo, not inspecting, not
+    /// importing" — kept explicit so the plate content and the root overlay share ONE gate and cannot drift.
+    private var centreBandVisible: Bool {
+        current != nil && inspecting == nil && importProgress == nil && roomLit
+    }
+
+    /// The playback transport the band grows for the centred frame (still → none; plain video → video; Live →
+    /// live). Gated on `localMotionPlaybackAllowed` so a stricter destination lens (no honest local movie) shows
+    /// no transport; resolved purely from media flags so band height is stable per frame.
+    private var centreBandPlaybackKind: ControlBandPlaybackKind {
+        guard let frame = current, localMotionPlaybackAllowed else { return .none }
+        return ControlBandPlaybackKind.resolve(isVideo: frame.isVideo,
+                                               isLivePhoto: frame.isLivePhoto,
+                                               isRendering: frame.isRendering)
+    }
+
+    /// The band's total height for the centred frame — the height the centred plate reserves at its aperture
+    /// bottom and the height the root overlay draws.
+    private var centreBandHeight: CGFloat {
+        LightTableControlBandLayout.bandHeight(playback: centreBandPlaybackKind)
+    }
+
+    /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
+    /// always present; the old toggle-gated on-photo pill is retired). nil only when the frame carries no stamp.
+    private func bandProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
+        ProvenanceOverlayPresentation.strip(isVisible: true, frame: frame, clickName: provenanceClickName)
+    }
+
+    /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
+    /// Status chip (right), and the video / live playback row grown on top. The band is a ROOT overlay (mounted
+    /// below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot starve its
+    /// controls — the same discipline as the in-aperture play/pause (build 1594).
+    @ViewBuilder
+    private func controlBand(for frame: LightTableFrame, kind: ControlBandPlaybackKind) -> some View {
+        let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
+            (label: LensCornerLabel(activeLensName: model.activeLensName),
+             context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
+                                                 resolveName: { model.name(for: $0) }))
+        }
+        LightTableControlBand(
+            lens: lens,
+            provenance: bandProvenance(for: frame),
+            statusCounter: positionTop(frame),
+            statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
+            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
+            playbackKind: kind) {
+            switch kind {
+            case .none:
+                EmptyView()
+            case .video:
+                BandVideoPlaybackRow(controller: stripVideoSurface)
+            case .live:
+                BandLivePlaybackRow(frameID: frame.id, session: session, aperture: stripLiveAperture,
+                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                                    isFullResShutter: frame.keyPhotoIsFullResShutter)
+            }
+        }
+    }
+
     /// Load the centred plain video's obscured render into the film-strip aperture.
     private func syncStripEmbeddedVideo() {
         guard inspecting == nil, let frame = centredPlayableVideoFrame else {
@@ -2397,7 +2460,11 @@ var body: some View {
             && !frame.isRendering
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
-        NegativeTrimFrame(frameNumber: positionTop(at: index),
+        // The on-photo media+counter chip is SUPPRESSED on the centred plate (band-visible) — it is relocated
+        // into the control band's merged Status chip. Neighbours keep their own on-photo chip (they are not the
+        // editing canvas). "" draws no chip (see NegativeTrimFrame).
+        NegativeTrimFrame(frameNumber: (index == session.currentIndex && centreBandVisible)
+                            ? "" : positionTop(at: index),
                           positionLabel: positionBottom(at: index),
                           captureMode: CaptureMode.forLightTableMedia(
                             isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto)) {
@@ -2449,8 +2516,7 @@ var body: some View {
                                             engine: publishModel.lensEngine,
                                             frame: frame,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
-                                            showMarkers: session.showMarkers,
-                                            suppressMetadataChrome: session.removeMode)
+                                            showMarkers: session.showMarkers)
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
                             // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
                             // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
@@ -2466,22 +2532,9 @@ var body: some View {
                                  showMarkers: session.showMarkers)
                 )
             }()
-            // X2 redesign: provenance is an As Taken–style popup pill on the CURRENT plate only (not a baked
-            // watermark, not on neighbour plates). Toolbar toggle show/hides; content rebinds per photo.
-            let pictured: AnyView = {
-                guard StripCentrePlateProvenance.mountsOverlay(
-                    isCentre: index == session.currentIndex,
-                    hasSummary: stripProvenance(for: frame) != nil
-                ), let summary = stripProvenance(for: frame) else { return picture }
-                return AnyView(
-                    picture
-                        .overlay(alignment: .topLeading) {
-                            ProvenancePillView(summary: summary)
-                                .padding(6)
-                                .allowsHitTesting(false)
-                        }
-                )
-            }()
+            // feat/lt-overlay-band: the on-photo provenance pill is RETIRED — provenance is now a tap-to-popup
+            // label in the control band below the photo (see `controlBand`). The picture stays a clean canvas.
+            let pictured: AnyView = picture
             // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
             // aperture when a DoF/removal brush is armed for THIS photo. The strip pan is already gated on
             // `editToolArmed`; without this overlay the drag was a silent no-op. Uses strip fit-or-fill
@@ -2496,24 +2549,41 @@ var body: some View {
             // Do NOT gate on edit-stack depth — Applied edits must not disable the brush.
             let brushIdle = session.stripPendingRemoval == nil
                 && !session.removalFlow.isRemoving
-            if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
-                let img = frame.render ?? frame.displayRender
-                let imageSize = CGSize(width: img.width, height: img.height)
-                // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
-                // owns hit-testing; clip so fill-projection strokes don't paint into the rebates.
-                ZStack {
-                    pictured
-                    PersonBrushOverlay(imageSize: imageSize,
-                                       radiusFraction: session.brushRadiusFraction,
-                                       useStripProjection: true,
-                                       mask: $stripBrush) { mask in
-                        handleStripBrushStroke(mask, on: frame)
+            let centreCanvas = Group {
+                if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
+                    let img = frame.render ?? frame.displayRender
+                    let imageSize = CGSize(width: img.width, height: img.height)
+                    // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
+                    // owns hit-testing; clip so fill-projection strokes don't paint into the rebates.
+                    ZStack {
+                        pictured
+                        PersonBrushOverlay(imageSize: imageSize,
+                                           radiusFraction: session.brushRadiusFraction,
+                                           useStripProjection: true,
+                                           mask: $stripBrush) { mask in
+                            handleStripBrushStroke(mask, on: frame)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .clipped()
+                } else {
+                    pictured
                 }
-                .clipped()
+            }
+            // feat/lt-overlay-band: RESERVE the control band's height at the aperture bottom of the CENTRE plate
+            // so the photo lifts to make room. For a landscape/letterboxed photo the reclaimed strip was black
+            // anyway; a portrait photo shrinks slightly. The band itself is a root overlay (see `controlBand`),
+            // positioned over exactly this reserved strip from the SAME `LightTableControlBandLayout` numbers.
+            // Neighbours are untouched.
+            if index == session.currentIndex, centreBandVisible {
+                VStack(spacing: 0) {
+                    centreCanvas
+                    Color.clear
+                        .frame(height: centreBandHeight)
+                        .allowsHitTesting(false)
+                }
             } else {
-                pictured
+                centreCanvas
             }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
@@ -4624,8 +4694,6 @@ private struct LensedCentrePicture: View {
     let frame: LightTableFrame
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
-    /// Hide the corner "Lens: As Taken" chrome during Remove edit flow — it reads like a provenance watermark (X22).
-    var suppressMetadataChrome: Bool = false
 
     /// The veil only appears once a pending render has outlived this threshold, so a cache-warm or trivially
     /// fast resolve never flickers the veil in and out.
@@ -4697,20 +4765,9 @@ private struct LensedCentrePicture: View {
                 LensPendingVeil()
             }
         }
-        // The CORNER LENS LABEL (chip-polish package, 2026-07-08) — bottom-right of the photo, always
-        // present while the publish surface is mounted: "Lens: As Taken" (underlined value; tap opens the
-        // anchored contributing-Clicks popover — the recognition context at capture, names resolved
-        // locally) or "Lens: <Click name>" while a lens is active (plain, no popover). This replaces the
-        // old top "Viewing ..." caption in the Streams header, which is gone.
-        .overlay(alignment: .bottomTrailing) {
-            if !suppressMetadataChrome {
-                LensCornerLabelView(
-                    label: LensCornerLabel(activeLensName: model.activeLensName),
-                    context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
-                                                       resolveName: { model.name(for: $0) }))
-                    .padding(6)
-            }
-        }
+        // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo — the Lens control
+        // is now a tap-to-popup label in the control band below the photo (see `controlBand`), built from the
+        // same `model.activeLensName` + `frame.contributingClickIDs`. The picture stays a clean canvas.
         .task(id: key) { await drive(key) }
         // Treat the CURRENT lens render (id = its image identity) off the main actor. Cancellation on the
         // next change means a superseded treatment is never applied; the identity key means it could not be

@@ -190,13 +190,14 @@ private struct ContributingClicksPopover: View {
 
 // MARK: - Provenance band label (relocated provenance pill/toggle, tap-to-popup)
 
-/// The Provenance label: always present on the band, tap-to-popup. Its popover binds to the SAME
-/// `session.showProvenance` the (unchanged) floating-toolbar Provenance toggle drives, so tapping the label OR
-/// the toolbar toggle opens / closes the same transient popup — the old persistent on-photo provenance pill is
-/// retired. Shown only when the frame actually carries a provenance stamp.
+/// The Provenance label: always present on the band, tap-to-popup (transient, local state). This retires the old
+/// persistent on-photo provenance pill. The floating-toolbar Provenance toggle stays UNCHANGED and still drives
+/// `session.showProvenance` for the loupe's provenance overlay; on the strip the band label is the always-on
+/// affordance. Shown only when the frame actually carries a provenance stamp.
 struct ProvenanceBandLabel: View {
     let summary: ProvenanceOverlaySummary
-    @Binding var isPresented: Bool
+
+    @State private var showing = false
 
     private var content: ProvenancePillContent { ProvenancePillContent(summary: summary) }
 
@@ -207,8 +208,8 @@ struct ProvenanceBandLabel: View {
             .underline(true, color: .white.opacity(0.6))
             .lineLimit(1)
             .contentShape(Rectangle())
-            .onTapGesture { isPresented.toggle() }
-            .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            .onTapGesture { showing.toggle() }
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
                 ProvenanceBandPopover(content: content)
                     .presentationCompactAdaptation(.popover)
             }
@@ -357,7 +358,6 @@ struct BandLivePlaybackRow: View {
 struct LightTableControlBand<Playback: View>: View {
     let lens: (label: LensCornerLabel, context: ContributingClicksContext)?
     let provenance: ProvenanceOverlaySummary?
-    @Binding var provenancePresented: Bool
     let statusCounter: String
     let statusMode: CaptureMode
     let statusDot: LightTableStatusDot
@@ -379,7 +379,7 @@ struct LightTableControlBand<Playback: View>: View {
                     LensBandLabel(label: lens.label, context: lens.context)
                 }
                 if let provenance {
-                    ProvenanceBandLabel(summary: provenance, isPresented: $provenancePresented)
+                    ProvenanceBandLabel(summary: provenance)
                 }
                 Spacer(minLength: 8)
                 LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
