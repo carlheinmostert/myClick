@@ -1288,7 +1288,7 @@
           "featureBranch": "feat/rats-and-mice",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "On device test",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-rats-and-mice",
           "tests": [
             {
@@ -1302,7 +1302,7 @@
             "count": 36,
             "building": 2
           },
-          "notes": "Build 1635 device verdict: X38 STILL HANGS but PROGRESSED — Part A cleared the pre-stub size-loop; screen now crosses and the 'LT' nuclear stub paints, THEN wedges on the 2.5s auto-hydrate (LightTableView mount). Hang confirmed to be the Light Table hydrate (PublishContext.live + publish/video/live controllers + GeometryReader tree), not the ring nav / size loop. Next: reproduce hydrate hang on simulator to bisect the mount.",
+          "notes": "X38 hydrate freeze ROOT-CAUSED + FIXED (commit 70da31f5, build 1636 pending): runaway SwiftUI republish loop — StripLivePressCatcher.updateUIView fired onPressChanged(false) every pass on non-Live centred stills -> non-idempotent setPressing @Published false->false -> objectWillChange -> body -> updateUIView (~325/sec). Fix: edge-only cancel in updateUIView + idempotent setPressing. Sim-proven via -LightTablePublishRepro: republishes 3000/8s->0, main-thread CPU 99%->19%. Adversarial review: SHIP (loop broken, Live-Photo press-play preserved, disable-edge cancel preserved). Sibling-sweep thin (1 already-guarded suspect StreamGridView:206) — owed a rigorous re-run. Awaiting device install of 1636 for phone verdict.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md"
         },
@@ -1482,7 +1482,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1442408a",
+      "tip": "7617aa6f",
       "deviceBuild": null
     }
   ],
