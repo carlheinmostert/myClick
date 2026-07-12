@@ -1496,25 +1496,30 @@ struct StreamGridCellCore: View {
                     .strokeBorder(lit ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: lit ? 2 : 1))
 
-            if entry.side == .outbound {
-                Text("YOURS").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.black)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(isFeed ? 8 : 4)
-            }
-
+            // The per-cell "YOURS" tag is RETIRED — redundant with the Outbound / Inbound (Yours) toggle. Its
+            // old top-left slot is now free, so the select checkmark no longer needs to dodge it.
             if model.selectMode && model.isSelected(entry.id) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: isFeed ? 22 : 16, weight: .bold))
                     .foregroundStyle(Color.black, Color.white)
                     .padding(isFeed ? 8 : 4)
-                    .padding(.top, entry.side == .outbound ? (isFeed ? 22 : 16) : 0)
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
-            // PER-PHOTO STATE MNEMONIC (top-right) — unseen dot → seen heart → hidden heart+crossed-eye, shared
-            // with the feed/1-up and the cluster thumb. Feed-level cells get the interactive heart + unhide eye;
-            // zoomed-out thumbs get the compact non-interactive cue.
-            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed)
+            // LIVE — a CENTRE press-and-hold-to-play ring (the Live concentric rings wrapped in a racing ring),
+            // shown INSTEAD of a video's play/pause. Video keeps its existing centre play/pause inside
+            // `StreamProtectedMediaContent`; a photo shows neither. (Dormant until a Stream Live media-kind
+            // lands — see `StreamViewModel.livePhotoBlobIDs`.)
+            if model.cellCaptureMode(entry.id) == .live {
+                StreamLiveHoldRing(size: isFeed ? 64 : 40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // BOTTOM INFO BAR — media-type glyph + bucket position "# / total" + the state mnemonic (unseen dot
+            // → seen heart → hidden heart+crossed-eye), the last RELOCATED here from the old top-right corner.
+            // On every cell, both zoom zones. Feed cells keep the interactive heart + unhide eye; thumbs get the
+            // compact non-interactive cue (see `StreamCellInfoBar` / `StreamPhotoStateCorner`).
+            StreamCellInfoBar(model: model, entry: entry, isFeed: isFeed)
         }
         .opacity(model.photoTimelineOpacity(entry.id))
         .contentShape(Rectangle())
@@ -1568,7 +1573,10 @@ struct StreamGridCellBody: View {
         StreamGridCellCore(entry: entry, model: model, isFeed: isFeed)
             .overlay {
                 if isFeed {
+                    // Lift the metadata bean above the bottom info bar so the two bottom overlays STACK rather
+                    // than collide (the info bar owns the very bottom line).
                     StreamGridCellMetadataBean(entry: entry, model: model)
+                        .padding(.bottom, StreamCellInfoBar.feedHeight)
                 }
             }
     }

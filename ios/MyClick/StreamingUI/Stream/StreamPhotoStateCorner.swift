@@ -80,6 +80,11 @@ struct StreamPhotoStateCorner: View {
     /// Feed sizes render the interactive controls; thumbs render the compact non-interactive cue.
     var isFeed: Bool = true
 
+    /// INLINE placement (the grid cell's bottom info bar) drops the top-right corner framing + padding so the
+    /// cue can sit right-aligned inside an `HStack`; the default corner placement pins it top-trailing (the
+    /// feed/1-up + cluster thumb still use that). The glyph itself is identical either way.
+    var inline: Bool = false
+
     /// The heart's footprint at this size — the interactive `HeartButton` is a 22 glyph + 12 tap padding;
     /// the compact thumb heart is a 14 glyph in a 20 box. The unseen dot occupies the SAME footprint so the
     /// dot and the heart share the slot exactly (dot before seen, heart after).
@@ -94,10 +99,15 @@ struct StreamPhotoStateCorner: View {
     }
 
     var body: some View {
-        cluster
-            .padding(isFeed ? 8 : 4)
-            // Pin the cue top-trailing within the cell's `.topLeading` ZStack — exactly where the heart sat.
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
+        if inline {
+            // Right-aligned inside the info bar's HStack — no corner framing, the HStack owns placement.
+            cluster
+        } else {
+            cluster
+                .padding(isFeed ? 8 : 4)
+                // Pin the cue top-trailing within the cell's `.topLeading` ZStack — exactly where the heart sat.
+                .frame(maxWidth: .infinity, alignment: .topTrailing)
+        }
     }
 
     @ViewBuilder private var cluster: some View {
