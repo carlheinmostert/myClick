@@ -15,7 +15,8 @@ final class LightTableEditModeTests: XCTestCase {
     private final class PassDoF: DepthOfFieldRendering {
         var result: CGImage?
         func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
+                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?,
+                    faceOnlyStrangerRects: [CGRect]) -> DoFRenderOutcome? {
             result.map { DoFRenderOutcome(image: $0, tier: .segmentation) }
         }
     }
