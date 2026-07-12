@@ -170,6 +170,27 @@ final class StreamViewModel: ObservableObject {
 
     func decryptedVideoURL(_ id: BlobID) -> URL? { decryptedVideoURLs[id] }
 
+    /// Blobs the feed knows to be LIVE PHOTOS — the media-kind seam the grid cell's info-bar glyph + centre
+    /// hold-ring read. Kept parallel to `decryptedVideoURLs` so the cell's media type resolves off ONE model
+    /// surface. NOTE: no Stream delivery path marks a received blob as a Live Photo yet (the stream envelope
+    /// carries only still / video — PROTOCOL §8), so this is empty in production today; it is the honest,
+    /// ready seam for when a Live media-kind lands on the envelope/wire (a protocol change owned by that
+    /// feature, per "protocol spec first"). The UI's Live branch is dormant until then, not fabricated.
+    @Published private(set) var livePhotoBlobIDs: Set<BlobID> = []
+
+    /// Whether the feed knows this blob to be a Live Photo (drives the `.live` glyph + the hold-ring).
+    func isLivePhotoBlob(_ id: BlobID) -> Bool { livePhotoBlobIDs.contains(id) }
+
+    /// The media type a grid cell should render for a blob — resolved off the model's in-memory decrypt supply
+    /// through the SAME pure mapping the Light Table media chip uses (`CaptureMode.forLightTableMedia`, where
+    /// Live wins over plain video). Video is known once a protected movie URL is present; Live once the blob is
+    /// in `livePhotoBlobIDs`; otherwise it reads as a photo (including before decrypt). The cell observes the
+    /// model, so the glyph settles reactively as the decrypt lands.
+    func cellCaptureMode(_ id: BlobID) -> CaptureMode {
+        CaptureMode.forLightTableMedia(isVideo: decryptedVideoURLs[id] != nil,
+                                       isLivePhoto: isLivePhotoBlob(id))
+    }
+
     /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
     /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
     /// a duplicate fetch.
@@ -1805,25 +1826,50 @@ final class StreamViewModel: ObservableObject {
     /// grouping). The tuple shape `(key, entries)` is unchanged so the renderers + `BucketScrollID` are untouched;
     /// the `key` is the head's stable index in the newest-first order.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
+        // The spine + scrub label read GROUPING only when zoomed out; at the Feed floor there is no bucketing
+        // to draw, so `clusters()` keeps its long-standing empty-at-feed contract. The underlying grouping is
+        // itself zoom-INDEPENDENT (`dayPeriodGroups()`), shared with the grid cell's bucket position, so the
+        // two can never disagree about where a bucket starts.
         guard !isFeedLevel else { return [] }
-        // MEMOIZED on the visible id ORDER (#608). `clusters()` is read on every SwiftUI render of the spine
-        // (`spineMarks`, twice per body) AND every `updateUIView` section rebuild — during a scroll that is
-        // several bucketings per frame over an unchanged feed. Bucketing depends ONLY on the visible
-        // entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache key: any
-        // arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or zoom
-        // tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
+        return dayPeriodGroups()
+    }
+
+    /// The day-period grouping over the visible feed — INDEPENDENT of zoom (unlike `clusters()`, which returns
+    /// [] at the Feed floor). The single home for the Morning / Afternoon / Evening partition that BOTH the
+    /// spine + scrub label (`clusters()`) and the grid cell's "# / total" bucket position (`bucketPosition`)
+    /// read, so they can never drift.
+    ///
+    /// MEMOIZED on the visible id ORDER (#608). This grouping is read on every SwiftUI render of the spine
+    /// (`spineMarks`, twice per body), every `updateUIView` section rebuild, AND every visible grid cell's info
+    /// bar — during a scroll that is several bucketings per frame over an unchanged feed. Bucketing depends ONLY
+    /// on the visible entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache
+    /// key: any arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or
+    /// zoom tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
+    private func dayPeriodGroups() -> [(key: Int, entries: [StreamEntry])] {
         let vis = visible
         let ids = vis.map { $0.id }
-        if let cached = clustersCache, cached.ids == ids { return cached.clusters }
+        if let cached = dayPeriodGroupsCache, cached.ids == ids { return cached.groups }
         let result = StreamDayPeriodBucket.bucket(vis, time: { $0.uploadedAt })
             .map { (key: $0.key, entries: $0.elements) }
-        clustersCache = (ids, result)
+        dayPeriodGroupsCache = (ids, result)
         return result
     }
 
-    /// The `clusters()` memo (#608) — the last computed grouping keyed by the exact visible id order it was
-    /// computed from. Pure cache; never read directly.
-    private var clustersCache: (ids: [BlobID], clusters: [(key: Int, entries: [StreamEntry])])?
+    /// The item's 1-based position within its day-period bucket and the bucket's size — the "3 / 8" the grid
+    /// cell's bottom info bar shows so bucket boundaries stay legible in the continuous grid. Zoom-INDEPENDENT
+    /// (reads `dayPeriodGroups()`, so it works at the Feed floor too, where `clusters()` is empty). The day-
+    /// period buckets are contiguous runs of `visible` in feed order (the SAME partition `StreamBucketBoundaries`
+    /// walks), so the flat feed index maps straight onto the per-bucket counts via `StreamBucketPosition`. nil
+    /// if the id has left the visible feed. The memoized grouping keeps this cheap on an unchanged feed.
+    func bucketPosition(of id: BlobID) -> (index: Int, total: Int)? {
+        guard let itemIndex = visible.firstIndex(where: { $0.id == id }) else { return nil }
+        let counts = dayPeriodGroups().map { $0.entries.count }
+        return StreamBucketPosition.resolve(itemIndex: itemIndex, clusterCounts: counts)
+    }
+
+    /// The `dayPeriodGroups()` memo (#608) — the last computed grouping keyed by the exact visible id order it
+    /// was computed from. Pure cache; never read directly.
+    private var dayPeriodGroupsCache: (ids: [BlobID], groups: [(key: Int, entries: [StreamEntry])])?
 
     /// The header label for a day-period bucket — its relative day + period + count, e.g. "Today · Morning ·
     /// 3 photos", "Yesterday · Evening · 12 photos", or an older "Mon 6 · Afternoon · 3 photos" (with the year
