@@ -173,6 +173,29 @@
      "file": "docs/design/video-live-photo/video-live-photo-capture-and-light-table.md",
      "title": "Video & Live Photo — capture and Light Table UI",
      "desc": "The product/UI decisions that ride with ADR-0034 (video and Live Photo via async pocket-render). The three-way Photo/Video/Live selector in the FloatingToolPill with two redundant signals (pill indicator + the shutter changing look per mode) and mode-option icons that are miniatures of the shutter; the pill as a self-expanding multi-row capsule (one continuous outline + internal seam, never a detached slab) that mode/styles/key-photo/zoom all share, with StyleRackView migrating into it; setting a Live Photo's key photo in the loupe (contextual, Live-only, scrubbing the OBSCURED clip via the expanding row); and the per-item attention badge that carries consent changes, rolls up as one count to the Light Table entry and the app icon, needs tap-read-OK to clear, and gates DEVELOP — committing into Apple Photos (reveals re-hideable, revocations not). See ADR-0034."
+    },
+    {
+     "file": "docs/design/light-table-stream-overlay-spec.md",
+     "title": "Light Table + Stream overlay design",
+     "desc": "The rules for where every overlay lives on the two photo surfaces, across photo / video / Live. Governing principle: every overlay has a reserved zone, and media type only decides which overlays are present, never lets one evict another's zone (the structural fix for the Lens label lost behind the video Play/Pause). Edit vs view: the Light Table is an EDITING surface, so the image is a clean canvas (only content-anchored face markers touch it) and all system-placed controls live off the image in a static band below the photo — Lens and Provenance as tap-to-popup labels on the left, a merged status chip (counter + media glyph + seen/kept state) on the right, and a playback row that grows on top for video/Live (one band, internal seam, the FloatingToolPill grow-a-row grammar); the pill itself floats free. The Stream is a VIEWING surface, so overlays are allowed on the cell: a centre Play/Pause for video, a centre press-and-hold hold-ring for Live (rhyming with the ActionTile arm-confirm racing ring), and a one-line bottom info bar (media glyph + bucket # / total, left; state mnemonic, right). No per-cell YOURS tag (carried by the Outbound/Inbound toggle). Approved 2026-07-12; the shared home for worklines X52, X48, X49, and the YOURS removal."
+    },
+    {
+     "file": "docs/mockups/lt-control-band.html",
+     "title": "Light Table control band — diagram",
+     "desc": "Companion visual: the static control band below the Light Table photo, still vs video/Live. Shows the clean canvas (face markers only), the left Lens/Provenance tap-to-popup labels, the right merged status chip, the band using the letterbox black on a landscape shot, and the playback row growing on top for a clip with an internal seam. Theme-aware, house dark style.",
+     "badge": "diagram"
+    },
+    {
+     "file": "docs/mockups/stream-cell-overlay.html",
+     "title": "Stream cell overlays — diagram",
+     "desc": "Companion visual: the Stream cell across photo / video / Live — no centre control for a still, a centre Play/Pause for video, a centre hold-ring for Live — plus the one-line bottom info bar (media glyph + bucket # / total, left; state mnemonic unseen -> heart -> hidden eye, right) and the no-YOURS-tag note. Theme-aware, house dark style.",
+     "badge": "diagram"
+    },
+    {
+     "file": "docs/mockups/live-hold-ring.html",
+     "title": "Live hold-ring glyph — diagram",
+     "desc": "Companion visual: the anatomy of the Live cell's centre control — the standard Live concentric rings wrapped in an outer ring that races round while you press and hold to play (completing over the clip length, ~1.5s). Interactive (press and hold the ring), with Rest / Racing / Complete reference frames and the rhyme with the ActionTile arm-confirm racing ring. Theme-aware, house dark style.",
+     "badge": "diagram"
     }
    ]
   },

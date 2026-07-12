@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Live hold-ring glyph</title>
+<style>
+  :root{
+    color-scheme: dark light;
+    --bg:#0d0d0f; --fg:#e6e6ea; --muted:#9a9aa2; --faint:#74747c;
+    --panel:#141416; --panel2:#1b1b20; --line:#2b2b30;
+    --track:#33333b; --ink:#f2f2f4; --hub:#f2f2f4;
+    --accent:#5aa2e6; --amber:#e0a83e; --edge:#000;
+    --photo1:#7a746e; --photo2:#4f4a45;
+  }
+  @media (prefers-color-scheme: light){
+    :root{
+      --bg:#f4f4f7; --fg:#1c1c22; --muted:#63636c; --faint:#8b8b93;
+      --panel:#ffffff; --panel2:#eef0f3; --line:#d3d5db;
+      --track:#cfd1d8; --ink:#20222a; --hub:#20222a;
+      --accent:#2f6fbf; --amber:#b1791a; --edge:#c9ccd4;
+      --photo1:#9a938c; --photo2:#6f6963;
+    }
+  }
+  :root[data-theme="light"]{
+      --bg:#f4f4f7; --fg:#1c1c22; --muted:#63636c; --faint:#8b8b93;
+      --panel:#ffffff; --panel2:#eef0f3; --line:#d3d5db;
+      --track:#cfd1d8; --ink:#20222a; --hub:#20222a;
+      --accent:#2f6fbf; --amber:#b1791a; --edge:#c9ccd4;
+      --photo1:#9a938c; --photo2:#6f6963;
+  }
+  :root[data-theme="dark"]{
+      --bg:#0d0d0f; --fg:#e6e6ea; --muted:#9a9aa2; --faint:#74747c;
+      --panel:#141416; --panel2:#1b1b20; --line:#2b2b30;
+      --track:#33333b; --ink:#f2f2f4; --hub:#f2f2f4;
+      --accent:#5aa2e6; --amber:#e0a83e; --edge:#000;
+      --photo1:#7a746e; --photo2:#4f4a45;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--bg); color:var(--fg);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;
+    padding:1.6rem 1rem 3rem; display:flex; flex-direction:column; align-items:center;
+  }
+  h1{font-size:1.15rem; font-weight:600; letter-spacing:-0.01em; margin:0 0 .35rem; text-align:center}
+  p.caption{margin:0 0 1.7rem; color:var(--muted); font-size:.86rem; text-align:center; max-width:64ch}
+  .hero{
+    background:linear-gradient(160deg,var(--photo1),var(--photo2)); border:1px solid var(--edge);
+    border-radius:20px; padding:2rem; display:flex; flex-direction:column; align-items:center; gap:1rem;
+    width:100%; max-width:320px;
+  }
+  .hero .ring-wrap{position:relative; width:132px; height:132px; touch-action:none; cursor:pointer; user-select:none}
+  .hero svg{display:block; width:132px; height:132px}
+  .ring-race{transition:none}
+  .hint{font-size:.78rem; color:rgba(255,255,255,.92); font-weight:600; letter-spacing:.02em}
+  @media (prefers-color-scheme: light){ .hint{color:#fff} }
+  .pct{font-variant-numeric:tabular-nums}
+  .frames{display:flex; gap:1.6rem; flex-wrap:wrap; justify-content:center; margin-top:2.1rem; width:100%; max-width:720px}
+  .frame{display:flex; flex-direction:column; align-items:center; flex:1 1 150px; max-width:190px}
+  .frame .disc{width:96px; height:96px; border-radius:20px; background:var(--panel2); border:1px solid var(--line); display:flex; align-items:center; justify-content:center; margin-bottom:.6rem}
+  .frame .disc svg{display:block}
+  .frame .t{font-size:.8rem; font-weight:600}
+  .frame .d{font-size:.7rem; color:var(--muted); text-align:center; margin-top:.15rem}
+  .anatomy{margin-top:2.3rem; width:100%; max-width:720px; border-top:1px solid var(--line); padding-top:1.2rem;
+    display:grid; grid-template-columns:1fr 1fr; gap:.6rem 1.6rem}
+  .anatomy div{font-size:.8rem; color:var(--muted)}
+  .anatomy b{color:var(--fg); font-weight:600}
+  .anatomy .key{display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:middle}
+  .rhyme{margin-top:1.9rem; max-width:660px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:1rem 1.2rem; font-size:.82rem; color:var(--muted)}
+  .rhyme b{color:var(--fg)}
+  .rhyme .accent{color:var(--accent); font-weight:600}
+  @media (max-width:560px){ .anatomy{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+  <h1>The Live hold-ring glyph</h1>
+  <p class="caption">A Live cell's centre control. The standard Live concentric rings, wrapped in an outer ring that races round while you press and hold to play — completing over the clip length (about 1.5&nbsp;seconds). Release stops; a plain tap opens the loupe. Press and hold the ring below.</p>
+
+  <div class="hero">
+    <div class="ring-wrap" id="wrap" role="button" aria-label="Press and hold to play">
+      <svg viewBox="0 0 132 132" fill="none">
+        <!-- track -->
+        <circle cx="66" cy="66" r="52" stroke="var(--track)" stroke-width="5"/>
+        <!-- racing ring -->
+        <circle id="race" class="ring-race" cx="66" cy="66" r="52" stroke="var(--ink)" stroke-width="5"
+                stroke-linecap="round" transform="rotate(-90 66 66)"
+                stroke-dasharray="326.7" stroke-dashoffset="326.7"/>
+        <!-- Live concentric rings -->
+        <circle cx="66" cy="66" r="22" stroke="var(--ink)" stroke-width="4"/>
+        <circle cx="66" cy="66" r="8" fill="var(--hub)"/>
+      </svg>
+    </div>
+    <div class="hint" id="hint">hold to play &nbsp;·&nbsp; <span class="pct" id="pct">0%</span></div>
+  </div>
+
+  <div class="frames">
+    <div class="frame">
+      <div class="disc">
+        <svg width="60" height="60" viewBox="0 0 132 132" fill="none">
+          <circle cx="66" cy="66" r="52" stroke="var(--track)" stroke-width="5"/>
+          <circle cx="66" cy="66" r="22" stroke="var(--ink)" stroke-width="4"/>
+          <circle cx="66" cy="66" r="8" fill="var(--hub)"/>
+        </svg>
+      </div>
+      <div class="t">Rest</div>
+      <div class="d">Live rings only. Outer ring empty.</div>
+    </div>
+    <div class="frame">
+      <div class="disc">
+        <svg width="60" height="60" viewBox="0 0 132 132" fill="none">
+          <circle cx="66" cy="66" r="52" stroke="var(--track)" stroke-width="5"/>
+          <circle cx="66" cy="66" r="52" stroke="var(--ink)" stroke-width="5" stroke-linecap="round" transform="rotate(-90 66 66)" stroke-dasharray="326.7" stroke-dashoffset="130.7"/>
+          <circle cx="66" cy="66" r="22" stroke="var(--ink)" stroke-width="4"/>
+          <circle cx="66" cy="66" r="8" fill="var(--hub)"/>
+        </svg>
+      </div>
+      <div class="t">Racing</div>
+      <div class="d">Held — outer ring drawing round, a live progress readout.</div>
+    </div>
+    <div class="frame">
+      <div class="disc">
+        <svg width="60" height="60" viewBox="0 0 132 132" fill="none">
+          <circle cx="66" cy="66" r="52" stroke="var(--track)" stroke-width="5"/>
+          <circle cx="66" cy="66" r="52" stroke="var(--ink)" stroke-width="5" stroke-linecap="round" transform="rotate(-90 66 66)" stroke-dasharray="326.7" stroke-dashoffset="0"/>
+          <circle cx="66" cy="66" r="22" stroke="var(--ink)" stroke-width="4"/>
+          <circle cx="66" cy="66" r="8" fill="var(--hub)"/>
+        </svg>
+      </div>
+      <div class="t">Complete</div>
+      <div class="d">Ring full at clip end (~1.5s). Release resets.</div>
+    </div>
+  </div>
+
+  <div class="anatomy">
+    <div><b>Outer racing ring.</b> Draws 0&rarr;360&deg; over the clip length while held — the progress readout.</div>
+    <div><b>Live concentric rings.</b> The standard Live badge at the centre, so it reads as a Live Photo at rest.</div>
+    <div><b>Hub.</b> The solid centre dot of the Live mark.</div>
+    <div><b>Track.</b> The faint full circle the racing ring runs along.</div>
+  </div>
+
+  <div class="rhyme">
+    The press-and-hold-while-a-ring-races motion <span class="accent">deliberately rhymes with the ActionTile arm-confirm racing ring</span> — the same gesture the app already uses to confirm an armed action — so a myClick user reads the Live hold-ring as <b>native</b>, not a foreign media control. It is doubly legible: familiar as the platform's press-and-hold Live Photo gesture, and familiar as a myClick racing ring.
+  </div>
+
+<script>
+(function(){
+  var wrap = document.getElementById('wrap');
+  var race = document.getElementById('race');
+  var pct  = document.getElementById('pct');
+  var hint = document.getElementById('hint');
+  var CIRC = 326.7;
+  var DUR  = 1500;
+  var anim = null, raf = null, t0 = 0;
+  function tick(now){
+    if(!t0) t0 = now;
+    var p = Math.min(1, (now - t0)/DUR);
+    race.setAttribute('stroke-dashoffset', String(CIRC*(1-p)));
+    pct.textContent = Math.round(p*100)+'%';
+    if(p < 1){ raf = requestAnimationFrame(tick); }
+    else { hint.firstChild.textContent = 'playing '; }
+  }
+  function start(e){
+    if(e){ e.preventDefault(); }
+    stop(true);
+    t0 = 0; hint.firstChild.textContent = 'hold to play  ·  ';
+    raf = requestAnimationFrame(tick);
+  }
+  function stop(silent){
+    if(raf){ cancelAnimationFrame(raf); raf = null; }
+    race.setAttribute('stroke-dashoffset', String(CIRC));
+    pct.textContent = '0%';
+    if(!silent){ hint.firstChild.textContent = 'hold to play  ·  '; }
+  }
+  wrap.addEventListener('pointerdown', start);
+  window.addEventListener('pointerup', function(){ stop(false); });
+  wrap.addEventListener('pointerleave', function(){ stop(false); });
+  wrap.addEventListener('pointercancel', function(){ stop(false); });
+})();
+</script>
+</body>
+</html>

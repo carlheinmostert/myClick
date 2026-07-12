@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Light Table control band — still vs video/Live</title>
+<style>
+  :root{
+    color-scheme: dark light;
+    --bg:#0d0d0f; --fg:#e6e6ea; --muted:#9a9aa2; --faint:#74747c;
+    --panel:#141416; --panel2:#1b1b20; --strip:#0a0a0c; --line:#2b2b30; --seam:#42424a;
+    --chip:#23232a; --pill:#1d1d23; --photo1:#7a746e; --photo2:#5d5852; --island:#000;
+    --accent:#5aa2e6; --accent-ink:#0a0a0c; --amber:#e0a83e; --edge:#000;
+    --marker:#f2f2f4; --marker-obsc:#c9c9cf;
+  }
+  @media (prefers-color-scheme: light){
+    :root{
+      --bg:#f4f4f7; --fg:#1c1c22; --muted:#63636c; --faint:#8b8b93;
+      --panel:#ffffff; --panel2:#eef0f3; --strip:#20222a; --line:#d3d5db; --seam:#c3c5cd;
+      --chip:#e6e8ee; --pill:#eceef2; --photo1:#9a938c; --photo2:#7b746d; --island:#0b0d16;
+      --accent:#2f6fbf; --accent-ink:#ffffff; --amber:#b1791a; --edge:#c9ccd4;
+      --marker:#ffffff; --marker-obsc:#e7e7ec;
+    }
+  }
+  :root[data-theme="light"]{
+      --bg:#f4f4f7; --fg:#1c1c22; --muted:#63636c; --faint:#8b8b93;
+      --panel:#ffffff; --panel2:#eef0f3; --strip:#20222a; --line:#d3d5db; --seam:#c3c5cd;
+      --chip:#e6e8ee; --pill:#eceef2; --photo1:#9a938c; --photo2:#7b746d; --island:#0b0d16;
+      --accent:#2f6fbf; --accent-ink:#ffffff; --amber:#b1791a; --edge:#c9ccd4;
+      --marker:#ffffff; --marker-obsc:#e7e7ec;
+  }
+  :root[data-theme="dark"]{
+    --bg:#0d0d0f; --fg:#e6e6ea; --muted:#9a9aa2; --faint:#74747c;
+    --panel:#141416; --panel2:#1b1b20; --strip:#0a0a0c; --line:#2b2b30; --seam:#42424a;
+    --chip:#23232a; --pill:#1d1d23; --photo1:#7a746e; --photo2:#5d5852; --island:#000;
+    --accent:#5aa2e6; --accent-ink:#0a0a0c; --amber:#e0a83e; --edge:#000;
+    --marker:#f2f2f4; --marker-obsc:#c9c9cf;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--bg); color:var(--fg);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;
+    padding:1.6rem 1rem 3rem; display:flex; flex-direction:column; align-items:center;
+  }
+  h1{font-size:1.15rem; font-weight:600; letter-spacing:-0.01em; margin:0 0 .35rem; text-align:center}
+  p.caption{margin:0 0 1.6rem; color:var(--muted); font-size:.86rem; text-align:center; max-width:66ch}
+  .plates{display:flex; gap:2.4rem 3rem; flex-wrap:wrap; justify-content:center; width:100%; max-width:920px}
+  .plate{flex:1 1 300px; max-width:340px; min-width:270px; display:flex; flex-direction:column; align-items:center}
+  .plate-label{font-size:.82rem; font-weight:600; letter-spacing:.02em; margin-bottom:.7rem; color:var(--fg)}
+  .plate-label span{color:var(--muted); font-weight:400}
+  .phone{
+    width:100%; background:var(--panel); border:1px solid var(--edge); border-radius:30px;
+    padding:12px 12px 14px; position:relative; box-shadow:0 8px 30px rgba(0,0,0,.28);
+  }
+  .island{width:78px; height:17px; background:var(--island); border-radius:9px; margin:2px auto 12px}
+  .strip{background:var(--strip); border-radius:10px; padding:16px 0; display:flex; justify-content:center; position:relative}
+  .strip.lifted{padding:10px 0}
+  .photo{
+    width:88%; aspect-ratio:16/9; border-radius:5px; position:relative; overflow:hidden;
+    background:linear-gradient(150deg,var(--photo1),var(--photo2));
+  }
+  .facemark{position:absolute; width:30px; height:36px; border:2px solid var(--marker); border-radius:4px}
+  .facemark.obsc{border-color:var(--marker-obsc); border-style:dashed; background:rgba(120,120,128,.55); backdrop-filter:blur(2px)}
+  .toolpill{
+    position:absolute; left:14px; bottom:12px; height:22px; padding:0 12px; border-radius:11px;
+    background:var(--pill); border:1px solid var(--seam); display:flex; align-items:center; gap:5px;
+    box-shadow:0 3px 10px rgba(0,0,0,.35);
+  }
+  .toolpill i{width:3px; height:3px; border-radius:50%; background:var(--muted); display:block}
+  .float-note{position:absolute; left:8px; bottom:40px; font-size:.62rem; color:var(--accent); font-weight:600}
+  /* control band */
+  .band{margin-top:9px; background:var(--panel2); border:1px solid var(--line); border-radius:12px; overflow:hidden}
+  .playrow{display:flex; align-items:center; gap:12px; padding:11px 14px}
+  .pp{width:28px; height:28px; border-radius:50%; background:var(--chip); display:flex; align-items:center; justify-content:center; flex:0 0 auto}
+  .pp svg{display:block}
+  .scrub{flex:1 1 auto; height:4px; border-radius:2px; background:var(--seam); position:relative}
+  .scrub::before{content:""; position:absolute; left:0; top:0; height:100%; width:52%; border-radius:2px; background:var(--muted)}
+  .scrub::after{content:""; position:absolute; left:52%; top:50%; width:11px; height:11px; border-radius:50%; background:var(--fg); transform:translate(-50%,-50%)}
+  .seam{height:0; border-top:1px solid var(--seam)}
+  .labelrow{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 12px}
+  .labels{display:flex; flex-direction:column; gap:7px; align-items:flex-start}
+  .lbl{display:inline-flex; align-items:center; gap:6px; height:24px; padding:0 10px; border-radius:12px; background:var(--pill); border:1px solid var(--line); font-size:.72rem; color:var(--fg); white-space:nowrap}
+  .lbl u{text-decoration-color:var(--muted); text-underline-offset:2px}
+  .lbl .dot{width:5px; height:5px; border-radius:50%; background:var(--accent)}
+  .chip{display:inline-flex; align-items:center; gap:7px; height:30px; padding:0 11px; border-radius:15px; background:var(--chip); border:1px solid var(--line); flex:0 0 auto}
+  .chip .ct{font-size:.72rem; color:var(--fg); font-variant-numeric:tabular-nums}
+  .chip .g{width:15px; height:12px; border:1.5px solid var(--muted); border-radius:2px; display:flex; align-items:center; justify-content:center}
+  .chip .g svg{display:block}
+  .chip .st{width:9px; height:9px; border-radius:50%; background:var(--accent)}
+  /* zone captions */
+  .zone{margin-top:.55rem; font-size:.68rem; line-height:1.35; color:var(--muted); text-align:center}
+  .zone b{color:var(--accent); font-weight:600}
+  /* legend */
+  .legend{margin-top:2.4rem; max-width:760px; width:100%; border-top:1px solid var(--line); padding-top:1rem;
+    display:grid; grid-template-columns:1fr 1fr; gap:.55rem 1.6rem}
+  .legend div{font-size:.78rem; color:var(--muted)}
+  .legend b{color:var(--fg); font-weight:600}
+  @media (max-width:560px){ .legend{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+  <h1>Light Table control band — still vs video/Live</h1>
+  <p class="caption">The Light Table is an editing surface, so the image is a clean canvas — only face markers touch it. Every system-placed control lives in a static band below the photo. Media type only decides whether the band grows a playback row; it never lets one overlay evict another's zone.</p>
+
+  <div class="plates">
+    <!-- STILL -->
+    <div class="plate">
+      <div class="plate-label">Still photo <span>· band = one row</span></div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="strip">
+          <div class="photo">
+            <div class="facemark" style="left:22%; top:30%"></div>
+            <div class="facemark obsc" style="left:58%; top:34%"></div>
+            <div class="toolpill" title="FloatingToolPill"><i></i><i></i><i></i></div>
+            <div class="float-note">tool pill floats free</div>
+          </div>
+        </div>
+        <div class="band">
+          <div class="labelrow">
+            <div class="labels">
+              <span class="lbl">Lens: <u>As Taken</u></span>
+              <span class="lbl"><span class="dot"></span>Provenance</span>
+            </div>
+            <span class="chip">
+              <span class="ct">3/13</span>
+              <span class="g"><svg width="9" height="7" viewBox="0 0 9 7"><rect x="0.5" y="0.5" width="8" height="6" rx="1" fill="none" stroke="currentColor" stroke-width="1" opacity=".0"/><circle cx="3" cy="4.5" r="1.1" fill="currentColor"/><path d="M0.5 6 L3 3.5 L4.5 5 L6.5 2.8 L8.5 6 Z" fill="currentColor" opacity=".85"/></svg></span>
+              <span class="st"></span>
+            </span>
+          </div>
+        </div>
+        <div class="zone"><b>clean canvas</b> — only face markers · <b>band uses the letterbox black</b> below a landscape shot</div>
+      </div>
+    </div>
+
+    <!-- VIDEO / LIVE -->
+    <div class="plate">
+      <div class="plate-label">Video / Live <span>· band grows a playback row</span></div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="strip lifted">
+          <div class="photo">
+            <div class="facemark" style="left:22%; top:28%"></div>
+            <div class="facemark obsc" style="left:58%; top:32%"></div>
+          </div>
+        </div>
+        <div class="band">
+          <div class="playrow">
+            <span class="pp"><svg width="10" height="11" viewBox="0 0 10 11"><path d="M1 1 L9 5.5 L1 10 Z" fill="currentColor"/></svg></span>
+            <span class="scrub"></span>
+          </div>
+          <div class="seam"></div>
+          <div class="labelrow">
+            <div class="labels">
+              <span class="lbl">Lens: <u>As Taken</u></span>
+              <span class="lbl"><span class="dot"></span>Provenance</span>
+            </div>
+            <span class="chip">
+              <span class="ct">3/13</span>
+              <span class="g"><svg width="8" height="9" viewBox="0 0 8 9"><path d="M1 1 L7 4.5 L1 8 Z" fill="currentColor"/></svg></span>
+              <span class="st"></span>
+            </span>
+          </div>
+        </div>
+        <div class="zone"><b>photo lifts</b> to make room · <b>one band, internal seam</b> between the playback row and the labels/chip</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <div><b>Clean canvas.</b> Only face markers (content-anchored) sit on the image. No labels, counter, or playback over the picture.</div>
+    <div><b>Static control band.</b> Below the photo, always in the same place. The photo yields to the band, never the reverse.</div>
+    <div><b>Left — Lens &amp; Provenance.</b> Tap-to-popup labels; their popovers are transient and user-triggered, so a brief flash over the image is fine.</div>
+    <div><b>Right — status chip.</b> Photo counter + media-type glyph + seen/kept state dot, merged into one object.</div>
+    <div><b>Video / Live.</b> The band grows a playback row on top — play/pause + full-width scrubber — one continuous band with an internal seam (the FloatingToolPill grow-a-row grammar).</div>
+    <div><b>Tool pill floats free.</b> The FloatingToolPill is excluded from the band and floats wherever the user pulls it.</div>
+  </div>
+</body>
+</html>
