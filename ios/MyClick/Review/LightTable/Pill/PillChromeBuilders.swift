@@ -452,11 +452,13 @@ enum PillChromeBuilders {
         var selectOn: () -> Bool
         var setSelect: (Bool) -> Void
         var heartOn: () -> Bool
+        var heartCount: () -> Int          // X50 — how many the Heart filter would surface (badge; 0 hides)
         var setHeart: (Bool) -> Void
         var showHiddenOn: () -> Bool
+        var showHiddenCount: () -> Int      // X50 — how many hidden photos Show Hidden would reveal (badge; 0 hides)
         var setShowHidden: (Bool) -> Void
         var unseenOn: () -> Bool
-        var unseenCount: () -> Int
+        var unseenCount: () -> Int          // X50 — how many the Unseen filter would surface (badge; 0 hides)
         var setUnseen: (Bool) -> Void
         var clickChips: () -> [(id: String, name: String, on: Bool)]
         var toggleClick: (String) -> Void
@@ -513,6 +515,7 @@ enum PillChromeBuilders {
                     label: "Heart",
                     glyph: .sfSymbol(on: "heart.fill", off: "heart"),
                     statusKind: .onOff,
+                    badge: { i.heartCount() },
                     isOn: i.heartOn,
                     activate: { i.setHeart(!i.heartOn()) }
                 ),
@@ -522,6 +525,7 @@ enum PillChromeBuilders {
                     label: "Show hidden",
                     glyph: .sfSymbol(on: "eye", off: "eye.slash"),
                     statusKind: .onOff,
+                    badge: { i.showHiddenCount() },
                     isOn: i.showHiddenOn,
                     activate: { i.setShowHidden(!i.showHiddenOn()) }
                 ),

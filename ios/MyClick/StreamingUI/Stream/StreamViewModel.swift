@@ -1421,16 +1421,25 @@ final class StreamViewModel: ObservableObject {
     // MARK: Display-filtered visible set (the pills + the active side)
 
     var visible: [StreamEntry] {
+        displayFiltered(heart: heartFilterOn, unseen: unseenFilterOn, showHidden: showHiddenPhotos)
+            .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    /// The display-filter pipeline over the current side's loaded `entries`, PARAMETERISED by the three optional
+    /// toggles so BOTH the live `visible` set and each filter chip's preview count (X50) read ONE definition —
+    /// a chip's count can never disagree with the grid its filter produces. The always-on scope — the Click pills
+    /// (`hiddenClicks`) and the transient Live-Activity arrivals filter — is applied UNCONDITIONALLY; only Heart /
+    /// Unseen / Show Hidden vary. Unsorted (callers that need order sort; the counts don't).
+    private func displayFiltered(heart: Bool, unseen: Bool, showHidden: Bool) -> [StreamEntry] {
         entries
             .filter { !hiddenClicks.contains($0.clickID) }
-            .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
+            .filter { showHidden || !isPhotoHidden($0.id) }
             // HEART FILTER (Heart Slice A)
-            .filter { !heartFilterOn || effectiveHearted($0.id) }
+            .filter { !heart || effectiveHearted($0.id) }
             // UNSEEN FILTER (notification accumulation #51)
-            .filter { !unseenFilterOn || isUnseen($0.id) }
+            .filter { !unseen || isUnseen($0.id) }
             // TRANSIENT ARRIVALS FILTER (Live Activity Tap-to-View) — only the announced arrivals.
             .filter { arrivalsFilter?.contains($0.id) ?? true }
-            .sorted { $0.uploadedAt > $1.uploadedAt }
     }
 
     /// Whether an inbound photo is still unseen. Seen when ANY of: ViewTime > 0, hidden, or loved.
@@ -1444,6 +1453,40 @@ final class StreamViewModel: ObservableObject {
     /// and the app-icon badge rollup — destination count, not the filtered visible set.
     var inboundUnseenCount: Int {
         entries.filter { isUnseen($0.id) }.count
+    }
+
+    // MARK: Filter-chip preview counts (X50)
+    //
+    // Each Stream toolbar filter chip carries a badge PREVIEWING how many photos it would surface, so the user
+    // knows what to expect BEFORE tapping. Every count runs through the SAME `displayFiltered` pipeline `visible`
+    // uses, over the always-on scope (Click pills + arrivals), with ONLY that one filter engaged — so a chip's
+    // number can never disagree with the grid its filter produces, AND each chip's number is stable regardless of
+    // which OTHER toggles happen to be on. A zero count HIDES the badge (`PillNode` renders only when `> 0`).
+
+    /// How many photos the HEART filter would surface: hearted photos in scope (hidden photos excluded, matching
+    /// the default Show-Hidden-off view). Equals `visible.count` when Heart is the only optional toggle on.
+    var heartFilterPreviewCount: Int {
+        displayFiltered(heart: true, unseen: false, showHidden: false).count
+    }
+
+    /// How many photos the UNSEEN filter would surface: in-scope inbound unseen photos. FIX (X50): the chip badge
+    /// previously read `inboundUnseenCount`, which counts unseen across ALL Clicks (its job is the app-icon /
+    /// peanut rollup) and so OVER-COUNTED versus what the filter actually shows — the filter still honours the
+    /// hidden-Click pills. This scoped count equals `visible.count` when Unseen is the only optional toggle on.
+    var unseenFilterPreviewCount: Int {
+        displayFiltered(heart: false, unseen: true, showHidden: false).count
+    }
+
+    /// How many photos the SHOW HIDDEN filter would surface: the in-scope HIDDEN photos it would reveal. Show
+    /// Hidden REVEALS rather than narrows, so its preview is the count it ADDS (the hidden ones), which is exactly
+    /// `visible`(showHidden on) − `visible`(showHidden off). Counted directly here (one pass) over the same
+    /// always-on scope; a zero count hides the badge, so an unhidden feed shows no Show-Hidden badge.
+    var showHiddenFilterPreviewCount: Int {
+        entries
+            .filter { !hiddenClicks.contains($0.clickID) }
+            .filter { isPhotoHidden($0.id) }
+            .filter { arrivalsFilter?.contains($0.id) ?? true }
+            .count
     }
 
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
