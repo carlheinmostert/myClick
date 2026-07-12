@@ -336,7 +336,11 @@ enum PillFloat {
         canGoBack: Bool,
         capsuleWidth: CGFloat = 300
     ) -> CGFloat {
-        let back: CGFloat = canGoBack ? 42 : 0
+        // X47 — the back chevron is now inlined BESIDE the options row (see `PillL2Row`), not stacked on
+        // its own row above it, so a drilled submenu no longer adds a separate header row's worth of
+        // height. `canGoBack` is retained for call-site / test compatibility.
+        _ = canGoBack
+        let back: CGFloat = 0
         switch chrome {
         case .captionStatus:
             // PillL2Tile: 46 glyph + 8 gap + ~28 two-line labels + 20 vertical pad ≈ 102.

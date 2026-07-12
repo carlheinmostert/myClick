@@ -301,21 +301,29 @@ struct PillL2Row: View {
     }
 
     private var cloudBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if canGoBack { backButton.padding(.leading, 10).padding(.top, 8) }
-            PillL2MultiSelectCloud(nodes: nodes, maxWidth: maxWidth, onTap: onTap)
+        // X47 — back chevron inline at the leading edge of the chip cloud (shares the row band), not a
+        // lonely row above it. The cloud's width budget shrinks by the chevron column (10 lead + 34 chip
+        // + 6 spacing) so it never widens past L1 (l2-no-widen).
+        HStack(alignment: .top, spacing: 6) {
+            if canGoBack { backButton }
+            PillL2MultiSelectCloud(
+                nodes: nodes,
+                maxWidth: canGoBack ? max(0, maxWidth - 50) : maxWidth,
+                onTap: onTap
+            )
         }
+        .padding(.leading, canGoBack ? 10 : 0)
     }
 
     private var captionBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if canGoBack {
-                backButton
-                    .padding(.leading, 10)
-                    .padding(.top, 8)
-            }
-            // Centre tiles inside the L1-capped width (l2-no-widen). Leading pack left a strip of
-            // empty glass on the right when 3 caption tiles are narrower than L1 — the 1616 Fail look.
+        // X47 — the back chevron sits INLINE at the leading edge of the options row (top-aligned), not
+        // alone on its own row above them. It shares the tile band's height, so a drilled submenu no
+        // longer wastes a whole row of vertical space on a lonely chevron.
+        HStack(alignment: .top, spacing: 6) {
+            if canGoBack { backButton }
+            // Centre tiles inside the remaining width (l2-no-widen — the inline chevron only ever narrows
+            // the tile flow, never widens the panel). Leading pack left a strip of empty glass on the
+            // right when 3 caption tiles are narrower than L1 — the 1616 Fail look.
             PillFlowLayout(spacing: 6, lineSpacing: 10, rowAlignment: .center) {
                 ForEach(nodes) { node in
                     PillL2Tile(
@@ -327,9 +335,10 @@ struct PillL2Row: View {
                     )
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
     }
 
     private var backButton: some View {
