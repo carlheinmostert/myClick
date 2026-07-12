@@ -130,6 +130,10 @@ struct ClickMembersSubscreen: View {
     @State private var inviteFailure: String?
     @State private var confirmRevoke = false
     @State private var isCreatingInvite = false
+    /// Drives the mandatory photographer-role disclosure (ADR-0025). The "Request to be a photographer" button
+    /// opens it rather than requesting silently, so the viewer is told — before they opt in — that their account
+    /// email is stamped into every photo they take. Confirming sends the request; cancelling does nothing.
+    @State private var showPhotographerDisclosure = false
 
     init(clickID: UUID, category: ClickCategory, viewerIsAdmin: Bool, clickName: String,
          inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
@@ -334,6 +338,18 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text("The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.")
         }
+        // PHOTOGRAPHER EMAIL DISCLOSURE (ADR-0025) — the mandatory, non-silent opt-in. Shown when the viewer taps
+        // "Request to be a photographer", BEFORE the request is sent: they're told plainly that their account
+        // email is written into every photo they take. Confirming sends the request; cancelling does nothing.
+        .confirmationDialog("Your email goes on your photos",
+                            isPresented: $showPhotographerDisclosure, titleVisibility: .visible) {
+            Button("Request to be a photographer") {
+                Task { await model.requestCapture() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("When you're a photographer here, your account email is written into every photo you take — a quiet record of who took it. The people in your photos are never named; only you are. You can stop being a photographer whenever you like.")
+        }
         // A failed create / revoke fails loud, on its own alert so the message is exact.
         .alert("Couldn't do that",
                isPresented: Binding(get: { inviteFailure != nil },
@@ -418,8 +434,10 @@ struct ClickMembersSubscreen: View {
         case .none, .declined, .approved:
             // `.approved` shouldn't reach here (an approved member has canCapture = true, so the affordance
             // is hidden), but if it ever does we still offer the button rather than render nothing.
+            // The button opens the mandatory email-stamping disclosure (ADR-0025) rather than requesting
+            // silently — the request only fires after the viewer confirms in that dialog.
             Button("Request to be a photographer") {
-                Task { await model.requestCapture() }
+                showPhotographerDisclosure = true
             }
             .font(.callout)
             .buttonStyle(.borderless)

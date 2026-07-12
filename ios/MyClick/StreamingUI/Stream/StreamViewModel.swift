@@ -81,6 +81,13 @@ final class StreamViewModel: ObservableObject {
     /// the real path goes through `PHPhotoLibrary` add-only authorization + `performChanges`.
     private let photoSaver: PhotoSaving
 
+    /// Resolves the signed-in account's email for the downloaded copy's provenance accountability field
+    /// (ADR-0025). On Download the signed-in account is the RECIPIENT developing the shared copy into THEIR
+    /// library — the leak-boundary act — so per "use the signed-in account's email" it is their email that
+    /// stamps the copy they created. Injected for tests; production default reads the live GoTrue session.
+    /// `nil` when signed out / offline — the copy still develops (the stamp is a marker, not court-proof).
+    private let photographerEmail: () async -> String?
+
     /// The encrypted on-disk DISPLAY cache (Part a) — persists downsampled display copies across cold
     /// relaunch so a cache hit needs NO network and NO group-key recovery (PROTOCOL.md §8.x). `nil` on the
     /// mock path (the mock has no real bytes to cache) — the cache is meaningful only on the live encrypted
@@ -1045,10 +1052,12 @@ final class StreamViewModel: ObservableObject {
 
     init(api: StreamRelayApiClient, readState: ReadStateStore,
          photoSaver: PhotoSaving = PhotoLibrarySaver(),
+         photographerEmail: @escaping () async -> String? = { await Backend.auth.currentSession()?.user.email },
          displayCache: StreamDisplayCacheStore? = nil) {
         self.api = api
         self.readState = readState
         self.photoSaver = photoSaver
+        self.photographerEmail = photographerEmail
         self.displayCache = displayCache
         // Task C — seed the persisted filters BEFORE the publishers below could fire, so the first render
         // already shows the user's last direction / zoom / hidden-Click selection. Set the backing stored
@@ -1957,13 +1966,18 @@ final class StreamViewModel: ObservableObject {
                 // the entry's clear-face count; a precise obscured split from the face-region sidecar is a
                 // documented follow-up — the stamp is a marker, never court-proof, and degrades gracefully.)
                 let entry = entries.first(where: { $0.id == id })
+                // The signed-in account (this recipient) is developing the copy into their library — the
+                // leak-boundary act — so their email is the accountability stamp for the copy they created
+                // (ADR-0025; "use the signed-in account's email"). nil when signed out/offline — still develops.
+                let email = await photographerEmail()
                 let stamp = ProvenanceStamp(
                     mode: .capture,
                     clickIDs: entry.map { [$0.clickID] } ?? [],
                     kept: entry?.faceCount ?? 0,
                     obscured: 0,
                     timestamp: Date(),
-                    appVersion: Self.developAppVersion)
+                    appVersion: Self.developAppVersion,
+                    photographerEmail: email)
                 try await photoSaver.save(cg, stamp: stamp)
                 readState.markDownloaded(id)
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
