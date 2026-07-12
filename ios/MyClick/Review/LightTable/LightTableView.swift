@@ -53,20 +53,23 @@ import AVFoundation
 // safe areas). This replaces the old magic `stripLiftForStreams = 150` lift (ADR-0028) with proportions:
 //
 //   ┌─ No Man's Land  (7%)  — top of screen to just below the Dynamic Island
-//   ├─ B1            (2%)  — the gap ABOVE the film strip (laser table → strip top)
-//   ├─ Film strip    (~51%) — KEEPS its fixed 444pt height (the plate); the % is the OUTCOME on an 874pt glass
-//   ├─ b1            (2%)  — the gap BELOW the film strip; the GOVERNING RULE is b1 == B1
-//   └─ Streams UI    (~38%) — the rest; it grows UP to absorb the void the old fixed lift left below the strip
+//   ├─ B1            (7%)  — the gap ABOVE the film strip (laser table → strip top)
+//   ├─ Film strip    (51%) — KEEPS its fixed 444pt height (the plate); the % is the OUTCOME on an 874pt glass
+//   ├─ b1            (2%)  — the gap BELOW the film strip
+//   └─ Streams UI    (33%) — the rest; the strip slides down below the enlarged B1 gap and Streams takes the loss
 //
-// GOVERNING RULE: B1 == b1 (equal gaps above and below the strip). The old build lifted the strip a fixed 150pt
-// and docked the Streams UI hard to the screen bottom, which left a much larger gap below the strip than above it
-// (the "dead gap" Carl flagged). Here the strip's height is fixed and the gaps are symmetric BY CONSTRUCTION: the
-// strip band centres at `noMansLand + gap + stripHeight/2`, so its top edge sits `gap` below No Man's Land and its
-// bottom edge sits `gap` above the Streams UI — the two gaps are the same value, `gap`, with nothing to drift.
+// GOVERNING RULE (revised 2026-07-12 — the laser-balance revision): B1 == No Man's Land (the laser table is
+// centred between the Dynamic Island and the film strip). The laser sits at the BOTTOM of No Man's Land, so it
+// already carries 7% of air above it; B1 — the gap below it — grows to match at 7%, so the laser has equal air on
+// both sides. b1 (the tight gap below the strip) stays at 2% and is DELIBERATELY not part of this balance. This
+// supersedes the earlier B1 == b1 lock, which centred the STRIP rather than the laser. The strip band centres at
+// `noMansLand + gapAbove + stripHeight/2`, so its top edge sits `gapAbove` (B1, 7%) below No Man's Land and its
+// bottom edge sits `gapBelow` (b1, 2%) above the Streams UI.
 //
-// The strip (51%) and Streams (38%) shares are DERIVED, not independent inputs: with the strip pinned to 444pt and
-// the top three bands fixed by percentage, the Streams UI is simply `height − (noMansLand + gap + stripHeight + gap)`
-// — which lands at ~38% on a 874pt glass. Feed this the device-true full screen height (`deviceScreenSize.height`,
+// The strip (51%) and Streams (33%) shares are DERIVED, not independent inputs: with the strip pinned to 444pt and
+// the top three bands fixed by percentage, the Streams UI is simply `height − (noMansLand + gapAbove + stripHeight
+// + gapBelow)` — which lands at ~33% on a 874pt glass (the ~5% B1 grew by comes out of Streams, not the strip,
+// which keeps its full height and simply slides down). Feed this the device-true full screen height (`deviceScreenSize.height`,
 // captured behind the viewfinder's `.ignoresSafeArea()` backdrop), falling back to the measured `geo.size.height`
 // for previews / rigs that don't thread the device size.
 private struct LightTableBands {
@@ -77,23 +80,29 @@ private struct LightTableBands {
 
     /// No Man's Land — top of screen to just below the Dynamic Island.
     static let noMansLandShare: CGFloat = 0.07
-    /// The equal gap above (B1) and below (b1) the film strip. ONE value drives both, so B1 == b1 can't drift.
-    static let gapShare: CGFloat = 0.02
+    /// B1 — the gap ABOVE the film strip (laser table → strip top). The laser-balance revision (2026-07-12) grows
+    /// this to 7% so it equals No Man's Land: the laser is centred between the Dynamic Island and the strip.
+    static let gapAboveShare: CGFloat = 0.07
+    /// b1 — the tight gap BELOW the film strip (strip bottom → Streams UI). Stays at 2%; deliberately NOT part of
+    /// the laser balance.
+    static let gapBelowShare: CGFloat = 0.02
 
     /// No Man's Land height.
     var noMansLand: CGFloat { height * Self.noMansLandShare }
-    /// The gap value — B1 above the strip AND b1 below it (identical, by the governing rule).
-    var gap: CGFloat { height * Self.gapShare }
+    /// B1 — the gap above the strip (laser-balance: == No Man's Land).
+    var gapAbove: CGFloat { height * Self.gapAboveShare }
+    /// b1 — the tight gap below the strip.
+    var gapBelow: CGFloat { height * Self.gapBelowShare }
 
     /// The film strip's top edge in screen-y — below No Man's Land + the B1 gap.
-    var stripTop: CGFloat { noMansLand + gap }
+    var stripTop: CGFloat { noMansLand + gapAbove }
     /// The film strip's CENTRE in screen-y — the layout anchor for the plate (which is centre-positioned).
     var stripCentreY: CGFloat { stripTop + stripHeight / 2 }
     /// The film strip's bottom edge in screen-y.
     var stripBottom: CGFloat { stripTop + stripHeight }
 
-    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom (b1 == B1 == `gap`).
-    var streamsTop: CGFloat { stripBottom + gap }
+    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom.
+    var streamsTop: CGFloat { stripBottom + gapBelow }
     /// The Streams UI height — the rest of the screen below its top. Never negative (a pathologically short
     /// screen just yields a zero-height dock rather than a wrap-around, so the layout fails visibly-empty, not
     /// silently inverted).
@@ -545,8 +554,9 @@ struct LightTableView: View {
     private let takeBackLineInset: CGFloat = 66
     // PERCENTAGE-BAND LAYOUT (spec: docs/light-table-layout-spec.md). The old fixed `stripLiftForStreams = 150`
     // lift + a bottom-docked Streams UI left a much larger gap BELOW the strip than above it (the "dead gap").
-    // The lift is now DERIVED from the five vertical bands (`LightTableBands`) so the two gaps around the strip
-    // are equal by construction (B1 == b1). See `bands(for:)`, `stripLift(for:)`, and the body `centreOffset`.
+    // The lift is now DERIVED from the five vertical bands (`LightTableBands`): the strip centres on `stripCentreY`
+    // (below No Man's Land + the 7% B1 gap), so growing B1 slides the whole strip DOWN. See `bands(for:)`,
+    // `stripLift(for:)`, and the body `centreOffset`.
 
     /// The band model for a given reference height (the full glass height incl. safe areas). Uses the fixed
     /// plate height as the strip band; every other position falls out as a share of `height`.
@@ -1151,7 +1161,7 @@ var body: some View {
                 } else if roomLit {
                     // K18 — lift the empty cluster (glyph + "Nothing left on the table" + Import) UP to just
                     // NORTH of screen centre so it stands proud in its own space instead of crowding the Streams
-                    // UI docked in the lower ~38% of the glass. A fraction of the glass height above dead-centre.
+                    // UI docked in the lower ~33% of the glass. A fraction of the glass height above dead-centre.
                     // X38 — also gated on roomLit so dark first paint stays empty black.
                     emptyState
                         .offset(y: -geo.size.height * 0.14)
@@ -1583,8 +1593,8 @@ var body: some View {
                 // to publish. The old `DryingLine` is retired; its implementation file stays for reference.
                 //
                 // BAND LAYOUT: the rack no longer docks to the screen BOTTOM (which left the dead gap below the
-                // strip). It sits in the Streams band — its TOP at the b1 gap below the strip's RENDERED bottom
-                // (b1 == B1) and its height filling DOWN to the true glass bottom, so the band lands on ~38% of the
+                // strip). It sits in the Streams band — its TOP at the b1 gap (2%) below the strip's RENDERED
+                // bottom and its height filling DOWN to the true glass bottom, so the band lands on ~33% of the
                 // glass AS RENDERED (verified on sim under `-LTBandDiag`). `PublishBandRackMount` measures the
                 // overlay's global top to compute that fill; the rack then splits its band into a top header (16%)
                 // plus two equal halves (streams animation / Click polls), given the band height explicitly.
@@ -1600,14 +1610,16 @@ var body: some View {
                 if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
                     let boxH = geo.size.height
                     let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
-                    let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
-                    let streamsTopLocal = stripRenderedBottom + gapPx
+                    let gapBelowPx = refH * LightTableBands.gapBelowShare    // b1 (2%) — strip bottom → Streams top
+                    let gapAbovePx = refH * LightTableBands.gapAboveShare    // B1 (7%) — for the diag's No Man's Land reconstruction
+                    let streamsTopLocal = stripRenderedBottom + gapBelowPx
                     PublishBandRackMount(model: publishModel,
                                          frame: current,
                                          refH: refH,
                                          boxH: boxH,
                                          streamsTopLocal: streamsTopLocal,
-                                         gapPx: gapPx,
+                                         gapPx: gapBelowPx,
+                                         gapAbovePx: gapAbovePx,
                                          plateHeight: plateSize.height,
                                          roomLit: roomLit,
                                          width: geo.size.width,
@@ -5242,7 +5254,8 @@ private struct PublishBandRackMount: View {
     let refH: CGFloat
     let boxH: CGFloat
     let streamsTopLocal: CGFloat
-    let gapPx: CGFloat
+    let gapPx: CGFloat            // b1 (2%) — the gap below the strip
+    let gapAbovePx: CGFloat      // B1 (7%) — the gap above the strip, for the diagnostic's No Man's Land reconstruction
     let plateHeight: CGFloat
     let roomLit: Bool
     let width: CGFloat
@@ -5276,7 +5289,7 @@ private struct PublishBandRackMount: View {
                 // heights + their % of the full glass, so the render is verified against the spec rather than
                 // trusting the abstract math (the whole point of this pass).
                 .modifier(LTBandDiagnostic(refH: refH, boxH: boxH, boxMinY: boxMinY,
-                                           streamsTopLocal: streamsTopLocal, gapPx: gapPx,
+                                           streamsTopLocal: streamsTopLocal, gapPx: gapPx, gapAbovePx: gapAbovePx,
                                            rackHeight: rackHeight, plateHeight: plateHeight))
         }
         // Fill the host overlay region so the GeometryReader measures the whole box, and pin to the top-leading so
@@ -5288,8 +5301,8 @@ private struct PublishBandRackMount: View {
 // MARK: - LTBandDiagnostic — the RENDERED-band verification probe (spec: light-table-layout-spec.md)
 //
 // The prior band pass verified only the ABSTRACT math (bands off the full glass) and never confirmed the RENDERED
-// result, so a safe-area mapping bug shipped: the Streams band rendered ~35% (spec 38%), the internal halves were
-// unequal, and a dead gap sat at the bottom. This probe closes that gap. Under `-LTBandDiag` (DEBUG + launch-arg,
+// result, so a safe-area mapping bug shipped: the Streams band rendered a few points shy of its spec share, the
+// internal halves were unequal, and a dead gap sat at the bottom. This probe closes that gap. Under `-LTBandDiag` (DEBUG + launch-arg,
 // dormant in every normal run) it dumps the ACTUAL rendered band heights (derived from the SAME measured global
 // geometry the layout uses) and each band's % of the FULL GLASS, so the render can be read against the spec.
 //
@@ -5300,7 +5313,8 @@ private struct LTBandDiagnostic: ViewModifier {
     let boxH: CGFloat            // the overlay's content-rect (safe-area-reduced) height
     let boxMinY: CGFloat         // the overlay's measured global top (content-rect origin, below the DI)
     let streamsTopLocal: CGFloat // the rack top in box-local y (strip bottom + b1)
-    let gapPx: CGFloat           // B1 == b1, a share of the full glass
+    let gapPx: CGFloat           // b1 (2%) — the gap below the strip, a share of the full glass
+    let gapAbovePx: CGFloat      // B1 (7%) — the gap above the strip, a share of the full glass
     let rackHeight: CGFloat      // the rack's actual rendered height
     let plateHeight: CGFloat
 
@@ -5330,17 +5344,17 @@ private struct LTBandDiagnostic: ViewModifier {
         let stripBottomGlobal = rackTopGlobal - gapPx                 // strip bottom = rack top − b1
         let stripTopGlobal = stripBottomGlobal - plateHeight          // strip top edge
         let b1AboveGlobal = stripTopGlobal                            // No Man's Land + B1 span (glass top → strip top)
-        let noMansLand = max(0, b1AboveGlobal - gapPx)               // No Man's Land = (glass top → strip top) − B1
+        let noMansLand = max(0, b1AboveGlobal - gapAbovePx)         // No Man's Land = (glass top → strip top) − B1 (7%)
         let b1Below = rackTopGlobal - stripBottomGlobal              // strip bottom → rack top (== gapPx by construction)
         func pct(_ v: CGFloat) -> String { String(format: "%.1f%%", Double(v / refH) * 100) }
 
         print("""
         [LTBandDiag] === RENDERED bands (share of full glass \(Int(refH))pt; overlay box \(Int(boxH))pt at global-y \(Int(boxMinY))) ===
         [LTBandDiag] No Man's Land: \(Int(noMansLand))pt  \(pct(noMansLand))   (spec 7%)
-        [LTBandDiag] B1 (gap above): \(Int(gapPx))pt  \(pct(gapPx))   (spec 2%)
+        [LTBandDiag] B1 (gap above): \(Int(gapAbovePx))pt  \(pct(gapAbovePx))   (spec 7%, == No Man's Land)
         [LTBandDiag] Film strip:    \(Int(plateHeight))pt  \(pct(plateHeight))   (spec 51%)
-        [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%, must == B1)
-        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 38%)
+        [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%)
+        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 33%)
         [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
         [LTBandDiag] --- Streams internals (header 16% of band, then two EQUAL halves) ---
         [LTBandDiag] header: \(Int(rackHeight * 0.16))pt  |  each half: \(Int((rackHeight - rackHeight * 0.16) / 2))pt
