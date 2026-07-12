@@ -530,4 +530,82 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(secs[lone] ?? 0, 0.4, accuracy: 1e-9)
         for b in bucket { XCTAssertEqual(secs[b] ?? 0, 0.15, accuracy: 1e-9, "0.6/4 == 0.15 each") }
     }
+
+    // MARK: The ZOOMED grid accrues ViewTime area-weighted (revert of the 1-up-only cap, per ADR-0022 §2.6 spec)
+
+    func test_zoomedGrid_accruesViewTime_areaWeighted_notCappedToFeed() async throws {
+        // ADR-0022 §2.6: accrual is area-weighted across ALL on-screen photos at EVERY zoom level ("one of seven
+        // tiled earns ~1/7"). Before the revert `effectiveAreaShares` gated accrual to the Feed floor
+        // (`guard isFeedLevel`), so dwelling on the zoomed grid earned nothing. Now the per-bucket per-photo
+        // shares `setVisibleBlocks` computes into `currentAreaShares` at a zoomed rung are what the sampler
+        // accrues. `effectiveAreaShares` is private, so drive the PUBLIC ViewTime path (the same observable
+        // sampler seam the peek test uses) and assert a zoomed bucket member ACTUALLY accrues.
+        let click = UUID()
+        let cache = try makeCache()
+        let bucket = (0..<4).map { _ in UUID() }
+        for id in bucket {
+            try cache.store(blobID: id, displayJPEG: bytes(0x91), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let api = CountingFakeRelay(entries: bucket.map { entry($0, click: click, at: Date()) })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // ZOOM OUT to a non-Feed rung — the exact configuration the old `isFeedLevel` guard blocked.
+        vm.setRung(3)
+        XCTAssertFalse(vm.isFeedLevel, "precondition: we are on the ZOOMED grid, not the Feed floor")
+
+        // What the Stream view publishes each layout at zoom: one bucket block covering the viewport, whose share
+        // the model splits evenly across the four members (0.25 each) into `currentAreaShares`.
+        vm.setVisibleBlocks([ViewTimeBlockShare(members: bucket, share: 1.0, height: 200)])
+
+        // Open all gates so the sampler is eligible, then let the ~1 Hz timer tick.
+        vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
+        try await waitFor(timeout: 5) { vm.viewTimeSeconds(bucket[0]) > 0 }
+        for id in bucket {
+            XCTAssertGreaterThan(vm.viewTimeSeconds(id), 0,
+                                 "every on-screen bucket photo accrues ViewTime at zoom — NOT capped to the Feed floor")
+        }
+    }
+
+    func test_selectMode_accruesNothing_evenZoomedWithVisibleBlocks() async throws {
+        // The one exclusion the revert KEEPS: SELECT mode (a deliberate multi-pick, not looking) accrues nothing,
+        // even zoomed with visible blocks set. Proven on ONE live timeline: select ON earns 0 across several
+        // ticks, then select OFF earns immediately — showing the sampler timer was ticking the whole time, so the
+        // select-ON zero was the exclusion (`guard !selectMode`), not a dead timer.
+        let click = UUID()
+        let cache = try makeCache()
+        let bucket = (0..<3).map { _ in UUID() }
+        for id in bucket {
+            try cache.store(blobID: id, displayJPEG: bytes(0x92), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let api = CountingFakeRelay(entries: bucket.map { entry($0, click: click, at: Date()) })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setRung(3)
+        vm.setVisibleBlocks([ViewTimeBlockShare(members: bucket, share: 1.0, height: 200)])
+        vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
+
+        // SELECT ON — accrual must be suppressed. Give the ~1 Hz timer a couple of ticks' worth of wall-clock.
+        vm.setSelectMode(true)
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        for id in bucket {
+            XCTAssertEqual(vm.viewTimeSeconds(id), 0, "SELECT mode accrues nothing — even zoomed with blocks set")
+        }
+
+        // SELECT OFF — accrual resumes at once, proving the sampler timer was alive during the select-ON window.
+        vm.setSelectMode(false)
+        try await waitFor(timeout: 5) { vm.viewTimeSeconds(bucket[0]) > 0 }
+        XCTAssertGreaterThan(vm.viewTimeSeconds(bucket[0]), 0,
+                             "clearing SELECT resumes accrual immediately — the exclusion, not a dead timer, held it at 0")
+    }
+
+    /// Poll `cond` until true or `timeout`, so a test can await the real ~1 Hz sampler timer (mirrors the helper
+    /// the wave-2 sampler tests use).
+    private func waitFor(timeout: TimeInterval = 2, _ cond: @escaping () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !cond() {
+            if Date() > deadline { XCTFail("waitFor timed out"); return }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+    }
 }

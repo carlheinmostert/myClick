@@ -462,13 +462,17 @@ final class StreamViewModel: ObservableObject {
     /// (not `@Published` — only the sampler reads it, every tick).
     private var currentAreaShares: [ViewTimeAreaShare] = []
 
-    /// The area shares the sampler ACTUALLY accrues against this tick. Single-photo attention modes accrue;
-    /// navigation / overview / selection grids do not. Peek and Focus funnel 100% to the active photo. The
-    /// feed floor keeps its measured one-column area weighting. Any zoomed-out grid returns no shares.
+    /// The area shares the sampler ACTUALLY accrues against this tick. Accrual is AREA-WEIGHTED across ALL
+    /// on-screen photos at EVERY zoom level (ADR-0022 §2.6 spec): the feed floor accrues each row by its
+    /// measured one-column area, and the zoomed-out grid accrues every on-screen photo by its per-bucket
+    /// area share (one of seven tiled earns ~1/7) — the per-bucket per-photo shares `setVisibleBlocks`
+    /// computes into `currentAreaShares` at any rung, feed or zoomed. Peek and Focus funnel 100% to the
+    /// active photo. Only SELECT mode (a deliberate multi-pick, not looking) and an OFF-SCREEN Stream
+    /// (`currentAreaShares` cleared) accrue nothing.
     private var effectiveAreaShares: [ViewTimeAreaShare] {
         if let id = peekedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
         if let id = streamFocusedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
-        guard isFeedLevel, !selectMode else { return [] }
+        guard !selectMode else { return [] }
         return currentAreaShares
     }
 
