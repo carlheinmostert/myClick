@@ -239,6 +239,20 @@ struct LightTableView: View {
     /// Filmstrip brush stroke in progress (#676). Shared by DoF refine + removal erase on the centre
     /// plate; seeded when DoF brush arms, cleared on disarm / mode switch / stroke resolve.
     @State private var stripBrush = PersonBrushMask()
+
+    // MARK: X60 — the strip removal ARM-CONFIRM ring state (REPLACES the retired centre-screen modal confirm CARD)
+
+    /// Whether the strip removal tile is ARMED (first tap taken, awaiting the confirm tap). The SHARED `ActionTile`
+    /// ring renders off this + `stripRemovalArmProgress`, EXACTLY as the loupe's removal ring and the tool-card
+    /// Develop / Shred actions do — the component is reused, never reinvented. Carl: NO modal confirms anywhere.
+    @State private var stripRemovalArmed = false
+    /// The armed countdown ring's raced fraction (0→1), driven by `stripRemovalArmTask`. Pinned FULL (static) under
+    /// reduce-motion, mirroring the pill and the loupe.
+    @State private var stripRemovalArmProgress: CGFloat = 0
+    /// The wall-clock countdown that races the ring and auto-DISARMS at the end (it never removes on its own — only
+    /// the confirm tap does). Cancelled on confirm / cancel / re-arm / pending-cleared. Mirrors the loupe: the host
+    /// owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    @State private var stripRemovalArmTask: Task<Void, Never>?
     /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
     /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
     /// SAME identify / blur menu the loupe shows pops IN PLACE on the strip. Holds the frame id, the detected
@@ -1249,6 +1263,12 @@ var body: some View {
                 if inspecting == nil, importProgress == nil, roomLit {
                     stripRemovalChrome(screen: geo.size, safeArea: effectiveSafeArea(geo.safeAreaInsets))
                         .allowsHitTesting(!overlayBlocksUnderlyingHits)
+                        // X60 — whenever the pending removal clears from ANY path (confirm auto-clears it, Cancel,
+                        // mode reset, surface deactivate), tear down the armed ring + its countdown so no task
+                        // dangles and the ring never lingers armed with nothing pending.
+                        .onChange(of: session.stripPendingRemoval) { _, pending in
+                            if pending == nil { disarmStripRemoval() }
+                        }
                 }
 
                 // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
@@ -2684,62 +2704,33 @@ var body: some View {
                 .accessibilityIdentifier("remove.hint.strip")
         }
 
-        if let pending = session.stripPendingRemoval {
-            let cardW = min(320, screen.width - 48)
-            let frame = RemovalFlowController.confirmFrame(
-                cardSize: CGSize(width: cardW, height: 150), container: screen, safeArea: safeArea)
-            let title: String = {
-                switch pending {
-                case .face(_, let faceID):
-                    let faces = (session.frames.first(where: { $0.id == pending.photoID })?.faces ?? [])
-                        .map(FaceBridge.face)
-                    let name = faces.first(where: { $0.id == faceID }).flatMap { face -> String? in
-                        let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
-                    }
-                    return RemovalConfirmCopy.title(personName: name)
-                case .trace:
-                    return RemovalConfirmCopy.title(personName: nil)
+        // X60 — the strip removal ARM-CONFIRM RING. REPLACES the retired centre-screen modal confirm CARD (the
+        // strip twin of the loupe's X54 conversion). Once a target resolves, the SHARED `ActionTile` ring appears
+        // centred (the SAME two-tap arm→confirm the loupe removal + the tool-card Develop / Shred actions use —
+        // reused, never reinvented): the first tap ARMS it (a ~3s countdown ring + the NAMED "Tap again to remove
+        // Alex" cue), a second tap within the window CONFIRMS and runs the erase; the window elapsing auto-DISARMS
+        // (it never removes on its own). A plain Cancel sits below — the honest escape hatch, no modal trap.
+        // Centred by the same UNIT-TESTED `RemovalFlowController.confirmFrame`. Carl: NO modal confirms anywhere.
+        if session.stripPendingRemoval != nil {
+            let ringCentre = RemovalFlowController.confirmFrame(
+                cardSize: CGSize(width: 120, height: 150), container: screen, safeArea: safeArea)
+            VStack(spacing: 12) {
+                ActionTile(tool: stripRemovalActionTile,
+                           isArmed: stripRemovalArmed,
+                           armProgress: stripRemovalArmProgress,
+                           reduceMotion: reduceMotion,
+                           onTap: handleStripRemovalTileTap)
+                Button { session.cancelStripRemoval() } label: {
+                    Text("Cancel")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                        .contentShape(Rectangle())
                 }
-            }()
-            VStack(spacing: 14) {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    Button { session.cancelStripRemoval() } label: {
-                        Text("Cancel")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(.white.opacity(0.14), in: Capsule())
-                            .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.cancel.strip")
-                    Button {
-                        Task { @MainActor in await session.confirmStripRemoval() }
-                    } label: {
-                        Label("Remove", systemImage: "person.slash.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.accentColor, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.confirm.strip")
-                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("remove.cancel.strip")
             }
-            .padding(.horizontal, 20).padding(.vertical, 18)
-            .frame(width: cardW)
-            .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(.white.opacity(0.16), lineWidth: 1))
-            .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
-            .position(x: frame.midX, y: frame.midY)
+            .position(x: ringCentre.midX, y: ringCentre.midY)
             .transition(.opacity.combined(with: .scale(scale: 0.94)))
             .accessibilityIdentifier("remove.confirmBar.strip")
         }
@@ -2762,6 +2753,92 @@ var body: some View {
             .transition(.opacity)
             .accessibilityIdentifier("remove.spinner.strip")
         }
+    }
+
+    // MARK: X60 — the strip removal ARM-CONFIRM ring (the SHARED ActionGate/ActionTile two-tap gate)
+
+    /// The recognised person's name under the strip's pending removal, or nil (a stranger, an undetected trace, or
+    /// nothing pending). Names the arm-confirm cue ("Tap again to remove Alex") — the same NAMED confirm the modal
+    /// card carried, preserved through the ring that REPLACED it.
+    private var stripRemovalTargetName: String? {
+        guard case let .face(photoID, faceID)? = session.stripPendingRemoval else { return nil }
+        let faces = (session.frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        return faces.first(where: { $0.id == faceID }).flatMap { face -> String? in
+            let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
+        }
+    }
+
+    /// The strip removal ARM-CONFIRM tile — a `PillTool` action fed to the SHARED `ActionTile` ring, the SAME
+    /// two-tap arm→confirm affordance the loupe removal + the tool-card Develop / Shred actions use. It REPLACES
+    /// the modal confirm card: no centre-screen dialog, just tap-to-arm then tap-to-remove. `activate` is empty on
+    /// purpose — the host (`handleStripRemovalTileTap`) runs `confirmStripRemoval()` on the gate's FIRE transition,
+    /// so the tile is a pure renderer. The confirm cue carries the named copy ("Tap again to remove Alex").
+    private var stripRemovalActionTile: PillTool {
+        PillTool(id: "strip.removePerson",
+                 glyph: "person.slash.fill",
+                 label: "Remove",
+                 kind: .action,
+                 requiresConfirm: true,
+                 isEnabled: { true },
+                 confirmCuePrefix: RemovalConfirmCopy.armedCue(personName: stripRemovalTargetName),
+                 activate: {})
+    }
+
+    /// A tap on the strip removal arm-confirm tile. Routes through the SAME pure `ActionGate` the pill + loupe use:
+    /// the first tap ARMS (starts the countdown ring), a second tap within the window FIRES `confirmStripRemoval()`.
+    /// The tile is always enabled while pending (a resolved target is, by definition, actionable).
+    private func handleStripRemovalTileTap() {
+        switch ActionGate.tap(isArmed: stripRemovalArmed, isEnabled: true) {
+        case .ignore:
+            return
+        case .arm:
+            armStripRemoval()
+        case .fire:
+            disarmStripRemoval()
+            Haptics.shutter()
+            Task { @MainActor in await session.confirmStripRemoval() }
+        }
+    }
+
+    /// ARM the strip removal tile: light haptic, race the ring over the ~3s window, auto-DISARM at the end (it
+    /// NEVER removes on its own — only the confirm tap does). Reduce-motion pins the ring FULL (static). Mirrors
+    /// the loupe's `armRemoval`; the host owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    private func armStripRemoval() {
+        disarmStripRemoval()
+        stripRemovalArmed = true
+        Haptics.tap()
+        if reduceMotion {
+            stripRemovalArmProgress = 1
+            stripRemovalArmTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(ActionGate.armWindowSeconds))
+                guard !Task.isCancelled else { return }
+                disarmStripRemoval()
+            }
+            return
+        }
+        stripRemovalArmProgress = 0
+        stripRemovalArmTask = Task { @MainActor in
+            let steps = 60
+            let total = ActionGate.armWindowSeconds
+            let stepNanos = UInt64(total / Double(steps) * 1_000_000_000)
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNanos)
+                if Task.isCancelled { return }
+                withAnimation(.linear(duration: total / Double(steps))) {
+                    stripRemovalArmProgress = CGFloat(i) / CGFloat(steps)
+                }
+            }
+            if !Task.isCancelled { disarmStripRemoval() }
+        }
+    }
+
+    /// Tear down the armed state + its countdown (confirm / cancel / window elapsed / re-arm / pending-cleared).
+    private func disarmStripRemoval() {
+        stripRemovalArmTask?.cancel()
+        stripRemovalArmTask = nil
+        stripRemovalArmed = false
+        stripRemovalArmProgress = 0
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket
