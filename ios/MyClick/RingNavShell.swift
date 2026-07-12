@@ -646,11 +646,17 @@ struct RingNavShell: View {
                 LightTableOpenTrace.complete("stub.alreadyHydrated")
                 return
             }
+            // Stub painted — navigation itself works. Cancel bean-tap hang watchdog, then hydrate
+            // on a FRESH open so a hang during LightTableView mount still names the last checkpoint.
+            LightTableOpenTrace.complete("stub.painted")
             Task { @MainActor in
                 await Task.yield()
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(50))
+                guard surface == .lightTable, !lightTableHydrated else { return }
+                LightTableOpenTrace.beginFresh("hydrate.lightTableView")
                 lightTableHydrated = true
                 LightTableOpenTrace.checkpoint("lightTableHydrated")
-                LightTableOpenTrace.complete("stub.painted+hydrateArmed")
             }
         }
     }
@@ -800,11 +806,15 @@ struct RingNavShell: View {
     private func cross(to target: Surface) {
         if target == .lightTable {
             LightTableOpenTrace.begin("bean.cross")
-            // X38 — stop the live camera BEFORE the overlay remounts so displayImage stops
-            // republishing into LT layout (preference/@Published loops on bean open).
-            LightTableOpenTrace.checkpoint("camera.stop.begin")
-            model.stop()
-            LightTableOpenTrace.checkpoint("camera.stop.done")
+            // X38 — do NOT sync-stop on this turn. `CameraSession.stop()` flushes pending captures and
+            // tears observers on the caller; that ran before the stub painted and could hitch the same
+            // MainActor turn as the surface flip. Arm stop after the stub commits.
+            Task { @MainActor in
+                await Task.yield()
+                LightTableOpenTrace.checkpoint("camera.stop.begin")
+                model.stop()
+                LightTableOpenTrace.checkpoint("camera.stop.done")
+            }
         }
         withAnimation(crossAnimation) {
             surface = target
@@ -818,9 +828,12 @@ struct RingNavShell: View {
     private func wrap(to target: Surface) {
         if target == .lightTable {
             LightTableOpenTrace.begin("bean.wrap")
-            LightTableOpenTrace.checkpoint("camera.stop.begin")
-            model.stop()
-            LightTableOpenTrace.checkpoint("camera.stop.done")
+            Task { @MainActor in
+                await Task.yield()
+                LightTableOpenTrace.checkpoint("camera.stop.begin")
+                model.stop()
+                LightTableOpenTrace.checkpoint("camera.stop.done")
+            }
         }
         withAnimation(crossAnimation) {
             surface = target
