@@ -46,4 +46,14 @@ enum RemovalConfirmCopy {
         }
         return "Remove this person?"
     }
+
+    /// The ARMED confirm cue for the arm-confirm removal ring (X54) — the second-tap prompt that REPLACED the
+    /// centre-screen modal card. Names a recognised person when available (the named confirm, build 1568 F3);
+    /// falls back to the generic wording. Pure so the wording is unit-tested.
+    static func armedCue(personName: String?) -> String {
+        if let name = personName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return "Tap again to remove \(name)"
+        }
+        return "Tap again to remove this person"
+    }
 }

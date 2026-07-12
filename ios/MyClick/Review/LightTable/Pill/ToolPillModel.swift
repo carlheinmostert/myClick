@@ -718,8 +718,11 @@ struct PillTool: Identifiable {
     var confirmCue: String? {
         guard isEnabled() else { return nil }
         guard let prefix = confirmCuePrefix else { return nil }
-        let n = confirmCueCount?() ?? 0
-        return "\(prefix)\(n)\(confirmCueSuffix ?? "")"
+        // A COUNT-FREE cue (no `confirmCueCount`) is just the prefix + optional suffix — used by an action whose
+        // stakes are NOT a number (person-removal's "Tap again to remove Alex", X54). The counted actions
+        // (develop / shred) still weave their LIVE N in; a nil count must NOT stamp a stray "0".
+        guard let count = confirmCueCount else { return prefix + (confirmCueSuffix ?? "") }
+        return "\(prefix)\(count())\(confirmCueSuffix ?? "")"
     }
 }
 

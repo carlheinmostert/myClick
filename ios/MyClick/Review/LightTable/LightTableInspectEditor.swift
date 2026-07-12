@@ -244,9 +244,23 @@ struct LightTableInspectEditor: View {
     /// family the DoF refine brush uses. Cleared when the tool switches off, the frame changes, or a removal
     /// resolves/cancels.
     @State private var removalBrush = PersonBrushMask()
-    /// The removal awaiting the CENTRE-SCREEN confirm (spec section 4.2 change c). nil = nothing pending (the
-    /// brush is live). Non-nil shows the confirm card and hides the brush; Remove erases, Cancel clears it.
+    /// The removal awaiting confirm (spec section 4.2 change c). nil = nothing pending (the brush is live).
+    /// Non-nil shows the ARM-CONFIRM RING (X54) and hides the brush; a two-tap arm→confirm erases, Cancel clears it.
     @State private var pendingRemoval: PendingRemoval?
+
+    // MARK: X54 — the removal ARM-CONFIRM ring state (REPLACES the retired centre-screen modal confirm CARD)
+
+    /// Whether the removal tile is ARMED (first tap taken, awaiting the confirm tap). The SHARED `ActionTile`
+    /// ring renders off this + `removalArmProgress`, EXACTLY as the tool-card Develop / Shred actions do — the
+    /// component is reused, never reinvented. Carl: NO modal confirms anywhere.
+    @State private var removalArmed = false
+    /// The armed countdown ring's raced fraction (0→1), driven by `removalArmTask`. Pinned FULL (static) under
+    /// reduce-motion, mirroring the pill.
+    @State private var removalArmProgress: CGFloat = 0
+    /// The wall-clock countdown that races the ring and auto-DISARMS at the end (it never removes on its own —
+    /// only the confirm tap does). Cancelled on confirm / cancel / re-arm / pending-cleared. Mirrors
+    /// `FloatingToolPill.armID`: the host owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    @State private var removalArmTask: Task<Void, Never>?
 
     /// A resolved-but-not-yet-confirmed removal target (person-removal v2): a detected face (stranger OR
     /// recognised — the latter gets a named confirm, build 1568 F3), or an undetected person to trace.
@@ -657,6 +671,13 @@ struct LightTableInspectEditor: View {
                 pendingRemoval = nil
                 session.removalRejectionNotice = nil
             }
+        }
+        // X54 — CENTRAL teardown for the arm-confirm ring: whenever the pending removal clears (confirm, cancel,
+        // tool off, brush disarm, or a page change), tear down the armed state + its countdown so no orphaned
+        // timer can fire against a stale target. The confirm/cancel paths also disarm eagerly; this is the
+        // belt-and-braces catch-all for the clears that happen elsewhere.
+        .onChange(of: pendingRemoval) { _, pending in
+            if pending == nil { disarmRemoval() }
         }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
@@ -1303,53 +1324,37 @@ struct LightTableInspectEditor: View {
                     .transition(.opacity)
             }
 
-            // (c) CONFIRM CARD — a CENTRE-SCREEN, modal-weight card with Remove + Cancel once a target resolves.
-            // Its frame is the UNIT-TESTED pure `RemovalFlowController.confirmFrame` (centred + clamped into the
-            // safe area), positioned by its centre — the maths, not an alignment guess, is what centres it.
-            // Entanglement refusals still apply at confirm time inside `confirmRemoval`. Recognised people are
-            // allowed through with a NAMED confirm (build 1568 F3) — not a hard refuse.
+            // (c) ARM-CONFIRM RING (X54) — REPLACES the retired centre-screen modal confirm CARD. Once a removal
+            // target resolves, the SHARED `ActionTile` ring appears centred (the SAME two-tap arm→confirm the
+            // tool-card Develop / Shred actions use — reused, never reinvented). The first tap ARMS it (the ring
+            // races a ~3s countdown + the NAMED "Tap again to remove Alex" cue — build 1568 F3's named confirm
+            // preserved); a second tap within the window CONFIRMS and runs the erase; the window elapsing auto-
+            // DISARMS (it never removes on its own). Entanglement refusals still apply at confirm time inside
+            // `confirmRemoval`. A plain Cancel sits below — the brush surface is hidden while a removal is pending,
+            // so this is the honest escape hatch (no silent trap). Centred by the UNIT-TESTED pure
+            // `RemovalFlowController.confirmFrame`. Carl: NO modal confirms anywhere.
             if pendingRemoval != nil {
-                let cardW = min(320, screen.width - 48)
-                let frame = RemovalFlowController.confirmFrame(
-                    cardSize: CGSize(width: cardW, height: 150), container: screen, safeArea: safeArea)
-                VStack(spacing: 14) {
-                    Text(removalConfirmTitle)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 10) {
-                        Button { cancelRemoval() } label: {
-                            Text("Cancel")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(.white.opacity(0.14), in: Capsule())
-                                .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("remove.cancel")
-                        Button { confirmRemoval() } label: {
-                            Label("Remove", systemImage: "person.slash.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(Color.accentColor, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("remove.confirm")
+                let ringCentre = RemovalFlowController.confirmFrame(
+                    cardSize: CGSize(width: 120, height: 150), container: screen, safeArea: safeArea)
+                VStack(spacing: 12) {
+                    ActionTile(tool: removalActionTile,
+                               isArmed: removalArmed,
+                               armProgress: removalArmProgress,
+                               reduceMotion: reduceMotion,
+                               onTap: handleRemovalTileTap)
+                    Button { cancelRemoval() } label: {
+                        Text("Cancel")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("remove.cancel")
                 }
-                .padding(.horizontal, 20).padding(.vertical, 18)
-                .frame(width: cardW)
-                .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(.white.opacity(0.16), lineWidth: 1))
-                .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
-                .position(x: frame.midX, y: frame.midY)
+                .position(x: ringCentre.midX, y: ringCentre.midY)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                .accessibilityIdentifier("remove.confirmBar")
+                .accessibilityIdentifier("remove.confirmRing")
             }
 
             // (b) PROCESSING SPINNER (item 2) — while the erase runs, a centre-screen spinner replaces the confirm
@@ -1402,25 +1407,41 @@ struct LightTableInspectEditor: View {
         .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
     }
 
-    /// The centre-screen confirm title (build 1568 F3): names a recognised person when we have one, else the
-    /// generic stranger / undetected copy. Pure helper so the wording is unit-tested.
-    private var removalConfirmTitle: String {
+    /// The recognised person's name under the pending removal, or nil (a stranger, an undetected trace, or
+    /// nothing pending). Names the arm-confirm cue ("Tap again to remove Alex") — build 1568 F3's NAMED confirm,
+    /// preserved through the arm-confirm ring (X54) that REPLACED the centre-screen modal card.
+    private var removalTargetName: String? {
         switch pendingRemoval {
         case .face(let id):
-            let name = editFaces.first(where: { $0.id == id }).flatMap { face -> String? in
+            return editFaces.first(where: { $0.id == id }).flatMap { face -> String? in
                 let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
             }
-            return RemovalConfirmCopy.title(personName: name)
         case .trace, nil:
-            return RemovalConfirmCopy.title(personName: nil)
+            return nil
         }
+    }
+
+    /// The removal ARM-CONFIRM tile (X54) — a `PillTool` action fed to the SHARED `ActionTile` ring, the SAME
+    /// two-tap arm→confirm affordance the tool-card Develop / Shred actions use. It REPLACES the modal confirm
+    /// card: no centre-screen dialog, just tap-to-arm then tap-to-remove. `activate` is empty on purpose — the
+    /// host (`handleRemovalTileTap`) runs `confirmRemoval()` on the gate's FIRE transition, so the tile is a pure
+    /// renderer. The count-free confirm cue carries the named copy ("Tap again to remove Alex").
+    private var removalActionTile: PillTool {
+        PillTool(id: "loupe.removePerson",
+                 glyph: "person.slash.fill",
+                 label: "Remove",
+                 kind: .action,
+                 requiresConfirm: true,
+                 isEnabled: { true },
+                 confirmCuePrefix: RemovalConfirmCopy.armedCue(personName: removalTargetName),
+                 activate: {})
     }
 
     /// Resolve a finished removal brush (person-removal v2, spec section 4.2 / build 1568 F3). A detected face
     /// (recognised OR stranger) becomes a `.face` pending removal — recognised people get a NAMED confirm, not a
-    /// hard refuse; an undetected person becomes a `.trace` pending removal. Either way the CENTRE-SCREEN confirm
-    /// appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
+    /// hard refuse; an undetected person becomes a `.trace` pending removal. Either way the ARM-CONFIRM RING
+    /// (X54) appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
     private func resolveRemovalBrush(_ brush: PersonBrushMask) {
         session.removalRejectionNotice = nil
         session.lastError = nil
@@ -1442,9 +1463,68 @@ struct LightTableInspectEditor: View {
 
     /// Cancel a pending removal (spec c) — drop the confirm and clear the brush so the surface is live again.
     private func cancelRemoval() {
+        disarmRemoval()
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
         session.removalRejectionNotice = nil
+    }
+
+    // MARK: X54 — the removal ARM-CONFIRM ring handlers (the SHARED ActionGate/ActionTile two-tap gate)
+
+    /// A tap on the removal arm-confirm tile. Routes through the SAME pure `ActionGate` the pill uses: the first
+    /// tap ARMS (starts the countdown ring), a second tap within the window FIRES `confirmRemoval()`. The tile is
+    /// always enabled while pending (a resolved target is, by definition, actionable).
+    private func handleRemovalTileTap() {
+        switch ActionGate.tap(isArmed: removalArmed, isEnabled: true) {
+        case .ignore:
+            return
+        case .arm:
+            armRemoval()
+        case .fire:
+            disarmRemoval()
+            Haptics.shutter()
+            confirmRemoval()
+        }
+    }
+
+    /// ARM the removal tile: light haptic, race the ring over the ~3s window, auto-DISARM at the end (it NEVER
+    /// removes on its own — only the confirm tap does). Reduce-motion pins the ring FULL (static). Mirrors
+    /// `FloatingToolPill.armID`; the host owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    private func armRemoval() {
+        disarmRemoval()
+        removalArmed = true
+        Haptics.tap()
+        if reduceMotion {
+            removalArmProgress = 1
+            removalArmTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(ActionGate.armWindowSeconds))
+                guard !Task.isCancelled else { return }
+                disarmRemoval()
+            }
+            return
+        }
+        removalArmProgress = 0
+        removalArmTask = Task { @MainActor in
+            let steps = 60
+            let total = ActionGate.armWindowSeconds
+            let stepNanos = UInt64(total / Double(steps) * 1_000_000_000)
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNanos)
+                if Task.isCancelled { return }
+                withAnimation(.linear(duration: total / Double(steps))) {
+                    removalArmProgress = CGFloat(i) / CGFloat(steps)
+                }
+            }
+            if !Task.isCancelled { disarmRemoval() }
+        }
+    }
+
+    /// Tear down the armed state + its countdown (confirm / cancel / window elapsed / re-arm / pending-cleared).
+    private func disarmRemoval() {
+        removalArmTask?.cancel()
+        removalArmTask = nil
+        removalArmed = false
+        removalArmProgress = 0
     }
 
     #if DEBUG || MYCLICK_DEVELOPER
