@@ -16,6 +16,12 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamZoom(.feed)
         AppSettings.storeStreamHeartFilter(false)
+        // Hermetic baseline: the VM seeds EVERY persisted display filter from AppSettings in `init`, so a prior
+        // test that left `unseenFilterOn` / `showHiddenPhotos` persisted `true` (e.g. StreamWave3Tests) would leak
+        // into `visible` here and silently drop every *seen* photo from `spineMarks` / the heart filter. Reset the
+        // remaining two filters too so this class is independent of run order and cross-run UserDefaults pollution.
+        AppSettings.storeStreamUnseenFilter(false)
+        AppSettings.storeStreamShowHiddenPhotos(false)
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
