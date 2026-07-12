@@ -11,9 +11,11 @@ import UIKit
 // `invalidateLayout()`). EVERYTHING the layout computes reads the SAME `StreamLayoutEstimate` functions the
 // Timeline Spine reads, off that one scalar, so layout and spine stay 1:1 (no new desync — the whole reason the
 // spine estimate was factored out):
-//   - FEED level (rungPosition < 1, ~one big photo per column): a single full-width 4:3 cell per row.
-//   - ZOOMED (rungPosition >= 1): the feed re-grains into bucket SECTIONS, each a header line above a wrapped
-//     grid of `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` square thumbs, `columns(...)` across.
+//   - FEED level (rungPosition < 1, ~one big photo per column): a single full-width true-aspect cell per row.
+//   - ZOOMED (rungPosition >= 1): the feed lays out as ONE CONTINUOUS RUN of thumbs — no bucket sections, no
+//     header lines, no per-bucket gaps — `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` square,
+//     `columns(...)` across. Bucket boundaries no longer drive the layout; they stay available as cluster counts
+//     for the spine ticks + scrub label (see `StreamBucketBoundaries`).
 //
 // SWAPPABLE FALLBACK (design note — do NOT build now): if device thermals/FPS later disappoint, the measured
 // fallback animates between two compositional FLOW layouts on rung crossings + a per-cell transform. Keeping
@@ -103,15 +105,9 @@ final class StreamGridLayout: UICollectionViewLayout {
     /// `layoutAttributesForItem` for every item in every section on every `scrollViewDidScroll` frame — the
     /// per-frame cost drops from O(all items) to O(sections). `.null` for an empty section (union identity).
     private var sectionUnionRects: [CGRect] = []
-    /// Section-header attributes keyed by section index. Empty in the Feed zone (no headers there).
-    private var headerAttributes: [Int: UICollectionViewLayoutAttributes] = [:]
     /// The total content size computed in `prepare()` — width is the collection view's width, height grows down
-    /// the laid-out sections.
+    /// the one continuous run.
     private var computedContentSize: CGSize = .zero
-
-    /// The supplementary-view kind the bucket headers register under. Public so the representable's registration
-    /// uses the SAME string (a mismatch would silently drop every header).
-    static let headerKind = "stream-grid-bucket-header"
 
     // MARK: Layout contract
 
@@ -139,7 +135,6 @@ final class StreamGridLayout: UICollectionViewLayout {
     override func prepare() {
         super.prepare()
         itemAttributes.removeAll(keepingCapacity: true)
-        headerAttributes.removeAll(keepingCapacity: true)
         sectionUnionRects.removeAll(keepingCapacity: true)
         guard let collectionView else { computedContentSize = .zero; return }
 
@@ -224,7 +219,7 @@ final class StreamGridLayout: UICollectionViewLayout {
         computedContentSize = CGSize(width: width, height: y + bottomInset)
     }
 
-    /// ZOOMED grid zone (rungPosition >= 1) — bucket SECTIONS, each a one-line header above a grid of thumbs.
+    /// ZOOMED grid zone (rungPosition >= 1) — ONE continuous run of thumbs (no bucket sections, no headers).
     ///
     /// THE 2-UP THRESHOLD (Carl-approved, true-aspect crop-relax): the column count comes STRAIGHT from
     /// `StreamLayoutEstimate.columns(...)` off `rungPosition` (the spine's source of truth, unchanged). When that
@@ -249,44 +244,37 @@ final class StreamGridLayout: UICollectionViewLayout {
         }
     }
 
-    /// The >=3-column near-square JUSTIFIED grid with a CONTINUOUS-WIDTH column ramp (build-1060+ smoothness fix).
+    /// The >=3-column near-square JUSTIFIED grid with a CONTINUOUS-WIDTH column ramp (build-1060+ smoothness fix),
+    /// laid out as ONE CONTINUOUS RUN across the whole feed — no bucket sections, no header lines, no per-bucket
+    /// gaps. The GLOBAL item index `i` (running across every vended section) drives `row = i / k`, `col = i % k`,
+    /// so every row except possibly the last is FULL (no ragged interior row, no empty cell). Bucket boundaries no
+    /// longer shape the grid; they stay available as cluster counts (see `StreamBucketBoundaries`) for the spine.
     ///
-    /// WHAT IT FIXES (and the deviation from the first design — see the report): the cell SIZE was already
-    /// continuous under a pinch, but the COLUMN COUNT stepped — at a `floor()` threshold the grid snapped
-    /// 3-across → 4-across and every cell jumped column. The first attempt at a fix LERPED each cell between a
-    /// row-filling N-column grid and an (N+1)-column grid; that produced a genuinely continuous column count but
-    /// OVERLAPPING cells mid-blend (an item that changes ROW between the two arrangements takes a straight-line
-    /// path THROUGH occupied cells). Overlapping opaque tiles is a load-bearing NO in this layout (the overlap-bug
-    /// history + the no-overlap tests), and it was sim-confirmed visibly broken. A continuous column count with
-    /// uniform fixed cells is, in fact, geometrically impossible without either overlap or off-screen overflow.
-    ///
-    /// SO THIS SHIPS THE BEST OVERLAP-FREE realisation: a JUSTIFIED grid whose column count is `round(c)` (the
-    /// nearest integer to the continuous `continuousColumns`, so the count flips at the MIDPOINT `c = K.5` with
-    /// natural hysteresis, not at a hard floor) and whose cells ROW-FILL the content width:
+    /// WHAT THE round(c) COLUMN COUNT FIXES (unchanged): the cell SIZE was already continuous under a pinch, but the
+    /// COLUMN COUNT stepped — at a `floor()` threshold the grid snapped 3-across → 4-across and every cell jumped
+    /// column. LERPing each cell between an N- and (N+1)-column grid produced a continuous column count but
+    /// OVERLAPPING cells mid-blend (an item that changes ROW takes a straight-line path THROUGH occupied cells) — a
+    /// load-bearing NO here (the overlap-bug history + the no-overlap tests). A continuous column count with uniform
+    /// fixed cells is geometrically impossible without overlap or overflow, so this ships the best overlap-free
+    /// realisation: a JUSTIFIED grid whose column count is `round(c)` (the nearest integer to `continuousColumns`,
+    /// so the count flips at the MIDPOINT `c = K.5` with natural hysteresis, not a hard floor) and whose cells
+    /// ROW-FILL the content width:
     ///   - `K = round(c)`, cell WIDTH `cellW = (feedWidth - (K-1)*spacing) / K` — the cells exactly fill the row
-    ///     (a clean justified grid, no ragged right gutter the shipped left-packed ramp grid left);
+    ///     (a clean justified grid, no ragged right gutter);
     ///   - cell HEIGHT = `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` — the SAME continuous size
-    ///     ramp the spine reads, so the cell SIZE stays continuous across a column change (it does NOT pop). The
-    ///     width steps a little at the `K` boundary but the height (and the perceived size) glides; the resulting
-    ///     aspect stays within ~0.9–1.1 of square through the band, so the contact-sheet reads as square thumbs.
-    ///   - item `i` at `col = i % K`, `row = i / K`, left-to-right, top-to-bottom.
-    /// This is overlap-free + overflow-free BY CONSTRUCTION (a plain integer grid each frame), the column count
-    /// changes at the perceptually-best midpoint, and the cell size is continuous. The residual is that the column
-    /// COUNT still changes discretely at `K.5` (a re-pack of the justified rows) rather than morphing sub-cell —
-    /// that discrete re-pack is geometrically unavoidable without overlap. The FOCAL ANCHOR (in the Coordinator)
-    /// pivots that re-pack around the photo under the fingers so it does not read as a global snap.
-    ///
-    /// CONTINUOUS SCROLL EXTENT: the section grid height uses the SAME continuous height ramp + `round(c)` columns,
-    /// so `collectionViewContentSize` moves smoothly with the pinch (the focal anchor's target stays continuous).
+    ///     ramp the spine reads, so the cell SIZE stays continuous across a column change (only the width steps a
+    ///     little at the `K` boundary; the height glides). The aspect stays ~0.9–1.1 of square, so it reads as thumbs.
+    ///   - GLOBAL item `i` at `col = i % K`, `row = i / K`, left-to-right, top-to-bottom, across the whole feed.
+    /// Overlap-free + overflow-free BY CONSTRUCTION (a plain integer grid each frame). The residual discrete `K.5`
+    /// re-pack is geometrically unavoidable without overlap; the FOCAL ANCHOR (in the Coordinator) pivots it around
+    /// the photo under the fingers so it does not read as a global snap. `collectionViewContentSize` uses the same
+    /// continuous height ramp + `round(c)` columns, so the scroll extent moves smoothly with the pinch.
     ///
     /// SCOPE: ONLY the >=3-column zone. The <=2-column masonry path and the 2/3 column step are untouched.
     private func prepareInterpolatedSquareZone(itemCounts: [Int], feedWidth: CGFloat,
                                                hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let spacing = StreamLayoutEstimate.cellSpacing
-        let headerH = StreamLayoutEstimate.headerHeight
-        let headerGap = StreamLayoutEstimate.headerToGridSpacing
-        let sectionGap: CGFloat = 12   // matches the eager LazyVStack's inter-block spacing
 
         // The continuous column count → the nearest integer column count (midpoint flip at `c = K.5`), clamped to
         // the >=3 square zone. `K` is what this grid actually packs; `continuousColumns` only decides WHEN it flips.
@@ -300,92 +288,74 @@ final class StreamGridLayout: UICollectionViewLayout {
         let colStride = cellW + spacing
         let rowStride = cellH + spacing
 
-        var y = topInset
+        // ONE continuous k-column grid over the WHOLE feed. `i` is the GLOBAL item index across every vended
+        // section (production vends a single section; the transient apply window may briefly vend more — either
+        // way this is one uninterrupted run, so no section can inject a header line or a gap). Each attribute still
+        // keeps its real (section, item) IndexPath, so `sectionUnionRects` + the IndexPath⇄BlobID mapping stay correct.
+        var i = 0
+        var total = 0
         for (section, rawCount) in itemCounts.enumerated() {
             let count = max(0, rawCount)
-            // The bucket header (one line) — pinned to the leading gutter, full content width.
-            let headerPath = IndexPath(item: 0, section: section)
-            let header = UICollectionViewLayoutAttributes(
-                forSupplementaryViewOfKind: Self.headerKind, with: headerPath)
-            header.frame = CGRect(x: hInset, y: y, width: feedWidth, height: headerH)
-            headerAttributes[section] = header
-            let gridTop = y + headerH + headerGap
-
-            // A plain integer `k`-column grid: row-filling cells, left-to-right, top-to-bottom. No two frames can
-            // overlap and none can exceed the content width (BY CONSTRUCTION) — the no-overlap / no-overflow invariant.
             for item in 0..<count {
-                let row = item / k
-                let col = item % k
+                let row = i / k
+                let col = i % k
                 let x = hInset + CGFloat(col) * colStride
-                let cellY = gridTop + CGFloat(row) * rowStride
+                let y = topInset + CGFloat(row) * rowStride
                 let indexPath = IndexPath(item: item, section: section)
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attrs.frame = CGRect(x: x, y: cellY, width: cellW, height: cellH)
+                attrs.frame = CGRect(x: x, y: y, width: cellW, height: cellH)
                 itemAttributes[indexPath] = attrs
+                i += 1
             }
-
-            let rows = count > 0 ? Int((Double(count) / Double(k)).rounded(.up)) : 0
-            let gridHeight = rows > 0 ? CGFloat(rows) * cellH + CGFloat(rows - 1) * spacing : 0
-            y = gridTop + max(0, gridHeight)
-            y += sectionGap
+            total += count
         }
-        if !itemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section
+        // Content height = the continuous run's full extent: ceil(total / k) rows of `cellH` + inter-row spacing.
+        let rows = total > 0 ? Int((Double(total) / Double(k)).rounded(.up)) : 0
+        let gridHeight = rows > 0 ? CGFloat(rows) * cellH + CGFloat(rows - 1) * spacing : 0
         let bottomInset: CGFloat = 80
-        computedContentSize = CGSize(width: width, height: y + bottomInset)
+        computedContentSize = CGSize(width: width, height: topInset + max(0, gridHeight) + bottomInset)
     }
 
-    /// The <=2-column MASONRY grid (true-aspect crop-relax). `columns` is 1 or 2 (from `StreamLayoutEstimate`).
-    /// Each cell is `colWidth x (colWidth / aspect)` — the photo's REAL shape (portrait tall, landscape wide) —
-    /// and each next cell is placed in the currently SHORTER column, so the columns grow to INDEPENDENT heights
-    /// with NO overlap and no broken gaps. The section content height is the TALLEST column. A photo whose aspect
-    /// is not yet known falls back to a 1:1 square (and relayouts on its first decrypt). At `columns == 1` it
-    /// degenerates to a single full-width true-aspect column (a zoomed cousin of the feed 1-up).
+    /// The <=2-column MASONRY grid (true-aspect crop-relax), laid out as ONE CONTINUOUS RUN across the whole feed —
+    /// no bucket sections, no header lines, no per-bucket gaps. `columns` is 1 or 2 (from `StreamLayoutEstimate`).
+    /// Each cell is `colWidth x (colWidth / aspect)` — the photo's REAL shape (portrait tall, landscape wide) — and
+    /// each next cell (in GLOBAL feed order, across every vended section) is placed in the currently SHORTER column,
+    /// so the columns grow to INDEPENDENT heights with NO overlap and no broken gaps. The content height is the
+    /// TALLEST column. A photo whose aspect is not yet known falls back to a 1:1 square (and relayouts on its first
+    /// decrypt). At `columns == 1` it degenerates to a single full-width true-aspect column (a zoomed cousin of the
+    /// feed 1-up). Each attribute keeps its real (section, item) IndexPath, so `sectionUnionRects` + the mapping stay correct.
     private func prepareMasonryGridZone(itemCounts: [Int], columns: Int, feedWidth: CGFloat,
                                         hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let cols = max(1, columns)
         let spacing = StreamLayoutEstimate.cellSpacing
-        let headerH = StreamLayoutEstimate.headerHeight
-        let headerGap = StreamLayoutEstimate.headerToGridSpacing
-        let sectionGap: CGFloat = 12
         // Column width: the content width split into `cols` columns with `spacing` gutters between them.
         let colWidth = (feedWidth - CGFloat(cols - 1) * spacing) / CGFloat(cols)
 
-        var y = topInset
+        // ONE continuous masonry over the WHOLE feed: a single set of column bottoms (NOT reset per section), so a
+        // section boundary is invisible — the next photo drops into the shortest column wherever the run is.
+        var columnBottoms = [CGFloat](repeating: 0, count: cols)   // running bottom per column, relative to topInset
         for (section, rawCount) in itemCounts.enumerated() {
             let count = max(0, rawCount)
-            // The bucket header (one line) — pinned to the leading gutter, full content width.
-            let headerPath = IndexPath(item: 0, section: section)
-            let header = UICollectionViewLayoutAttributes(
-                forSupplementaryViewOfKind: Self.headerKind, with: headerPath)
-            header.frame = CGRect(x: hInset, y: y, width: feedWidth, height: headerH)
-            headerAttributes[section] = header
-            let gridTop = y + headerH + headerGap
-
-            // Per-section masonry: each column's running BOTTOM (relative to `gridTop`), independent heights.
-            var columnBottoms = [CGFloat](repeating: 0, count: cols)
             for item in 0..<count {
                 // Place into the currently SHORTEST column (ties go to the leftmost — `firstIndex(of: min)`).
                 let shortest = columnBottoms.firstIndex(of: columnBottoms.min() ?? 0) ?? 0
                 let indexPath = IndexPath(item: item, section: section)
                 let cellHeight = colWidth / aspect(at: indexPath)   // unknown aspect => 1:1 square
                 let x = hInset + CGFloat(shortest) * (colWidth + spacing)
-                let cellY = gridTop + columnBottoms[shortest]
+                let cellY = topInset + columnBottoms[shortest]
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                 attrs.frame = CGRect(x: x, y: cellY, width: colWidth, height: cellHeight)
                 itemAttributes[indexPath] = attrs
-                // Advance this column's bottom past the cell + a gap (the gap is trimmed by being a "bottom").
+                // Advance this column's bottom past the cell + a gap (the trailing gap is trimmed below).
                 columnBottoms[shortest] += cellHeight + spacing
             }
-            // The section's grid height is the TALLEST column (drop its trailing gap).
-            let tallest = (columnBottoms.max() ?? 0)
-            let gridHeight = tallest > 0 ? tallest - spacing : 0
-            y = gridTop + max(0, gridHeight)
-            y += sectionGap
         }
-        if !itemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section
+        // The content height is the TALLEST column (drop its trailing gap).
+        let tallest = columnBottoms.max() ?? 0
+        let gridHeight = tallest > 0 ? tallest - spacing : 0
         let bottomInset: CGFloat = 80
-        computedContentSize = CGSize(width: width, height: y + bottomInset)
+        computedContentSize = CGSize(width: width, height: topInset + max(0, gridHeight) + bottomInset)
     }
 
     // MARK: Attribute lookups
@@ -404,9 +374,6 @@ final class StreamGridLayout: UICollectionViewLayout {
         for attrs in itemAttributes.values where attrs.frame.intersects(rect) {
             result.append(attrs)
         }
-        for attrs in headerAttributes.values where attrs.frame.intersects(rect) {
-            result.append(attrs)
-        }
         return result
     }
 
@@ -414,9 +381,6 @@ final class StreamGridLayout: UICollectionViewLayout {
         itemAttributes[indexPath]
     }
 
-    override func layoutAttributesForSupplementaryView(
-        ofKind elementKind: String, at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
-        guard elementKind == Self.headerKind else { return nil }
-        return headerAttributes[indexPath.section]
-    }
+    // NO `layoutAttributesForSupplementaryView` override — the continuous grid vends no bucket-section headers, so
+    // the base class returns nil for every supplementary kind (there is nothing to position).
 }

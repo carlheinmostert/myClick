@@ -7,9 +7,10 @@ import UIKit
 /// Two pure, load-bearing pieces, exercised away from the device:
 ///   - the LAYOUT reads its item size + column count STRAIGHT from `StreamLayoutEstimate` off the one
 ///     `rungPosition` scalar (so layout and the Timeline Spine stay 1:1 — the whole reason the estimate was
-///     factored out). We assert the laid-out cell frames match the estimate at the Feed floor and a zoomed rung.
-///   - the SECTION build from `clusters()`: one `.feed` section at the floor, one `.bucket(BucketScrollID)`
-///     section per cluster when zoomed, keyed by the same composite the eager grid uses.
+///     factored out). We assert the laid-out cell frames match the estimate at the Feed floor and a zoomed rung,
+///     and that the zoomed grid is ONE CONTINUOUS RUN — full interior rows, no header supplementary, no section gap.
+///   - the SECTION build: ONE continuous `.feed` section over the whole feed at BOTH the floor and zoomed (bucket
+///     boundaries no longer drive UICollectionView sections; the cluster COUNTS stay available via `clusters()`).
 ///
 /// Render-path-only assertions: no protocol, no RPC, no Supabase. The model is built over the in-test
 /// `CountingFakeRelay` (defined in `StreamViewModelCacheTests`).
@@ -284,6 +285,100 @@ final class StreamGridLayoutTests: XCTestCase {
                      "the stale array's extra items are not laid out — only what the data source vends")
     }
 
+    // MARK: Continuous single-run grid — no bucket sections, no header supplementary, no ragged interior rows
+
+    /// The zoomed square zone is ONE CONTINUOUS RUN: `ceil(total / k)` rows, every row except possibly the last is
+    /// FULL (no ragged interior row, no empty cell), nothing overlaps, nothing overflows the content width. `total`
+    /// is deliberately NOT a multiple of `k` so the last row is partial (the only allowed non-full row).
+    func test_layout_gridZone_continuousRun_fullInteriorRows_noRaggedGap() {
+        let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        let pos: CGFloat = 9.5   // the >=3-column justified square zone
+        let total = 14
+        let layout = preparedLayout(rungPosition: pos, sectionCounts: [total], feedZone: false,
+                                    width: width, height: 2000)
+        let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: pos)
+        let k = max(3, Int(c.rounded()))
+        let expectedRows = (total + k - 1) / k
+
+        // Bucket cells by their (rounded) top-Y = the row. Cells in a row share an exact y, so integer rounding is safe.
+        var rowCounts: [Int: Int] = [:]
+        var frames: [CGRect] = []
+        for item in 0..<total {
+            let f = layout.layoutAttributesForItem(at: IndexPath(item: item, section: 0))?.frame
+            XCTAssertNotNil(f, "every item in the continuous run has a frame")
+            guard let f else { continue }
+            frames.append(f)
+            rowCounts[Int(f.minY.rounded()), default: 0] += 1
+        }
+        XCTAssertEqual(rowCounts.count, expectedRows, "exactly ceil(total/k) rows — one continuous run")
+        let orderedRows = rowCounts.keys.sorted()
+        for y in orderedRows.dropLast() {
+            XCTAssertEqual(rowCounts[y], k, "every interior row is FULL — no ragged interior row, no empty cell")
+        }
+        let lastRow = rowCounts[orderedRows.last!]!
+        XCTAssertGreaterThanOrEqual(lastRow, 1)
+        XCTAssertLessThanOrEqual(lastRow, k, "the last row holds 1...k items")
+
+        // No overflow past the content gutters.
+        let left = StreamView.contentHPadding, right = StreamView.contentHPadding + feedWidth
+        for f in frames {
+            XCTAssertGreaterThanOrEqual(f.minX, left - 0.5, "no cell before the content-left gutter")
+            XCTAssertLessThanOrEqual(f.maxX, right + 0.5, "no cell past the content-right gutter")
+        }
+        // No two cells overlap.
+        for i in 0..<frames.count {
+            for j in (i + 1)..<frames.count {
+                XCTAssertFalse(frames[i].intersects(frames[j]), "continuous-run cells \(i),\(j) overlap")
+            }
+        }
+    }
+
+    /// The layout treats MULTIPLE vended sections (the transient apply window) as ONE uninterrupted run — a section
+    /// boundary injects NO header line and NO gap. Proven by geometry: vending [5, 7] yields the SAME frames as
+    /// vending [12] (the section seam at global index 5 lands exactly where the 6th cell of a single 12-run sits).
+    func test_layout_gridZone_multiSection_isOneContinuousRun_noSectionGap() {
+        let width: CGFloat = 390
+        let pos: CGFloat = 9.5
+        let split = preparedLayout(rungPosition: pos, sectionCounts: [5, 7], feedZone: false,
+                                   width: width, height: 2000)
+        let single = preparedLayout(rungPosition: pos, sectionCounts: [12], feedZone: false,
+                                    width: width, height: 2000)
+        // The section seam: section 1's item 0 is global index 5 — it must sit exactly where single-run item 5 does.
+        let seam = split.layoutAttributesForItem(at: IndexPath(item: 0, section: 1))!.frame
+        let ref = single.layoutAttributesForItem(at: IndexPath(item: 5, section: 0))!.frame
+        XCTAssertEqual(seam.minX, ref.minX, accuracy: 0.5, "section seam continues the single continuous run (x)")
+        XCTAssertEqual(seam.minY, ref.minY, accuracy: 0.5,
+                       "section seam continues the single continuous run (y) — no section gap, no header band")
+        // And every split item matches its single-run global-index frame (a full geometric equivalence).
+        let flat: [(section: Int, item: Int)] =
+            (0..<5).map { (0, $0) } + (0..<7).map { (1, $0) }
+        for (global, sp) in flat.enumerated() {
+            let a = split.layoutAttributesForItem(at: IndexPath(item: sp.item, section: sp.section))!.frame
+            let b = single.layoutAttributesForItem(at: IndexPath(item: global, section: 0))!.frame
+            XCTAssertEqual(a, b, "split item \(sp) == single-run item \(global) — no section-induced offset")
+        }
+    }
+
+    /// The continuous grid vends NO supplementary views: the legacy bucket-header kind never resolves, and
+    /// `layoutAttributesForElements(in:)` returns ONLY cell attributes (no supplementary in the visible rect).
+    func test_layout_hasNoSupplementaryHeaders() {
+        let layout = preparedLayout(rungPosition: 3, sectionCounts: [6, 4], feedZone: false,
+                                    width: 390, height: 1600)
+        // The removed bucket-header supplementary kind must never resolve to an attribute.
+        XCTAssertNil(layout.layoutAttributesForSupplementaryView(
+            ofKind: "stream-grid-bucket-header", at: IndexPath(item: 0, section: 0)),
+            "the continuous grid vends no bucket-header supplementary")
+        // Every attribute in the visible rect is a plain CELL — never a supplementary header.
+        let all = layout.layoutAttributesForElements(in: CGRect(x: 0, y: 0, width: 390, height: 4000)) ?? []
+        XCTAssertFalse(all.isEmpty, "the visible rect has cells")
+        for a in all {
+            XCTAssertNil(a.representedElementKind,
+                         "no supplementary header in the continuous grid — every attribute is a plain cell")
+            XCTAssertEqual(a.representedElementCategory, .cell)
+        }
+    }
+
     // MARK: True-aspect crop-relax — the <=2-column zones read the per-photo aspect (cached => true on first paint)
 
     /// Build a layout with a per-photo aspect provider installed (the Coordinator does this in production from the
@@ -454,9 +549,11 @@ final class StreamGridLayoutTests: XCTestCase {
         XCTAssertEqual(sections.first?.items, model.visible.map { $0.id })
     }
 
-    /// Zoomed, the section model is ONE `.bucket(BucketScrollID)` section per `clusters()` group, keyed by the
-    /// same composite (key + head + count) the eager grid uses, newest bucket first.
-    func test_sectionModel_zoomed_isBucketSectionsKeyedByComposite() async throws {
+    /// Zoomed, the section model is ONE continuous `.feed` section over the whole visible feed — bucket boundaries
+    /// no longer split the collection view into per-cluster sections (that drove the header lines + ragged rows).
+    /// The per-bucket cluster COUNTS are NOT lost: they stay computable via `model.clusters()` and partition the
+    /// continuous run exactly, ready to feed the spine ticks + scrub label via `StreamBucketBoundaries` (later tasks).
+    func test_sectionModel_zoomed_isSingleContinuousSection_clusterCountsStillAvailable() async throws {
         let click = UUID()
         let day0 = Date(timeIntervalSince1970: 1_700_000_000)   // a fixed instant
         // Two photos ~hours apart so a coarse rung still buckets them apart, plus two close together.
@@ -471,17 +568,16 @@ final class StreamGridLayoutTests: XCTestCase {
 
         let coordinator = makeCoordinator(model)
         let sections = coordinator.currentSectionModel()
-        let clusters = model.clusters()
-        XCTAssertEqual(sections.count, clusters.count, "one section per cluster")
+        XCTAssertEqual(sections.count, 1, "zoomed is ONE continuous section — buckets no longer drive sections")
+        XCTAssertEqual(sections.first?.section, .feed)
+        XCTAssertEqual(sections.first?.items, model.visible.map { $0.id },
+                       "the one section carries the whole feed in order")
 
-        for (i, cluster) in clusters.enumerated() {
-            let ids = cluster.entries.map { $0.id }
-            let head = cluster.entries.first!.id
-            let expected = StreamGridView.Section.bucket(
-                BucketScrollID(key: cluster.key, head: head, count: cluster.entries.count))
-            XCTAssertEqual(sections[i].section, expected, "section \(i) keyed by the cluster composite")
-            XCTAssertEqual(sections[i].items, ids, "section \(i) carries the cluster's ids in order")
-        }
+        // The bucket boundary data is NOT lost — the cluster counts are still computable for the spine / scrub.
+        let clusterCounts = model.clusters().map { $0.entries.count }
+        XCTAssertGreaterThan(clusterCounts.count, 1, "the feed still buckets into >1 cluster at rung 3")
+        XCTAssertEqual(clusterCounts.reduce(0, +), model.visible.count,
+                       "the cluster counts partition exactly the continuous run (StreamBucketBoundaries input)")
     }
 
     /// The IndexPath ⇄ BlobID mapping (used by `willDisplay` + prefetch) inverts the applied section model across

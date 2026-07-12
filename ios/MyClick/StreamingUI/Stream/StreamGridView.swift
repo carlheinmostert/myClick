@@ -12,10 +12,11 @@ import UIKit
 // Feed level only. SLICE 1 (this) adds the rest of the zoom range — the slice that KILLS THE THERMAL BUG:
 //   1. A custom `StreamGridLayout` driven by ONE scalar (`model.visibleRungPosition`) that reads the SAME
 //      `StreamLayoutEstimate` functions the Timeline Spine reads, so layout + spine stay 1:1.
-//   2. SECTIONS / RE-GRAIN: zoomed in (rung > Feed) the feed re-grains into bucket sections keyed by the
-//      `BucketScrollID` composite (the build-1023 stale-identity fix, reused as the Hashable Section id); at the
-//      Feed floor it is one section over `model.visible`. A rung crossing rebuilds the snapshot and
-//      `apply(animatingDifferences:)` — a clean diff, not a teardown.
+//   2. ONE CONTINUOUS SECTION: the data source vends a SINGLE `.feed` section over `model.visible` (feed order) at
+//      BOTH the Feed floor and every zoomed rung — bucket boundaries no longer split it into per-cluster sections
+//      (that was the source of the header lines + ragged interior rows). The Feed-vs-grid difference is a pure
+//      LAYOUT concern (`StreamGridLayout` reads `model.isFeedLevel`); a rung crossing reflows the layout, not the
+//      section set. Bucket COUNTS stay available via `model.clusters()` for the spine ticks + scrub label.
 //   3. INTERACTIVE PINCH-ZOOM: a `UIPinchGestureRecognizer` on the collection view (simultaneous with the scroll
 //      pan) drives `model.applyPinch` every tick, sets the layout's `rungPosition`, and `invalidateLayout()`s —
 //      cells smoothly grow / shrink and reflow columns under the fingers. Because the image is one cached
@@ -489,21 +490,9 @@ struct StreamGridView: UIViewRepresentable {
                 self.configureGridCell(cell, entry: entry, isFeed: self.model.isFeedLevel, beansHidden: false)
             }
 
-            // The bucket-section HEADER — a one-line label hosting the SAME `model.bucketLabel(...)`/dayLabel text
-            // the eager grid's `ClusterBlock` shows. SEAM NOTE: the logical-window label fix is a SEPARATE
-            // stacked item; here we just render WHATEVER the model returns for the bucket's entries — no label
-            // logic of our own — so when that fix lands the model changes and this header follows for free.
-            let headerReg = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
-                elementKind: StreamGridLayout.headerKind) { [weak self] header, _, indexPath in
-                guard let self else { header.contentConfiguration = nil; return }
-                let entries = self.sectionEntries(at: indexPath.section)
-                header.backgroundColor = .clear
-                header.contentConfiguration = UIHostingConfiguration {
-                    StreamGridBucketHeader(text: self.model.bucketLabel(entries))
-                }
-                .margins(.all, 0)
-            }
-
+            // NO bucket-section header supplementary — the zoomed grid is now ONE CONTINUOUS RUN of items with no
+            // per-bucket sections and no header lines (the bucket boundaries no longer drive the collection view;
+            // they stay available as cluster counts for the spine ticks + scrub label — see `StreamBucketBoundaries`).
             let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: collectionView) {
                 collectionView, indexPath, id in
                 if id.beansHidden {
@@ -515,20 +504,16 @@ struct StreamGridView: UIViewRepresentable {
                                                                     for: indexPath,
                                                                     item: id)
             }
-            source.supplementaryViewProvider = { collectionView, kind, indexPath in
-                guard kind == StreamGridLayout.headerKind else { return nil }
-                return collectionView.dequeueConfiguredReusableSupplementary(using: headerReg, for: indexPath)
-            }
             dataSource = source
         }
 
         // MARK: Snapshot build — feed (one section) vs zoomed (bucket sections)
 
-        /// Build the snapshot for the CURRENT zoom and apply it. At the Feed floor (`isFeedLevel`) it is a single
-        /// `.feed` section over `model.visible`; zoomed it is one `.bucket(BucketScrollID)` section per
-        /// `model.clusters()` group (newest-first), with the composite key as the Section id. Also refreshes the
-        /// layout's `sectionItemCounts` (the per-section member counts it wraps the grids from) and the
-        /// `rungPosition`, so the layout and the snapshot are always rebuilt together off the same model state.
+        /// Build the snapshot for the CURRENT feed and apply it. It is now ALWAYS ONE continuous `.feed` section
+        /// over `model.visible` (feed order) — at BOTH the Feed floor and every zoomed rung; the bucket boundaries
+        /// no longer split it into per-cluster sections. The Feed-vs-grid difference is a pure LAYOUT concern, synced
+        /// onto the layout here via `appliedIsFeedZone` + `rungPosition` every call, so the layout and the snapshot
+        /// stay in lock-step off the same model state.
         func rebuildSnapshot(animatingDifferences: Bool) {
             guard let dataSource else { return }
             let sections = currentSectionModel()
@@ -540,22 +525,23 @@ struct StreamGridView: UIViewRepresentable {
             // layout no longer READS it — it lays out from the data source — so it can't desync the layout.)
             gridLayout?.sectionItemCounts = sections.map { $0.items.count }
             gridLayout?.rungPosition = model.visibleRungPosition
+            // Sync the layout's STRUCTURAL zone EVERY call, BEFORE the fingerprint guard. With the single continuous
+            // `.feed` section the item set is identical across a Feed<->zoomed crossing, so the fingerprint does NOT
+            // move on a zoom crossing — but the ZONE still must flip (feed 1-up ⇄ grid thumbs) or the layout would
+            // keep laying out the old shape. (`appliedIsFeedZone`'s didSet invalidates only when it actually
+            // changed, so re-setting the same value every tick is cheap.) `rungPosition` above stays the per-tick
+            // SIZING input; this is the structural zone selector the layout reads in `prepare()`.
+            gridLayout?.appliedIsFeedZone = model.isFeedLevel
 
             // SKIP the contending apply when the section + item id STRUCTURE is unchanged from the last applied
             // snapshot. `updateUIView` re-runs on every `@Published zoomScale` publish (the `@ObservedObject` model
-            // mutated by `applyPinch`), so without this guard a PURE zoom tick — same sections, same ids, only the
+            // mutated by `applyPinch`), so without this guard a PURE zoom tick — same section, same ids, only the
             // scale moved — would fire an ANIMATED `apply(animatingDifferences: true)` that contends with the
             // animation-free `invalidateLayout()` the pinch path drives, re-introducing the per-tick stutter the
-            // pinch path deliberately avoids. A real change (arrival / retract / a Feed<->zoomed re-grain) shifts
-            // the fingerprint and still applies.
+            // pinch path deliberately avoids. A real change (arrival / retract) shifts the fingerprint and still applies.
             let fingerprint = Dictionary(sections.map { ($0.section, $0.items) }, uniquingKeysWith: { a, _ in a })
             if fingerprint == appliedFingerprint { return }
             appliedFingerprint = fingerprint
-
-            // Flip the layout's STRUCTURAL zone to match the snapshot we are about to apply — set ONLY here, on a
-            // real apply, so the layout's feed-vs-grid block can never lead the vended sections. (`rungPosition`
-            // stays the per-tick SIZING input; this is the committed level that decided the section shape.)
-            gridLayout?.appliedIsFeedZone = model.isFeedLevel
 
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             for entry in sections {
@@ -613,20 +599,14 @@ struct StreamGridView: UIViewRepresentable {
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 
-        /// The (section, ordered ids) model for the current zoom — the SINGLE place the feed-vs-bucket section
-        /// shape is decided. Pure; also unit-tested. At the Feed floor a single `.feed` section over
-        /// `model.visible`; zoomed, one `.bucket` section per `model.clusters()` group, keyed by the same
-        /// `BucketScrollID` composite the eager grid uses (key + head + count).
+        /// The (section, ordered ids) model — now ALWAYS ONE continuous `.feed` section over the whole visible feed,
+        /// in feed order, at BOTH the Feed floor and every zoomed rung. Bucket boundaries no longer split the
+        /// collection view into per-cluster sections (the source of the header lines + ragged interior rows); the
+        /// Feed-vs-grid distinction is a pure LAYOUT concern now (`StreamGridLayout` reads `model.isFeedLevel`). The
+        /// per-bucket cluster COUNTS are not lost — they stay computable via `model.clusters()` and feed the spine
+        /// ticks + scrub label through `StreamBucketBoundaries` (later tasks). Pure; unit-tested.
         func currentSectionModel() -> [(section: Section, items: [BlobID])] {
-            if model.isFeedLevel {
-                return [(.feed, model.visible.map { $0.id })]
-            }
-            return model.clusters().map { cluster in
-                let ids = cluster.entries.map { $0.id }
-                let head = cluster.entries.first?.id ?? BlobID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
-                let scrollID = BucketScrollID(key: cluster.key, head: head, count: cluster.entries.count)
-                return (.bucket(scrollID), ids)
-            }
+            [(.feed, model.visible.map { $0.id })]
         }
 
         /// The sections in order, as last applied — the SAME source of truth the IndexPath ⇄ BlobID mapping (and
@@ -642,15 +622,6 @@ struct StreamGridView: UIViewRepresentable {
         /// (a retract / expiry between an apply and a cell build) — the cell then renders empty rather than crash.
         private func entry(for id: BlobID) -> StreamEntry? {
             model.visible.first { $0.id == id }
-        }
-
-        /// The entries of the bucket section at `section`, in order — what the header label is built from. Empty
-        /// for the Feed section (no headers there) or an out-of-range index (a stale supplementary callback).
-        private func sectionEntries(at section: Int) -> [StreamEntry] {
-            guard appliedSections.indices.contains(section) else { return [] }
-            let ids = appliedSections[section].items
-            let lookup = Dictionary(model.visible.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            return ids.compactMap { lookup[$0] }
         }
 
         /// Map an `IndexPath` to its blob id via the applied snapshot (the inverse of the section build). nil for
@@ -793,25 +764,23 @@ struct StreamGridView: UIViewRepresentable {
         // MARK: StreamGridScrolling — DRAG → FEED (the spine thumb drag / tap-to-jump scrolls the grid)
 
         /// DRAG → FEED: map a spine scroll fraction (0 = newest/top, 1 = oldest/bottom) onto the collection view's
-        /// content offset and scroll there — the grid analogue of the eager path's `scrollFeed(to:proxy:)`. The
-        /// fraction picks the target SECTION (the same `TimelineSpineGeometry.index(forFraction:count:)` mapping
-        /// over the applied section count the spine marks use), and we scroll that section's TOP to the viewport
-        /// top (matching the eager `.top` anchor), clamped to the scrollable range. Feeds the auto-track + share
-        /// publish right after so the thumb + heatmap settle on the new position immediately (the model stands the
-        /// auto-track down while `gridSpineIsDragging`, so this never fights the live drag).
+        /// content offset and scroll there — the grid analogue of the eager path's `scrollFeed(to:proxy:)`. With the
+        /// single continuous section the old fraction→SECTION mapping would always resolve to section 0 (the top),
+        /// so the fraction now picks the target ITEM (the same `TimelineSpineGeometry.index(forFraction:count:)`
+        /// mapping, over the flat item count), and we scroll that item's TOP to the viewport top (the eager `.top`
+        /// anchor), clamped to the scrollable range. `setContentOffset` triggers `scrollViewDidScroll`, which feeds
+        /// the auto-track + share publish so the thumb + heatmap settle immediately (the model stands the auto-track
+        /// down while `gridSpineIsDragging`, so this never fights the live drag).
         func scrollGrid(toFraction frac: CGFloat) {
             guard let cv = collectionView, !appliedSections.isEmpty else { return }
-            let count = appliedSections.count
-            guard let sectionIdx = TimelineSpineGeometry.index(forFraction: frac, count: count) else { return }
+            let total = appliedSections.reduce(0) { $0 + $1.items.count }
+            guard total > 0,
+                  let itemIdx = TimelineSpineGeometry.index(forFraction: frac, count: total),
+                  let path = flatIndexPath(forItem: itemIdx) else { return }
             cv.layoutIfNeeded()
-            // The target = the FIRST item of the target section (its header pins just above it). Scroll that
-            // cell's top to the viewport top. A section with no laid-out first cell (just re-grained) is skipped.
-            let path = IndexPath(item: 0, section: sectionIdx)
             guard let attrs = cv.collectionViewLayout.layoutAttributesForItem(at: path) else { return }
-            let headerH = StreamLayoutEstimate.headerHeight + StreamLayoutEstimate.headerToGridSpacing
-            // Land the section header (if any) at the top, else the cell itself — subtract the header band when
-            // zoomed (bucket sections carry a header); at the Feed level there is no header so the band is unused.
-            let targetTop = attrs.frame.minY - (model.isFeedLevel ? 0 : headerH)
+            // No headers in the continuous grid — land the target cell's TOP at the viewport top directly.
+            let targetTop = attrs.frame.minY
             let minY = -cv.adjustedContentInset.top
             let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
             let clamped = min(maxY, max(minY, targetTop - cv.adjustedContentInset.top))
@@ -848,6 +817,20 @@ struct StreamGridView: UIViewRepresentable {
             for s in 0..<indexPath.section { base += appliedSections[s].items.count }
             let flat = base + indexPath.item
             return flat
+        }
+
+        /// Convert a FLAT item index (across the applied sections in order) to its IndexPath — the inverse of
+        /// `flatIndex(of:)`, used by the spine's DRAG → FEED scroll. nil for an out-of-range index. With the single
+        /// continuous section this is just `IndexPath(item: flat, section: 0)`, but it stays section-correct through
+        /// the transient multi-section apply window too.
+        private func flatIndexPath(forItem flat: Int) -> IndexPath? {
+            guard flat >= 0 else { return nil }
+            var remaining = flat
+            for (s, sec) in appliedSections.enumerated() {
+                if remaining < sec.items.count { return IndexPath(item: remaining, section: s) }
+                remaining -= sec.items.count
+            }
+            return nil
         }
 
         // MARK: Interactive pinch-zoom (Slice 1 — the crux)
@@ -963,11 +946,14 @@ struct StreamGridView: UIViewRepresentable {
                 // midpoint. The reflow then re-pins the focal anchor so the photo under the fingers doesn't drift as
                 // the columns re-pack.
                 reflowLayoutForZoomTick()
-                // A Feed<->zoomed crossing changes the SECTION shape (one section ⇄ bucket sections), so the
-                // snapshot must rebuild, not just the layout. Mid-gesture so the re-grain happens under the
-                // fingers, animation-free (a diff each tick would stutter the pinch).
+                // A Feed<->zoomed crossing no longer changes the SECTION set (one continuous section spans both
+                // zones), so `rebuildSnapshot` won't re-apply a diff — but it DOES sync the layout's
+                // `appliedIsFeedZone` (before its fingerprint guard) so the grid reflows to the new zone under the
+                // fingers. Then reshape the visible cell BODIES (feed 1-up chrome ⇄ thumb) in place, synchronously
+                // mid-gesture — the job the old per-section re-grain did via its apply-completion reconfigure.
                 if model.isFeedLevel != beforeFeed {
                     rebuildSnapshot(animatingDifferences: false)
+                    refreshVisibleCellShapesIfZoneChanged()
                 }
             case .enterFocus:
                 // A spread that BEGAN on the Feed floor crosses the GATE into Focus. The grid pinch has no photo
@@ -1390,26 +1376,6 @@ struct StreamGridView: UIViewRepresentable {
             }
             return true
         }
-    }
-}
-
-// MARK: - StreamGridBucketHeader — the zoomed bucket-section header (one-line label)
-//
-// The supplementary view each bucket section hosts. It renders WHATEVER the model returns for the bucket's
-// label — `model.bucketLabel(entries)` (the time RANGE / day token) — with NO label logic of its own. SEAM
-// NOTE: the logical-window label fix is a SEPARATE stacked item; when it lands the model's `bucketLabel` changes
-// and this header follows for free, no change here.
-struct StreamGridBucketHeader: View {
-    let text: String
-    var body: some View {
-        HStack {
-            Spacer(minLength: 0)
-            Text(text)
-                .font(.system(size: 10.5, weight: .semibold)).tracking(0.3)
-                .foregroundStyle(StreamingTheme.Palette.inkFaint)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityIdentifier("stream-grid-bucket-header")
     }
 }
 
