@@ -10,8 +10,9 @@ import os
 /// Current path (RingNavShell + LightTableView):
 /// 1. Triple-emit every line: `print` + `NSLog` + `Logger`, always with literal `X38` in the message.
 /// 2. `tapFired` runs as the **first line** of the bean Button action (before any navigation).
-/// 3. Black stub paints one turn, then hydrate `LightTableView` (deferred configure / roomLit / preferences).
-/// 4. Camera session stops on LT open so live `displayImage` cannot republish into LT layout.
+/// 3. Empty black stub paints with animations disabled; **no** `LightTableView` until second tap
+///    on the stub ("Tap to load") OR a long delay (~2.5s).
+/// 4. Camera session stops after the stub commit so live `displayImage` cannot republish into LT layout.
 ///
 /// Console filter after next install: see `consolePredicate` below (also printed once at first emit).
 enum LightTableOpenTrace {

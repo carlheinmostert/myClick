@@ -210,10 +210,14 @@ struct RingNavShell: View {
     /// slide over the camera; `.camera` is the untouched full-screen ROOT beneath them.
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
-    /// X38 — bean tap paints a black shell first; `lightTableHydrated` flips true one yield later so
-    /// `LightTableView` mounts after the ring overlay has painted (avoids publish-during-update on the
-    /// bean-tap turn). Cleared when leaving LT.
+    /// X38 — bean tap paints a black shell first; `lightTableHydrated` stays false until an explicit
+    /// second tap on the stub OR a long delay (prove nav without mounting `LightTableView`). Cleared
+    /// when leaving LT.
     @State private var lightTableHydrated = false
+    /// Cancels the long-delay hydrate if Carl taps earlier / leaves LT.
+    @State private var lightTableHydrateTask: Task<Void, Never>? = nil
+    /// X38 prove-nav: how long the empty stub stays mounted before auto-hydrate (second tap is sooner).
+    private static let lightTableNuclearHydrateDelay: Duration = .seconds(2.5)
 
     /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
     /// measures the device-true glass at its own full-bleed root and mirrors it to `model.deviceScreenSize`;
@@ -325,7 +329,11 @@ struct RingNavShell: View {
                     // phantom ~655pt width on a 402pt screen, which INFLATED the whole overlay — build 957's bug);
                     // it is only the last-resort fallback before the camera's first layout pass lands.
                     .frame(width: ringScreenSize.width, height: ringScreenSize.height)
-                    .animation(crossAnimation, value: surface)
+                    // X38 — do NOT spring-animate Surface.lightTable opens. `.animation(value: surface)`
+                    // still ran even when `cross(to:)` skipped `withAnimation`, sliding the stub in over
+                    // ~0.34s while remounting the overlay + peanut TimelineViews on the same turns.
+                    // Stream keeps the spring; LT opens under an explicit disablesAnimations transaction.
+                    .animation(surface == .lightTable ? nil : crossAnimation, value: surface)
                     .clipped()
                 }
             }
@@ -345,7 +353,9 @@ struct RingNavShell: View {
             .onChange(of: surface) { _, newSurface in
                 if newSurface == .lightTable {
                     LightTableOpenTrace.begin("ring.surface.lightTable")
-                    // X38 — paint black stub first; defer orientation snap + hydrate past first paint.
+                    // X38 — paint black stub first; do NOT auto-hydrate on this turn.
+                    lightTableHydrateTask?.cancel()
+                    lightTableHydrateTask = nil
                     lightTableHydrated = false
                     LightTableOpenTrace.checkpoint("surface.lightTable.stubFirst")
                     Task { @MainActor in
@@ -354,6 +364,8 @@ struct RingNavShell: View {
                         LightTableOpenTrace.checkpoint("orientationGate.deferred")
                     }
                 } else {
+                    lightTableHydrateTask?.cancel()
+                    lightTableHydrateTask = nil
                     lightTableHydrated = false
                     applyOrientationGate(for: newSurface)
                     // X38 — restart the camera when leaving LT (stopped on open so AVFoundation
@@ -632,12 +644,26 @@ struct RingNavShell: View {
                 Text("Light Table unavailable")
                     .foregroundStyle(.white.opacity(0.6))
             } else {
-                // X38 — one-frame black stub before hydrate. If THIS hangs, the blocker is ring nav /
-                // camera teardown — not LightTableView.
-                Text("LT")
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.35))
-                    .accessibilityIdentifier("lighttable.open.stub")
+                // X38 NUCLEAR STUB — prove ring nav before any LightTableView mount.
+                // If THIS hangs, the blocker is ring nav / camera teardown / spring remount —
+                // not matched-geometry filmstrip, publish rack, or PreferenceKey loops.
+                VStack(spacing: 14) {
+                    Text("LT")
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Text("Tap to load")
+                        .font(.system(size: 15, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    LightTableOpenTrace.tapFired("stub.secondTap")
+                    requestLightTableHydrate(reason: "stub.secondTap")
+                }
+                .accessibilityIdentifier("lighttable.open.stub")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Tap to load Light Table")
             }
         }
         .onAppear {
@@ -646,19 +672,29 @@ struct RingNavShell: View {
                 LightTableOpenTrace.complete("stub.alreadyHydrated")
                 return
             }
-            // Stub painted — navigation itself works. Cancel bean-tap hang watchdog, then hydrate
-            // on a FRESH open so a hang during LightTableView mount still names the last checkpoint.
-            LightTableOpenTrace.complete("stub.painted")
-            Task { @MainActor in
-                await Task.yield()
-                await Task.yield()
-                try? await Task.sleep(for: .milliseconds(50))
+            // Stub painted — navigation itself works. Do NOT hydrate yet (1633's 50ms auto-hydrate
+            // still froze on device). Second tap OR long delay proves whether hang is LT mount.
+            LightTableOpenTrace.checkpoint("hydrate.WAIT.nuclear")
+            LightTableOpenTrace.complete("stub.painted.nuclear")
+            lightTableHydrateTask?.cancel()
+            lightTableHydrateTask = Task { @MainActor in
+                try? await Task.sleep(for: Self.lightTableNuclearHydrateDelay)
+                guard !Task.isCancelled else { return }
                 guard surface == .lightTable, !lightTableHydrated else { return }
-                LightTableOpenTrace.beginFresh("hydrate.lightTableView")
-                lightTableHydrated = true
-                LightTableOpenTrace.checkpoint("lightTableHydrated")
+                LightTableOpenTrace.note("hydrate.longDelay.fired")
+                requestLightTableHydrate(reason: "stub.longDelay")
             }
         }
+    }
+
+    /// Mount `LightTableView` only after the empty stub has painted (second tap or long delay).
+    private func requestLightTableHydrate(reason: String) {
+        guard surface == .lightTable, !lightTableHydrated else { return }
+        lightTableHydrateTask?.cancel()
+        lightTableHydrateTask = nil
+        LightTableOpenTrace.beginFresh("hydrate.lightTableView.\(reason)")
+        lightTableHydrated = true
+        LightTableOpenTrace.checkpoint("lightTableHydrated")
     }
 
     // MARK: - Edge affordances — the handles + cross-drag strips, riding ABOVE everything (outside the clip)
@@ -805,16 +841,8 @@ struct RingNavShell: View {
     /// offsets recompute against the new `surface` and the spring interpolates them).
     private func cross(to target: Surface) {
         if target == .lightTable {
-            LightTableOpenTrace.begin("bean.cross")
-            // X38 — do NOT sync-stop on this turn. `CameraSession.stop()` flushes pending captures and
-            // tears observers on the caller; that ran before the stub painted and could hitch the same
-            // MainActor turn as the surface flip. Arm stop after the stub commits.
-            Task { @MainActor in
-                await Task.yield()
-                LightTableOpenTrace.checkpoint("camera.stop.begin")
-                model.stop()
-                LightTableOpenTrace.checkpoint("camera.stop.done")
-            }
+            openLightTableNuclear(reason: "bean.cross")
+            return
         }
         withAnimation(crossAnimation) {
             surface = target
@@ -827,17 +855,35 @@ struct RingNavShell: View {
     /// keeps it smooth (a cross-fade-feeling jump rather than a slow multi-screen sweep).
     private func wrap(to target: Surface) {
         if target == .lightTable {
-            LightTableOpenTrace.begin("bean.wrap")
-            Task { @MainActor in
-                await Task.yield()
-                LightTableOpenTrace.checkpoint("camera.stop.begin")
-                model.stop()
-                LightTableOpenTrace.checkpoint("camera.stop.done")
-            }
+            openLightTableNuclear(reason: "bean.wrap")
+            return
         }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
+        }
+    }
+
+    /// X38 — prove-nav open: flip to empty black LT with animations disabled, defer camera stop, leave
+    /// `LightTableView` unmounted until second tap / long delay. No peanut matched-geometry teleport on
+    /// the ring path (handles are opacity tabs only); the hang class is spring remount + LT hydrate.
+    private func openLightTableNuclear(reason: String) {
+        LightTableOpenTrace.begin(reason)
+        lightTableHydrateTask?.cancel()
+        lightTableHydrateTask = nil
+        lightTableHydrated = false
+        var txn = Transaction()
+        txn.disablesAnimations = true
+        withTransaction(txn) {
+            surface = .lightTable
+            dragTranslation = 0
+        }
+        // Stop AVFoundation after the stub commit — sync stop on the bean-tap turn contended with paint.
+        Task { @MainActor in
+            await Task.yield()
+            LightTableOpenTrace.checkpoint("camera.stop.begin")
+            model.stop()
+            LightTableOpenTrace.checkpoint("camera.stop.done")
         }
     }
 
