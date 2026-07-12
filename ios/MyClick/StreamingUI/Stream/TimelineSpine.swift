@@ -245,6 +245,14 @@ struct TimelineSpine: View {
     /// works at every zoom. `nil` ⇒ no track-tap attached (e.g. when collapsed, the Stream view passes nil).
     var onTrackJump: ((CGFloat) -> Void)? = nil
 
+    /// FAINT BUCKET-BOUNDARY TICKS (Stream Task 5). The gap-cluster boundary positions as fractions (0…1) of the
+    /// total item count, newest-first (matching the spine's newest-top axis) — one per interior time-bucket seam,
+    /// from `StreamBucketBoundaries.bucketFractions(clusterCounts:)` via `model.bucketBoundaryFractions`. The
+    /// EXPANDED spine paints a faint neutral hairline at each so a scrubber can see where one bucket ends and the
+    /// next begins now that the continuous grid draws no section breaks. Empty at the Feed level (no bucketing) ⇒
+    /// no ticks. On-device layout state only (ADR-0022 §3) — derived from `clusters()`, never a server seam.
+    var bucketBoundaryFractions: [CGFloat] = []
+
     var body: some View {
         if collapsed { sliverBody } else { expandedBody }
     }
@@ -391,6 +399,32 @@ struct TimelineSpine: View {
                         }
                     }
                     .allowsHitTesting(false)
+                }
+
+                // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5) — a subtle neutral hairline at each gap-cluster
+                // seam, so a scrubber can see where one time-bucket ends and the next begins now that the
+                // continuous grid draws no section breaks. Positions are `bucketBoundaryFractions` (linear
+                // item-count fractions from `StreamBucketBoundaries`), placed on the SAME [8, H-8] band the marks
+                // (`markLayout`) and the tap-to-jump (`fractionForTap`) use — so a tick sits exactly where
+                // scrubbing to that fraction lands, and at the Feed level's equal-weight marks on a mark's top
+                // edge. NEUTRAL in BOTH spine modes: a low-opacity ink hairline over the blue ViewTime heatmap
+                // (inbound) and over the monochrome soonest-to-expire strip (outbound) — reads "boundary here",
+                // never a loud line. A SEPARATE Canvas ABOVE the heatmap (composited OVER it) and BELOW the thumb,
+                // leaving the marks Canvas + thumb untouched. DECORATIVE (`.allowsHitTesting(false)`) so a tap on
+                // a tick still falls through to the track-tap-to-jump on the background layer. Pure projection of
+                // on-device clustering (ADR-0022 §3) — no server seam, no developed-photo access.
+                if !bucketBoundaryFractions.isEmpty {
+                    let usable = max(0, H - 16)   // topInset 8 each side — matches markLayout / fractionForTap
+                    Canvas { ctx, size in
+                        for frac in bucketBoundaryFractions {
+                            let clamped = max(0, min(1, frac))
+                            let y = 8 + clamped * usable
+                            let rect = CGRect(x: 0, y: y - 0.75, width: size.width, height: 1.5)
+                            ctx.fill(Path(rect), with: .color(StreamingTheme.Palette.ink.opacity(0.22)))
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
 
                 // The draggable scrubber = the current viewport, as a TRUE scrollbar thumb (§2.5). Its height

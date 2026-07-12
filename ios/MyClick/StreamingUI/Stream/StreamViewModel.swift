@@ -1873,6 +1873,17 @@ final class StreamViewModel: ObservableObject {
         return bucketLabel(groups[bucket].entries)
     }
 
+    /// The gap-cluster boundary positions as fractions (0…1) of the total item count, for the Timeline Spine's
+    /// faint bucket-boundary ticks (Stream Task 5). A pure projection of `clusters()` through
+    /// `StreamBucketBoundaries.bucketFractions` — the SAME single-home item→boundary mapping `scrubBucketLabel`
+    /// reads, so the ticks and the scrub label can never drift from each other or from the continuous grid's soft
+    /// breaks. Empty at the Feed level (`clusters()` is empty there ⇒ no bucketing ⇒ no ticks) and for a
+    /// single-bucket feed (no interior boundary). `clusters()` is memoized (#608), so this is cheap on an
+    /// unchanged feed even though the spine reads it each render.
+    var bucketBoundaryFractions: [CGFloat] {
+        StreamBucketBoundaries.bucketFractions(clusterCounts: clusters().map { $0.entries.count })
+    }
+
     /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
     /// with its day token (a single-day feed is unambiguous, so it isn't). Computed over `visible` upload dates.
     var feedSpansMultipleDays: Bool { Self.spansMultipleDays(visible.map(\.uploadedAt)) }

@@ -1002,7 +1002,10 @@ struct StreamView: View {
                       // TAP-TO-JUMP (Item 6): a tap on the expanded spine's cold track jumps the feed there. Only
                       // wired when expanded — the collapsed sliver's tap EXPANDS instead (reveal-then-jump), and
                       // the edge affordance below owns that.
-                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil)
+                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil,
+                      // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5): the gap-cluster seams for the expanded spine
+                      // to hairline over its heatmap. Empty at the Feed level (no bucketing) ⇒ no ticks.
+                      bucketBoundaryFractions: model.bucketBoundaryFractions)
             // The frosted layer: a translucent material backdrop so the photo shows through, with the marks +
             // thumb (or the compressed sliver) on top. Width ANIMATES between the sliver and the full spine.
             .background(.ultraThinMaterial)
@@ -1660,7 +1663,9 @@ private struct StreamGridSpineChrome: View {
                       feedWidth: feedWidth,
                       collapsed: !spineExpanded,
                       sliverWidth: sliverWidth,
-                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil)
+                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil,
+                      // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5) — same gap-cluster seams on the grid-hosted spine.
+                      bucketBoundaryFractions: model.bucketBoundaryFractions)
             .background(.ultraThinMaterial)
             .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : sliverWidth)
             .opacity(spineExpanded ? 1 : 0.85)
