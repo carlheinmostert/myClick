@@ -855,8 +855,26 @@ struct LightTableView: View {
         let frames = session.negativeFrames
         let lo = max(0, centre - windowRadius)
         let hi = min(frames.count - 1, centre + windowRadius)
-        guard lo <= hi else { return [] }
-        return (lo...hi).map { (index: $0, frame: frames[$0]) }
+        var entries: [(index: Int, frame: LightTableFrame)] = (lo <= hi)
+            ? (lo...hi).map { (index: $0, frame: frames[$0]) }
+            : []
+        // X46 — a just-captured video / Live Photo that is still rendering rides the reel at its NEWEST end
+        // (indices PAST the last negative) as a NON-INTERACTIVE tile with an in-place render-progress bar,
+        // instead of the retired "finishing video" banner. `negativeFrames` (undecided-only) is UNTOUCHED, so
+        // paging / keep / cut / publish / the loupe never see these — they can never be the current frame
+        // (`frameView` forces `isCurrent` false for a rendering tile). Only mount those inside the same ±radius
+        // window as the negatives, so paged far away they unmount exactly like distant negatives.
+        let rendering = session.renderingVideoFrames
+        if !rendering.isEmpty {
+            let base = frames.count
+            for (k, frame) in rendering.enumerated() {
+                let index = base + k
+                if abs(index - centre) <= windowRadius {
+                    entries.append((index: index, frame: frame))
+                }
+            }
+        }
+        return entries
     }
 
     /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times
@@ -1373,15 +1391,11 @@ var body: some View {
                 }
                 .presentationBackground(Color(.systemBackground))
             }
-            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" placeholder affordance while one or
-            // more captured videos are still being obscured in the background. The `.rendering` items are NOT in
-            // the reviewable strip (they can't be kept/developed/published/played); they flip in as normal
-            // obscured negatives when the worker finishes. Non-interactive, auto-clears when rendering completes.
-            .overlay(alignment: .top) {
-                if session.hasRenderingVideos {
-                    renderingVideoBanner(count: session.renderingVideoFrames.count)
-                }
-            }
+            // VIDEO (video/Live-Photo spine, Stage B) — X46 retired the top "finishing video" banner. A
+            // still-rendering capture now appears IN THE FILMSTRIP immediately, as a non-interactive tile at the
+            // reel's newest end (see `windowedFrames`) carrying an in-place render-progress bar
+            // (`renderProgressOverlay`). It can't be kept / developed / published / played; the worker flips it
+            // to a normal reviewable negative when the render completes.
             // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
             // shown plainly rather than importing an all-blurred batch or failing silently (no silent fallbacks).
             .alert("Can't import",
@@ -1953,7 +1967,11 @@ var body: some View {
     /// shipped keep, so the keep-and-hang fly is byte-unchanged; the take-back runs it in reverse.
     @ViewBuilder
     private func frameView(_ frame: LightTableFrame, at index: Int) -> some View {
-        let isCurrent = (index == session.currentIndex)
+        // X46 — a still-rendering tile is NEVER the interactive current frame, even when it happens to sit at
+        // `currentIndex` (the lone-video case: an empty negatives strip). It rides the reel for its position +
+        // in-place progress bar only; keep / cut / publish / loupe / the control band all key off `isCurrent`,
+        // so this one guard keeps the rendering tile non-interactive with no per-frame modifier-chain churn.
+        let isCurrent = (index == session.currentIndex) && !frame.isRendering
         // The vertical keep/cut transform reaches the CURRENT frame only, and only while the drag is vertical.
         let verticalActive = isCurrent && dragAxis == .vertical
         let keep = verticalActive ? keepProgress : 0
@@ -1988,6 +2006,10 @@ var body: some View {
 
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
+            // X46 — a still-rendering tile carries its IN-PLACE render-progress bar (the ONLY affordance while
+            // it finishes). Attached inside the plate footprint so it rides every transform below; a no-op
+            // (EmptyView) for a finished frame, so the modifier chain stays structurally identical across frames.
+            .overlay { renderProgressOverlay(for: frame) }
             // Build 899: capture the CURRENT negative's PICTURE rect in `teleportSpace` so the teleport DRAIN
             // sits exactly over the real photo (same size + position) and the channel pours from its real
             // bottom edge. The reader is placed BEFORE the offset/scale transforms — it reports the resting
@@ -2473,20 +2495,33 @@ var body: some View {
                                   placeholderImage: frame.displayRender)
     }
 
-    /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
-    /// obscured in the background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes.
-    private func renderingVideoBanner(count: Int) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().tint(.white)
-            Text(count == 1 ? "Finishing 1 video…" : "Finishing \(count) videos…")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+    /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
+    /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the ONLY affordance while a
+    /// video / Live Photo finishes obscuring: no spinner, no retry, no refresh, no separate badge. It is driven
+    /// by REAL frame-counted progress from `VideoRenderWorker` (`session.renderProgress`), so it tracks actual
+    /// work — never a faked timer. Absent-until-first-tick shows an empty bar (honestly "nothing done yet"),
+    /// never a fabricated fraction. `EmptyView` for a finished frame so `frameView`'s chain never churns.
+    @ViewBuilder
+    private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
+        if frame.isRendering {
+            let progress = session.renderProgress[frame.id] ?? 0
+            let barWidth = plateSize.width * 0.55
+            ZStack {
+                // Dim the content-free placeholder so the tile reads "not ready yet", with the bar floating over it.
+                Color.black.opacity(0.38)
+                Capsule()
+                    .fill(.white.opacity(0.22))
+                    .frame(width: barWidth, height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(.white)
+                            .frame(width: barWidth * CGFloat(min(max(progress, 0), 1)), height: 4)
+                    }
+            }
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("lighttable.tile.renderProgress")
+            .accessibilityLabel("Finishing video, \(Int((min(max(progress, 0), 1)) * 100)) percent")
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.top, 8)
-        .allowsHitTesting(false)
-        .accessibilityIdentifier("lighttable.video.rendering")
     }
 
     @ViewBuilder
@@ -3092,6 +3127,10 @@ var body: some View {
     }
 
     private func openInspect(_ frame: LightTableFrame) {
+        // X46 — a still-rendering tile can NEVER open the loupe (it has no reviewable render yet, only a
+        // placeholder + progress bar). `frameView` already forces its `isCurrent` false so the tap/pinch
+        // handlers won't call this; this is the belt-and-braces guard so no future caller can slip one through.
+        guard !frame.isRendering else { return }
         // Entering the loupe via the plate's `MagnificationGesture` can PRE-EMPT the strip pan's `.onEnded`
         // (and the line pan's), so a cut/take-back caught mid-cut would otherwise re-render its stuck shred /
         // half-open gap when the loupe closes. Clear the in-flight gesture state before the inspect surface

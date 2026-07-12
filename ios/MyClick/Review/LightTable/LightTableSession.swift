@@ -513,6 +513,19 @@ final class LightTableSession: ObservableObject {
     }
     var hasRenderingVideos: Bool { renderingVideoFrames.isEmpty == false }
 
+    /// X46 — the REAL render-progress fraction (0…1) per still-rendering frame id, fed by the background
+    /// `VideoRenderWorker`'s frame-counted `onProgress`. The Light Table filmstrip draws an IN-PLACE progress
+    /// bar on the rendering tile off this — never a faked timer. Absent until the first real tick lands (the
+    /// tile shows an empty bar then, honestly "nothing done yet"); cleared when the frame flips to `.undecided`.
+    @Published private(set) var renderProgress: [UUID: Double] = [:]
+
+    /// Record a real render-progress tick for a still-rendering frame (X46). Ignores ticks for frames that are
+    /// no longer rendering (flipped or shredded) so a late worker callback can't resurrect a stale bar.
+    func updateRenderProgress(id: UUID, fraction: Double) {
+        guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        renderProgress[id] = min(1, max(0, fraction))
+    }
+
     /// Whether a frame is a playable video (a video whose render is already produced — `.rendering` items are not
     /// yet playable). Drives the in-loupe play affordance.
     func isPlayableVideo(_ id: UUID) -> Bool {
@@ -551,6 +564,7 @@ final class LightTableSession: ObservableObject {
         frames[i].state = .undecided
         frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
         if let timeline { frames[i].videoTracks = timeline }
+        renderProgress[id] = nil   // X46 — the in-place render bar is done; drop its progress entry
         clampIndex()
     }
 

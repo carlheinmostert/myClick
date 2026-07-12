@@ -73,9 +73,10 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.currentNegativeFrame?.id, newest)                 // the newest capture, centred
     }
 
-    /// X51 "still rendering" guard — a `.rendering` video is the newest CAPTURE but is NOT in the reviewable strip
-    /// (it shows as the finishing-video banner and flips in as a negative when done). Focus therefore lands on the
-    /// newest NEGATIVE — never skipped for an older one, never trying to centre a non-strip item.
+    /// X51 "still rendering" guard — a `.rendering` video is the newest CAPTURE but is NOT a reviewable negative
+    /// (X46 shows it as a non-interactive in-place tile at the reel's newest end, and it flips in as a negative
+    /// when the render completes). Focus therefore lands on the newest NEGATIVE — never skipped for an older one,
+    /// never trying to centre a non-negative item.
     func test_focusNewestNegative_targetsNewestNegative_withRenderingVideoNewer() throws {
         let s = try store()
         _ = try s.putUndecided(original: img(), render: img(), faces: [])
