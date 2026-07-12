@@ -383,6 +383,10 @@ final class LightTableSession: ObservableObject {
                 try Self.loadFramesFromStore(store: store, roster: roster)
             }.value
             applyLoadedFrames(loaded)
+            // X51 — the Light Table opens scrolled to the NEWEST item. This is the UI open path (the sync
+            // `load()` is test/harness-only and keeps its index untouched), so seeding here means every real open
+            // lands on the latest capture, INCLUDING a newest item that is still rendering.
+            focusNewestNegative()
         } catch {
             lastError = "Couldn't open the Light Table. Nothing was changed on disk."
             print("[LightTable] loadFromPocketAsync failed: \(error)")
@@ -438,6 +442,16 @@ final class LightTableSession: ObservableObject {
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
         clampIndex()
+    }
+
+    /// X51 — point `currentIndex` at the NEWEST negative so the Light Table opens scrolled to the latest capture.
+    /// The strip is ordered oldest→newest (ascending `displayOrder`, newest appended last), so the newest item is
+    /// the LAST index. Deliberately the absolute last index — NOT `negativeFrames.last(where: !isRendering)`: a
+    /// newest item that is still rendering (a video finishing its export) must STILL be the one we land on, never
+    /// skipped for an older, already-rendered frame. An empty strip clamps harmlessly to 0. `currentIndex`'s
+    /// didSet re-reconciles the hydration window around the new focus.
+    func focusNewestNegative() {
+        currentIndex = max(0, negativeFrames.count - 1)
     }
 
     /// Append ONE just-persisted capture to the in-memory `frames` without re-reading the disk. The
