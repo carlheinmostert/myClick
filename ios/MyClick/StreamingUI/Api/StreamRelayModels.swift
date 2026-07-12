@@ -153,16 +153,21 @@ public struct StreamCapture: Identifiable, Hashable, Sendable {
     public let faceCount: Int
     /// A deterministic seed the mock scene-renderer uses to draw a distinct neutral placeholder.
     public let renderSeed: Int
+    /// Trim this capture's VIDEO to the §11.2.1 distribution cap (first N seconds) before sealing. Set only on
+    /// the "Publish the first 10 seconds" path after the honest publish gate; the full clip is untouched in the
+    /// pocket and in Apple Photos. No effect on stills. Default false — a normal publish is never trimmed.
+    public let trimToDistributionCap: Bool
 
     public init(id: CaptureID = UUID(), contributingClickIDs: [ClickID],
                 coverageByClick: [ClickID: Int], subjectPersonIDsByClick: [ClickID: [PersonID]] = [:],
-                faceCount: Int, renderSeed: Int) {
+                faceCount: Int, renderSeed: Int, trimToDistributionCap: Bool = false) {
         self.id = id
         self.contributingClickIDs = contributingClickIDs
         self.coverageByClick = coverageByClick
         self.subjectPersonIDsByClick = subjectPersonIDsByClick
         self.faceCount = faceCount
         self.renderSeed = renderSeed
+        self.trimToDistributionCap = trimToDistributionCap
     }
 
     public func coverage(in click: ClickID) -> Int { coverageByClick[click] ?? 0 }
@@ -299,4 +304,8 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     /// The relay returned an unexpected wire shape (e.g. a single-row RPC came back empty). A protocol
     /// contract break, surfaced loudly rather than as a silent empty result (CLAUDE.md "no silent fallbacks").
     case malformedResponse
+    /// The clip is longer than the §11.2.1 distribution cap allows (the ONE gateable over-cap case — length).
+    /// NOT a failure: the publish path turns this into the honest first-N-seconds gate rather than a red error.
+    /// The full clip is safe in the pocket / Apple Photos; only the distributed copy is length-limited.
+    case videoOverDistributionCap
 }

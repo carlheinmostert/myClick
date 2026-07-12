@@ -218,6 +218,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // departs the glyph (server ack) when THIS method returns (the publish RPC after the upload).
             bytes = try await sealAndUpload(pocketID: ready.pocketID, into: click,
                                             crypto: ready.crypto, pocket: ready.pocket,
+                                            trimVideoToDistributionCap: capture.trimToDistributionCap,
                                             onProgress: onProgress)
         } else {
             // FALLBACK (no real photo source supplied): metadata-only stub. The `expected_*` arg still
@@ -260,6 +261,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// once we are on the real path — that would publish wrong/absent bytes).
     private func sealAndUpload(pocketID: UUID, into click: ClickID,
                                crypto: CryptoCore, pocket: EncryptedPocketStore,
+                               trimVideoToDistributionCap: Bool = false,
                                onProgress: (@Sendable (Double) -> Void)? = nil)
         async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
         // THREADING (build 897). The seal path used to run ALL of its CPU work INLINE on the @MainActor
@@ -338,7 +340,14 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     ciphertext: env.payloadEnvelope,
                     groupKeyVersionID: env.groupKeyVersionID)
             case let .video(movie, reviewedFaces, timeline):
-                let shared = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
+                // "Publish the first 10 seconds" (the honest gate's trim option): cut the DISTRIBUTED copy to the
+                // §11.2.1 duration cap before sealing. The full clip is untouched in the pocket and in Apple
+                // Photos — only the wire copy is length-limited. A normal publish (flag false) seals the whole
+                // reviewed movie. Trim is sample-copy (no re-encode), so it stays ≤1080p and under the byte cap.
+                let publishMovie = trimVideoToDistributionCap
+                    ? try StreamVideoTrimmer.trimToDistributionCap(movie: movie, cap: .current)
+                    : movie
+                let shared = try VideoStreamSharedCopy().build(reviewedMovie: publishMovie, timeline: timeline,
                                                                 distributeByPerson: distribute)
                 // §11.2.1: full stream-envelope-v1 (HKDF K_payload/K_sidecar + AAD + Stream-epoch wrap).
                 // Fail loud — no silent BlobCrypto / FaceRegionSidecar legacy for new video publishes.
@@ -379,7 +388,14 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
                         ciphertext: env.payloadEnvelope,
                         groupKeyVersionID: env.groupKeyVersionID)
-                } catch is StreamVideoWire.WireError {
+                } catch let wire as StreamVideoWire.WireError {
+                    // Over-DURATION is the one gateable over-cap case: surface it as the typed gate signal so the
+                    // publish model offers the honest first-N-seconds gate instead of a red failure. Once we have
+                    // ALREADY trimmed and it is STILL over, that's a genuine rare fallback (fail loud) — never a
+                    // gate loop. Every other WireError (byte/resolution/frame/codec/malformed) is a fail-loud block.
+                    if case .overDuration = wire, !trimVideoToDistributionCap {
+                        throw StreamRelayError.videoOverDistributionCap
+                    }
                     throw StoreError.streamVideoPublicationBlocked(pocketID)
                 } catch is StreamEnvelopeCrypto.Error {
                     throw StoreError.streamVideoPublicationBlocked(pocketID)

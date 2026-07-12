@@ -667,13 +667,14 @@ struct ViewfinderView: View {
             // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
             // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
         }
-        // Video-only elapsed timer. Live auto-stops and intentionally keeps still-like chrome.
+        // Video-only recording HUD: the distribution-cap COUNTDOWN + resolution badge (spec: "Recording HUD").
+        // Live auto-stops and intentionally keeps still-like chrome, so it never shows this.
         .overlay(alignment: .top) {
             if !model.showReview,
                model.isRecordingVideo,
                CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
                let started = model.recordingStartedAt {
-                RecordingElapsedTimer(startedAt: started)
+                RecordingCapCountdownHUD(startedAt: started)
                     .padding(.top, max(deviceSafeArea.top, 12) + 8)
                     .transition(.opacity)
                     .allowsHitTesting(false)
@@ -1209,20 +1210,37 @@ struct ViewfinderView: View {
     }
 }
 
-/// Apple Camera-like elapsed timer. Its host mounts it only for Video, never Live.
-private struct RecordingElapsedTimer: View {
+/// The VIDEO recording HUD (spec: "Recording HUD"): a distribution-cap COUNTDOWN beside a resolution badge.
+/// It counts the cap's seconds down to `0:00`, then continues into NEGATIVE RED (`-0:03`, `-0:12`, …). The clip
+/// is NEVER auto-stopped — the red only signals "past here it won't distribute in full". Both the countdown and
+/// the badge read the single `StreamDistributionCap`, so a future bolt-on that lifts the cap moves both here.
+/// Mounted only for Video, never Live (Live auto-stops with still-like chrome).
+private struct RecordingCapCountdownHUD: View {
     let startedAt: Date
+    private let cap = StreamDistributionCap.current
 
     var body: some View {
         TimelineView(.periodic(from: startedAt, by: 1)) { context in
-            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
-            Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
-                .font(.system(.body, design: .monospaced).weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.black.opacity(0.55), in: Capsule())
+            let elapsed = context.date.timeIntervalSince(startedAt)
+            let remaining = RecordingCountdown.remainingWholeSeconds(elapsed: elapsed, cap: cap)
+            let overCap = RecordingCountdown.isOverCap(remainingWholeSeconds: remaining)
+            HStack(spacing: 8) {
+                Text(RecordingCountdown.label(remainingWholeSeconds: remaining))
+                    .font(.system(.body, design: .monospaced).weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(overCap ? Color.red : .white)
+                Text(cap.resolutionBadge)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.18), in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.55), in: Capsule())
         }
-        .accessibilityLabel("Recording time")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording countdown, \(cap.resolutionBadge)")
     }
 }

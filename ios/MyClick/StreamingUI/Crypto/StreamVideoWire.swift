@@ -12,11 +12,14 @@ import Foundation
 /// Video MUST NOT seal raw MOV bytes or still `FaceRegionSidecar` JSON.
 enum StreamVideoWire {
 
-    static let maxEncodedBytes = EncryptedPocketStore.maxStreamVideoEncodedBytes
-    static let maxDurationSeconds: Double = 10
+    // The §11.2.1 duration / resolution / byte caps are sourced from the SINGLE `StreamDistributionCap` so the
+    // recording countdown, the publish gate/trim, and this validator can never drift (a future bolt-on that
+    // lifts the cap changes one place). `maxPresentedFrames` stays an independent belt-and-braces frame ceiling.
+    static let maxEncodedBytes = StreamDistributionCap.current.maxEncodedBytes
+    static let maxDurationSeconds: Double = StreamDistributionCap.current.maxDurationSeconds
     static let maxPresentedFrames = 300
-    static let maxLongEdge = 1920
-    static let maxShortEdge = 1080
+    static let maxLongEdge = StreamDistributionCap.current.maxLongEdge
+    static let maxShortEdge = StreamDistributionCap.current.maxShortEdge
 
     enum Codec: UInt64, Equatable {
         case avc1 = 0

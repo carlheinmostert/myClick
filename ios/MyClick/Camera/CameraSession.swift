@@ -1454,6 +1454,12 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 private final class VideoSampleRecorder {
     private let log = Logger(subsystem: "camera.myclick", category: "recorder")
 
+    /// Pinned H.264 average bitrate for capture. Chosen so a 10 s slice at ≤1080p stays comfortably under the
+    /// 16 MiB §11.2.1 wire cap (10 Mbps × 10 s = 12.5 MB, ~28% headroom for VBR overshoot), so the published/
+    /// first-N-seconds-trimmed copy always fits AND the free tier is honestly "1080p". DISTRIBUTION drives this
+    /// resolution/bitrate pin only — clip LENGTH is never capped (Develop-to-Photos is always the full clip).
+    private static let pinnedVideoBitrate = 10_000_000
+
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
     private var outputURL: URL?
@@ -1504,10 +1510,19 @@ private final class VideoSampleRecorder {
         if input == nil {
             guard let fmt = CMSampleBufferGetFormatDescription(sampleBuffer) else { return }
             let dims = CMVideoFormatDescriptionGetDimensions(fmt)
+            // PIN capture to the free-tier distribution ceiling: fit ≤1080p (preserving aspect) at a bounded
+            // bitrate so a 10 s slice stays under the 16 MiB wire cap. This governs RESOLUTION/bitrate only; clip
+            // LENGTH is never capped here — the Develop-to-Photos copy is always the full clip. The single
+            // `StreamDistributionCap` owns the ceiling, so a future bolt-on lifts capture and distribution together.
+            let fitted = StreamDistributionCap.current.fittedRecordingDimensions(
+                width: Int(dims.width), height: Int(dims.height))
             let settings: [String: Any] = [
                 AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: Int(dims.width),
-                AVVideoHeightKey: Int(dims.height),
+                AVVideoWidthKey: fitted.width,
+                AVVideoHeightKey: fitted.height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: Self.pinnedVideoBitrate,
+                ],
             ]
             let inp = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             inp.expectsMediaDataInRealTime = true
