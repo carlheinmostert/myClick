@@ -1948,35 +1948,12 @@ private struct BigPhotoRow: View {
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
-            // HEART (Heart Slice A) — TOP-RIGHT corner (founder-explicit), clear of the bottom labels + the
-            // bottom-right timestamp. A light/white outline with a subtle shadow so it reads on any photo, and a
-            // DARK-RED ViewTime fill rising bottom-to-top, brimming at the keep threshold. Its OWN Button +
-            // stop-propagation, so a tap toggles the heart WITHOUT selecting/opening the photo (the row's
-            // tap-gesture does not also fire — a Button consumes its own tap).
-            HeartButton(filled: model.effectiveHearted(entry.id),
-                        fillFraction: model.heartFillFraction(entry.id)) {
-                model.toggleFavourite(entry.id)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
-            .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
-
-            if model.showHiddenPhotos && model.isPhotoHidden(entry.id) {
-                StreamHideHUD(hidden: true, placement: .photoTopLeading) {
-                    model.unhidePhoto(entry.id)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
-            }
-
-            // The unseen dot is an INBOUND cue. Seen = ViewTime > 0 OR hidden OR loved (notification accumulation).
-            if model.isUnseen(entry.id) {
-                Circle().fill(Color.white).frame(width: 8, height: 8)
-                    .shadow(color: .white.opacity(0.7), radius: 4)
-                    .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
-                    .frame(maxWidth: .infinity, alignment: .topTrailing)
-            }
+            // PER-PHOTO STATE MNEMONIC (top-right) — the SHARED cue: an inbound photo shows the white "new" dot
+            // until it is seen, then the SAME filling heart (Heart Slice A: white outline + dark-red ViewTime
+            // fill, its own Button so a tap loves it without selecting/opening the photo); a hidden photo shows
+            // the heart PLUS a crossed-out eye that unhides. Dot and heart share the slot (dot before seen, heart
+            // after) so a photo never wears both. Identical to the grid + the cluster thumb.
+            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: true)
 
             photoMetadataBean
         }
@@ -2037,28 +2014,13 @@ struct HeartButton: View {
 
     var body: some View {
         Button(action: onTap) {
-            ZStack {
-                // The DARK-RED fill, clipped to the heart shape, rising bottom-to-top. When effectively hearted
-                // the heart is FULL solid dark-red; otherwise it fills to the ViewTime gauge fraction.
-                GeometryReader { g in
-                    let frac = filled ? 1.0 : max(0, min(1, fillFraction))
-                    StreamHeart.fillColour
-                        .frame(height: g.size.height * frac)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                .mask(Image(systemName: "heart.fill").resizable().scaledToFit().frame(width: size, height: size))
-                .frame(width: size, height: size)
-
-                // The light/white OUTLINE on top, with a subtle shadow for legibility on any photo.
-                Image(systemName: "heart")
-                    .resizable().scaledToFit()
-                    .frame(width: size, height: size)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
-            }
-            .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
-            .contentShape(Rectangle())
-            .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
+            // The heart VISUAL is `HeartGlyph` (fill mask + white outline) — the single source of truth shared
+            // with the compact, non-interactive thumb heart in the state-corner cue. This Button adds the tap +
+            // the 100% pump around it.
+            HeartGlyph(filled: filled, fillFraction: fillFraction, size: size)
+                .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
+                .contentShape(Rectangle())
+                .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
         }
         .buttonStyle(.plain)
         .accessibilityLabel(filled ? "Hearted" : "Heart")
@@ -2186,18 +2148,19 @@ private struct ClusterBlock: View {
                     // border, unchanged. Monochrome (a white-fill checkmark + lit stroke, no colour-code).
                     .strokeBorder(thumbLit(p.id) ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: thumbLit(p.id) ? 2 : 1))
-            // Per-entry unseen (ViewTime / hide / love) — inbound only via isUnseen.
-            if model.isUnseen(p.id) {
-                Circle().fill(Color.white).frame(width: 5, height: 5)
-                    .shadow(color: .white.opacity(0.7), radius: 3).padding(3)
-            }
-            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc in the corner while select mode is on and
-            // this photo is picked. Monochrome (white fill, dark glyph).
+            // PER-PHOTO STATE MNEMONIC (top-right) — the SAME cue as the grid + feed, in its compact
+            // non-interactive form on a thumb: the inbound "new" dot until seen, then the filling heart, plus a
+            // crossed-out eye when hidden. Dot and heart share the slot (dot before seen, heart after).
+            StreamPhotoStateCorner(model: model, id: p.id, isFeed: false)
+            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc while select mode is on and this photo is
+            // picked. Monochrome (white fill, dark glyph). Pinned TOP-LEADING (matching the grid + feed cells) so
+            // it never collides with the top-right state cue. This ZStack is `.topTrailing`, so pin explicitly.
             if model.selectMode && model.isSelected(p.id) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Color.black, Color.white)
                     .padding(4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .accessibilityIdentifier("stream-thumb-checked-\(p.id.uuidString.prefix(4))")
             }
         }

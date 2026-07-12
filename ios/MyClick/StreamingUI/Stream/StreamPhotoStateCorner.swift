@@ -1,0 +1,171 @@
+import SwiftUI
+
+// MARK: - StreamPhotoCornerState — the per-photo top-right state mnemonic (PURE resolver)
+//
+// Founder-approved (2026-07-12): every Stream photo tells its state at a glance from ONE top-right cue, rendered
+// IDENTICALLY across the grid, the feed/1-up, and the small thumb. The dot and the heart SHARE the slot — the dot
+// shows BEFORE a photo is seen, the heart AFTER — so a photo never wears both at once. A hidden photo wears the
+// heart PLUS a crossed-out eye (tap the eye to unhide).
+//
+//   - `.unseen` — an INBOUND photo not yet dwelt-on / loved / hidden ⇒ the white "new" dot (inbound-only cue).
+//   - `.seen`   — dwelt-on, loved, or OUTBOUND (and not hidden) ⇒ the filling heart (solid once loved).
+//   - `.hidden` — hidden from the timeline ⇒ the heart AND a crossed-out eye (`eye.slash`), tappable to unhide.
+//
+// The resolution is a pure function of two orthogonal facts so it is unit-tested without a SwiftUI host.
+enum StreamPhotoCornerState: Equatable {
+    case unseen
+    case seen
+    case hidden
+
+    /// Resolve the top-right cue from the two orthogonal photo facts.
+    ///   - `hidden` wins (crossed-eye + heart),
+    ///   - then the inbound-`unseen` dot,
+    ///   - else the `seen` heart.
+    /// `isUnseen` already encodes inbound-only + zero-dwell + not-loved + not-hidden (see `StreamViewModel`),
+    /// so testing `hidden` first is defensive belt-and-braces rather than strictly load-bearing.
+    static func resolve(isHidden: Bool, isUnseen: Bool) -> StreamPhotoCornerState {
+        if isHidden { return .hidden }
+        if isUnseen { return .unseen }
+        return .seen
+    }
+}
+
+// MARK: - HeartGlyph — the pure heart VISUAL (fill mask + white outline), no Button / no pump
+//
+// Factored out of `HeartButton` so the SAME heart drawing is the single source of truth for the interactive
+// feed heart (a `HeartButton` — Button + 100% pump) AND the compact, non-interactive thumb heart used by the
+// state-corner cue. `HeartButton` now wraps this glyph.
+struct HeartGlyph: View {
+    /// The EFFECTIVE hearted state — solid dark-red when true, otherwise filled to the ViewTime gauge.
+    let filled: Bool
+    /// The bottom-to-top ViewTime fill fraction (0...1) for the gauge sub-state (not-yet-kept photos).
+    let fillFraction: Double
+    var size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            // The DARK-RED fill, clipped to the heart shape, rising bottom-to-top. Full solid when hearted.
+            GeometryReader { g in
+                let frac = filled ? 1.0 : max(0, min(1, fillFraction))
+                StreamHeart.fillColour
+                    .frame(height: g.size.height * frac)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .mask(Image(systemName: "heart.fill").resizable().scaledToFit().frame(width: size, height: size))
+            .frame(width: size, height: size)
+
+            // The light/white OUTLINE on top, with a subtle shadow for legibility on any photo.
+            Image(systemName: "heart")
+                .resizable().scaledToFit()
+                .frame(width: size, height: size)
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+        }
+    }
+}
+
+// MARK: - StreamPhotoStateCorner — the shared top-right cue view (grid / feed / thumb)
+//
+// ONE component so the three render sites read identically. `isFeed` picks the presentation:
+//   - Feed sizes (feed/1-up + the grid's Feed-level cell): the INTERACTIVE `HeartButton` (tap toggles love,
+//     with the 100% pump) and, when hidden, an INTERACTIVE crossed-eye that unhides. Both are their own
+//     `Button` so a tap on them never selects / opens the photo (and the grid's tap arbitration yields to any
+//     `UIControl`).
+//   - Thumb sizes (zoomed-out grid cell + the cluster thumb): COMPACT, NON-INTERACTIVE glyphs — a pure
+//     at-a-glance state cue. The heart is a tap CONTROL only where it was before (feed), never a new tap target
+//     on a tiny thumb (which would starve the tap-to-peek gesture).
+struct StreamPhotoStateCorner: View {
+    @ObservedObject var model: StreamViewModel
+    let id: BlobID
+    /// Feed sizes render the interactive controls; thumbs render the compact non-interactive cue.
+    var isFeed: Bool = true
+
+    /// The heart's footprint at this size — the interactive `HeartButton` is a 22 glyph + 12 tap padding;
+    /// the compact thumb heart is a 14 glyph in a 20 box. The unseen dot occupies the SAME footprint so the
+    /// dot and the heart share the slot exactly (dot before seen, heart after).
+    private var slot: CGFloat { isFeed ? 34 : 20 }
+
+    private var state: StreamPhotoCornerState {
+        // Gate `hidden` on `showHiddenPhotos` so the cue mirrors the retired top-leading hide HUD exactly: hidden
+        // photos are only ever on-screen while "show hidden" is on (otherwise they're filtered out of the feed).
+        StreamPhotoCornerState.resolve(
+            isHidden: model.showHiddenPhotos && model.isPhotoHidden(id),
+            isUnseen: model.isUnseen(id))
+    }
+
+    var body: some View {
+        cluster
+            .padding(isFeed ? 8 : 4)
+            // Pin the cue top-trailing within the cell's `.topLeading` ZStack — exactly where the heart sat.
+            .frame(maxWidth: .infinity, alignment: .topTrailing)
+    }
+
+    @ViewBuilder private var cluster: some View {
+        switch state {
+        case .unseen:
+            dot
+        case .seen:
+            heart
+        case .hidden:
+            // heart + crossed-eye as a small top-right cluster (the built-in tap padding on the feed controls
+            // already spaces them; the compact glyphs get a hair of spacing).
+            HStack(spacing: isFeed ? 0 : 2) {
+                eye
+                heart
+            }
+        }
+    }
+
+    /// The inbound-"new" dot, centered in the heart's slot so it lands exactly where the heart will replace it.
+    private var dot: some View {
+        let d: CGFloat = isFeed ? 8 : 5
+        return Circle().fill(Color.white).frame(width: d, height: d)
+            .shadow(color: .white.opacity(0.7), radius: isFeed ? 4 : 3)
+            .frame(width: slot, height: slot)
+            .accessibilityIdentifier("stream-unseen-\(id.uuidString.prefix(4))")
+    }
+
+    @ViewBuilder private var heart: some View {
+        if isFeed {
+            HeartButton(filled: model.effectiveHearted(id),
+                        fillFraction: model.heartFillFraction(id)) {
+                model.toggleFavourite(id)
+            }
+            .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
+        } else {
+            HeartGlyph(filled: model.effectiveHearted(id),
+                       fillFraction: model.heartFillFraction(id), size: 14)
+                .frame(width: slot, height: slot)
+                .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
+        }
+    }
+
+    @ViewBuilder private var eye: some View {
+        if isFeed {
+            // INTERACTIVE crossed-eye — tap to unhide. Its own Button (a UIControl) so the tap unhides WITHOUT
+            // selecting / opening the photo (the grid's single-tap arbitration yields to any UIControl).
+            Button { model.unhidePhoto(id) } label: {
+                eyeGlyph(size: 22)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Hidden — tap to unhide")
+            .accessibilityIdentifier("stream-unhide-\(id.uuidString.prefix(4))")
+        } else {
+            // Compact, non-interactive HIDDEN cue on a thumb (no unhide affordance existed on thumbs before).
+            eyeGlyph(size: 13)
+                .frame(width: slot, height: slot)
+                .accessibilityIdentifier("stream-hidden-\(id.uuidString.prefix(4))")
+        }
+    }
+
+    /// The crossed-out eye glyph, styled to match the heart (white + subtle shadow) — the HIDDEN-state cue.
+    private func eyeGlyph(size: CGFloat) -> some View {
+        Image(systemName: "eye.slash")
+            .resizable().scaledToFit()
+            .frame(width: size, height: size)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+    }
+}

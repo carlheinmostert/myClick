@@ -1511,31 +1511,10 @@ struct StreamGridCellCore: View {
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
-            if isFeed {
-                HeartButton(filled: model.effectiveHearted(entry.id),
-                            fillFraction: model.heartFillFraction(entry.id)) {
-                    model.toggleFavourite(entry.id)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .topTrailing)
-                .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
-            }
-
-            if model.showHiddenPhotos && model.isPhotoHidden(entry.id) {
-                StreamHideHUD(hidden: true, placement: .photoTopLeading) {
-                    model.unhidePhoto(entry.id)
-                }
-                .padding(isFeed ? 8 : 4)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
-            }
-
-            if model.isUnseen(entry.id) {
-                Circle().fill(Color.white).frame(width: 8, height: 8)
-                    .shadow(color: .white.opacity(0.7), radius: 4)
-                    .padding(.top, isFeed ? 42 : 6).padding(.trailing, isFeed ? 13 : 6)
-                    .frame(maxWidth: .infinity, alignment: .topTrailing)
-            }
+            // PER-PHOTO STATE MNEMONIC (top-right) — unseen dot → seen heart → hidden heart+crossed-eye, shared
+            // with the feed/1-up and the cluster thumb. Feed-level cells get the interactive heart + unhide eye;
+            // zoomed-out thumbs get the compact non-interactive cue.
+            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed)
         }
         .opacity(model.photoTimelineOpacity(entry.id))
         .contentShape(Rectangle())
