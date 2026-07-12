@@ -1111,10 +1111,10 @@
             }
           ],
           "stack": {
-            "count": 51,
-            "building": 3
+            "count": 55,
+            "building": 1
           },
-          "notes": "Guided stack walkthrough on build 1650 done 2026-07-12: 11 stations PASS, X34 FAIL (Live key-photo scrubber disconnected), Stream-video station deferred into the video-cap review. 11 new items X41-X51 stacked. 3 builds re-dispatched after the first agents silently stalled ~26min in (video-cap X40 salvage incl. X41 4s-clip fix; two-way Refine X42; erase-Apply arm-confirm ring X45). Queued: toolbar X43/X47, LT batch X34/X44, filmstrip X46 into X40, Stream ideas X48/X49, filter-count X50, LT-scroll-newest X51. Owed: X42 Carl-facing diagram; reassemble 3 branches into feat/rats-and-mice for one review device build on Carl go.",
+          "notes": "All 3 core builds landed + sim/unit-verified (await device test + assembly on Carl go): X40 video-cap 85f99de5 (feat/rats-and-mice, incl X41 4s-clip fix); X45 erase-Apply arm-confirm ring 6e9be6e6 (feat/erase-apply-arm-confirm); X42 two-way Refine faac3b44+20d2771f (feat/refine-two-way-focus) conforms to PRE-EXISTING ADR-0039 (agent found+conformed, no dup), face-floor STRUCTURAL, 62+47 tests green. OWED: X42 Carl-facing diagram; protocol PR #16 (myclick-protocol §7.13 narrowing) needs merge; X46 (filmstrip render-progress) standalone; layout-spec laser-balance edit running (agent). LT overlay spec in active design (playback moves to a band BELOW the photo; Lens joins it; Stream-cell half next). Queued fixes: X43/X47 toolbar, X34/X44/X54 LT, X48-X53/X55 stream+layout+misc.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
           "build": "1650"
@@ -1295,7 +1295,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "011c9f63",
+      "tip": "8f0a90d1",
       "deviceBuild": null
     }
   ],
