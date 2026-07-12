@@ -100,6 +100,46 @@ final class StreamScrubBucketStripTests: XCTestCase {
                       "multi-photo clusters carry a count suffix")
     }
 
+    /// Stream Task 4 — the scrub label must resolve the bucket from the TOP-OF-VIEWPORT ITEM position in the
+    /// continuous single-section layout, not from `fraction × bucketCount` (the old section/mark derivation).
+    /// The `[3,2,8]` layout is chosen so the two disagree: at fraction 0.5 the true top item is #6 (bucket 2),
+    /// while `round((bucketCount-1) × 0.5)` would land on bucket 1.
+    func test_scrubBucketLabel_zoomedOut_resolvesBucketFromTopItemNotFraction() async throws {
+        let click = UUID()
+        let cal = Calendar.current
+        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
+        var entries: [StreamEntry] = []
+        // Three time-separated bursts (6s intra, 3h inter ⇒ three clusters). `visible` is newest-first, so the
+        // NEWEST burst is bucket 0. Sizes give feed-order cluster counts [3, 2, 8] — 13 items total.
+        for i in 0..<8 { entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6))) }          // oldest ⇒ bucket 2 (8)
+        let middle = base.addingTimeInterval(3 * 3600)
+        for i in 0..<2 { entries.append(entry(UUID(), click: click, at: middle.addingTimeInterval(Double(i) * 6))) }        // middle ⇒ bucket 1 (2)
+        let newest = base.addingTimeInterval(6 * 3600)
+        for i in 0..<3 { entries.append(entry(UUID(), click: click, at: newest.addingTimeInterval(Double(i) * 6))) }        // newest ⇒ bucket 0 (3)
+
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: entries), readState: ReadStateStore())
+        await vm.load()
+        vm.setRung(3)
+        XCTAssertFalse(vm.isFeedLevel)
+        let groups = vm.clusters()
+        XCTAssertEqual(groups.map { $0.entries.count }, [3, 2, 8],
+                       "newest-first cluster counts define the continuous item layout")
+
+        // Fraction 0.5 ⇒ top item round(12 × 0.5) = 6, which lands in bucket 2 (items 5…12). The OLD mapping
+        // (round((3-1) × 0.5) = 1) would have named bucket 1 — this is the exact behaviour the fix changes.
+        let mid = vm.scrubBucketLabel(forFraction: 0.5)
+        XCTAssertEqual(mid, vm.bucketLabel(groups[2].entries),
+                       "top item 6 in [3,2,8] resolves bucket 2 (item-based derivation)")
+        XCTAssertNotEqual(mid, vm.bucketLabel(groups[1].entries),
+                          "must NOT be the fraction×bucketCount bucket (old header/mark derivation)")
+
+        // Edge: fraction 0 ⇒ top item 0 ⇒ bucket 0; fraction 1 ⇒ oldest item ⇒ last bucket.
+        XCTAssertEqual(vm.scrubBucketLabel(forFraction: 0), vm.bucketLabel(groups[0].entries),
+                       "top item 0 resolves bucket 0")
+        XCTAssertEqual(vm.scrubBucketLabel(forFraction: 1), vm.bucketLabel(groups[2].entries),
+                       "bottom item resolves the last (oldest) bucket")
+    }
+
     func test_scrubBucketLabel_emptyFeed_isEmptyString() async throws {
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         await vm.load()

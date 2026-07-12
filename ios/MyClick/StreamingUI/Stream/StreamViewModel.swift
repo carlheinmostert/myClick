@@ -1851,21 +1851,26 @@ final class StreamViewModel: ObservableObject {
     }
 
     /// X21 — the time label under the spine thumb at scroll `fraction` (Option C scrub strip).
-    /// Maps fraction → spine-mark index (same `TimelineSpineGeometry.index` the scrub/jump path uses), then
-    /// returns `bucketLabel` for that mark's entries: a single feed-row photo at the Feed floor, or the full
-    /// gap-cluster when zoomed out. Empty feed ⇒ empty string.
+    /// CONTINUOUS-GRID DERIVATION (Stream Task 4): the grid is now one flowing section, so `fraction` names a
+    /// TOP-OF-VIEWPORT ITEM (photo), not a section/bucket. We map fraction → item index with the SAME
+    /// `TimelineSpineGeometry.index` mapping the grid's `scrollGrid(toFraction:)` uses over the flat item count,
+    /// then resolve which bucket that item falls in via `StreamBucketBoundaries.bucketIndex` — the single home
+    /// for the item→bucket mapping, so the label can't drift from the soft breaks and spine ticks. Formatting is
+    /// UNCHANGED: `bucketLabel` of the resolved bucket's entries — a single feed-row photo at the Feed floor, or
+    /// the full gap-cluster when zoomed out. Empty feed (no items) ⇒ empty string, the placeholder the strip
+    /// already handles. (Before Task 4 the zoomed-out branch used `fraction × bucketCount`, which disagreed with
+    /// where the grid actually scrolls the moment buckets held uneven photo counts.)
     func scrubBucketLabel(forFraction frac: CGFloat) -> String {
-        let marks = spineMarks
-        guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: marks.count) else { return "" }
+        let items = visible
+        guard let topItem = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return "" }
         if isFeedLevel {
-            return bucketLabel([marks[idx].entry])
+            return bucketLabel([items[topItem]])
         }
         let groups = clusters()
-        if idx < groups.count {
-            return bucketLabel(groups[idx].entries)
-        }
-        // Defensive: marks and clusters share the same head order; fall back to the mark's head alone.
-        return bucketLabel([marks[idx].entry])
+        guard !groups.isEmpty else { return "" }   // no silent fallback — empty grouping shows the placeholder
+        let clusterCounts = groups.map { $0.entries.count }
+        let bucket = StreamBucketBoundaries.bucketIndex(forItem: topItem, clusterCounts: clusterCounts)
+        return bucketLabel(groups[bucket].entries)
     }
 
     /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
