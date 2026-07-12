@@ -914,11 +914,13 @@ struct StreamView: View {
             selectOn: { model.selectMode },
             setSelect: { on in withAnimation { model.setSelectMode(on) } },
             heartOn: { model.heartFilterOn },
+            heartCount: { model.heartFilterPreviewCount },
             setHeart: { on in withAnimation { model.heartFilterOn = on } },
             showHiddenOn: { model.showHiddenPhotos },
+            showHiddenCount: { model.showHiddenFilterPreviewCount },
             setShowHidden: { on in withAnimation { model.showHiddenPhotos = on } },
             unseenOn: { model.unseenFilterOn },
-            unseenCount: { model.inboundUnseenCount },
+            unseenCount: { model.unseenFilterPreviewCount },
             setUnseen: { on in withAnimation { model.unseenFilterOn = on } },
             clickChips: {
                 clicks.map { c in (id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id)) }

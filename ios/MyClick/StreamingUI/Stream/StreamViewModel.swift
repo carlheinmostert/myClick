@@ -170,6 +170,27 @@ final class StreamViewModel: ObservableObject {
 
     func decryptedVideoURL(_ id: BlobID) -> URL? { decryptedVideoURLs[id] }
 
+    /// Blobs the feed knows to be LIVE PHOTOS — the media-kind seam the grid cell's info-bar glyph + centre
+    /// hold-ring read. Kept parallel to `decryptedVideoURLs` so the cell's media type resolves off ONE model
+    /// surface. NOTE: no Stream delivery path marks a received blob as a Live Photo yet (the stream envelope
+    /// carries only still / video — PROTOCOL §8), so this is empty in production today; it is the honest,
+    /// ready seam for when a Live media-kind lands on the envelope/wire (a protocol change owned by that
+    /// feature, per "protocol spec first"). The UI's Live branch is dormant until then, not fabricated.
+    @Published private(set) var livePhotoBlobIDs: Set<BlobID> = []
+
+    /// Whether the feed knows this blob to be a Live Photo (drives the `.live` glyph + the hold-ring).
+    func isLivePhotoBlob(_ id: BlobID) -> Bool { livePhotoBlobIDs.contains(id) }
+
+    /// The media type a grid cell should render for a blob — resolved off the model's in-memory decrypt supply
+    /// through the SAME pure mapping the Light Table media chip uses (`CaptureMode.forLightTableMedia`, where
+    /// Live wins over plain video). Video is known once a protected movie URL is present; Live once the blob is
+    /// in `livePhotoBlobIDs`; otherwise it reads as a photo (including before decrypt). The cell observes the
+    /// model, so the glyph settles reactively as the decrypt lands.
+    func cellCaptureMode(_ id: BlobID) -> CaptureMode {
+        CaptureMode.forLightTableMedia(isVideo: decryptedVideoURLs[id] != nil,
+                                       isLivePhoto: isLivePhotoBlob(id))
+    }
+
     /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
     /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
     /// a duplicate fetch.
@@ -1400,16 +1421,25 @@ final class StreamViewModel: ObservableObject {
     // MARK: Display-filtered visible set (the pills + the active side)
 
     var visible: [StreamEntry] {
+        displayFiltered(heart: heartFilterOn, unseen: unseenFilterOn, showHidden: showHiddenPhotos)
+            .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    /// The display-filter pipeline over the current side's loaded `entries`, PARAMETERISED by the three optional
+    /// toggles so BOTH the live `visible` set and each filter chip's preview count (X50) read ONE definition —
+    /// a chip's count can never disagree with the grid its filter produces. The always-on scope — the Click pills
+    /// (`hiddenClicks`) and the transient Live-Activity arrivals filter — is applied UNCONDITIONALLY; only Heart /
+    /// Unseen / Show Hidden vary. Unsorted (callers that need order sort; the counts don't).
+    private func displayFiltered(heart: Bool, unseen: Bool, showHidden: Bool) -> [StreamEntry] {
         entries
             .filter { !hiddenClicks.contains($0.clickID) }
-            .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
+            .filter { showHidden || !isPhotoHidden($0.id) }
             // HEART FILTER (Heart Slice A)
-            .filter { !heartFilterOn || effectiveHearted($0.id) }
+            .filter { !heart || effectiveHearted($0.id) }
             // UNSEEN FILTER (notification accumulation #51)
-            .filter { !unseenFilterOn || isUnseen($0.id) }
+            .filter { !unseen || isUnseen($0.id) }
             // TRANSIENT ARRIVALS FILTER (Live Activity Tap-to-View) — only the announced arrivals.
             .filter { arrivalsFilter?.contains($0.id) ?? true }
-            .sorted { $0.uploadedAt > $1.uploadedAt }
     }
 
     /// Whether an inbound photo is still unseen. Seen when ANY of: ViewTime > 0, hidden, or loved.
@@ -1423,6 +1453,40 @@ final class StreamViewModel: ObservableObject {
     /// and the app-icon badge rollup — destination count, not the filtered visible set.
     var inboundUnseenCount: Int {
         entries.filter { isUnseen($0.id) }.count
+    }
+
+    // MARK: Filter-chip preview counts (X50)
+    //
+    // Each Stream toolbar filter chip carries a badge PREVIEWING how many photos it would surface, so the user
+    // knows what to expect BEFORE tapping. Every count runs through the SAME `displayFiltered` pipeline `visible`
+    // uses, over the always-on scope (Click pills + arrivals), with ONLY that one filter engaged — so a chip's
+    // number can never disagree with the grid its filter produces, AND each chip's number is stable regardless of
+    // which OTHER toggles happen to be on. A zero count HIDES the badge (`PillNode` renders only when `> 0`).
+
+    /// How many photos the HEART filter would surface: hearted photos in scope (hidden photos excluded, matching
+    /// the default Show-Hidden-off view). Equals `visible.count` when Heart is the only optional toggle on.
+    var heartFilterPreviewCount: Int {
+        displayFiltered(heart: true, unseen: false, showHidden: false).count
+    }
+
+    /// How many photos the UNSEEN filter would surface: in-scope inbound unseen photos. FIX (X50): the chip badge
+    /// previously read `inboundUnseenCount`, which counts unseen across ALL Clicks (its job is the app-icon /
+    /// peanut rollup) and so OVER-COUNTED versus what the filter actually shows — the filter still honours the
+    /// hidden-Click pills. This scoped count equals `visible.count` when Unseen is the only optional toggle on.
+    var unseenFilterPreviewCount: Int {
+        displayFiltered(heart: false, unseen: true, showHidden: false).count
+    }
+
+    /// How many photos the SHOW HIDDEN filter would surface: the in-scope HIDDEN photos it would reveal. Show
+    /// Hidden REVEALS rather than narrows, so its preview is the count it ADDS (the hidden ones), which is exactly
+    /// `visible`(showHidden on) − `visible`(showHidden off). Counted directly here (one pass) over the same
+    /// always-on scope; a zero count hides the badge, so an unhidden feed shows no Show-Hidden badge.
+    var showHiddenFilterPreviewCount: Int {
+        entries
+            .filter { !hiddenClicks.contains($0.clickID) }
+            .filter { isPhotoHidden($0.id) }
+            .filter { arrivalsFilter?.contains($0.id) ?? true }
+            .count
     }
 
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
@@ -1805,25 +1869,50 @@ final class StreamViewModel: ObservableObject {
     /// grouping). The tuple shape `(key, entries)` is unchanged so the renderers + `BucketScrollID` are untouched;
     /// the `key` is the head's stable index in the newest-first order.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
+        // The spine + scrub label read GROUPING only when zoomed out; at the Feed floor there is no bucketing
+        // to draw, so `clusters()` keeps its long-standing empty-at-feed contract. The underlying grouping is
+        // itself zoom-INDEPENDENT (`dayPeriodGroups()`), shared with the grid cell's bucket position, so the
+        // two can never disagree about where a bucket starts.
         guard !isFeedLevel else { return [] }
-        // MEMOIZED on the visible id ORDER (#608). `clusters()` is read on every SwiftUI render of the spine
-        // (`spineMarks`, twice per body) AND every `updateUIView` section rebuild — during a scroll that is
-        // several bucketings per frame over an unchanged feed. Bucketing depends ONLY on the visible
-        // entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache key: any
-        // arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or zoom
-        // tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
+        return dayPeriodGroups()
+    }
+
+    /// The day-period grouping over the visible feed — INDEPENDENT of zoom (unlike `clusters()`, which returns
+    /// [] at the Feed floor). The single home for the Morning / Afternoon / Evening partition that BOTH the
+    /// spine + scrub label (`clusters()`) and the grid cell's "# / total" bucket position (`bucketPosition`)
+    /// read, so they can never drift.
+    ///
+    /// MEMOIZED on the visible id ORDER (#608). This grouping is read on every SwiftUI render of the spine
+    /// (`spineMarks`, twice per body), every `updateUIView` section rebuild, AND every visible grid cell's info
+    /// bar — during a scroll that is several bucketings per frame over an unchanged feed. Bucketing depends ONLY
+    /// on the visible entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache
+    /// key: any arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or
+    /// zoom tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
+    private func dayPeriodGroups() -> [(key: Int, entries: [StreamEntry])] {
         let vis = visible
         let ids = vis.map { $0.id }
-        if let cached = clustersCache, cached.ids == ids { return cached.clusters }
+        if let cached = dayPeriodGroupsCache, cached.ids == ids { return cached.groups }
         let result = StreamDayPeriodBucket.bucket(vis, time: { $0.uploadedAt })
             .map { (key: $0.key, entries: $0.elements) }
-        clustersCache = (ids, result)
+        dayPeriodGroupsCache = (ids, result)
         return result
     }
 
-    /// The `clusters()` memo (#608) — the last computed grouping keyed by the exact visible id order it was
-    /// computed from. Pure cache; never read directly.
-    private var clustersCache: (ids: [BlobID], clusters: [(key: Int, entries: [StreamEntry])])?
+    /// The item's 1-based position within its day-period bucket and the bucket's size — the "3 / 8" the grid
+    /// cell's bottom info bar shows so bucket boundaries stay legible in the continuous grid. Zoom-INDEPENDENT
+    /// (reads `dayPeriodGroups()`, so it works at the Feed floor too, where `clusters()` is empty). The day-
+    /// period buckets are contiguous runs of `visible` in feed order (the SAME partition `StreamBucketBoundaries`
+    /// walks), so the flat feed index maps straight onto the per-bucket counts via `StreamBucketPosition`. nil
+    /// if the id has left the visible feed. The memoized grouping keeps this cheap on an unchanged feed.
+    func bucketPosition(of id: BlobID) -> (index: Int, total: Int)? {
+        guard let itemIndex = visible.firstIndex(where: { $0.id == id }) else { return nil }
+        let counts = dayPeriodGroups().map { $0.entries.count }
+        return StreamBucketPosition.resolve(itemIndex: itemIndex, clusterCounts: counts)
+    }
+
+    /// The `dayPeriodGroups()` memo (#608) — the last computed grouping keyed by the exact visible id order it
+    /// was computed from. Pure cache; never read directly.
+    private var dayPeriodGroupsCache: (ids: [BlobID], groups: [(key: Int, entries: [StreamEntry])])?
 
     /// The header label for a day-period bucket — its relative day + period + count, e.g. "Today · Morning ·
     /// 3 photos", "Yesterday · Evening · 12 photos", or an older "Mon 6 · Afternoon · 3 photos" (with the year
