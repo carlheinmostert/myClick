@@ -1114,7 +1114,7 @@
             "count": 36,
             "building": 2
           },
-          "notes": "X38 fix committed 37a68e23: DeviceGlassPolicy breaks viewfinder-collapse size loop on LT bean open + freeze glass/pause preview/no-ignoresSafeArea stub. Part B (-uiTesting camera-off scaffolding) reverted. 7/7 DeviceGlassPolicyTests green. Build 1635 (dev/staging, camera.myclick.ios.dev) installed on iPhone CHM — awaiting device verdict on bean-open freeze.",
+          "notes": "Build 1635 device verdict: X38 STILL HANGS but PROGRESSED — Part A cleared the pre-stub size-loop; screen now crosses and the 'LT' nuclear stub paints, THEN wedges on the 2.5s auto-hydrate (LightTableView mount). Hang confirmed to be the Light Table hydrate (PublishContext.live + publish/video/live controllers + GeometryReader tree), not the ring nav / size loop. Next: reproduce hydrate hang on simulator to bisect the mount.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md"
         },
@@ -1294,7 +1294,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "874e3995",
+      "tip": "1442408a",
       "deviceBuild": null
     }
   ],
