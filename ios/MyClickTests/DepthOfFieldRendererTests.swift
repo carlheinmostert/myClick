@@ -216,6 +216,86 @@ final class DepthOfFieldRendererTests: XCTestCase {
         XCTAssertEqual(obscure, [head])
     }
 
+    // MARK: two-way Refine — a face-only-refined stranger head is FORCE-obscured (ADR-0039 §6)
+
+    /// A refined stranger's head would otherwise MELT (deep bokeh, far from any focal plane), but because its
+    /// body is now sharp on the focal plane the head is FORCED to obscure — never trusted to the bokeh alone.
+    func test_classify_faceOnlyRefinedHead_forcedObscure_evenWhenDeepBlurWouldMelt() {
+        let head = CGRect(x: 200, y: 200, width: 100, height: 100)      // floor 10; 42 >= 10, far away → would melt
+        let kept = CGRect(x: 0, y: 0, width: 40, height: 40)
+        // Without the refine flag it melts (the existing rule) ...
+        let auto = DepthOfFieldRenderer.classifyStrangerHeads(
+            [head], keptFaceRects: [kept], sceneBlurRadius: 42, focusRampRadius: 21)
+        XCTAssertEqual(auto.melt, [head]); XCTAssertTrue(auto.obscure.isEmpty)
+        // ... WITH the refine flag the same head is force-obscured (face stays mosaic'd over the sharp body).
+        let refined = DepthOfFieldRenderer.classifyStrangerHeads(
+            [head], keptFaceRects: [kept], sceneBlurRadius: 42, focusRampRadius: 21,
+            faceOnlyRefinedRects: [head])
+        XCTAssertTrue(refined.melt.isEmpty, "a refined head can never melt")
+        XCTAssertEqual(refined.obscure, [head], "a refined head is always obscured (fail-closed)")
+    }
+
+    // MARK: two-way Refine — render composition: body sharp, FACE still obscured
+
+    /// A spy masker that records the kept-face rects it was handed (to prove the refined stranger's body is
+    /// added to the traced-sharp set) and returns a fixed mask.
+    private final class RecordingMasker: PersonInstanceMasking {
+        var seenKeptRects: [[CGRect]] = []
+        let mask: CIImage?
+        init(mask: CIImage?) { self.mask = mask }
+        func keptUnionMask(in image: CGImage, keptFaceRects: [CGRect]) -> CIImage? {
+            seenKeptRects.append(keptFaceRects)
+            return mask
+        }
+    }
+
+    /// The refined stranger's BODY is traced sharp (its rect is added to the masker's kept set) while its HEAD
+    /// is force-obscured (handed to the obscurer) and knocked out of the sharp region — body back, face mosaic.
+    func test_refinedStranger_bodyTracedSharp_headForceObscured() throws {
+        let img = scene()
+        // Mask: the kept left half UNION a rect over the refined stranger's BODY (CIImage / bottom-left space;
+        // the stranger head is top-left y:8..20, so the body sits below it → top-left y:24..54 = CIImage y:10..40).
+        let body = CIImage(color: .white).cropped(to: CGRect(x: 34, y: 10, width: 24, height: 30))
+        let mask = body.composited(over: leftHalfMask).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let masker = RecordingMasker(mask: mask)
+        let recorder = RecordingObscurer()
+        let renderer = DepthOfFieldRenderer(masker: masker, obscurer: recorder)
+        let out = try XCTUnwrap(renderer.render(
+            original: img, faces: [keptFace, strangerFace], style: .mosaic(.square), quality: .develop,
+            depthMap: nil, faceOnlyStrangerRects: [strangerFace.rect])).image
+
+        // WIRING: the refined stranger's rect joined the recognised kept rect in the body-trace set.
+        let handed = try XCTUnwrap(masker.seenKeptRects.first)
+        XCTAssertTrue(handed.contains(keptFace.rect), "the recognised subject anchors the sharp set")
+        XCTAssertTrue(handed.contains(strangerFace.rect), "the refined stranger's BODY is traced sharp too")
+        // FACE FLOOR: the refined stranger's head was force-obscured (handed to the obscurer).
+        XCTAssertTrue(recorder.receivedBoxes.contains { $0.contains(strangerFace.rect) },
+                      "the refined stranger's HEAD is force-obscured — the face never returns")
+        // PIXELS: the head region is blurred (knocked out of sharp), a lower body region stays sharp.
+        let origHead = pixel(img, x: 46, y: 14), outHead = pixel(out, x: 46, y: 14)
+        XCTAssertGreaterThan(abs(Double(outHead[0]) - Double(origHead[0])), 40, "head must be obscured/blurred")
+        let origBody = pixel(img, x: 46, y: 44), outBody = pixel(out, x: 46, y: 44)
+        for c in 0..<3 {
+            XCTAssertEqual(Double(outBody[c]), Double(origBody[c]), accuracy: 28, "the body returns sharp")
+        }
+    }
+
+    /// ADVERSARIAL: even if the instance mask WRONGLY claims the whole frame is sharp, a refined stranger's
+    /// HEAD is still knocked out and obscured — the head protection is the unchanged machinery, so the refine
+    /// wiring can never surface the face.
+    func test_refinedStranger_headStillObscured_underAllSharpMask_noLeak() throws {
+        let img = scene()
+        let recorder = RecordingObscurer()
+        let renderer = DepthOfFieldRenderer(masker: StubMasker(mask: allSharpMask), obscurer: recorder)
+        let out = try XCTUnwrap(renderer.render(
+            original: img, faces: [keptFace, strangerFace], style: .mosaic(.square), quality: .develop,
+            depthMap: nil, faceOnlyStrangerRects: [strangerFace.rect])).image
+        // The head is force-obscured AND its region is blurred despite the all-sharp mask — no face leak.
+        XCTAssertTrue(recorder.receivedBoxes.contains { $0.contains(strangerFace.rect) })
+        let origHead = pixel(img, x: 46, y: 14), outHead = pixel(out, x: 46, y: 14)
+        XCTAssertGreaterThan(abs(Double(outHead[0]) - Double(origHead[0])), 40, "no sharp face leak")
+    }
+
     // MARK: kept-mask completion — never half-in-focus (device-reported fix)
 
     /// A recognised person with a HOLED instance mask (a seatbelt/hand across the torso) renders

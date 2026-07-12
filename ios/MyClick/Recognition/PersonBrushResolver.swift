@@ -9,12 +9,14 @@ import Foundation
 /// this geometry.
 ///
 /// THE HARD PRIVACY GUARANTEE: a stranger (a face the pipeline classifies as NOT a recognised, consented
-/// member) can NEVER be brushed sharp. This resolver only ever returns a recognised face in the kept set;
-/// a brush stroke that lands on a stranger is reported in `rejectedStrangerIDs` for gentle feedback and
-/// is otherwise ignored — the stranger stays obscured/melted. The guarantee is STRUCTURAL (strangers are
-/// never candidates for keeping), not dependent on the brush geometry being exact, and it composes with
-/// the DoF renderer's own stranger-head knockout (`DepthOfFieldRenderer.completeKeptMask`), so even a
-/// kept person's whole-body sharp mask can never surface a stranger's face.
+/// member) can NEVER be brushed fully sharp. This resolver only ever returns a recognised face in the
+/// `keptFaceIDs` (fully-sharp) set. A brush stroke that lands on a stranger routes into a SEPARATE
+/// `refinedToFaceOnlyIDs` set (ADR-0039 two-way Refine): that stranger's obscure extent narrows to FACE-ONLY —
+/// their body returns sharp to the composition while their FACE stays obscured. It is an aesthetic extent
+/// control, NOT a reveal: a stranger is STRUCTURALLY ineligible for `keptFaceIDs`, so no brush geometry can
+/// make their face sharp. The guarantee composes with the DoF renderer's own stranger-head knockout
+/// (`DepthOfFieldRenderer.completeKeptMask` + the force-obscure of a refined head), so even a refined
+/// stranger's now-sharp body can never surface their face.
 enum PersonBrushResolver {
 
     /// One face the brush can act on. `isRecognised` == "a recognised, consented member we may keep
@@ -27,32 +29,39 @@ enum PersonBrushResolver {
 
     /// The outcome of resolving a brush against the candidates.
     struct Resolution: Equatable {
-        /// Recognised faces the brush selected — these stay SHARP. Everything not in here melts.
+        /// Recognised faces the brush selected — these stay FULLY SHARP (face and body). Everything not in
+        /// here (and not in `refinedToFaceOnlyIDs`) melts.
         let keptFaceIDs: Set<UUID>
-        /// Strangers a stroke overlapped — REFUSED (never kept), surfaced only so the UI can give the
-        /// gentle "this person isn't in your Click" nudge. No biometric is ever created for them.
-        let rejectedStrangerIDs: Set<UUID>
+        /// Strangers a stroke overlapped — narrowed to FACE-ONLY (ADR-0039): body returns sharp, FACE stays
+        /// obscured. A stranger can ONLY ever land here, never in `keptFaceIDs` (the structural guard). No
+        /// biometric is ever created for them. The UI surfaces an honest "their body's back — the face stays
+        /// blurred" nudge from this set.
+        let refinedToFaceOnlyIDs: Set<UUID>
 
-        var didRejectStranger: Bool { !rejectedStrangerIDs.isEmpty }
-        /// FAIL-CLOSED signal: the brush engaged but resolved to nobody kept. The DoF option then has no
-        /// sharp subject and REFUSES (renders nothing) rather than shipping an all-melted or leaky frame.
+        /// True iff the sharpen brush brought at least one stranger's body back (drives the honest nudge).
+        var didRefineStranger: Bool { !refinedToFaceOnlyIDs.isEmpty }
+        /// FAIL-CLOSED signal: the brush engaged but resolved to nobody kept FULLY SHARP. The DoF option needs
+        /// a recognised sharp anchor, so it REFUSES (renders nothing) rather than shipping an all-melted or
+        /// leaky frame. Refining ONLY a stranger (no recognised subject kept) still counts as keeping nobody —
+        /// the render is additive on top of a recognised kept subject (ADR-0039 §7).
         var keepsNobody: Bool { keptFaceIDs.isEmpty }
     }
 
-    /// Map a brush over the candidate faces. Recognised faces the brush touches are KEPT; strangers the
-    /// brush touches are REJECTED (never kept); untouched faces are simply not kept (they melt). The
-    /// stranger guard is unconditional: a stranger id can only ever land in `rejectedStrangerIDs`.
+    /// Map a brush over the candidate faces. Recognised faces the brush touches are KEPT fully sharp; strangers
+    /// the brush touches are narrowed to FACE-ONLY (body sharp, face obscured); untouched faces are simply not
+    /// kept (they melt). The stranger guard is unconditional: a stranger id can only ever land in
+    /// `refinedToFaceOnlyIDs`, never in `keptFaceIDs` — so no brush can make a stranger's face sharp.
     static func resolve(brush: PersonBrushMask, candidates: [Candidate], imageSize: CGSize) -> Resolution {
         var kept: Set<UUID> = []
-        var rejected: Set<UUID> = []
+        var refinedToFaceOnly: Set<UUID> = []
         for c in candidates where brush.intersects(pixelRect: c.rect, imageSize: imageSize) {
             if c.isRecognised {
-                kept.insert(c.id)          // recognised + brushed → keep sharp
+                kept.insert(c.id)                  // recognised + brushed → keep fully sharp
             } else {
-                rejected.insert(c.id)      // stranger + brushed → REFUSED, stays obscured (privacy guard)
+                refinedToFaceOnly.insert(c.id)     // stranger + brushed → body back, FACE stays obscured
             }
         }
-        return Resolution(keptFaceIDs: kept, rejectedStrangerIDs: rejected)
+        return Resolution(keptFaceIDs: kept, refinedToFaceOnlyIDs: refinedToFaceOnly)
     }
 
     /// SEED the auto-kept brush state: a circular dab centred on each recognised face, so the moment the

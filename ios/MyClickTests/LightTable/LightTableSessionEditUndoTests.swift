@@ -18,7 +18,8 @@ final class LightTableSessionEditUndoTests: XCTestCase {
     private final class RecordingDoFRenderer: DepthOfFieldRendering {
         var result: CGImage?
         func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
+                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?,
+                    faceOnlyStrangerRects: [CGRect]) -> DoFRenderOutcome? {
             guard let result else { return nil }
             return DoFRenderOutcome(image: result, tier: .segmentation)
         }

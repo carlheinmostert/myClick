@@ -1203,6 +1203,11 @@ final class LightTableSession: ObservableObject {
             // keepable, so the brush can never make one sharp. An empty brush (no dab landed) is treated as
             // auto so a stray tap can't blank the frame.
             let dofFaces: [ReviewFace]
+            // ADR-0039 two-way Refine: strangers the SHARPEN brush touched keep their BODY sharp while their
+            // face stays obscured. Resolved from the brush at render time (state rides in the DoF brush /
+            // edit-op history — not separately persisted, per the deferred-persistence scope), so it re-derives
+            // over the encrypted original on every re-render.
+            var faceOnlyStrangerRects: [CGRect] = []
             if let brush, !brush.isEmpty {
                 let candidates = remaining.filter { !$0.isRemoved }.map {
                     PersonBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: !$0.isHidden)
@@ -1211,11 +1216,17 @@ final class LightTableSession: ObservableObject {
                     brush: brush, candidates: candidates,
                     imageSize: CGSize(width: base.width, height: base.height))
                 dofFaces = remaining.filter { $0.isHidden || resolution.keptFaceIDs.contains($0.id) }
+                // The refined strangers stay in `dofFaces` as HIDDEN faces (head knocked out + obscured); their
+                // rects ALSO go to the renderer's body-trace set so only the body returns sharp.
+                faceOnlyStrangerRects = remaining
+                    .filter { resolution.refinedToFaceOnlyIDs.contains($0.id) }
+                    .map(\.rect)
             } else {
                 dofFaces = remaining
             }
             guard let outcome = dofRenderer.render(original: base, faces: dofFaces.map(FaceBridge.record),
-                                                   style: style, quality: .develop, depthMap: depthMap) else {
+                                                   style: style, quality: .develop, depthMap: depthMap,
+                                                   faceOnlyStrangerRects: faceOnlyStrangerRects) else {
                 return nil
             }
             return (outcome.image, outcome.tier.rawValue)
@@ -1523,8 +1534,10 @@ final class LightTableSession: ObservableObject {
         let resolution = PersonBrushResolver.resolve(
             brush: brush, candidates: brushCandidates(from: faces.filter { !$0.isRemoved }),
             imageSize: imageSize)
-        if resolution.didRejectStranger {
-            dofBrushRejectionNotice = "That person isn't in your Click, so they stay blurred."
+        if resolution.didRefineStranger {
+            // ADR-0039: sharpening a stranger no longer REFUSES — it narrows their extent to face-only. Honest
+            // about what happened and what did not: the body returns, the face stays obscured (never a reveal).
+            dofBrushRejectionNotice = "Their body's back — the face stays blurred."
         }
         guard !resolution.keepsNobody else {
             lastError = "Brush over the people you want to keep sharp."
