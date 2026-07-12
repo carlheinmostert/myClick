@@ -16,6 +16,7 @@
 12. [Relationship to other records](#relationship-to-other-records)
 13. [Amendment — obscure-style vocabulary](#amendment--obscure-style-vocabulary-2026-07-07-obscure-styles-v2-phase-1)
 14. [Amendment — developed video](#amendment--developed-video-2026-07-09-video--live-photo-spine)
+15. [Amendment — photographer accountability field (superseded in part by ADR-0040)](#amendment--photographer-accountability-field-2026-07-12-adr-0040)
 
 ## Status
 
@@ -179,3 +180,32 @@ do not apply to QuickTime movies, so the bake-before-Photos rule is restated for
 
 This amendment does **not** change the stills path. PROTOCOL.md §8 gains a matching video-container
 note so the public contract names both media types.
+
+## Amendment — photographer accountability field (2026-07-12, ADR-0040)
+
+**Superseded in part by [ADR-0040](0040-provenance-records-the-photographer-as-accountability.md).** The
+stamp gains one field — `photographer`, the **real account email of the account that developed the
+photo** (the [ADR-0017](0017-passwordless-passkey-authentication.md) account email, not the editable
+in-app friendly name) — written into the **same two containers** (EXIF `UserComment` + the XMP
+provenance namespace; QuickTime `mdta` / `XMP_` for developed video) at the **same develop seam**, on
+**every developed copy, everywhere** (the photographer's own copy, published / streamed copies, and
+institutional exports).
+
+This qualifies — for the **photographer only** — this ADR's "identity-free by construction: even a
+fully recovered, off-device file names no person, child, or Click in plaintext" absolute. That absolute
+now carries exactly **one named exception**: the developing account's email, recorded by that account's
+own affirmative consent. **Subject identity-freedom is unchanged and stays absolute** — no child, no
+bystander, no roster, no biometric, no location, and Clicks stay opaque. The photographer is not a
+subject: they made an affirmative opt-in to the role ([ADR-0025](0025-photographer-role-request-and-approve.md))
+and hold the recognition licence, so recording who took the photo is **accountability**, not a subject
+leak.
+
+Two load-bearing conditions ride with the field: (1) photographers **must** be told at the ADR-0025
+opt-in moment that their account email is stamped into every photo they develop — it can never be
+silent; (2) it is a named **POPIA / GDPR** surface (PII written into portable files we cannot recall
+once distributed), in scope for the DPIA. Mechanism ships now as metadata with the honest limit that
+metadata-stripping platforms (Instagram / Facebook / WhatsApp) drop it — absent, never "tampered";
+a durable-survival mechanism (visible watermark or robust pixel-embed) is a flagged future design.
+The schema-version and normative container placement land in the owed `PROTOCOL.md` §8 update. Full
+rationale, Decision A, alternatives, and the compliance note are in
+[ADR-0040](0040-provenance-records-the-photographer-as-accountability.md).
