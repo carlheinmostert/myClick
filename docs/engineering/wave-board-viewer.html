@@ -188,7 +188,7 @@
 <script type="application/json" id="wave-board-embedded">
 {
   "meta": {
-    "updatedAt": "2026-07-11",
+    "updatedAt": "2026-07-12",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -1290,12 +1290,19 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-rats-and-mice",
-          "tests": [],
+          "tests": [
+            {
+              "id": "X38",
+              "text": "Light Table peanut open — no MainActor freeze / no Publishing-changes-from-within-view-updates flood",
+              "status": "Pending",
+              "notes": "Root cause: PreferenceKey/@Published writes during SwiftUI view updates on LT bean open (FloatingToolPill chrome height, TeleportGeometry, PresentedModalReader Binding in updateUIView, publishHost.configure + roomLit onAppear). Camera displayImage republishes amplified the loop. Fix: defer preference/@State/@Published past update cycle; gate Streams on roomLit; stub→hydrate; stop camera on LT open. Retest after next install — peanut→LT must paint without freeze; Console must not flood runtime-issues Publishing-changes; X38 breadcrumbs should appear."
+            }
+          ],
           "stack": {
             "count": 36,
             "building": 2
           },
-          "notes": "tip 364cdd20: stills+video stream-envelope-v1; ADR-0038 bridges; build 1627 ready; phones offline",
+          "notes": "tip 364cdd20: stills+video stream-envelope-v1; ADR-0038 bridges; build 1627 ready; phones offline | X38 publish-during-update fix pending device retest",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1474,7 +1481,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e7f83277",
+      "tip": "e577e8b0",
       "deviceBuild": null
     }
   ],
