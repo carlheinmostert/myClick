@@ -188,7 +188,7 @@
 <script type="application/json" id="wave-board-embedded">
 {
   "meta": {
-    "updatedAt": "2026-07-12",
+    "updatedAt": "2026-07-13",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -1302,10 +1302,10 @@
             "count": 55,
             "building": 1
           },
-          "notes": "All 3 core builds landed + sim/unit-verified (await device test + assembly on Carl go): X40 video-cap 85f99de5 (feat/rats-and-mice, incl X41 4s-clip fix); X45 erase-Apply arm-confirm ring 6e9be6e6 (feat/erase-apply-arm-confirm); X42 two-way Refine faac3b44+20d2771f (feat/refine-two-way-focus) conforms to PRE-EXISTING ADR-0039 (agent found+conformed, no dup), face-floor STRUCTURAL, 62+47 tests green. OWED: X42 Carl-facing diagram; protocol PR #16 (myclick-protocol §7.13 narrowing) needs merge; X46 (filmstrip render-progress) standalone; layout-spec laser-balance edit running (agent). LT overlay spec in active design (playback moves to a band BELOW the photo; Lens joins it; Stream-cell half next). Queued fixes: X43/X47 toolbar, X34/X44/X54 LT, X48-X53/X55 stream+layout+misc.",
+          "notes": "OVERNIGHT AUTONOMOUS DRIVE 2026-07-13: entire stack built on isolated branches, each sim/unit-verified, then assembled into feat/rats-and-mice @43206ada (build 1676, pushed origin). Full suite 2759/2761 pass (the 2 failures are PRE-EXISTING base bugs, proven identical on 85f99de5 - not from this work). Items: overlay redesign (LT clean-image+control-band, Stream cell one-line + centre play / Live hold-ring, YOURS removed), video-cap+4s-fix(X40/41), two-way Refine(X42), erase/loupe/strip Apply arm-confirm rings(X45/54/60), toolbar one-block+chevron(X43/47), Stream 3-part label+filter-counts+smooth-zoom(X53/50/59), photographer-email provenance+disclosure(X57), markers-off(X44), scroll-newest(X51), filmstrip render-progress(X46), laser-balance ratios(X55). Docs on main: overlay spec+diagrams, ADR-0040, layout-spec revision. AWAIT: Carl device test (build 1676) + rulings (streamed-copy photographer email; X60 strip-ring look). NOT installed / NOT merged to staging / NO TestFlight - all on Carl GO. Owed: PROTOCOL.md 8 photographer field (PR), X42 protocol PR #16.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
-          "build": "1650"
+          "build": "1676"
         },
         {
           "label": "O2",
@@ -1483,7 +1483,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8f0a90d1",
+      "tip": "86ece9ff",
       "deviceBuild": null
     }
   ],
