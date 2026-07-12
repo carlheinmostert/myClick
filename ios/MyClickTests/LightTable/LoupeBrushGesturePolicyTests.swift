@@ -48,6 +48,35 @@ final class LoupeBrushGesturePolicyTests: XCTestCase {
         XCTAssertEqual(RemovalConfirmCopy.title(personName: "   "), "Remove this person?")
     }
 
+    // MARK: - X54 arm-confirm ring cue (the named second-tap prompt that REPLACED the modal card)
+
+    func testRemovalArmedCue_namesRecognisedPerson() {
+        // The armed prompt carries the named confirm (build 1568 F3) through the arm-confirm ring, trimming space.
+        XCTAssertEqual(RemovalConfirmCopy.armedCue(personName: "Lauren"), "Tap again to remove Lauren")
+        XCTAssertEqual(RemovalConfirmCopy.armedCue(personName: "  Mia  "), "Tap again to remove Mia")
+    }
+
+    func testRemovalArmedCue_fallsBackWhenNameless() {
+        XCTAssertEqual(RemovalConfirmCopy.armedCue(personName: nil), "Tap again to remove this person")
+        XCTAssertEqual(RemovalConfirmCopy.armedCue(personName: ""), "Tap again to remove this person")
+        XCTAssertEqual(RemovalConfirmCopy.armedCue(personName: "   "), "Tap again to remove this person")
+    }
+
+    func testRemovalArmTile_isGatedAction_withCountFreeNamedCue() {
+        // The removal tile fed to the SHARED ActionTile ring is a gated `.action` (two-tap arm→confirm, never a
+        // one-tap toggle) whose confirm cue is the count-free named prompt (no stray "0" from the counted path).
+        let tool = PillTool(id: "loupe.removePerson", glyph: "person.slash.fill", label: "Remove",
+                            kind: .action, requiresConfirm: true, isEnabled: { true },
+                            confirmCuePrefix: RemovalConfirmCopy.armedCue(personName: "Ana"), activate: {})
+        XCTAssertEqual(tool.kind, .action)
+        XCTAssertTrue(tool.requiresConfirm)
+        XCTAssertFalse(PillTapDispatch.activatesOnTap(kind: tool.kind))   // never removes on one tap
+        XCTAssertEqual(tool.confirmCue, "Tap again to remove Ana")        // count-free: no trailing number
+        // The pure gate arms on the first tap, fires on the second — exactly the develop / shred law.
+        XCTAssertEqual(ActionGate.tap(isArmed: false, isEnabled: true), .arm)
+        XCTAssertEqual(ActionGate.tap(isArmed: true, isEnabled: true), .fire)
+    }
+
     // MARK: - X32 floating-toolbar scrim vs plate brush
 
     func testDismissScrim_hiddenWhilePlateBrushArmed() {

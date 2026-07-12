@@ -110,10 +110,10 @@ struct TeleportSimRig: View {
 
                 VStack {
                     Spacer()
-                    // The rig docks the rack at the bottom; give it a representative Streams-band height (~38% of
+                    // The rig docks the rack at the bottom; give it a representative Streams-band height (~33% of
                     // the glass) so it splits into header + two halves exactly as it does in the real Light Table.
                     PublishBandRack(model: model, frame: frame,
-                                    bandHeight: geo.size.height * 0.38,
+                                    bandHeight: geo.size.height * 0.33,
                                     thumbnail: { _ in thumb })
                 }
             }

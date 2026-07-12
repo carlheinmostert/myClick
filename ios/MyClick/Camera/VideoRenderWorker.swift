@@ -62,6 +62,12 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Render failures must clear a visible correction transaction; otherwise the
     /// review surface would block indefinitely with no honest recovery state.
     private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
+    /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) as the two
+    /// streaming passes consume frames, so the Light Table tile can show an IN-PLACE progress bar driven by
+    /// ACTUAL work — never a faked timer. Reserves 1.0 for the `.rendering → .undecided` flip. Late-bound via
+    /// `setOnProgress`. When the clip's frame count can't be estimated the worker FAILS LOUD (an error log) and
+    /// emits nothing rather than fabricate a fraction (X46: do not silently fake it).
+    private var _onProgress: (@Sendable (UUID, Double) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -90,6 +96,10 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     func setOnRenderFailed(_ handler: @escaping @Sendable (UUID, String) -> Void) {
         lock.lock(); _onRenderFailed = handler; lock.unlock()
+    }
+
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double) -> Void) {
+        lock.lock(); _onProgress = handler; lock.unlock()
     }
 
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
@@ -160,7 +170,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
-        lock.lock(); let roster = _rosterProvider(); lock.unlock()
+        lock.lock(); let roster = _rosterProvider(); let progress = _onProgress; lock.unlock()
+        // Bind the per-frame progress fraction to THIS id so the Light Table tile's in-place bar tracks real work.
+        let onFrameProgress: ((Double) -> Void)? = progress.map { handler in { fraction in handler(id, fraction) } }
 
         let tmpDir = FileManager.default.temporaryDirectory
         let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
@@ -178,7 +190,8 @@ final class VideoRenderWorker: @unchecked Sendable {
             at: inURL, to: outURL,
             engine: engine, obscurer: obscurer, roster: roster,
             timelineOverride: timelineOverride,
-            shutterStill: shutterStill)
+            shutterStill: shutterStill,
+            onProgress: onFrameProgress)
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
                                  faces: faces, videoTracks: timeline)
@@ -196,10 +209,28 @@ final class VideoRenderWorker: @unchecked Sendable {
                             engine: RecognitionEngine, obscurer: ImageObscuring,
                             roster: [EnrolledPerson],
                             timelineOverride: VideoTrackTimeline? = nil,
-                            shutterStill: CGImage? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                            shutterStill: CGImage? = nil,
+                            onProgress: ((Double) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
+
+        // X46 — REAL render progress. Estimate the clip's frame count (duration × nominal fps) so the two
+        // streaming passes can report an honest fraction complete. When Pass 1 runs the render is two full
+        // sweeps of the clip, so each pass carries HALF the bar; a `timelineOverride` skips Pass 1 so Pass 2
+        // owns the whole bar. FAIL LOUD if the count can't be estimated (a degenerate clip): log it and emit
+        // nothing rather than fabricate a fraction (X46: do not silently fake it).
+        let estimatedFrames = (try? loadEstimatedFrameCount(asset: asset, track: track)) ?? 0
+        let hasPass1 = (timelineOverride == nil)
+        if onProgress != nil, estimatedFrames <= 0 {
+            log.error("video render progress unavailable: could not estimate the clip's frame count")
+        }
+        func emitProgress(pass: Int, frameIndex: Int) {
+            guard let onProgress, estimatedFrames > 0 else { return }
+            let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
+            let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
+            onProgress(min(0.99, max(0, overall)))   // reserve 1.0 for the .rendering → .undecided flip
+        }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
         let timeline: VideoTrackTimeline
@@ -209,6 +240,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             var analyser = VideoTrackAnalyser(engine: engine)
             try streamFrames(asset: asset, track: track) { frame, _ in
                 analyser.ingest(frame: frame.image, roster: roster)
+                emitProgress(pass: 1, frameIndex: frame.frameIndex)
             }
             timeline = analyser.finalize()
         }
@@ -267,6 +299,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             adaptor.append(outBuffer, withPresentationTime: pts)
             wroteAny = true
             sharedObscurerContext.clearCaches()
+            emitProgress(pass: 2, frameIndex: frame.frameIndex)
         }
         writerInput.markAsFinished()
 
@@ -386,6 +419,26 @@ final class VideoRenderWorker: @unchecked Sendable {
         generator.generateCGImageAsynchronously(for: .zero) { image, _, error in
             if let image { outcome = .success(image) }
             else { outcome = .failure(error ?? VideoRenderError.noFramesProduced) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    /// Estimate the clip's total frame count (duration × nominal frame rate) for the X46 render-progress bar.
+    /// An estimate is fine — the fraction is clamped per pass, and the bar reserves 1.0 for the completion flip,
+    /// so a slightly-off count never overshoots or sticks. Returns 0 when neither is available (fail-loud caller).
+    private static func loadEstimatedFrameCount(asset: AVURLAsset, track: AVAssetTrack) throws -> Int {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<Int, Error>!
+        Task {
+            do {
+                let duration = try await asset.load(.duration)
+                let fps = try await track.load(.nominalFrameRate)
+                let seconds = CMTimeGetSeconds(duration)
+                let count = (seconds.isFinite && seconds > 0 && fps > 0) ? Int((seconds * Double(fps)).rounded()) : 0
+                outcome = .success(max(0, count))
+            } catch { outcome = .failure(error) }
             sem.signal()
         }
         sem.wait()

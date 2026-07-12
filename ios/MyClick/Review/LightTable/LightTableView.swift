@@ -53,20 +53,23 @@ import AVFoundation
 // safe areas). This replaces the old magic `stripLiftForStreams = 150` lift (ADR-0028) with proportions:
 //
 //   ┌─ No Man's Land  (7%)  — top of screen to just below the Dynamic Island
-//   ├─ B1            (2%)  — the gap ABOVE the film strip (laser table → strip top)
-//   ├─ Film strip    (~51%) — KEEPS its fixed 444pt height (the plate); the % is the OUTCOME on an 874pt glass
-//   ├─ b1            (2%)  — the gap BELOW the film strip; the GOVERNING RULE is b1 == B1
-//   └─ Streams UI    (~38%) — the rest; it grows UP to absorb the void the old fixed lift left below the strip
+//   ├─ B1            (7%)  — the gap ABOVE the film strip (laser table → strip top)
+//   ├─ Film strip    (51%) — KEEPS its fixed 444pt height (the plate); the % is the OUTCOME on an 874pt glass
+//   ├─ b1            (2%)  — the gap BELOW the film strip
+//   └─ Streams UI    (33%) — the rest; the strip slides down below the enlarged B1 gap and Streams takes the loss
 //
-// GOVERNING RULE: B1 == b1 (equal gaps above and below the strip). The old build lifted the strip a fixed 150pt
-// and docked the Streams UI hard to the screen bottom, which left a much larger gap below the strip than above it
-// (the "dead gap" Carl flagged). Here the strip's height is fixed and the gaps are symmetric BY CONSTRUCTION: the
-// strip band centres at `noMansLand + gap + stripHeight/2`, so its top edge sits `gap` below No Man's Land and its
-// bottom edge sits `gap` above the Streams UI — the two gaps are the same value, `gap`, with nothing to drift.
+// GOVERNING RULE (revised 2026-07-12 — the laser-balance revision): B1 == No Man's Land (the laser table is
+// centred between the Dynamic Island and the film strip). The laser sits at the BOTTOM of No Man's Land, so it
+// already carries 7% of air above it; B1 — the gap below it — grows to match at 7%, so the laser has equal air on
+// both sides. b1 (the tight gap below the strip) stays at 2% and is DELIBERATELY not part of this balance. This
+// supersedes the earlier B1 == b1 lock, which centred the STRIP rather than the laser. The strip band centres at
+// `noMansLand + gapAbove + stripHeight/2`, so its top edge sits `gapAbove` (B1, 7%) below No Man's Land and its
+// bottom edge sits `gapBelow` (b1, 2%) above the Streams UI.
 //
-// The strip (51%) and Streams (38%) shares are DERIVED, not independent inputs: with the strip pinned to 444pt and
-// the top three bands fixed by percentage, the Streams UI is simply `height − (noMansLand + gap + stripHeight + gap)`
-// — which lands at ~38% on a 874pt glass. Feed this the device-true full screen height (`deviceScreenSize.height`,
+// The strip (51%) and Streams (33%) shares are DERIVED, not independent inputs: with the strip pinned to 444pt and
+// the top three bands fixed by percentage, the Streams UI is simply `height − (noMansLand + gapAbove + stripHeight
+// + gapBelow)` — which lands at ~33% on a 874pt glass (the ~5% B1 grew by comes out of Streams, not the strip,
+// which keeps its full height and simply slides down). Feed this the device-true full screen height (`deviceScreenSize.height`,
 // captured behind the viewfinder's `.ignoresSafeArea()` backdrop), falling back to the measured `geo.size.height`
 // for previews / rigs that don't thread the device size.
 private struct LightTableBands {
@@ -77,23 +80,29 @@ private struct LightTableBands {
 
     /// No Man's Land — top of screen to just below the Dynamic Island.
     static let noMansLandShare: CGFloat = 0.07
-    /// The equal gap above (B1) and below (b1) the film strip. ONE value drives both, so B1 == b1 can't drift.
-    static let gapShare: CGFloat = 0.02
+    /// B1 — the gap ABOVE the film strip (laser table → strip top). The laser-balance revision (2026-07-12) grows
+    /// this to 7% so it equals No Man's Land: the laser is centred between the Dynamic Island and the strip.
+    static let gapAboveShare: CGFloat = 0.07
+    /// b1 — the tight gap BELOW the film strip (strip bottom → Streams UI). Stays at 2%; deliberately NOT part of
+    /// the laser balance.
+    static let gapBelowShare: CGFloat = 0.02
 
     /// No Man's Land height.
     var noMansLand: CGFloat { height * Self.noMansLandShare }
-    /// The gap value — B1 above the strip AND b1 below it (identical, by the governing rule).
-    var gap: CGFloat { height * Self.gapShare }
+    /// B1 — the gap above the strip (laser-balance: == No Man's Land).
+    var gapAbove: CGFloat { height * Self.gapAboveShare }
+    /// b1 — the tight gap below the strip.
+    var gapBelow: CGFloat { height * Self.gapBelowShare }
 
     /// The film strip's top edge in screen-y — below No Man's Land + the B1 gap.
-    var stripTop: CGFloat { noMansLand + gap }
+    var stripTop: CGFloat { noMansLand + gapAbove }
     /// The film strip's CENTRE in screen-y — the layout anchor for the plate (which is centre-positioned).
     var stripCentreY: CGFloat { stripTop + stripHeight / 2 }
     /// The film strip's bottom edge in screen-y.
     var stripBottom: CGFloat { stripTop + stripHeight }
 
-    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom (b1 == B1 == `gap`).
-    var streamsTop: CGFloat { stripBottom + gap }
+    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom.
+    var streamsTop: CGFloat { stripBottom + gapBelow }
     /// The Streams UI height — the rest of the screen below its top. Never negative (a pathologically short
     /// screen just yields a zero-height dock rather than a wrap-around, so the layout fails visibly-empty, not
     /// silently inverted).
@@ -230,6 +239,20 @@ struct LightTableView: View {
     /// Filmstrip brush stroke in progress (#676). Shared by DoF refine + removal erase on the centre
     /// plate; seeded when DoF brush arms, cleared on disarm / mode switch / stroke resolve.
     @State private var stripBrush = PersonBrushMask()
+
+    // MARK: X60 — the strip removal ARM-CONFIRM ring state (REPLACES the retired centre-screen modal confirm CARD)
+
+    /// Whether the strip removal tile is ARMED (first tap taken, awaiting the confirm tap). The SHARED `ActionTile`
+    /// ring renders off this + `stripRemovalArmProgress`, EXACTLY as the loupe's removal ring and the tool-card
+    /// Develop / Shred actions do — the component is reused, never reinvented. Carl: NO modal confirms anywhere.
+    @State private var stripRemovalArmed = false
+    /// The armed countdown ring's raced fraction (0→1), driven by `stripRemovalArmTask`. Pinned FULL (static) under
+    /// reduce-motion, mirroring the pill and the loupe.
+    @State private var stripRemovalArmProgress: CGFloat = 0
+    /// The wall-clock countdown that races the ring and auto-DISARMS at the end (it never removes on its own — only
+    /// the confirm tap does). Cancelled on confirm / cancel / re-arm / pending-cleared. Mirrors the loupe: the host
+    /// owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    @State private var stripRemovalArmTask: Task<Void, Never>?
     /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
     /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
     /// SAME identify / blur menu the loupe shows pops IN PLACE on the strip. Holds the frame id, the detected
@@ -545,8 +568,9 @@ struct LightTableView: View {
     private let takeBackLineInset: CGFloat = 66
     // PERCENTAGE-BAND LAYOUT (spec: docs/light-table-layout-spec.md). The old fixed `stripLiftForStreams = 150`
     // lift + a bottom-docked Streams UI left a much larger gap BELOW the strip than above it (the "dead gap").
-    // The lift is now DERIVED from the five vertical bands (`LightTableBands`) so the two gaps around the strip
-    // are equal by construction (B1 == b1). See `bands(for:)`, `stripLift(for:)`, and the body `centreOffset`.
+    // The lift is now DERIVED from the five vertical bands (`LightTableBands`): the strip centres on `stripCentreY`
+    // (below No Man's Land + the 7% B1 gap), so growing B1 slides the whole strip DOWN. See `bands(for:)`,
+    // `stripLift(for:)`, and the body `centreOffset`.
 
     /// The band model for a given reference height (the full glass height incl. safe areas). Uses the fixed
     /// plate height as the strip band; every other position falls out as a share of `height`.
@@ -831,8 +855,26 @@ struct LightTableView: View {
         let frames = session.negativeFrames
         let lo = max(0, centre - windowRadius)
         let hi = min(frames.count - 1, centre + windowRadius)
-        guard lo <= hi else { return [] }
-        return (lo...hi).map { (index: $0, frame: frames[$0]) }
+        var entries: [(index: Int, frame: LightTableFrame)] = (lo <= hi)
+            ? (lo...hi).map { (index: $0, frame: frames[$0]) }
+            : []
+        // X46 — a just-captured video / Live Photo that is still rendering rides the reel at its NEWEST end
+        // (indices PAST the last negative) as a NON-INTERACTIVE tile with an in-place render-progress bar,
+        // instead of the retired "finishing video" banner. `negativeFrames` (undecided-only) is UNTOUCHED, so
+        // paging / keep / cut / publish / the loupe never see these — they can never be the current frame
+        // (`frameView` forces `isCurrent` false for a rendering tile). Only mount those inside the same ±radius
+        // window as the negatives, so paged far away they unmount exactly like distant negatives.
+        let rendering = session.renderingVideoFrames
+        if !rendering.isEmpty {
+            let base = frames.count
+            for (k, frame) in rendering.enumerated() {
+                let index = base + k
+                if abs(index - centre) <= windowRadius {
+                    entries.append((index: index, frame: frame))
+                }
+            }
+        }
+        return entries
     }
 
     /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times
@@ -988,10 +1030,8 @@ struct LightTableView: View {
         return name == String(id.uuidString.prefix(8)) ? nil : name
     }
 
-    private func stripProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
-        ProvenanceOverlayPresentation.strip(isVisible: session.showProvenance, frame: frame,
-                                            clickName: provenanceClickName)
-    }
+    // (`stripProvenance` retired with the on-photo pill — the band computes its own always-on summary via
+    //  `bandProvenance`, independent of the toolbar toggle.)
 
     private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
         ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
@@ -1153,7 +1193,7 @@ var body: some View {
                 } else if roomLit {
                     // K18 — lift the empty cluster (glyph + "Nothing left on the table" + Import) UP to just
                     // NORTH of screen centre so it stands proud in its own space instead of crowding the Streams
-                    // UI docked in the lower ~38% of the glass. A fraction of the glass height above dead-centre.
+                    // UI docked in the lower ~33% of the glass. A fraction of the glass height above dead-centre.
                     // X38 — also gated on roomLit so dark first paint stays empty black.
                     emptyState
                         .offset(y: -geo.size.height * 0.14)
@@ -1241,6 +1281,12 @@ var body: some View {
                 if inspecting == nil, importProgress == nil, roomLit {
                     stripRemovalChrome(screen: geo.size, safeArea: effectiveSafeArea(geo.safeAreaInsets))
                         .allowsHitTesting(!overlayBlocksUnderlyingHits)
+                        // X60 — whenever the pending removal clears from ANY path (confirm auto-clears it, Cancel,
+                        // mode reset, surface deactivate), tear down the armed ring + its countdown so no task
+                        // dangles and the ring never lingers armed with nothing pending.
+                        .onChange(of: session.stripPendingRemoval) { _, pending in
+                            if pending == nil { disarmStripRemoval() }
+                        }
                 }
 
                 // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
@@ -1345,15 +1391,11 @@ var body: some View {
                 }
                 .presentationBackground(Color(.systemBackground))
             }
-            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" placeholder affordance while one or
-            // more captured videos are still being obscured in the background. The `.rendering` items are NOT in
-            // the reviewable strip (they can't be kept/developed/published/played); they flip in as normal
-            // obscured negatives when the worker finishes. Non-interactive, auto-clears when rendering completes.
-            .overlay(alignment: .top) {
-                if session.hasRenderingVideos {
-                    renderingVideoBanner(count: session.renderingVideoFrames.count)
-                }
-            }
+            // VIDEO (video/Live-Photo spine, Stage B) — X46 retired the top "finishing video" banner. A
+            // still-rendering capture now appears IN THE FILMSTRIP immediately, as a non-interactive tile at the
+            // reel's newest end (see `windowedFrames`) carrying an in-place render-progress bar
+            // (`renderProgressOverlay`). It can't be kept / developed / published / played; the worker flips it
+            // to a normal reviewable negative when the render completes.
             // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
             // shown plainly rather than importing an all-blurred batch or failing silently (no silent fallbacks).
             .alert("Can't import",
@@ -1585,8 +1627,8 @@ var body: some View {
                 // to publish. The old `DryingLine` is retired; its implementation file stays for reference.
                 //
                 // BAND LAYOUT: the rack no longer docks to the screen BOTTOM (which left the dead gap below the
-                // strip). It sits in the Streams band — its TOP at the b1 gap below the strip's RENDERED bottom
-                // (b1 == B1) and its height filling DOWN to the true glass bottom, so the band lands on ~38% of the
+                // strip). It sits in the Streams band — its TOP at the b1 gap (2%) below the strip's RENDERED
+                // bottom and its height filling DOWN to the true glass bottom, so the band lands on ~33% of the
                 // glass AS RENDERED (verified on sim under `-LTBandDiag`). `PublishBandRackMount` measures the
                 // overlay's global top to compute that fill; the rack then splits its band into a top header (16%)
                 // plus two equal halves (streams animation / Click polls), given the band height explicitly.
@@ -1602,14 +1644,16 @@ var body: some View {
                 if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
                     let boxH = geo.size.height
                     let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
-                    let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
-                    let streamsTopLocal = stripRenderedBottom + gapPx
+                    let gapBelowPx = refH * LightTableBands.gapBelowShare    // b1 (2%) — strip bottom → Streams top
+                    let gapAbovePx = refH * LightTableBands.gapAboveShare    // B1 (7%) — for the diag's No Man's Land reconstruction
+                    let streamsTopLocal = stripRenderedBottom + gapBelowPx
                     PublishBandRackMount(model: publishModel,
                                          frame: current,
                                          refH: refH,
                                          boxH: boxH,
                                          streamsTopLocal: streamsTopLocal,
-                                         gapPx: gapPx,
+                                         gapPx: gapBelowPx,
+                                         gapAbovePx: gapAbovePx,
                                          plateHeight: plateSize.height,
                                          roomLit: roomLit,
                                          width: geo.size.width,
@@ -1631,25 +1675,28 @@ var body: some View {
                         .allowsHitTesting(false)
                 }
             }
-            // Plain-video play/pause — OUTER overlay AFTER Streams/teleport so those bands cannot bury it,
-            // and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot starve it.
-            // Offset by `centreOffset` so the glyph sits on the lifted plate aperture (build 1593: a raw
-            // screen-centre mount parked the control in the Streams band). No VideoPlayer sheet.
+            // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band directly below the centred photo,
+            // carrying the Lens + Provenance tap-to-popup labels, the merged Status chip, and (for video / live)
+            // a play/pause + full-width scrubber row. An OUTER overlay AFTER Streams/teleport so those bands
+            // cannot bury it, and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot
+            // starve its controls (the reason the old in-aperture play/pause lived here too). Positioned over the
+            // strip the centred plate reserves at its aperture bottom — from the SAME `LightTableControlBandLayout`
+            // numbers the plate reserves with, so the reserved space and the band can never separate.
             .overlay(alignment: .center) {
-                if EmbeddedVideoPlayPauseChrome.stripOverlayVisible(
-                    roomLit: roomLit,
-                    inspecting: inspecting != nil,
-                    hasPlayableVideo: centredPlayableVideoFrame != nil,
-                    surfaceReady: stripVideoSurface.isReady) {
-                    EmbeddedVideoPlayPauseControl(
-                        isPlaying: stripVideoSurface.isPlaying,
-                        surface: .strip,
-                        onToggle: { stripVideoSurface.togglePlayPause() }
-                    )
-                    .offset(y: EmbeddedVideoPlayPauseChrome.stripControlOffsetY(
-                        plateCentreOffsetY: centreOffset))
-                    .allowsHitTesting(!overlayBlocksUnderlyingHits)
-                    .zIndex(25)
+                // Hidden while a drag is live (paging / keep-cut) — the band is a fixed root overlay and must not
+                // slide out of sync with the moving plate. The plate keeps its RESERVED band space during the
+                // drag (it travels with the plate), so the band simply reappears on settle with no layout jump.
+                if centreBandVisible, !dragActive, let frame = current {
+                    let kind = centreBandPlaybackKind
+                    let bandH = LightTableControlBandLayout.bandHeight(playback: kind)
+                    let bandW = LightTableControlBandLayout.bandWidth(plateSize: plateSize, gutter: plateGutter)
+                    controlBand(for: frame, kind: kind)
+                        .frame(width: bandW, height: bandH)
+                        .offset(y: LightTableControlBandLayout.bandCentreOffsetY(
+                            plateCentreOffsetY: centreOffset, plateSize: plateSize,
+                            rebate: plateRebate, bandHeight: bandH))
+                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
+                        .zIndex(25)
                 }
             }
             // Build 899: the ROOT teleport coordinate space — encloses the strip negative AND the lanes AND the
@@ -1927,7 +1974,11 @@ var body: some View {
     /// shipped keep, so the keep-and-hang fly is byte-unchanged; the take-back runs it in reverse.
     @ViewBuilder
     private func frameView(_ frame: LightTableFrame, at index: Int) -> some View {
-        let isCurrent = (index == session.currentIndex)
+        // X46 — a still-rendering tile is NEVER the interactive current frame, even when it happens to sit at
+        // `currentIndex` (the lone-video case: an empty negatives strip). It rides the reel for its position +
+        // in-place progress bar only; keep / cut / publish / loupe / the control band all key off `isCurrent`,
+        // so this one guard keeps the rendering tile non-interactive with no per-frame modifier-chain churn.
+        let isCurrent = (index == session.currentIndex) && !frame.isRendering
         // The vertical keep/cut transform reaches the CURRENT frame only, and only while the drag is vertical.
         let verticalActive = isCurrent && dragAxis == .vertical
         let keep = verticalActive ? keepProgress : 0
@@ -1962,6 +2013,10 @@ var body: some View {
 
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
+            // X46 — a still-rendering tile carries its IN-PLACE render-progress bar (the ONLY affordance while
+            // it finishes). Attached inside the plate footprint so it rides every transform below; a no-op
+            // (EmptyView) for a finished frame, so the modifier chain stays structurally identical across frames.
+            .overlay { renderProgressOverlay(for: frame) }
             // Build 899: capture the CURRENT negative's PICTURE rect in `teleportSpace` so the teleport DRAIN
             // sits exactly over the real photo (same size + position) and the channel pours from its real
             // bottom edge. The reader is placed BEFORE the offset/scale transforms — it reports the resting
@@ -2056,7 +2111,13 @@ var body: some View {
                 // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
                 // Skip erased faces (`isRemoved`) — their rects still mark the inpainted hole but must NOT offer
                 // "Who is this?" (build 1616: tap on removed/erased region).
-                if let hit = frame.faces.first(where: {
+                // X44 — face markers are a VISIBILITY toggle, and a HIDDEN marker is also NON-INTERACTIVE. When
+                // `session.showMarkers` is OFF the strip draws no marker (the `StripMarkerLayer` / `StripPicture`
+                // gate above), so a tap where a face happens to sit must NOT hit an invisible marker and pop the
+                // "Who is this?" / change-who menu. Gated on the SAME `session.showMarkers` the drawing uses, so
+                // the marker neither draws nor hit-tests when hidden; the tap falls through to the browse/placement
+                // handling below (a no-op in browse, a manual mask only under Blur mode) exactly as empty picture.
+                if session.showMarkers, let hit = frame.faces.first(where: {
                     $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
                 }) {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
@@ -2344,6 +2405,68 @@ var body: some View {
         return publishModel.isMyPhotos(destination)
     }
 
+    // MARK: - Control band (feat/lt-overlay-band) — chrome relocated off the photo into a static band below it
+
+    /// Whether the centred plate reserves band space AND the band overlay mounts. Inside the filmstrip `roomLit`
+    /// is always true (the reel only mounts when lit), so this is really "a centred photo, not inspecting, not
+    /// importing" — kept explicit so the plate content and the root overlay share ONE gate and cannot drift.
+    private var centreBandVisible: Bool {
+        current != nil && inspecting == nil && importProgress == nil && roomLit
+    }
+
+    /// The playback transport the band grows for the centred frame (still → none; plain video → video; Live →
+    /// live). Gated on `localMotionPlaybackAllowed` so a stricter destination lens (no honest local movie) shows
+    /// no transport; resolved purely from media flags so band height is stable per frame.
+    private var centreBandPlaybackKind: ControlBandPlaybackKind {
+        guard let frame = current, localMotionPlaybackAllowed else { return .none }
+        return ControlBandPlaybackKind.resolve(isVideo: frame.isVideo,
+                                               isLivePhoto: frame.isLivePhoto,
+                                               isRendering: frame.isRendering)
+    }
+
+    /// The band's total height for the centred frame — the height the centred plate reserves at its aperture
+    /// bottom and the height the root overlay draws.
+    private var centreBandHeight: CGFloat {
+        LightTableControlBandLayout.bandHeight(playback: centreBandPlaybackKind)
+    }
+
+    /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
+    /// always present; the old toggle-gated on-photo pill is retired). nil only when the frame carries no stamp.
+    private func bandProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
+        ProvenanceOverlayPresentation.strip(isVisible: true, frame: frame, clickName: provenanceClickName)
+    }
+
+    /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
+    /// Status chip (right), and the video / live playback row grown on top. The band is a ROOT overlay (mounted
+    /// below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot starve its
+    /// controls — the same discipline as the in-aperture play/pause (build 1594).
+    @ViewBuilder
+    private func controlBand(for frame: LightTableFrame, kind: ControlBandPlaybackKind) -> some View {
+        let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
+            (label: LensCornerLabel(activeLensName: model.activeLensName),
+             context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
+                                                 resolveName: { model.name(for: $0) }))
+        }
+        LightTableControlBand(
+            lens: lens,
+            provenance: bandProvenance(for: frame),
+            statusCounter: positionTop(frame),
+            statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
+            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
+            playbackKind: kind) {
+            switch kind {
+            case .none:
+                EmptyView()
+            case .video:
+                BandVideoPlaybackRow(controller: stripVideoSurface)
+            case .live:
+                BandLivePlaybackRow(frameID: frame.id, session: session, aperture: stripLiveAperture,
+                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                                    isFullResShutter: frame.keyPhotoIsFullResShutter)
+            }
+        }
+    }
+
     /// Load the centred plain video's obscured render into the film-strip aperture.
     private func syncStripEmbeddedVideo() {
         guard inspecting == nil, let frame = centredPlayableVideoFrame else {
@@ -2379,20 +2502,33 @@ var body: some View {
                                   placeholderImage: frame.displayRender)
     }
 
-    /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
-    /// obscured in the background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes.
-    private func renderingVideoBanner(count: Int) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().tint(.white)
-            Text(count == 1 ? "Finishing 1 video…" : "Finishing \(count) videos…")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+    /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
+    /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the ONLY affordance while a
+    /// video / Live Photo finishes obscuring: no spinner, no retry, no refresh, no separate badge. It is driven
+    /// by REAL frame-counted progress from `VideoRenderWorker` (`session.renderProgress`), so it tracks actual
+    /// work — never a faked timer. Absent-until-first-tick shows an empty bar (honestly "nothing done yet"),
+    /// never a fabricated fraction. `EmptyView` for a finished frame so `frameView`'s chain never churns.
+    @ViewBuilder
+    private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
+        if frame.isRendering {
+            let progress = session.renderProgress[frame.id] ?? 0
+            let barWidth = plateSize.width * 0.55
+            ZStack {
+                // Dim the content-free placeholder so the tile reads "not ready yet", with the bar floating over it.
+                Color.black.opacity(0.38)
+                Capsule()
+                    .fill(.white.opacity(0.22))
+                    .frame(width: barWidth, height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(.white)
+                            .frame(width: barWidth * CGFloat(min(max(progress, 0), 1)), height: 4)
+                    }
+            }
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("lighttable.tile.renderProgress")
+            .accessibilityLabel("Finishing video, \(Int((min(max(progress, 0), 1)) * 100)) percent")
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.top, 8)
-        .allowsHitTesting(false)
-        .accessibilityIdentifier("lighttable.video.rendering")
     }
 
     @ViewBuilder
@@ -2404,7 +2540,11 @@ var body: some View {
             && !frame.isRendering
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
-        NegativeTrimFrame(frameNumber: positionTop(at: index),
+        // The on-photo media+counter chip is SUPPRESSED on the centred plate (band-visible) — it is relocated
+        // into the control band's merged Status chip. Neighbours keep their own on-photo chip (they are not the
+        // editing canvas). "" draws no chip (see NegativeTrimFrame).
+        NegativeTrimFrame(frameNumber: (index == session.currentIndex && centreBandVisible)
+                            ? "" : positionTop(at: index),
                           positionLabel: positionBottom(at: index),
                           captureMode: CaptureMode.forLightTableMedia(
                             isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto)) {
@@ -2456,8 +2596,7 @@ var body: some View {
                                             engine: publishModel.lensEngine,
                                             frame: frame,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
-                                            showMarkers: session.showMarkers,
-                                            suppressMetadataChrome: session.removeMode)
+                                            showMarkers: session.showMarkers)
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
                             // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
                             // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
@@ -2473,22 +2612,9 @@ var body: some View {
                                  showMarkers: session.showMarkers)
                 )
             }()
-            // X2 redesign: provenance is an As Taken–style popup pill on the CURRENT plate only (not a baked
-            // watermark, not on neighbour plates). Toolbar toggle show/hides; content rebinds per photo.
-            let pictured: AnyView = {
-                guard StripCentrePlateProvenance.mountsOverlay(
-                    isCentre: index == session.currentIndex,
-                    hasSummary: stripProvenance(for: frame) != nil
-                ), let summary = stripProvenance(for: frame) else { return picture }
-                return AnyView(
-                    picture
-                        .overlay(alignment: .topLeading) {
-                            ProvenancePillView(summary: summary)
-                                .padding(6)
-                                .allowsHitTesting(false)
-                        }
-                )
-            }()
+            // feat/lt-overlay-band: the on-photo provenance pill is RETIRED — provenance is now a tap-to-popup
+            // label in the control band below the photo (see `controlBand`). The picture stays a clean canvas.
+            let pictured: AnyView = picture
             // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
             // aperture when a DoF/removal brush is armed for THIS photo. The strip pan is already gated on
             // `editToolArmed`; without this overlay the drag was a silent no-op. Uses strip fit-or-fill
@@ -2503,24 +2629,41 @@ var body: some View {
             // Do NOT gate on edit-stack depth — Applied edits must not disable the brush.
             let brushIdle = session.stripPendingRemoval == nil
                 && !session.removalFlow.isRemoving
-            if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
-                let img = frame.render ?? frame.displayRender
-                let imageSize = CGSize(width: img.width, height: img.height)
-                // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
-                // owns hit-testing; clip so fill-projection strokes don't paint into the rebates.
-                ZStack {
-                    pictured
-                    PersonBrushOverlay(imageSize: imageSize,
-                                       radiusFraction: session.brushRadiusFraction,
-                                       useStripProjection: true,
-                                       mask: $stripBrush) { mask in
-                        handleStripBrushStroke(mask, on: frame)
+            let centreCanvas = Group {
+                if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
+                    let img = frame.render ?? frame.displayRender
+                    let imageSize = CGSize(width: img.width, height: img.height)
+                    // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
+                    // owns hit-testing; clip so fill-projection strokes don't paint into the rebates.
+                    ZStack {
+                        pictured
+                        PersonBrushOverlay(imageSize: imageSize,
+                                           radiusFraction: session.brushRadiusFraction,
+                                           useStripProjection: true,
+                                           mask: $stripBrush) { mask in
+                            handleStripBrushStroke(mask, on: frame)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .clipped()
+                } else {
+                    pictured
                 }
-                .clipped()
+            }
+            // feat/lt-overlay-band: RESERVE the control band's height at the aperture bottom of the CENTRE plate
+            // so the photo lifts to make room. For a landscape/letterboxed photo the reclaimed strip was black
+            // anyway; a portrait photo shrinks slightly. The band itself is a root overlay (see `controlBand`),
+            // positioned over exactly this reserved strip from the SAME `LightTableControlBandLayout` numbers.
+            // Neighbours are untouched.
+            if index == session.currentIndex, centreBandVisible {
+                VStack(spacing: 0) {
+                    centreCanvas
+                    Color.clear
+                        .frame(height: centreBandHeight)
+                        .allowsHitTesting(false)
+                }
             } else {
-                pictured
+                centreCanvas
             }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
@@ -2626,6 +2769,92 @@ var body: some View {
             .transition(.opacity)
             .accessibilityIdentifier("remove.spinner.strip")
         }
+    }
+
+    // MARK: X60 — the strip removal ARM-CONFIRM ring (the SHARED ActionGate/ActionTile two-tap gate)
+
+    /// The recognised person's name under the strip's pending removal, or nil (a stranger, an undetected trace, or
+    /// nothing pending). Names the arm-confirm cue ("Tap again to remove Alex") — the same NAMED confirm the modal
+    /// card carried, preserved through the ring that REPLACED it.
+    private var stripRemovalTargetName: String? {
+        guard case let .face(photoID, faceID)? = session.stripPendingRemoval else { return nil }
+        let faces = (session.frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        return faces.first(where: { $0.id == faceID }).flatMap { face -> String? in
+            let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
+        }
+    }
+
+    /// The strip removal ARM-CONFIRM tile — a `PillTool` action fed to the SHARED `ActionTile` ring, the SAME
+    /// two-tap arm→confirm affordance the loupe removal + the tool-card Develop / Shred actions use. It REPLACES
+    /// the modal confirm card: no centre-screen dialog, just tap-to-arm then tap-to-remove. `activate` is empty on
+    /// purpose — the host (`handleStripRemovalTileTap`) runs `confirmStripRemoval()` on the gate's FIRE transition,
+    /// so the tile is a pure renderer. The confirm cue carries the named copy ("Tap again to remove Alex").
+    private var stripRemovalActionTile: PillTool {
+        PillTool(id: "strip.removePerson",
+                 glyph: "person.slash.fill",
+                 label: "Remove",
+                 kind: .action,
+                 requiresConfirm: true,
+                 isEnabled: { true },
+                 confirmCuePrefix: RemovalConfirmCopy.armedCue(personName: stripRemovalTargetName),
+                 activate: {})
+    }
+
+    /// A tap on the strip removal arm-confirm tile. Routes through the SAME pure `ActionGate` the pill + loupe use:
+    /// the first tap ARMS (starts the countdown ring), a second tap within the window FIRES `confirmStripRemoval()`.
+    /// The tile is always enabled while pending (a resolved target is, by definition, actionable).
+    private func handleStripRemovalTileTap() {
+        switch ActionGate.tap(isArmed: stripRemovalArmed, isEnabled: true) {
+        case .ignore:
+            return
+        case .arm:
+            armStripRemoval()
+        case .fire:
+            disarmStripRemoval()
+            Haptics.shutter()
+            Task { @MainActor in await session.confirmStripRemoval() }
+        }
+    }
+
+    /// ARM the strip removal tile: light haptic, race the ring over the ~3s window, auto-DISARM at the end (it
+    /// NEVER removes on its own — only the confirm tap does). Reduce-motion pins the ring FULL (static). Mirrors
+    /// the loupe's `armRemoval`; the host owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    private func armStripRemoval() {
+        disarmStripRemoval()
+        stripRemovalArmed = true
+        Haptics.tap()
+        if reduceMotion {
+            stripRemovalArmProgress = 1
+            stripRemovalArmTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(ActionGate.armWindowSeconds))
+                guard !Task.isCancelled else { return }
+                disarmStripRemoval()
+            }
+            return
+        }
+        stripRemovalArmProgress = 0
+        stripRemovalArmTask = Task { @MainActor in
+            let steps = 60
+            let total = ActionGate.armWindowSeconds
+            let stepNanos = UInt64(total / Double(steps) * 1_000_000_000)
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNanos)
+                if Task.isCancelled { return }
+                withAnimation(.linear(duration: total / Double(steps))) {
+                    stripRemovalArmProgress = CGFloat(i) / CGFloat(steps)
+                }
+            }
+            if !Task.isCancelled { disarmStripRemoval() }
+        }
+    }
+
+    /// Tear down the armed state + its countdown (confirm / cancel / window elapsed / re-arm / pending-cleared).
+    private func disarmStripRemoval() {
+        stripRemovalArmTask?.cancel()
+        stripRemovalArmTask = nil
+        stripRemovalArmed = false
+        stripRemovalArmProgress = 0
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket
@@ -2879,6 +3108,10 @@ var body: some View {
     }
 
     private func openInspect(_ frame: LightTableFrame) {
+        // X46 — a still-rendering tile can NEVER open the loupe (it has no reviewable render yet, only a
+        // placeholder + progress bar). `frameView` already forces its `isCurrent` false so the tap/pinch
+        // handlers won't call this; this is the belt-and-braces guard so no future caller can slip one through.
+        guard !frame.isRendering else { return }
         // Entering the loupe via the plate's `MagnificationGesture` can PRE-EMPT the strip pan's `.onEnded`
         // (and the line pan's), so a cut/take-back caught mid-cut would otherwise re-render its stuck shred /
         // half-open gap when the loupe closes. Clear the in-flight gesture state before the inspect surface
@@ -4576,8 +4809,6 @@ private struct LensedCentrePicture: View {
     let frame: LightTableFrame
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
-    /// Hide the corner "Lens: As Taken" chrome during Remove edit flow — it reads like a provenance watermark (X22).
-    var suppressMetadataChrome: Bool = false
 
     /// The veil only appears once a pending render has outlived this threshold, so a cache-warm or trivially
     /// fast resolve never flickers the veil in and out.
@@ -4649,20 +4880,9 @@ private struct LensedCentrePicture: View {
                 LensPendingVeil()
             }
         }
-        // The CORNER LENS LABEL (chip-polish package, 2026-07-08) — bottom-right of the photo, always
-        // present while the publish surface is mounted: "Lens: As Taken" (underlined value; tap opens the
-        // anchored contributing-Clicks popover — the recognition context at capture, names resolved
-        // locally) or "Lens: <Click name>" while a lens is active (plain, no popover). This replaces the
-        // old top "Viewing ..." caption in the Streams header, which is gone.
-        .overlay(alignment: .bottomTrailing) {
-            if !suppressMetadataChrome {
-                LensCornerLabelView(
-                    label: LensCornerLabel(activeLensName: model.activeLensName),
-                    context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
-                                                       resolveName: { model.name(for: $0) }))
-                    .padding(6)
-            }
-        }
+        // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo — the Lens control
+        // is now a tap-to-popup label in the control band below the photo (see `controlBand`), built from the
+        // same `model.activeLensName` + `frame.contributingClickIDs`. The picture stays a clean canvas.
         .task(id: key) { await drive(key) }
         // Treat the CURRENT lens render (id = its image identity) off the main actor. Cancellation on the
         // next change means a superseded treatment is never applied; the identity key means it could not be
@@ -5131,7 +5351,8 @@ private struct PublishBandRackMount: View {
     let refH: CGFloat
     let boxH: CGFloat
     let streamsTopLocal: CGFloat
-    let gapPx: CGFloat
+    let gapPx: CGFloat            // b1 (2%) — the gap below the strip
+    let gapAbovePx: CGFloat      // B1 (7%) — the gap above the strip, for the diagnostic's No Man's Land reconstruction
     let plateHeight: CGFloat
     let roomLit: Bool
     let width: CGFloat
@@ -5165,7 +5386,7 @@ private struct PublishBandRackMount: View {
                 // heights + their % of the full glass, so the render is verified against the spec rather than
                 // trusting the abstract math (the whole point of this pass).
                 .modifier(LTBandDiagnostic(refH: refH, boxH: boxH, boxMinY: boxMinY,
-                                           streamsTopLocal: streamsTopLocal, gapPx: gapPx,
+                                           streamsTopLocal: streamsTopLocal, gapPx: gapPx, gapAbovePx: gapAbovePx,
                                            rackHeight: rackHeight, plateHeight: plateHeight))
         }
         // Fill the host overlay region so the GeometryReader measures the whole box, and pin to the top-leading so
@@ -5177,8 +5398,8 @@ private struct PublishBandRackMount: View {
 // MARK: - LTBandDiagnostic — the RENDERED-band verification probe (spec: light-table-layout-spec.md)
 //
 // The prior band pass verified only the ABSTRACT math (bands off the full glass) and never confirmed the RENDERED
-// result, so a safe-area mapping bug shipped: the Streams band rendered ~35% (spec 38%), the internal halves were
-// unequal, and a dead gap sat at the bottom. This probe closes that gap. Under `-LTBandDiag` (DEBUG + launch-arg,
+// result, so a safe-area mapping bug shipped: the Streams band rendered a few points shy of its spec share, the
+// internal halves were unequal, and a dead gap sat at the bottom. This probe closes that gap. Under `-LTBandDiag` (DEBUG + launch-arg,
 // dormant in every normal run) it dumps the ACTUAL rendered band heights (derived from the SAME measured global
 // geometry the layout uses) and each band's % of the FULL GLASS, so the render can be read against the spec.
 //
@@ -5189,7 +5410,8 @@ private struct LTBandDiagnostic: ViewModifier {
     let boxH: CGFloat            // the overlay's content-rect (safe-area-reduced) height
     let boxMinY: CGFloat         // the overlay's measured global top (content-rect origin, below the DI)
     let streamsTopLocal: CGFloat // the rack top in box-local y (strip bottom + b1)
-    let gapPx: CGFloat           // B1 == b1, a share of the full glass
+    let gapPx: CGFloat           // b1 (2%) — the gap below the strip, a share of the full glass
+    let gapAbovePx: CGFloat      // B1 (7%) — the gap above the strip, a share of the full glass
     let rackHeight: CGFloat      // the rack's actual rendered height
     let plateHeight: CGFloat
 
@@ -5219,17 +5441,17 @@ private struct LTBandDiagnostic: ViewModifier {
         let stripBottomGlobal = rackTopGlobal - gapPx                 // strip bottom = rack top − b1
         let stripTopGlobal = stripBottomGlobal - plateHeight          // strip top edge
         let b1AboveGlobal = stripTopGlobal                            // No Man's Land + B1 span (glass top → strip top)
-        let noMansLand = max(0, b1AboveGlobal - gapPx)               // No Man's Land = (glass top → strip top) − B1
+        let noMansLand = max(0, b1AboveGlobal - gapAbovePx)         // No Man's Land = (glass top → strip top) − B1 (7%)
         let b1Below = rackTopGlobal - stripBottomGlobal              // strip bottom → rack top (== gapPx by construction)
         func pct(_ v: CGFloat) -> String { String(format: "%.1f%%", Double(v / refH) * 100) }
 
         print("""
         [LTBandDiag] === RENDERED bands (share of full glass \(Int(refH))pt; overlay box \(Int(boxH))pt at global-y \(Int(boxMinY))) ===
         [LTBandDiag] No Man's Land: \(Int(noMansLand))pt  \(pct(noMansLand))   (spec 7%)
-        [LTBandDiag] B1 (gap above): \(Int(gapPx))pt  \(pct(gapPx))   (spec 2%)
+        [LTBandDiag] B1 (gap above): \(Int(gapAbovePx))pt  \(pct(gapAbovePx))   (spec 7%, == No Man's Land)
         [LTBandDiag] Film strip:    \(Int(plateHeight))pt  \(pct(plateHeight))   (spec 51%)
-        [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%, must == B1)
-        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 38%)
+        [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%)
+        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 33%)
         [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
         [LTBandDiag] --- Streams internals (header 16% of band, then two EQUAL halves) ---
         [LTBandDiag] header: \(Int(rackHeight * 0.16))pt  |  each half: \(Int((rackHeight - rackHeight * 0.16) / 2))pt
