@@ -1375,40 +1375,38 @@ var body: some View {
             }
             .onAppear {
                 LightTableOpenTrace.complete("LightTableView.onAppear")
-                // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
-                // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
-                // with what the strip is laid out against.
-                screenHeight = geo.size.height
-                stripCentreOffset = centreOffset
-                // X38 pass-3 — NEVER light the room / sync-load on this mount turn. Pass-2 gated filmstrip on
-                // `roomLit`, but `playActivation()` set `roomLit = true` synchronously here — remounting
-                // FrostedViewfinderBackdrop (full-frame `.blur`) + filmstrip + LaserCurtain TimelineViews on
-                // the same MainActor turn as first appear. Defer warm-up + pocket load past paint.
-                // §13 Publish — configure the rack now (cheap); warm-up + load follow after yields.
-                publishHost.configure(context: publishContext,
-                                      saveToMyPhotos: { [session, saver] id in
-                                          await session.saveToMyPhotos(id, using: saver)
-                                      },
-                                      // Build 901: a SUCCESSFULLY-published photo leaves the table (consumed);
-                                      // a failed publish restores it. The teleport visually drains the photo
-                                      // into the stream, and a sticky multi-arm flick is done in one go — so on
-                                      // delivery to ALL armed destinations we remove the frame via the same
-                                      // crypto-shred path develop uses (ADR-0008, crash-safe). On failure we
-                                      // un-hide the negative so the user can retry. HARD INVARIANT: removed
-                                      // ONLY after delivery to every armed destination (never gone + undelivered).
-                                      onPublishOutcome: { frameID, success in
-                                          consumePublishedFrame(frameID, success: success)
-                                      },
-                                      // Build 908: the in-place DRAIN finished — HEAL the strip now via the proven
-                                      // `disablesAnimations` swap (centering-safe). The slot was held + centred for
-                                      // the whole drain; this is the deferred, centering-safe removal.
-                                      onTeleportEnd: { frameID in
-                                          healStripAfterDrain(frameID)
-                                      })
-                LightTableOpenTrace.checkpoint("publishHost.configure")
+                // X38 — capture geometry + configure + warm-up ALL off this appear turn.
+                // `publishHost.configure` assigns `@Published model` (objectWillChange during view update);
+                // `playActivation` sets `roomLit` and remounts blur/filmstrip/LaserCurtain/Streams;
+                // sync `@State` geometry writes here also trip the runtime-issue. First paint stays empty black.
+                let appearHeight = geo.size.height
+                let appearCentre = centreOffset
                 Task { @MainActor in
                     await Task.yield()
                     await Task.yield()
+                    screenHeight = appearHeight
+                    stripCentreOffset = appearCentre
+                    publishHost.configure(context: publishContext,
+                                          saveToMyPhotos: { [session, saver] id in
+                                              await session.saveToMyPhotos(id, using: saver)
+                                          },
+                                          // Build 901: a SUCCESSFULLY-published photo leaves the table (consumed);
+                                          // a failed publish restores it. The teleport visually drains the photo
+                                          // into the stream, and a sticky multi-arm flick is done in one go — so on
+                                          // delivery to ALL armed destinations we remove the frame via the same
+                                          // crypto-shred path develop uses (ADR-0008, crash-safe). On failure we
+                                          // un-hide the negative so the user can retry. HARD INVARIANT: removed
+                                          // ONLY after delivery to every armed destination (never gone + undelivered).
+                                          onPublishOutcome: { frameID, success in
+                                              consumePublishedFrame(frameID, success: success)
+                                          },
+                                          // Build 908: the in-place DRAIN finished — HEAL the strip now via the proven
+                                          // `disablesAnimations` swap (centering-safe). The slot was held + centred for
+                                          // the whole drain; this is the deferred, centering-safe removal.
+                                          onTeleportEnd: { frameID in
+                                              healStripAfterDrain(frameID)
+                                          })
+                    LightTableOpenTrace.checkpoint("publishHost.configure")
                     LightTableOpenTrace.checkpoint("playActivation.deferred")
                     playActivation()
                     LightTableOpenTrace.checkpoint("loadFromPocketAsync.start")
@@ -1548,8 +1546,12 @@ var body: some View {
             }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
-                screenHeight = size.height
-                stripCentreOffset = centreOffset
+                // X38 — keep geometry sync off the synchronous update path (same class as preference writes).
+                let newCentre = centreOffset
+                DispatchQueue.main.async {
+                    screenHeight = size.height
+                    stripCentreOffset = newCentre
+                }
             }
             // Persist a deferred (undo-window) shred before the app backgrounds — otherwise a quick kill
             // loses the crypto-shred and the photo reappears on relaunch. Then clear any in-flight gesture:
@@ -1595,7 +1597,9 @@ var body: some View {
                 // always EmptyView, just above). So the moment the loupe opens the strip rack unmounts (and
                 // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
                 // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
-                if inspecting == nil, importProgress == nil, let publishModel = publishHost.model {
+                // X38 — gate on `roomLit` so Matrix TimelineViews / TeleportGeometry preferences do not
+                // mount (even at opacity 0) on the dark first paint. Opacity-0 still schedules work.
+                if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
                     let boxH = geo.size.height
                     let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
                     let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
@@ -1655,7 +1659,9 @@ var body: some View {
             // Build 902: keep the latest captured strip-photo rect so a flick can FREEZE it onto the teleport
             // (the frame is optimistically removed from the strip on flick, so the live rect vanishes at once).
             .onPreferenceChange(TeleportGeometryKey.self) { geo in
-                if let r = geo.stripPhotoRect { lastStripPhotoRect = r }
+                // X38 — PreferenceKey application is still inside a view update; defer the @State write.
+                guard let r = geo.stripPhotoRect, r != lastStripPhotoRect else { return }
+                DispatchQueue.main.async { lastStripPhotoRect = r }
             }
             // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
             // indicators now live on the merged toolbar (`FloatingToolPill`, the genuinely-outermost overlay

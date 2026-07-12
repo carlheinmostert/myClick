@@ -91,21 +91,27 @@ struct LightTablePresentedModalReader: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PresentationPresenceView {
         let view = PresentationPresenceView()
-        view.onChange = { [binding = $hasPresentedModal] value in
-            if binding.wrappedValue != value {
-                binding.wrappedValue = value
-            }
-        }
+        view.onChange = Self.deferredBindingWriter($hasPresentedModal)
         return view
     }
 
     func updateUIView(_ uiView: PresentationPresenceView, context: Context) {
-        uiView.onChange = { [binding = $hasPresentedModal] value in
-            if binding.wrappedValue != value {
-                binding.wrappedValue = value
+        // X38 — never write the Binding (or sample→write via refresh) inside updateUIView.
+        // That runs during SwiftUI's view-update phase and is the classic
+        // "Publishing changes from within view updates" fault. DisplayLink + didMoveToWindow
+        // own sampling; only rebind the sink here.
+        uiView.onChange = Self.deferredBindingWriter($hasPresentedModal)
+    }
+
+    /// Write `@State` only after the current SwiftUI update cycle finishes.
+    private static func deferredBindingWriter(_ binding: Binding<Bool>) -> (Bool) -> Void {
+        { value in
+            DispatchQueue.main.async {
+                if binding.wrappedValue != value {
+                    binding.wrappedValue = value
+                }
             }
         }
-        uiView.refresh()
     }
 }
 

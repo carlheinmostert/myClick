@@ -3,15 +3,15 @@ import os
 
 /// X38 — fail-loud breadcrumbs for Light Table bean-handle open.
 ///
-/// Carl's hang starts the moment the LT peanut is tapped, **before the table paints**. Pass-1/2
-/// deferred LT content; pass-3 still hung with **zero** Console lines containing `X38` on build 1630 —
-/// either the tap never reached `begin`, or `Logger`/`print` were filtered out of Carl's stream.
+/// Carl's hang starts the moment the LT peanut is tapped, **before the table paints**. Build 1630
+/// Console showed a flood of `Publishing changes from within view updates` (~20ms) with **zero**
+/// lines containing `X38` — either the tap never reached `begin`, or `Logger`/`print` were filtered.
 ///
-/// Pass-4 (this file + RingNavShell):
+/// Current path (RingNavShell + LightTableView):
 /// 1. Triple-emit every line: `print` + `NSLog` + `Logger`, always with literal `X38` in the message.
 /// 2. `tapFired` runs as the **first line** of the bean Button action (before any navigation).
-/// 3. Nuclear path: bean tap paints empty black + "LT" only — no `LightTableView` hydrate.
-/// 4. Camera session stops on LT open (instrumented) so live AVFoundation cannot contend with nav paint.
+/// 3. Black stub paints one turn, then hydrate `LightTableView` (deferred configure / roomLit / preferences).
+/// 4. Camera session stops on LT open so live `displayImage` cannot republish into LT layout.
 ///
 /// Console filter after next install: see `consolePredicate` below (also printed once at first emit).
 enum LightTableOpenTrace {

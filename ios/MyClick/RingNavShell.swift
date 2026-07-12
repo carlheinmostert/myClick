@@ -210,9 +210,9 @@ struct RingNavShell: View {
     /// slide over the camera; `.camera` is the untouched full-screen ROOT beneath them.
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
-    /// X38 pass-4 NUCLEAR — bean tap paints a literal empty black + "LT" shell with ZERO
-    /// `LightTableSession` / filmstrip / blur / hydrate. Stays empty until Carl proves nav works;
-    /// `lightTableHydrated` is reserved for a later re-enable of hydrate-after-stub.
+    /// X38 — bean tap paints a black shell first; `lightTableHydrated` flips true one yield later so
+    /// `LightTableView` mounts after the ring overlay has painted (avoids publish-during-update on the
+    /// bean-tap turn). Cleared when leaving LT.
     @State private var lightTableHydrated = false
 
     /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
@@ -345,10 +345,9 @@ struct RingNavShell: View {
             .onChange(of: surface) { _, newSurface in
                 if newSurface == .lightTable {
                     LightTableOpenTrace.begin("ring.surface.lightTable")
-                    // X38 — do NOT requestGeometryUpdate on the bean-tap turn; it can hitch MainActor
-                    // while the stub is trying to paint. Defer the portrait snap past first paint.
+                    // X38 — paint black stub first; defer orientation snap + hydrate past first paint.
                     lightTableHydrated = false
-                    LightTableOpenTrace.checkpoint("surface.lightTable.stubOnly")
+                    LightTableOpenTrace.checkpoint("surface.lightTable.stubFirst")
                     Task { @MainActor in
                         await Task.yield()
                         applyOrientationGate(for: .lightTable)
@@ -358,7 +357,7 @@ struct RingNavShell: View {
                     lightTableHydrated = false
                     applyOrientationGate(for: newSurface)
                     // X38 — restart the camera when leaving LT (stopped on open so AVFoundation
-                    // cannot contend with stub paint). Idempotent if already running (Stream path).
+                    // cannot contend with LT first paint / preference loops).
                     if newSurface == .camera {
                         LightTableOpenTrace.note("camera.start.begin")
                         model.start()
@@ -589,8 +588,10 @@ struct RingNavShell: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if lightTableHydrated, let session = model.lightTable {
-                // Heavy tree — mounted ONLY after the nuclear stub has painted (X38 pass-3).
+                // Heavy tree — mounted only after the black stub has painted one turn (X38).
                 LightTableView(session: session,
+                               // Camera is stopped on LT open — last obscured frame is a stable freeze
+                               // (no per-frame displayImage republish storm into LT layout).
                                liveFrame: model.displayImage,
                                saver: PhotoLibrarySaver(),
                                publishContext: PublishContext.live(
@@ -631,10 +632,8 @@ struct RingNavShell: View {
                 Text("Light Table unavailable")
                     .foregroundStyle(.white.opacity(0.6))
             } else {
-                // X38 NUCLEAR STUB — bean-tap paints ONLY this. Zero LightTableSession body, zero
-                // filmstrip, zero FrostedViewfinderBackdrop blur, zero LaserCurtain TimelineView,
-                // and (pass-4) ZERO hydrate — `LightTableView` does not mount on this build.
-                // If THIS hangs, the blocker is ring navigation / camera teardown / overlay remount.
+                // X38 — one-frame black stub before hydrate. If THIS hangs, the blocker is ring nav /
+                // camera teardown — not LightTableView.
                 Text("LT")
                     .font(.system(size: 28, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.35))
@@ -643,9 +642,16 @@ struct RingNavShell: View {
         }
         .onAppear {
             LightTableOpenTrace.checkpoint("stub.onAppear")
-            // Pass-4 NUCLEAR: do NOT hydrate LightTableView (prove empty black nav first).
-            LightTableOpenTrace.checkpoint("hydrate.SKIPPED.nuclear")
-            LightTableOpenTrace.complete("stub.painted.nuclear")
+            guard !lightTableHydrated else {
+                LightTableOpenTrace.complete("stub.alreadyHydrated")
+                return
+            }
+            Task { @MainActor in
+                await Task.yield()
+                lightTableHydrated = true
+                LightTableOpenTrace.checkpoint("lightTableHydrated")
+                LightTableOpenTrace.complete("stub.painted+hydrateArmed")
+            }
         }
     }
 
@@ -794,15 +800,11 @@ struct RingNavShell: View {
     private func cross(to target: Surface) {
         if target == .lightTable {
             LightTableOpenTrace.begin("bean.cross")
-            // X38 — stop the live camera BEFORE the overlay remounts. Pass-2 left AVFoundation
-            // running under the ring (scene-driven lifecycle only); that contended with stub paint.
+            // X38 — stop the live camera BEFORE the overlay remounts so displayImage stops
+            // republishing into LT layout (preference/@Published loops on bean open).
             LightTableOpenTrace.checkpoint("camera.stop.begin")
             model.stop()
             LightTableOpenTrace.checkpoint("camera.stop.done")
-            // Nuclear: flip surface with NO spring — prove nav without animation hitch.
-            surface = target
-            dragTranslation = 0
-            return
         }
         withAnimation(crossAnimation) {
             surface = target
@@ -819,9 +821,6 @@ struct RingNavShell: View {
             LightTableOpenTrace.checkpoint("camera.stop.begin")
             model.stop()
             LightTableOpenTrace.checkpoint("camera.stop.done")
-            surface = target
-            dragTranslation = 0
-            return
         }
         withAnimation(crossAnimation) {
             surface = target

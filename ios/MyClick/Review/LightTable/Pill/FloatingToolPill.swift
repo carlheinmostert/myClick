@@ -525,8 +525,18 @@ struct FloatingToolPill: View {
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: openBranchID)
         .animation(.spring(response: 0.28, dampingFraction: 0.88), value: drillPath)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCollapsed)
-        .onPreferenceChange(ChromeCapsuleHeightKey.self) { measuredChromeHeight = $0 }
-        .onPreferenceChange(ChromeL2PanelHeightKey.self) { measuredL2PanelHeight = $0 }
+        // X38 — PreferenceKey → @State during the preference-application phase of a view update is
+        // exactly `Publishing changes from within view updates`. On Light Table bean-open that looped
+        // with live-camera / session republishes and froze the MainActor. Defer past the update cycle;
+        // skip no-ops so a stable height does not re-enter.
+        .onPreferenceChange(ChromeCapsuleHeightKey.self) { new in
+            guard new != measuredChromeHeight else { return }
+            DispatchQueue.main.async { measuredChromeHeight = new }
+        }
+        .onPreferenceChange(ChromeL2PanelHeightKey.self) { new in
+            guard new != measuredL2PanelHeight else { return }
+            DispatchQueue.main.async { measuredL2PanelHeight = new }
+        }
         .onAppear { syncCollapsedFromStore() }
         .onChange(of: surface) { _, _ in syncCollapsedFromStore() }
         .onChange(of: openBranchID) { _, next in
