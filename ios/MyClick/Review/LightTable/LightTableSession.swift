@@ -246,6 +246,10 @@ final class LightTableSession: ObservableObject {
 
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
+    /// Resolves the signed-in account's email for the provenance stamp's accountability field (ADR-0025) at the
+    /// develop leak-boundary. Injected so tests supply a fixed email; production default reads the live GoTrue
+    /// session. Returns `nil` when signed out / offline — the photo still develops (the stamp is a marker).
+    private let photographerEmail: () async -> String?
     /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
     /// in the toggle tests so their default assertions stay isolated from one another.
     private let settingsDefaults: UserDefaults
@@ -290,8 +294,10 @@ final class LightTableSession: ObservableObject {
          remover: any PersonRemoving = PersonRemover(),
          instanceMasker: any PersonInstanceMasking = PersonInstanceMasker(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
+         photographerEmail: @escaping () async -> String? = { await Backend.auth.currentSession()?.user.email },
          defaults: UserDefaults = .standard) {
         self.store = store
+        self.photographerEmail = photographerEmail
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
@@ -850,9 +856,13 @@ final class LightTableSession: ObservableObject {
     func develop(using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
                  livePhotoSaver: LivePhotoSaving? = nil) async throws {
         let burned = frames.filter { $0.state == .stamped }.map(\.id)
+        // Resolve the signed-in account's email HERE (the leak-boundary caller) so the store stays Backend-free;
+        // it becomes the developed photos' accountability stamp (ADR-0025).
+        let email = await photographerEmail()
         try await store.commit(using: saver,
                                videoSaver: videoSaver ?? (saver as? VideoSaving),
-                               livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving))
+                               livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving),
+                               photographerEmail: email)
         // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
         // dropping the stamped frames from `frames` mirrors the store without a full reload.
         frames.removeAll { $0.state == .stamped }
@@ -869,9 +879,13 @@ final class LightTableSession: ObservableObject {
     func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
                         livePhotoSaver: LivePhotoSaving? = nil) async -> Bool {
         do {
+            // Resolve the signed-in account's email at this leak-boundary caller for the accountability stamp
+            // (ADR-0025); the store forwards it onto the provenance stamp without ever persisting it.
+            let email = await photographerEmail()
             try await store.saveOneToPhotos(id, using: saver,
                                             videoSaver: videoSaver ?? (saver as? VideoSaving),
-                                            livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving))
+                                            livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving),
+                                            photographerEmail: email)
             return true
         } catch {
             lastError = "Couldn't save that photo to My Photos. Nothing was written."

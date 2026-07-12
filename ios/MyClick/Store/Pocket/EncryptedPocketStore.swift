@@ -644,8 +644,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// it is not developable until its render exists. A stamped LIVE PHOTO develops via `livePhotoSaver`
     /// (obscured still + paired movie); a stamped plain VIDEO develops via `videoSaver`; a still via `saver`.
     /// Missing savers fail loud — never a silent skip.
+    /// `photographerEmail` is the signed-in account's email, resolved by the develop caller (a `@MainActor`
+    /// leak-boundary site) and threaded down onto the stamp as the accountability field (ADR-0025). `nil` when
+    /// it could not be resolved — the photo still develops (the stamp is a marker, not court-proof). The store
+    /// never reads or persists it; it only forwards it onto the stamp at assembly.
     func commit(using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
-                livePhotoSaver: LivePhotoSaving? = nil) async throws {
+                livePhotoSaver: LivePhotoSaving? = nil, photographerEmail: String? = nil) async throws {
         for record in try journal.load() where record.state == .stamped {
             if !record.savedToPhotos {
                 if record.isLivePhoto == true {
@@ -660,7 +664,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                     // Build the identity-free provenance stamp from the FULL record (mode + Click ids persisted by
                     // the seal caller; kept/obscured RECOMPUTED here from the final face set — nothing extra stored).
                     let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
-                    let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
+                    let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                                     photographerEmail: photographerEmail)
                     try await saver.save(render, stamp: stamp)
                 }
                 var updated = record
@@ -679,7 +684,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// The identity-free provenance stamp is built from the full record exactly as `commit` does (ADR-0014).
     /// Idempotent: an already-saved item is a no-op (its sidecar's `savedToPhotos` is set). Fail-loud (throws).
     func saveOneToPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
-                         livePhotoSaver: LivePhotoSaving? = nil) async throws {
+                         livePhotoSaver: LivePhotoSaving? = nil, photographerEmail: String? = nil) async throws {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         guard !record.savedToPhotos else { return }
         if record.isLivePhoto == true {
@@ -692,7 +697,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
             let render = try ImageCodec.decode(
                 try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
             let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
-            let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
+            let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                             photographerEmail: photographerEmail)
             try await saver.save(render, stamp: stamp)
         }
         var updated = record

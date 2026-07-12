@@ -116,4 +116,80 @@ final class ProvenanceStampTests: XCTestCase {
         legacy.dof = nil
         XCTAssertFalse(ProvenanceStamp.from(record: legacy, appVersion: "x").dof)
     }
+
+    // MARK: photographer email — the accountability field (ADR-0025)
+
+    /// The photographer email round-trips; a pre-email token (no "photographer" key) decodes as nil (the
+    /// additive-field pattern — backward tolerant, no schema bump).
+    func test_photographerEmail_roundTrips_andAbsentKeyDecodesNil() throws {
+        let stamp = ProvenanceStamp(mode: .capture, clickIDs: [id1], kept: 1, obscured: 0,
+                                    timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+                                    appVersion: "x", photographerEmail: "carl@myclickapp.com")
+        let decoded = try XCTUnwrap(ProvenanceStamp(token: try stamp.encode()))
+        XCTAssertEqual(decoded.photographerEmail, "carl@myclickapp.com")
+        let legacy = try XCTUnwrap(ProvenanceStamp(token:
+            #"{"v":1,"mode":"c","kept":0,"obscured":0,"ts":"2026-07-08T00:00:00Z","app":"x"}"#))
+        XCTAssertNil(legacy.photographerEmail)
+    }
+
+    /// The "photographer" key is OMITTED for a nil / empty / whitespace email — a blank must never be written
+    /// as an identifying value and must decode back to nil (never ""). Pre-email stamps stay byte-unchanged.
+    func test_encode_omitsPhotographerKey_whenNilOrEmpty() throws {
+        for email in [nil, "", "   "] as [String?] {
+            let stamp = ProvenanceStamp(mode: .capture, clickIDs: [], kept: 0, obscured: 0,
+                                        timestamp: Date(), appVersion: "x", photographerEmail: email)
+            XCTAssertNil(stamp.photographerEmail)   // normalised at init
+            let obj = try XCTUnwrap(try JSONSerialization.jsonObject(
+                with: Data(stamp.encode().utf8)) as? [String: Any])
+            XCTAssertNil(obj["photographer"])
+        }
+    }
+
+    /// The email is TRIMMED — surrounding whitespace never rides into the file as part of the identity.
+    func test_photographerEmail_isTrimmed() throws {
+        let stamp = ProvenanceStamp(mode: .capture, clickIDs: [], kept: 0, obscured: 0,
+                                    timestamp: Date(), appVersion: "x",
+                                    photographerEmail: "  carl@myclickapp.com  ")
+        XCTAssertEqual(stamp.photographerEmail, "carl@myclickapp.com")
+    }
+
+    /// The SUBJECT context stays nameless when the photographer email is present: the token's keys are exactly
+    /// the identity-free set plus the one "photographer" field, "clicks" are opaque UUIDs, and no key carries a
+    /// subject name/id under any shape a leak would take.
+    func test_subjectFields_stayNameless_whenPhotographerEmailPresent() throws {
+        let stamp = ProvenanceStamp(mode: .capture, clickIDs: [id1, id2], kept: 2, obscured: 1,
+                                    timestamp: Date(timeIntervalSince1970: 1), appVersion: "x",
+                                    photographerEmail: "carl@myclickapp.com")
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: Data(stamp.encode().utf8)) as? [String: Any])
+        XCTAssertEqual(Set(obj.keys),
+                       ["v", "mode", "style", "clicks", "kept", "obscured", "ts", "app", "photographer"])
+        XCTAssertEqual(obj["photographer"] as? String, "carl@myclickapp.com")
+        let clicks = try XCTUnwrap(obj["clicks"] as? [String])
+        for c in clicks { XCTAssertNotNil(UUID(uuidString: c)) }   // opaque ids, never names
+        for leakedKey in ["name", "names", "subject", "subjects", "person", "people", "personID"] {
+            XCTAssertNil(obj[leakedKey], "provenance token must not carry a subject-identity key")
+        }
+    }
+
+    /// Assembly threads the photographer email onto the stamp, and a record whose faces carry a subject NAME +
+    /// personID still yields a nameless subject context — only counts, opaque clicks, and the photographer email
+    /// are written; the subject's name and id never reach the token.
+    func test_fromRecord_threadsPhotographerEmail_subjectStaysNameless() throws {
+        let personID = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
+        let named = FaceRecord(rect: .zero, isMatch: true, isHidden: false, source: "detected",
+                               shape: "rect", name: "Alice Example", personID: personID)
+        let record = PocketRecord(id: UUID(), state: .stamped, createdAt: Date(timeIntervalSince1970: 1),
+                                  decidedAt: nil, savedToPhotos: false, wrappedContentKey: Data(),
+                                  originalBlob: "o", renderBlob: "r", faces: [named],
+                                  mode: "c", clickRefs: [id1])
+        let stamp = ProvenanceStamp.from(record: record, appVersion: "x",
+                                         photographerEmail: "carl@myclickapp.com")
+        XCTAssertEqual(stamp.kept, 1)                                   // recomputed from the face set
+        XCTAssertEqual(stamp.photographerEmail, "carl@myclickapp.com")  // threaded onto the stamp
+        let token = try stamp.encode()
+        XCTAssertTrue(token.contains("carl@myclickapp.com"), token)     // photographer written
+        XCTAssertFalse(token.contains("Alice Example"), token)          // subject name NEVER written
+        XCTAssertFalse(token.contains(personID.uuidString), token)      // nor the subject personID
+    }
 }
