@@ -3,11 +3,16 @@ import UIKit
 
 // MARK: - StreamScrubBucketStrip (X21 — Option C)
 //
-// Sticky glass strip pinned under the safe area while the timeline is being scrubbed — either via the
-// left-spine thumb OR normal finger-drag scroll on the feed. Shows the active bucket's time label
-// (`StreamViewModel.scrubBucketLabel`) and settles out ~0.3s when motion stops. NOT a spine-attached
-// caption and NOT in-feed header emphasis — a dedicated top-of-feed overlay so scrub context stays
-// visible even when the active bucket header has scrolled off-screen.
+// A compact glass CAPTION that floats at the top of the feed while the timeline is being scrubbed — either via
+// the left-spine thumb OR normal finger-drag scroll on the feed. Shows the active bucket's short time label
+// (`StreamViewModel.scrubBucketLabel`, e.g. "Today · Morning · 8 photos") and settles out ~0.3s when motion
+// stops. NOT a spine-attached caption and NOT in-feed header emphasis — a dedicated top-of-feed overlay so scrub
+// context stays visible even when the active bucket header has scrolled off-screen.
+//
+// LAYOUT (build 1638 follow-up): the caption is a COMPACT capsule hugging the (now-short) label, pinned to the
+// LEADING edge just right of the spine — it reads as a caption over the grid content, not a full-width frosted
+// BAR with the label jammed against the far-right edge (the misalignment Carl flagged). It covers only a small
+// top-left area rather than bisecting the whole first row.
 //
 // Island clearance matches provenance / laser-beam discipline: always apply floored safe-top so a
 // nested GeometryReader reporting `.zero` insets cannot park the strip under the Dynamic Island.
@@ -65,10 +70,12 @@ struct StreamScrubBucketStrip: View {
 
     var body: some View {
         stripContent
-            // Clear the left spine so the WHOLE strip — glass, hairline, and label — starts to the right of it and
-            // the two never overlap (build 1638 fix). Applied OUTSIDE the glass background here, unlike the old
-            // inner text-only padding that left the glass full-width under the spine.
+            // Clear the left spine so the caption starts to the RIGHT of it and the two never overlap (build 1638
+            // fix). The caption then hugs this leading edge (its own trailing Spacer pushes the empty space right),
+            // so it reads as a top-of-feed caption over the grid content, not a far-right-jammed label.
             .padding(.leading, StreamScrubBucketStripLayout.leadingInset)
+            // Pin just below the Dynamic Island (provenance / laser-beam discipline). Unchanged; confirm the
+            // vertical seat on device.
             .padding(.top, topInset)
             .opacity(presented && !label.isEmpty ? 1 : 0)
             .allowsHitTesting(false)
@@ -95,33 +102,28 @@ struct StreamScrubBucketStrip: View {
     }
 
     private var stripContent: some View {
+        // A compact capsule caption hugging the LEADING edge (right of the spine). The trailing Spacer soaks up
+        // the slack so the capsule sizes to the (short) label instead of stretching into a full-width bar; a very
+        // long label still fits via `lineLimit(1)` + `minimumScaleFactor`. `fixedSize(vertical:)` keeps the pill
+        // its intrinsic height so the surrounding row never grows.
         HStack(spacing: 0) {
-            Spacer(minLength: 0)
             Text(label)
                 .font(.system(size: 12.5, weight: .semibold))
                 .tracking(0.2)
                 .foregroundStyle(StreamingTheme.Palette.lit)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .multilineTextAlignment(.trailing)
-        }
-        .padding(.vertical, 8)
-        .padding(.trailing, 12)
-        // A small internal breathing gap on the leading side so a very long, down-scaled label never butts
-        // against the glass's left edge. The spine clearance itself now lives OUTSIDE the glass background
-        // (`body`'s `.padding(.leading, StreamScrubBucketStripLayout.leadingInset)`), so the glass panel no
-        // longer extends under the spine — this inner padding is purely intra-glass spacing.
-        .padding(.leading, 12)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .background {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(StreamingTheme.Palette.panel.opacity(0.55))
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(StreamingTheme.Palette.hairline2)
-                        .frame(height: 1)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule(style: .continuous).fill(StreamingTheme.Palette.panel.opacity(0.55)))
+                        .overlay(Capsule(style: .continuous)
+                            .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
                 }
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
