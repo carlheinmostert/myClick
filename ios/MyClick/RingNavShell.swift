@@ -210,6 +210,9 @@ struct RingNavShell: View {
     /// slide over the camera; `.camera` is the untouched full-screen ROOT beneath them.
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
+    /// X38 — defer mounting the heavy `LightTableView` tree one runloop after the surface flip so the bean
+    /// tap paints a black shell immediately. Cleared when leaving LT.
+    @State private var lightTableContentReady = false
 
     /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
     /// measures the device-true glass at its own full-bleed root and mirrors it to `model.deviceScreenSize`;
@@ -340,6 +343,20 @@ struct RingNavShell: View {
             }
             .onChange(of: surface) { _, newSurface in
                 applyOrientationGate(for: newSurface)
+                if newSurface == .lightTable {
+                    LightTableOpenTrace.begin("ring.surface.lightTable")
+                    LightTableOpenTrace.checkpoint("orientationGate")
+                    // X38 — paint black first; mount the heavy LT tree on the next turn.
+                    lightTableContentReady = false
+                    Task { @MainActor in
+                        LightTableOpenTrace.checkpoint("pre-mount-yield")
+                        await Task.yield()
+                        lightTableContentReady = true
+                        LightTableOpenTrace.checkpoint("lightTableContentReady")
+                    }
+                } else {
+                    lightTableContentReady = false
+                }
                 if newSurface == .stream {
                     Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
                 }
@@ -557,7 +574,8 @@ struct RingNavShell: View {
     private var lightTablePanel: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let session = model.lightTable {
+            // X38 — black shell paints on the bean-tap turn; heavy `LightTableView` mounts after one yield.
+            if lightTableContentReady, let session = model.lightTable {
                 // The SAME REAL Light Table session the camera's ViewfinderView owns (`model.lightTable`) — the
                 // founder's ACTUAL captures appear here. NOW FULLY WIRED to PARITY with the camera's own mount
                 // (it was a minimal prototype init before, so develop/publish/import didn't work): the live
@@ -600,11 +618,21 @@ struct RingNavShell: View {
                                systemControls: ringSystemControls,
                                // X29 — Hub / Settings / offline dialogs cover LT; silence strip face taps.
                                externalModalPresented: showHub || showSettings || showOfflineOptions)
-            } else {
+            } else if model.lightTable == nil {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
                 // same fail-soft state the camera shows. Calm placeholder, never a crash.
                 Color.black.ignoresSafeArea()
                     .overlay(Text("Light Table unavailable").foregroundStyle(.white.opacity(0.6)))
+            }
+        }
+        .onAppear {
+            // Mid-drag reveal (camera → LT) also needs the deferred mount arm.
+            guard !lightTableContentReady else { return }
+            LightTableOpenTrace.checkpoint("lightTablePanel.onAppear")
+            Task { @MainActor in
+                await Task.yield()
+                lightTableContentReady = true
+                LightTableOpenTrace.checkpoint("lightTableContentReady.panelAppear")
             }
         }
     }
@@ -745,6 +773,9 @@ struct RingNavShell: View {
     /// transaction, so a tap or a committed drag both resolve through the one smooth slide (the per-surface
     /// offsets recompute against the new `surface` and the spring interpolates them).
     private func cross(to target: Surface) {
+        if target == .lightTable {
+            LightTableOpenTrace.begin("bean.cross")
+        }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -755,6 +786,9 @@ struct RingNavShell: View {
     /// offsets, so changing it animates the destination in from its off-screen rest position; the quick spring
     /// keeps it smooth (a cross-fade-feeling jump rather than a slow multi-screen sweep).
     private func wrap(to target: Surface) {
+        if target == .lightTable {
+            LightTableOpenTrace.begin("bean.wrap")
+        }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0

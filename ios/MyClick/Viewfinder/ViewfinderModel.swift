@@ -632,12 +632,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Reflect the persistent Light Table count on the viewfinder pill from launch, and keep it live
         // as the table changes (keep / shred / develop): the pocket is the source of truth, not the
         // in-memory tray. Forward the session's changes so the observing view re-renders.
-        try? lightTable?.load()
-        // LAUNCH DRAIN (video/Live-Photo spine): any `.rendering` video left by a previous run (its original movie
-        // is intact in the pocket; its render was never produced) is re-enqueued so the background worker finishes
-        // it. Single-flight inside the worker, so this is safe to fire as a batch.
-        if let pending = lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty {
-            videoRenderWorker?.enqueue(pending)
+        // X38 — NEVER sync `load()` / `loadAll()` on the main actor (decrypts every thumbnail). Launch
+        // load is async; badge fills in when the detached decrypt finishes. Bean-tap open must not pay
+        // for a main-thread pocket decode on the same turn as first paint.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.lightTable?.loadFromPocketAsync()
+            // LAUNCH DRAIN (video/Live-Photo spine): any `.rendering` video left by a previous run (its original
+            // movie is intact in the pocket; its render was never produced) is re-enqueued so the background
+            // worker finishes it. Runs AFTER the async pocket load so the `.rendering` set is populated.
+            if let pending = self.lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty {
+                self.videoRenderWorker?.enqueue(pending)
+            }
         }
         lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         #if DEBUG

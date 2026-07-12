@@ -1025,13 +1025,14 @@ var body: some View {
             // is re-anchored just below the Dynamic Island (see `beamYLocal`).
             let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2 - stripLift(for: refH)
             ZStack {
-                FrostedViewfinderBackdrop(frame: liveFrame)
-                    // Switch-on beat 1 / switch-off beat 3: the backlit glass ramps in first (the empty room
-                    // warming up) and dims last (the room dissolving back to the viewfinder). A subtle warm
-                    // bloom (extra brightness as it forms, settling back) reads as the bulb coming up to
-                    // temperature. Keyed to `roomLit` — the film rolling in is a separate, later beat.
-                    .opacity(roomLit ? 1 : 0)
-                    .brightness(roomLit ? 0 : 0.12)
+                // X38 — do NOT blur the live camera frame while the room is still dark. The backdrop used to
+                // mount (opacity 0) on the bean-tap turn and pay a full-frame SwiftUI `.blur` during first
+                // layout — work that blocked paint before `onAppear` ever ran.
+                if roomLit {
+                    FrostedViewfinderBackdrop(frame: liveFrame)
+                        // Switch-on beat 1 / switch-off beat 3: the backlit glass ramps in with the room.
+                        .transition(.opacity)
+                }
 
                 if let progress = importProgress {
                     switch progress.phase {
@@ -1043,6 +1044,11 @@ var body: some View {
                             .opacity(roomLit ? 1 : 0)
                     }
                 } else if current != nil {
+                    // X38 — beat 1 is an EMPTY room. The filmstrip used to mount (parked off-screen) on the
+                    // bean-tap turn over an already-loaded pocket, so first layout did full plate work before
+                    // paint. Gate on `roomLit` so the first frame after open is cheap black chrome only;
+                    // `playActivation` lights the room, then this mounts for the roll-in.
+                    if roomLit {
                     // The filmstrip spills past both edges on purpose. Host it inside a `Color.clear` so the
                     // spill is VISUAL ONLY and does not expand the pinned surface.
                     Color.clear
@@ -1143,6 +1149,7 @@ var body: some View {
                     takeBackRiseOverlay
                         .offset(y: centreOffset)
                         .allowsHitTesting(false)
+                    } // roomLit — X38 deferred filmstrip mount
                 } else {
                     // K18 — lift the empty cluster (glyph + "Nothing left on the table" + Import) UP to just
                     // NORTH of screen centre so it stands proud in its own space instead of crowding the Streams
@@ -1359,6 +1366,7 @@ var body: some View {
                 }
             }
             .onAppear {
+                LightTableOpenTrace.complete("LightTableView.onAppear")
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
                 // with what the strip is laid out against.
@@ -1367,7 +1375,10 @@ var body: some View {
                 // X38 — NEVER sync `session.load()` on the main actor here. Bean-handle open used to
                 // decrypt every pocket thumbnail on MainActor → whole-app freeze → watchdog kill.
                 // Warm the room immediately; pocket load lands async and fail-loud.
+                // Beat 1 lights an EMPTY room first (filmstrip gated on `roomLit` above) so this appear
+                // path stays paint-responsive; the strip mounts on the next turn after warm-up starts.
                 playActivation()
+                LightTableOpenTrace.checkpoint("playActivation")
                 // §13 Publish — build the band-rack model once (mock fallback when no host context), wire its
                 // My Photos band to the leak-boundary save, and pre-arm for the centred negative.
                 publishHost.configure(context: publishContext,
@@ -1390,8 +1401,11 @@ var body: some View {
                                       onTeleportEnd: { frameID in
                                           healStripAfterDrain(frameID)
                                       })
+                LightTableOpenTrace.checkpoint("publishHost.configure")
                 Task { @MainActor in
+                    LightTableOpenTrace.checkpoint("loadFromPocketAsync.start")
                     await session.loadFromPocketAsync()
+                    LightTableOpenTrace.checkpoint("loadFromPocketAsync.done")
                     // The table is now on screen — activate the hydration window (wave-lazy-render). `load()` above
                     // brought frames in thumbnail-only; this hydrates the ±radius window around the current index so
                     // the inspected frame + its neighbours have full renders ready. (While the surface is NOT mounted
@@ -1401,6 +1415,7 @@ var body: some View {
                     publishHost.model?.setCurrentFrame(current)
                     syncStripEmbeddedVideo()
                     syncStripLiveAperture()
+                    LightTableOpenTrace.checkpoint("surfaceActive+stripSync")
                 }
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
