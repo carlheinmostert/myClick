@@ -182,6 +182,16 @@ struct StreamGridView: UIViewRepresentable {
         // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
         // fingerprint and animates in WITHOUT a teardown.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
+        // X59 — while a grid pinch is LIVE the pinch path (`applyZoom`) OWNS the layout scalar, the zone flip, and
+        // the reflow, driven off the Coordinator-local live scale. Any unrelated `@Published` churn (a decrypt
+        // landing, the ~1 Hz `viewTimes` tick) still re-runs `updateUIView`, but it MUST NOT stomp the live gesture:
+        // `syncLayoutRungPosition` would snap `rungPosition` back to the frozen `model.visibleRungPosition`, and
+        // `rebuildSnapshot` would run its O(feed) pass + reset the zone. So skip ALL of it — the layout re-sync, the
+        // snapshot re-apply, the cell-shape/beans refresh, and the spine publish — for the gesture's life. Every one
+        // reconciles the instant the pinch ends: `endGridPinch()` flips `gridPinchActive` back to false, `settleZoom`
+        // already refreshed the spine once, and the final committed model state flows through a full `updateUIView`.
+        // This is the reactive-fan-out gate that makes the pinch smooth (Apple Photos does none of this per frame).
+        guard !model.gridPinchActive else { return }
         context.coordinator.syncLayoutRungPosition()
         // TRUE-ASPECT crop-relax: a NEW per-photo aspect landing (a never-yet-cached photo's first decrypt
         // recorded its real shape) must reshape just that <=2-column cell in place — invalidate the layout when
@@ -669,6 +679,10 @@ struct StreamGridView: UIViewRepresentable {
         // PRIVACY: pure on-device UI — `scrollViewDidScroll` reads only laid-out frames + the model's in-memory
         // decrypt supply; no protocol, no server field, nothing synced.
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            // X59 — while a grid pinch is live the focal-anchor re-pin drives `setContentOffset` every tick, which
+            // echoes through here. Skip BOTH spine publishes for the gesture's life (same shape as the
+            // `feedIsScrolling` defer below); they run once on `.ended` via `settleZoom`'s `publishSpineState`.
+            guard !model.gridPinchActive else { return }
             publishAutoTrack(scrollView)
             // X31 — defer the per-section layoutAttributes walk while scrolling; flush on drag/decel end.
             if !model.feedIsScrolling { publishVisibleBlocks(scrollView) }
@@ -910,11 +924,36 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         // MARK: Interactive pinch-zoom (Slice 1 — the crux)
+        //
+        // TODO (X59 follow-ups — deliberately NOT in this change, tracked separately):
+        //   #3 LAYOUT-ANCHORED FOCAL OFFSET — anchor the focal cell inside `StreamGridLayout.prepare()` (via a
+        //      target content-offset the layout returns) rather than the post-hoc `setContentOffset` re-pin in
+        //      `applyFocalAnchor`, so the focal photo can never micro-drift between the invalidate and the re-pin.
+        //   #4 O(visible) LAYOUT — make `StreamGridLayout` compute only the on-screen rows per invalidate instead
+        //      of the whole feed, so a pinch over a very large library stays O(visible), not O(all-photos).
 
         /// The cumulative `recognizer.scale` from the LAST tick — we derive the INCREMENTAL factor as
         /// `scale / lastScale` exactly as the eager path's `value / lastMagnification` does, so the model's
         /// `applyPinch` receives the same per-tick factor it expects. Reset to 1 on .began / .ended.
         private var lastPinchScale: CGFloat = 1
+
+        /// X59 — the Coordinator-local LIVE pinch scale. The whole gesture drives the layout off THIS plain
+        /// (non-`@Published`) value instead of `model.zoomScale`, so a pinch tick reflows the cells WITHOUT fanning
+        /// a `@Published zoomScale` mutation out through SwiftUI (which forced a full `updateUIView` + SwiftUI
+        /// re-eval + an O(feed) `rebuildSnapshot` EVERY frame — the jank Apple Photos never pays). Seeded from
+        /// `model.zoomScale` on `.began` (`beginPinch`) and committed back into the model EXACTLY ONCE on `.ended`
+        /// (`settleZoom`). `private(set)` so a unit test can read the committed value; only the pinch path writes it.
+        private(set) var livePinchScale: CGFloat = StreamZoomScale.minScale
+
+        /// The continuous rung POSITION for the live pinch scale — the layout's per-tick sizing input mid-gesture
+        /// (the analogue of `model.visibleRungPosition`, read off `livePinchScale` so it tracks the finger, not the
+        /// frozen model).
+        private var livePinchRungPosition: CGFloat { StreamZoomScale.rungPosition(forScale: livePinchScale) }
+
+        /// Whether the live pinch scale sits in the Feed-floor zone — mirrors `StreamViewModel.isFeedLevel`
+        /// (`visibleRungPosition < 0.5`) exactly, off `livePinchScale`. Drives the mid-pinch imperative Feed<->grid
+        /// layout-zone flip.
+        private var livePinchIsFeed: Bool { livePinchRungPosition < 0.5 }
 
         /// FOCAL-POINT ANCHOR (build-1060+ continuous-column zoom). As the columns re-wrap under a pinch the photo
         /// under the user's fingers must NOT drift. On `.began` we capture the item nearest the pinch centroid and
@@ -969,13 +1008,7 @@ struct StreamGridView: UIViewRepresentable {
             switch recognizer.state {
             case .began:
                 lastPinchScale = recognizer.scale
-                // Sample the start zone ONCE — at the floor the gesture sits ON the boundary (may cross into
-                // Focus); above the floor it is a browse gesture (confined, clamps at the floor).
-                let atFloor = model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
-                pinchStartZone = FocusHandoff.entryStartZone(isAtFeedFloor: atFloor)
-                firedBoundaryHaptic = false
-                crossedToFocusThisGesture = false
-                didEnterFocusViaPinch = false
+                beginPinch()
                 // Capture the FOCAL ANCHOR — the cell under the pinch centroid + its on-screen Y — so the columns
                 // can re-wrap under the fingers without the focal photo drifting (set every tick after the layout
                 // re-computes, in `applyFocalAnchor`).
@@ -987,15 +1020,41 @@ struct StreamGridView: UIViewRepresentable {
                 applyZoom(factor: factor)
             case .ended, .cancelled, .failed:
                 lastPinchScale = 1
-                pinchStartZone = nil
-                firedBoundaryHaptic = false
-                crossedToFocusThisGesture = false
-                focalAnchorIndexPath = nil    // no anchoring outside a live pinch — a fresh gesture re-captures
-                focalAnchorScreenY = nil
-                settleZoom()
+                endPinch()
             default:
                 break
             }
+        }
+
+        /// X59 — the `.began` lifecycle, split out of `handlePinch` so a unit test can drive a pinch without a live
+        /// `UIPinchGestureRecognizer` (whose `.state`/`.scale` can't be synthesised). SEEDS the live scale from the
+        /// committed model scale, CLOSES the reactive gate (`beginGridPinch` — `updateUIView` then early-returns the
+        /// heavy per-tick work), samples the start zone ONCE (at the floor the gesture sits ON the boundary and may
+        /// cross into Focus; above it, a confined browse that clamps at the floor), and resets the per-gesture latches.
+        func beginPinch() {
+            livePinchScale = model.zoomScale
+            model.beginGridPinch()
+            // Sample the start zone ONCE — at the floor the gesture sits ON the boundary (may cross into Focus);
+            // above the floor it is a browse gesture (confined, clamps at the floor).
+            let atFloor = livePinchIsFeed && livePinchScale <= StreamZoomScale.minScale + 0.0001
+            pinchStartZone = FocusHandoff.entryStartZone(isAtFeedFloor: atFloor)
+            firedBoundaryHaptic = false
+            crossedToFocusThisGesture = false
+            didEnterFocusViaPinch = false
+        }
+
+        /// X59 — the `.ended` lifecycle (also the unit-test entry point — see `beginPinch`). Clears the per-gesture
+        /// latches + the focal anchor, SETTLES (commits the live scale into the model exactly once + refreshes the
+        /// spine once — `settleZoom`), then REOPENS the reactive gate (`endGridPinch`) LAST, so the single coalesced
+        /// `updateUIView` that follows sees the committed state and reconciles snapshot / cell shapes / spine in one pass.
+        func endPinch() {
+            pinchStartZone = nil
+            firedBoundaryHaptic = false
+            crossedToFocusThisGesture = false
+            focalAnchorIndexPath = nil    // no anchoring outside a live pinch — a fresh gesture re-captures
+            focalAnchorScreenY = nil
+            settleZoom()
+            model.endGridPinch()
         }
 
         /// Route ONE pinch tick through the zoom gate and apply it. The start zone (sampled once on `.began`,
@@ -1004,8 +1063,11 @@ struct StreamGridView: UIViewRepresentable {
         /// the `.stream` arm: the column-density ramp still works (Carl's locked UX), but a spread never crosses
         /// into Focus — it just clamps at the floor. Every applied tick re-syncs the layout scalar + invalidates
         /// so the cells reflow live.
-        private func applyZoom(factor: CGFloat) {
-            let atFloor = model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
+        func applyZoom(factor: CGFloat) {
+            // X59 — everything reads the Coordinator-local LIVE scale, never `@Published model.zoomScale` (which
+            // stays frozen at its pre-gesture value until the `.ended` commit). `atFloor` + the start-zone gate +
+            // the layout reflow all derive from `livePinchScale`.
+            let atFloor = livePinchIsFeed && livePinchScale <= StreamZoomScale.minScale + 0.0001
             // The start zone was sampled on `.began`; default to `.browse` (confined — clamps at the floor) for
             // any tick that somehow arrives before a `.began` (defensive — never crosses by accident).
             let zone = pinchStartZone ?? .browse
@@ -1013,24 +1075,30 @@ struct StreamGridView: UIViewRepresentable {
             lastPinchOutcome = routed
             switch routed {
             case .stream:
-                let beforeFeed = model.isFeedLevel
-                model.applyPinch(factor: factor)
-                gridLayout?.rungPosition = model.visibleRungPosition
+                let beforeFeed = livePinchIsFeed
+                // Drive the LIVE scale (a plain value) — NOT `model.applyPinch`, which would mutate `@Published
+                // zoomScale` and fan a full SwiftUI re-eval + an O(feed) `rebuildSnapshot` out EVERY gesture frame
+                // (the X59 jank). The layout rides `rungPosition` off the live scale, so the cells still grow /
+                // shrink + reflow columns smoothly under the fingers (pure frame math + a GPU rescale of the one
+                // cached bitmap, no re-decode).
+                livePinchScale = StreamZoomScale.applyPinch(base: livePinchScale, factor: factor)
+                gridLayout?.rungPosition = livePinchRungPosition
+                // MID-PINCH Feed<->grid crossing: flip the layout FRAME zone IMPERATIVELY. This is the ONE structural
+                // thing that must still happen live — the frames must reflow feed-1up ⇄ grid-thumb under the fingers.
+                // The heavier reconciliation a crossing used to trigger here — `rebuildSnapshot` (an O(feed) map +
+                // fingerprint) and the cell-BODY chrome reshape (`refreshVisibleCellShapesIfZoneChanged`) — is gated
+                // off during the pinch and runs ONCE on `.ended`, when the committed model state flows through a full
+                // `updateUIView`. The single continuous `.feed` section spans both zones, so NO snapshot re-apply is
+                // needed to cross — only this zone selector, whose `didSet` reflows the frames.
+                if livePinchIsFeed != beforeFeed {
+                    gridLayout?.appliedIsFeedZone = livePinchIsFeed
+                }
                 // CONTINUOUS COLUMN-COUNT REFLOW (build-1060+). The >=3-column grid sizes cells off the continuous
                 // `cellSize` ramp + a `round(continuousColumns)` justified column count, so a bare `invalidateLayout()`
                 // IS the smooth reflow — the cells shrink/grow continuously and the column count flips at the
                 // midpoint. The reflow then re-pins the focal anchor so the photo under the fingers doesn't drift as
                 // the columns re-pack.
                 reflowLayoutForZoomTick()
-                // A Feed<->zoomed crossing no longer changes the SECTION set (one continuous section spans both
-                // zones), so `rebuildSnapshot` won't re-apply a diff — but it DOES sync the layout's
-                // `appliedIsFeedZone` (before its fingerprint guard) so the grid reflows to the new zone under the
-                // fingers. Then reshape the visible cell BODIES (feed 1-up chrome ⇄ thumb) in place, synchronously
-                // mid-gesture — the job the old per-section re-grain did via its apply-completion reconfigure.
-                if model.isFeedLevel != beforeFeed {
-                    rebuildSnapshot(animatingDifferences: false)
-                    refreshVisibleCellShapesIfZoneChanged()
-                }
             case .enterFocus:
                 // A spread that BEGAN on the Feed floor crosses the GATE into Focus. The grid pinch has no photo
                 // under the fingers (the pinch is on the whole feed), so Focus opens on the SELECTED photo if
@@ -1040,14 +1108,14 @@ struct StreamGridView: UIViewRepresentable {
                 // eager path + the double-tap use). One-shot per gesture via the `crossedToFocusThisGesture` latch
                 // inside `enterFocusFromPinch`: the gate keeps routing `.enterFocus` every `.changed` tick while the
                 // fingers stay spread past the floor — Focus is a SwiftUI OVERLAY that does NOT cancel this live
-                // recognizer, and `.enterFocus` never moves `zoomScale`, so `isFeedLevel` stays true and the gate
-                // never falls to `.stream`. The latch is what stops boundaryGate + onFocus from re-firing per frame
+                // recognizer, and the `.enterFocus` branch never drives `livePinchScale`, so `livePinchIsFeed` stays
+                // true and the gate never falls to `.stream`. The latch is what stops boundaryGate + onFocus from re-firing per frame
                 // (the grid's equivalent of the eager path's `guard focusedID == nil else { return }`).
                 enterFocusFromPinch()
             case .clampAtFeedFloor:
                 // Confined to browse — a spread that began up-stream HOLDS at the Feed floor (the hard stop) and
-                // buzzes the boundary haptic ONCE. The model already clamps to minScale, so not driving past the
-                // floor IS the clamp; we only fire the haptic.
+                // buzzes the boundary haptic ONCE. The live scale already clamps to minScale (and this branch never
+                // drives it), so not driving past the floor IS the clamp; we only fire the haptic.
                 if !firedBoundaryHaptic {
                     firedBoundaryHaptic = true
                     Haptics.boundaryGate()
@@ -1156,13 +1224,22 @@ struct StreamGridView: UIViewRepresentable {
         /// grouping is gap-based + decoupled from zoom, so there is no bucket re-grain to settle onto here — the
         /// feed-vs-grid SECTION shape is still driven mid-gesture by `applyZoom` when the Feed floor is crossed.
         private func settleZoom() {
+            // X59 — COMMIT the live scale into the model EXACTLY ONCE, now that the gesture ended (the whole gesture
+            // drove the layout off `livePinchScale` and never published `zoomScale`). `setZoomScaleDuringPinch`
+            // writes the clamped scale; `settleZoomNoSnap` then persists the coarse level + flashes the honest
+            // readout — both read `zoomScale`, so the commit MUST precede them.
+            model.setZoomScaleDuringPinch(livePinchScale)
             model.settleZoomNoSnap(feedWidth: settleFeedWidth())
             gridLayout?.sectionItemCounts = appliedSections.map { $0.items.count }
-            // No animated scale move — the rung position is already at rest (the pinch left it there). A single
-            // invalidate commits the final layout at that resting size.
+            // No animated scale move — the rung position is already at rest (the pinch left it there). Re-assert the
+            // resting rung + zone off the just-committed model, then a single invalidate commits the final frame.
             gridLayout?.rungPosition = model.visibleRungPosition
+            gridLayout?.appliedIsFeedZone = model.isFeedLevel
             gridLayout?.invalidateLayout()
             collectionView?.layoutIfNeeded()
+            // X59 — refresh the spine + ViewTime heatmap ONCE on lift-off (the per-tick publishes were gated off
+            // during the pinch via `gridPinchActive`). Reads the settled layout committed just above.
+            publishSpineState()
         }
 
         /// The feed CONTENT width (points) the column-count readout is computed against — the collection view's

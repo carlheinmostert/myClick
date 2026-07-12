@@ -571,6 +571,80 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
     }
 
+    // MARK: X59 — pinch smoothness (decouple from @Published, gate the reactive fan-out)
+
+    /// X59 (the crux fix). A live grid pinch drives the layout off the Coordinator's OWN plain live scale and must
+    /// NOT mutate the model's `@Published zoomScale` mid-gesture — each such publish fanned a full SwiftUI re-eval +
+    /// an O(feed) `rebuildSnapshot` out every frame (the jank). It commits the scale into the model EXACTLY ONCE,
+    /// on lift-off, and brackets the gesture with `beginGridPinch` / `endGridPinch`. Driven through the testable
+    /// `beginPinch` / `applyZoom` / `endPinch` seams (a live `UIPinchGestureRecognizer`'s `.state` can't be synthesised).
+    func test_pinch_livesOnCoordinatorScale_committingModelOnceOnEnded_andGatesReactivity() async throws {
+        let click = UUID()
+        let model = await loadedModel((0..<24).map { _ in entry(UUID(), click: click, at: Date()) })
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let layout = try XCTUnwrap(cv.collectionViewLayout as? StreamGridLayout)
+        model.setRung(0)                               // start at the Feed floor, a known scale
+        let scaleAtStart = model.zoomScale
+        XCTAssertFalse(model.gridPinchActive, "no pinch yet")
+
+        coordinator.beginPinch()
+        XCTAssertTrue(model.gridPinchActive, "beginGridPinch closed the reactive gate")
+        XCTAssertEqual(coordinator.livePinchScale, scaleAtStart, accuracy: 1e-9,
+                       "the live scale seeds from the committed model scale")
+
+        // Several coarsening ticks (factor < 1 = pinch together = zoom OUT into the grid; the gate returns `.stream`).
+        for _ in 0..<10 { coordinator.applyZoom(factor: 0.85) }
+
+        XCTAssertGreaterThan(coordinator.livePinchScale, scaleAtStart,
+                             "the live scale advanced off the floor under the pinch")
+        XCTAssertEqual(model.zoomScale, scaleAtStart, accuracy: 1e-9,
+                       "model.zoomScale is NOT mutated mid-gesture — the layout rode the Coordinator-local live scale")
+        XCTAssertEqual(layout.rungPosition,
+                       StreamZoomScale.rungPosition(forScale: coordinator.livePinchScale), accuracy: 1e-6,
+                       "the layout's rungPosition follows the LIVE scale mid-pinch, not the frozen model")
+
+        coordinator.endPinch()
+        XCTAssertFalse(model.gridPinchActive, "endGridPinch reopened the reactive gate")
+        XCTAssertEqual(model.zoomScale, coordinator.livePinchScale, accuracy: 1e-9,
+                       "the live scale is committed into the model exactly once, on `.ended`")
+        withExtendedLifetime(cv) {}
+    }
+
+    /// X59 — the mid-pinch Feed<->grid crossing must STILL flip the layout FRAME zone imperatively (via
+    /// `appliedIsFeedZone`) even though the heavy per-crossing reconciliation (`rebuildSnapshot` + the cell-body
+    /// reshape) is now gated off during the gesture. Start zoomed into the grid, then spread back toward the floor
+    /// and assert the zone flips to the Feed zone as the live scale crosses the boundary — with the model's
+    /// `zoomScale` still frozen (uncommitted) until `.ended`.
+    func test_pinch_midGestureCrossing_flipsLayoutZoneImperatively() async throws {
+        let click = UUID()
+        let model = await loadedModel((0..<40).map { _ in entry(UUID(), click: click, at: Date()) })
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let layout = try XCTUnwrap(cv.collectionViewLayout as? StreamGridLayout)
+
+        // Park in the grid zone (a coarse rung) so the layout starts NOT in the feed zone.
+        model.setRung(3)
+        coordinator.rebuildSnapshot(animatingDifferences: false)   // sync appliedIsFeedZone from the model once
+        XCTAssertFalse(model.isFeedLevel, "parked in the grid zone")
+        XCTAssertFalse(layout.appliedIsFeedZone, "layout starts in the grid zone")
+
+        coordinator.beginPinch()
+        let modelScaleBefore = model.zoomScale
+        // Spread hard toward the Feed floor (factor > 1 = zoom IN). The gesture began up-stream (`.browse`), so it
+        // clamps at the floor rather than crossing to Focus — but on the way down it crosses the feed-zone boundary.
+        for _ in 0..<40 { coordinator.applyZoom(factor: 1.3) }
+
+        XCTAssertLessThanOrEqual(coordinator.livePinchScale, StreamZoomScale.minScale + 0.001,
+                                 "the spread drove the live scale to the Feed floor")
+        XCTAssertTrue(layout.appliedIsFeedZone,
+                      "the layout FRAME zone flipped to Feed imperatively, mid-gesture")
+        XCTAssertEqual(model.zoomScale, modelScaleBefore, accuracy: 1e-9,
+                       "model.zoomScale stayed frozen through the crossing (committed only on `.ended`)")
+
+        coordinator.endPinch()
+        XCTAssertTrue(model.isFeedLevel, "on lift-off the committed model rests in the Feed zone")
+        withExtendedLifetime(cv) {}
+    }
+
     // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one
     // photo render path since 2026-07-03; the legacy eager grid renders only the gate/empty states.)
 }
