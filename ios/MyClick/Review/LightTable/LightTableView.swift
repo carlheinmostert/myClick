@@ -2050,7 +2050,13 @@ var body: some View {
                 // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
                 // Skip erased faces (`isRemoved`) — their rects still mark the inpainted hole but must NOT offer
                 // "Who is this?" (build 1616: tap on removed/erased region).
-                if let hit = frame.faces.first(where: {
+                // X44 — face markers are a VISIBILITY toggle, and a HIDDEN marker is also NON-INTERACTIVE. When
+                // `session.showMarkers` is OFF the strip draws no marker (the `StripMarkerLayer` / `StripPicture`
+                // gate above), so a tap where a face happens to sit must NOT hit an invisible marker and pop the
+                // "Who is this?" / change-who menu. Gated on the SAME `session.showMarkers` the drawing uses, so
+                // the marker neither draws nor hit-tests when hidden; the tap falls through to the browse/placement
+                // handling below (a no-op in browse, a manual mask only under Blur mode) exactly as empty picture.
+                if session.showMarkers, let hit = frame.faces.first(where: {
                     $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
                 }) {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
