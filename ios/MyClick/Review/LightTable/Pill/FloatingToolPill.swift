@@ -384,7 +384,7 @@ struct FloatingToolPill: View {
             if isCollapsed {
                 return CGSize(width: collapsedCapsuleWidth, height: toolsCapsuleHeight)
             }
-            // X35 — layout footprint is L1 only. L2/L3 hangs as an overlay (see chromeL2Overlay) so
+            // X35 — layout footprint is L1 only. L2/L3 hangs as a sibling layer (see chromeL2HangLayer) so
             // opening Styles (Watercolor/Dots) cannot grow restingFrame and shove Streams/strip down.
             let w = l1CapsuleWidth + gripGap + gripReach
             let h = chromeL1Height
@@ -504,6 +504,13 @@ struct FloatingToolPill: View {
             .offset(x: barTopLeading.x, y: barTopLeading.y)
             // Above the L2 scrim in paint + hit order so toolbar chrome always owns its real estate.
             .zIndex(1)
+
+            // The L2/L3 hang panel — a real sibling layer above the scrim (X35-fix). Placed in host
+            // coordinates via its own `.offset`, so it is hit-tested where it paints (no longer a dead
+            // overlay on the offset L1 container). Same zIndex as the L1 bar, declared after it → paints
+            // above the scrim; the two never overlap in hit region (L2 hangs north/south of L1).
+            chromeL2HangLayer
+                .zIndex(1)
 
             if let hint = barTransient, !isCollapsed {
                 Text(hint.text)
@@ -682,7 +689,11 @@ struct FloatingToolPill: View {
                     }
                 )
                 .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
-                .overlay(alignment: .topLeading) { chromeL2Overlay }
+                // X35-fix: the L2/L3 panel is NOT an overlay here any more. Hung as an `.overlay` on this
+                // L1 row it painted OUTSIDE the row's `.floatingToolbarSwallowsTouches()` contentShape (an
+                // L1-only rectangle on a container that is itself `.offset` out of its box), so the tiles were
+                // dead to touch and the dismiss scrim swallowed every tap. It is now a first-class sibling
+                // layer in `chromeBarBody` (see `chromeL2HangLayer`), laid out AND hit-tested where it paints.
                 .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: openBranchID)
                 .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: drillPath)
                 .accessibilityIdentifier("toolpill.\(surface.rawValue)")
@@ -693,12 +704,19 @@ struct FloatingToolPill: View {
         .floatingToolbarSwallowsTouches()
     }
 
-    /// L2/L3 branch panel — frosted overlay hung off L1 (south by default; north when X26 says so).
-    /// Not a VStack sibling: must not grow `barSize` / push host content. North hang uses an explicit
-    /// upward offset so L1 icon X/Y stay frozen (VStack-below-L1 + shifting the whole chrome moved L1).
+    /// L2/L3 branch panel as a FIRST-CLASS SIBLING LAYER in `chromeBarBody`'s ZStack — NOT an `.overlay`
+    /// on the L1 container. The L1 container is `.offset` out of its own box and carries an L1-only
+    /// `.floatingToolbarSwallowsTouches()` contentShape, so an overlay hung off it paints where SwiftUI
+    /// refuses to hit-test it (the X35 dead-panel bug — every tile tap fell through to the dismiss scrim).
+    /// Mirrors the `barBody` sibling pattern (host coordinate space, not an offset-container overlay): the
+    /// panel's top-leading corner is placed in the ZStack's own space via `.offset` from the L1 bar's
+    /// top-leading origin (`barTopLeading`), so it is laid out AND hit-tested exactly where it paints.
+    /// X35 preserved: this is a floating hang, never a layout sibling — `barSize` stays L1-only, so opening
+    /// L2 cannot grow `restingFrame` / push Streams / strip down. North hang uses an explicit upward offset
+    /// so the L1 icon X/Y stay frozen; south butts the panel top under L1.
     @ViewBuilder
-    private var chromeL2Overlay: some View {
-        if let l2 = chromeL2, openBranchID != nil {
+    private var chromeL2HangLayer: some View {
+        if let l2 = chromeL2, openBranchID != nil, !isCollapsed {
             let expandNorth = l2ExpandSession?.direction == .north
             let hangHeight = measuredL2PanelHeight > 0
                 ? measuredL2PanelHeight
@@ -708,6 +726,11 @@ struct FloatingToolPill: View {
                     canGoBack: l2.canGoBack,
                     capsuleWidth: l1CapsuleWidth
                 )
+            // Host-space top-leading corner of the hang: L1's leading edge; south butts the panel top
+            // under L1's bottom, north butts the panel bottom above L1's top so L1 never moves.
+            let hangY = expandNorth
+                ? barTopLeading.y - hangHeight
+                : barTopLeading.y + chromeL1Height
             PillL2Row(
                 nodes: l2.nodes,
                 canGoBack: l2.canGoBack,
@@ -727,8 +750,7 @@ struct FloatingToolPill: View {
             )
             .floatingToolsGlassChrome(pillShape, surface: .expandedToolbar)
             .floatingToolbarSwallowsTouches()
-            // South: L2 top butts under L1. North: L2 bottom butts above L1 — L1 never moves.
-            .offset(y: expandNorth ? -hangHeight : chromeL1Height)
+            .offset(x: barTopLeading.x, y: hangY)
             .accessibilityIdentifier("toolbar.chrome.l2")
         }
     }
