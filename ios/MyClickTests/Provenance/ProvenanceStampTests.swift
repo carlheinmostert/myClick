@@ -192,4 +192,33 @@ final class ProvenanceStampTests: XCTestCase {
         XCTAssertFalse(token.contains("Alice Example"), token)          // subject name NEVER written
         XCTAssertFalse(token.contains(personID.uuidString), token)      // nor the subject personID
     }
+
+    /// ADR-0040 §2.4 — the published-stream-copy stamp is the photographer's develop stamp (mode/style/counts/
+    /// timestamp/DoF/removed/app version preserved from the base) re-scoped to the SINGLE target Click, carrying
+    /// the photographer's account email. It is what the publisher seals inside the E2EE payload.
+    func test_forPublishedStreamCopy_singleTargetClick_carriesPhotographerEmail_preservesBase() throws {
+        let targetClick = UUID(uuidString: "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC")!
+        // A base stamp assembled the way `from(record:)` would — multiple contributing Clicks, no email at rest.
+        let base = ProvenanceStamp(mode: .capture, style: "mosaic.square", clickIDs: [id1, id2],
+                                   kept: 4, obscured: 2, timestamp: Date(timeIntervalSince1970: 1_750_000_000),
+                                   appVersion: "900 · staging", dof: true, dofTier: "depth", removed: 1,
+                                   photographerEmail: nil)
+        let published = ProvenanceStamp.forPublishedStreamCopy(
+            base: base, targetClick: targetClick, photographerEmail: "photographer@myclickapp.com")
+        XCTAssertEqual(published.clickIDs, [targetClick], "re-scoped to the ONE Click this copy is published into")
+        XCTAssertEqual(published.photographerEmail, "photographer@myclickapp.com", "the accountable email is attached")
+        // Everything else is the photographer's own develop stamp, unchanged.
+        XCTAssertEqual(published.mode, base.mode)
+        XCTAssertEqual(published.style, base.style)
+        XCTAssertEqual(published.kept, base.kept)
+        XCTAssertEqual(published.obscured, base.obscured)
+        XCTAssertEqual(published.removed, base.removed)
+        XCTAssertEqual(published.timestamp, base.timestamp)
+        XCTAssertEqual(published.appVersion, base.appVersion)
+        XCTAssertEqual(published.dof, base.dof)
+        XCTAssertEqual(published.dofTier, base.dofTier)
+        // Round-trips through the token verbatim (this is what seals into the payload + bakes on Download).
+        let decoded = try XCTUnwrap(ProvenanceStamp(token: try published.encode()))
+        XCTAssertEqual(decoded, published)
+    }
 }

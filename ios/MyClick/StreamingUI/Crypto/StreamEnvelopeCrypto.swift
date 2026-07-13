@@ -162,6 +162,12 @@ enum StreamEnvelopeCrypto {
         let sidecarCBOR: Data
         let mediaDigest: Data
         let sidecarDigest: Data
+        /// The COMPLETE provenance stamp token the PUBLISHER sealed inside this payload (ADR-0040 §2.4) — the
+        /// accountable photographer's `ProvenanceStamp.encode()` JSON, decrypted from the payload manifest with
+        /// the Click group key. The recipient bakes it VERBATIM into their Download (never re-derives it). `nil`
+        /// for a payload sealed before this field (backward-tolerant, additive) — develops with no stamp rather
+        /// than attributing the copy to the recipient.
+        let provenanceToken: String?
     }
 
     // MARK: - Key derivation
@@ -253,12 +259,17 @@ enum StreamEnvelopeCrypto {
     // MARK: - Seal / open
 
     /// Seal a still publication: media-manifest (kind=still) + observation-sidecar under HKDF keys.
+    ///
+    /// `provenanceToken` (ADR-0040 §2.4) is the accountable photographer's COMPLETE provenance stamp token,
+    /// assembled at PUBLISH and sealed INSIDE the payload manifest (`K_payload`, AAD-bound) alongside the media
+    /// component — never a plaintext relay field, so the blind relay never reads it. `nil` omits it (additive).
     static func sealStill(
         context: PublicationContext,
         stillComponentCBOR: Data,
         observationSidecarCBOR: Data,
         groupKey: SymmetricKey,
         groupKeyVersionID: UUID,
+        provenanceToken: String? = nil,
         blobKey: SymmetricKey = SymmetricKey(size: .bits256),
         payloadNonce: Data? = nil,
         sidecarNonce: Data? = nil,
@@ -273,6 +284,7 @@ enum StreamEnvelopeCrypto {
             observationSidecarCBOR: observationSidecarCBOR,
             groupKey: groupKey,
             groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: provenanceToken,
             blobKey: blobKey,
             payloadNonce: payloadNonce,
             sidecarNonce: sidecarNonce,
@@ -280,12 +292,16 @@ enum StreamEnvelopeCrypto {
     }
 
     /// Seal a video publication: media-manifest (kind=video) + observation-sidecar-video under HKDF keys.
+    ///
+    /// `provenanceToken` (ADR-0040 §2.4): see `sealStill` — the photographer's stamp sealed inside the payload
+    /// manifest, alongside the video component, so it rides E2EE to Click members and never to the relay.
     static func sealVideo(
         context: PublicationContext,
         videoComponentCBOR: Data,
         observationSidecarCBOR: Data,
         groupKey: SymmetricKey,
         groupKeyVersionID: UUID,
+        provenanceToken: String? = nil,
         blobKey: SymmetricKey = SymmetricKey(size: .bits256),
         payloadNonce: Data? = nil,
         sidecarNonce: Data? = nil,
@@ -300,6 +316,7 @@ enum StreamEnvelopeCrypto {
             observationSidecarCBOR: observationSidecarCBOR,
             groupKey: groupKey,
             groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: provenanceToken,
             blobKey: blobKey,
             payloadNonce: payloadNonce,
             sidecarNonce: sidecarNonce,
@@ -361,7 +378,10 @@ enum StreamEnvelopeCrypto {
             mediaComponentCBOR: parsed.componentCBOR,
             sidecarCBOR: sidecarPlain,
             mediaDigest: parsed.mediaDigest,
-            sidecarDigest: parsed.sidecarDigest)
+            sidecarDigest: parsed.sidecarDigest,
+            // The photographer's stamp, decrypted from the payload manifest — baked VERBATIM by the recipient
+            // (ADR-0040 §2.4). Absent on a pre-field payload (additive/backward-tolerant), never a failure.
+            provenanceToken: parsed.provenanceToken)
     }
 
     static func openStill(
@@ -410,6 +430,7 @@ enum StreamEnvelopeCrypto {
         observationSidecarCBOR: Data,
         groupKey: SymmetricKey,
         groupKeyVersionID: UUID,
+        provenanceToken: String?,
         blobKey: SymmetricKey,
         payloadNonce: Data?,
         sidecarNonce: Data?,
@@ -421,7 +442,8 @@ enum StreamEnvelopeCrypto {
             mediaKind: mediaKind,
             mediaDigest: mediaDigest,
             sidecarDigest: sidecarDigest,
-            componentCBOR: componentCBOR)
+            componentCBOR: componentCBOR,
+            provenanceToken: provenanceToken)
 
         let streamEpochID = bootstrapStreamEpochID(forClick: context.clickID)
         let streamEpochGeneration: UInt32 = 1
@@ -595,12 +617,13 @@ enum StreamEnvelopeCrypto {
         mediaKind: UInt64,
         mediaDigest: Data,
         sidecarDigest: Data,
-        componentCBOR: Data
+        componentCBOR: Data,
+        provenanceToken: String?
     ) throws -> Data {
         guard case let .map(component) = try DeterministicCBOR.decode(componentCBOR) else {
             throw Error.invalidRecord
         }
-        let map: [UInt64: DeterministicCBOR.Value] = [
+        var map: [UInt64: DeterministicCBOR.Value] = [
             0: .uint(1),
             1: .uint(mediaKind),
             2: .bstr(Canonical.uuidBytes(context.worldID)),
@@ -615,6 +638,13 @@ enum StreamEnvelopeCrypto {
             11: .bstr(sidecarDigest),
             12: .map(component),
         ]
+        // ADR-0040 §2.4 — the photographer's provenance stamp, INSIDE the payload manifest (sealed under
+        // `K_payload`, AAD-bound). UTF-8 bytes in a `.bstr` (DeterministicCBOR has no text-string case). Key 13
+        // present ONLY when a token is supplied — additive, so a pre-field payload has exactly 13 entries and
+        // an old reader that ignores unknown keys is unaffected.
+        if let provenanceToken {
+            map[13] = .bstr(Data(provenanceToken.utf8))
+        }
         return try DeterministicCBOR.encode(.map(map))
     }
 
@@ -623,6 +653,7 @@ enum StreamEnvelopeCrypto {
         let mediaDigest: Data
         let sidecarDigest: Data
         let componentCBOR: Data
+        let provenanceToken: String?
     }
 
     private static func decodeMediaManifest(
@@ -630,7 +661,9 @@ enum StreamEnvelopeCrypto {
         expectedContext: PublicationContext
     ) throws -> ParsedManifest {
         guard case let .map(map) = try DeterministicCBOR.decode(data) else { throw Error.invalidRecord }
-        guard map.count == 13,
+        // 13 required fields (keys 0–12); the OPTIONAL provenance token is key 13, so accept 13 or 14 entries
+        // (additive/backward-tolerant — readers must not require the field, ADR-0040 §5).
+        guard map.count == 13 || map.count == 14,
               case let .uint(schema)? = map[0], schema == 1,
               case let .uint(kind)? = map[1],
               case let .bstr(world)? = map[2], world == Canonical.uuidBytes(expectedContext.worldID),
@@ -646,11 +679,22 @@ enum StreamEnvelopeCrypto {
               case let .map(component)? = map[12]
         else { throw Error.contextMismatch }
         let componentCBOR = try DeterministicCBOR.encode(.map(component))
+        // Read the optional sealed provenance token (key 13). It rode inside the AEAD-authenticated manifest,
+        // so it is tamper-evident; a present-but-non-bstr / non-UTF-8 value decodes to nil rather than throwing
+        // (graceful "photographer not recorded", never "tampered" — ADR-0040 §5), and the recipient then
+        // develops without a stamp rather than attributing the copy to itself.
+        let provenanceToken: String?
+        if case let .bstr(tokenBytes)? = map[13] {
+            provenanceToken = String(data: tokenBytes, encoding: .utf8)
+        } else {
+            provenanceToken = nil
+        }
         return ParsedManifest(
             mediaKind: kind,
             mediaDigest: mediaDigest,
             sidecarDigest: sidecarDigest,
-            componentCBOR: componentCBOR)
+            componentCBOR: componentCBOR,
+            provenanceToken: provenanceToken)
     }
 
     private static func mediaDigest(fromStillComponent componentCBOR: Data) throws -> Data {

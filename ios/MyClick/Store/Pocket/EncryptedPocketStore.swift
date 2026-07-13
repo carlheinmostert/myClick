@@ -374,6 +374,22 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return .image(jpeg: jpeg, faces: record.faces, styleToken: record.styleToken, dof: record.dof ?? false)
     }
 
+    /// The BASE provenance stamp for a pocket item, assembled from its record EXACTLY as the develop path does
+    /// (`ProvenanceStamp.from`) — the SAME identity-free token the photographer's own developed copy carries
+    /// (mode, style, kept/obscured/removed counts, timestamp, DoF, app version). The Stream publish seam seals
+    /// this INSIDE the group-key-encrypted payload (ADR-0040 §2.4) so the accountable photographer's stamp
+    /// rides the file; the single-target-Click scoping and the photographer's account email are applied by the
+    /// caller at the seal boundary (`ProvenanceStamp.forPublishedStreamCopy`) — the record stores no PII at
+    /// rest. `appVersion` is the PUBLISHER's build, in the same format the commit/develop seam stamps. O(1) —
+    /// one sidecar read; no blob decrypt.
+    func baseProvenanceStamp(for id: UUID) throws -> ProvenanceStamp {
+        guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
+            throw StoreError.itemNotFound(id)
+        }
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        return ProvenanceStamp.from(record: record, appVersion: appVersion)
+    }
+
     /// Decrypt an item's original on demand (for re-review / manual face-fix).
     func decryptOriginal(_ id: UUID) throws -> CGImage {
         guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar

@@ -194,6 +194,108 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
         XCTAssertNotEqual(context.payloadAAD, other.payloadAAD)
     }
 
+    // MARK: - ADR-0040 §2.4 — provenance stamp sealed INSIDE the payload, relay stays plaintext-blind
+
+    func test_sealStill_carriesProvenanceToken_verbatim_andRelayNeverSeesPlaintext() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 32, height: 24)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+        // The COMPLETE photographer stamp — the token that must ride sealed inside the payload.
+        let token = try ProvenanceStamp(
+            mode: .capture, clickIDs: [context.clickID], kept: 2, obscured: 1,
+            timestamp: Date(timeIntervalSince1970: 1_750_000_000), appVersion: "734 · staging",
+            photographerEmail: "carl@myclickapp.com").encode()
+
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context,
+            stillComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: token)
+
+        // Recipient opens with the Click group key and gets the SAME token verbatim, incl. the photographer email.
+        let opened = try StreamEnvelopeCrypto.openStill(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey)
+        XCTAssertEqual(opened.provenanceToken, token, "the sealed stamp opens verbatim")
+        XCTAssertEqual(ProvenanceStamp(token: opened.provenanceToken ?? "")?.photographerEmail,
+                       "carl@myclickapp.com", "the photographer email survives the round-trip sealed")
+
+        // RELAY-BLIND: the blind relay stores exactly these three blobs. NONE may contain the token — nor the
+        // photographer email — in plaintext (it is sealed under the group-derived payload key).
+        for blob in [sealed.payloadEnvelope, sealed.sidecarEnvelope, sealed.transportWrap] {
+            XCTAssertNil(blob.range(of: Data(token.utf8)), "the stamp token must never appear in relay plaintext")
+            XCTAssertNil(blob.range(of: Data("carl@myclickapp.com".utf8)),
+                         "the photographer email must never appear in relay plaintext")
+        }
+    }
+
+    func test_sealVideo_carriesProvenanceToken_verbatim() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let movie = Data("ftyp".utf8) + Data(repeating: 7, count: 32)
+        let caps = StreamVideoWire.MeasuredCaps(
+            width: 1280, height: 720, codec: .avc1, timescale: 600,
+            durationTicks: 1800, presentedFrames: 60, hasAudio: false)
+        let component = try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps)
+        let sidecar = try StreamVideoWire.encodeObservationSidecar(
+            movie: movie, caps: caps, faces: [], blurredPersonIDs: [],
+            timeline: VideoTrackTimeline(tracks: []))
+        let token = try ProvenanceStamp(
+            mode: .capture, clickIDs: [context.clickID], kept: 1, obscured: 0,
+            timestamp: Date(timeIntervalSince1970: 1_750_000_000), appVersion: "734 · staging",
+            photographerEmail: "school@myclickapp.com").encode()
+
+        let sealed = try StreamEnvelopeCrypto.sealVideo(
+            context: context,
+            videoComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: token)
+
+        let opened = try StreamEnvelopeCrypto.openVideo(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey)
+        XCTAssertEqual(opened.provenanceToken, token)
+        XCTAssertNil(sealed.payloadEnvelope.range(of: Data("school@myclickapp.com".utf8)),
+                     "the photographer email must never appear in relay plaintext (video)")
+    }
+
+    func test_sealStill_absentProvenanceToken_opensNil_backwardTolerant() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 16, height: 16)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+        // Seal with NO provenance token (a pre-field / stub publish).
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context,
+            stillComponentCBOR: component,
+            observationSidecarCBOR: sidecar,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID)
+        let opened = try StreamEnvelopeCrypto.openStill(
+            payloadEnvelope: sealed.payloadEnvelope,
+            sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey)
+        XCTAssertNil(opened.provenanceToken, "a payload with no sealed stamp opens to a nil token, not a failure")
+        // The media still round-trips — the missing field is additive, never a decode break.
+        XCTAssertEqual(try StreamStillWire.decodeStillComponentJPEG(opened.mediaComponentCBOR), jpeg)
+    }
+
     private func makeContext() throws -> StreamEnvelopeCrypto.PublicationContext {
         try StreamEnvelopeCrypto.PublicationContext(
             clickID: clickID,

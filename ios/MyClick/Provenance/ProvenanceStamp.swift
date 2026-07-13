@@ -200,4 +200,29 @@ extension ProvenanceStamp {
                                dof: dof, dofTier: tier, removed: removed,
                                photographerEmail: photographerEmail)
     }
+
+    /// The provenance stamp SEALED at PUBLISH for a copy distributed into ONE Click's stream (ADR-0040 §2.4;
+    /// ADR-0016 §2.1). It is the accountable PHOTOGRAPHER's develop stamp — derived from `base`, the record-
+    /// assembled stamp `from(record:)` produces (the SAME token the photographer's own saved copy carries: same
+    /// mode, style, counts, timestamp, DoF, removed, app version) — re-scoped to the SINGLE target Click the
+    /// copy is published into. A streamed copy goes to one Click at a time, so its opaque Click set is that one
+    /// id, not the capture's full recognition-context set (matching the recipient-side single-Click stamp the
+    /// interim path wrote). The photographer's account email is attached here, at the seal boundary — the record
+    /// stores no PII at rest, so the developing/publishing account resolves it and threads it in.
+    ///
+    /// This complete stamp is sealed INSIDE the group-key-encrypted stream payload and baked VERBATIM into the
+    /// recipient's Download; the recipient NEVER re-derives it (deriving `photographer` from the signed-in
+    /// account on a recipient's device would name the recipient — the wrong, non-accountable party; ADR-0040
+    /// §2.4 / alternative 7). The blind relay only ever sees the ciphertext, never this token in plaintext.
+    ///
+    /// The kept/obscured/removed counts are the photographer's develop-time counts (identical to their own
+    /// saved copy); a per-recipient-Click sharing-off recount is the same "marker, not court-proof" precision
+    /// the develop stamp already accepts (ADR-0040 §4) and never a source of subject identity.
+    static func forPublishedStreamCopy(base: ProvenanceStamp, targetClick: UUID,
+                                       photographerEmail: String?) -> ProvenanceStamp {
+        ProvenanceStamp(schemaVersion: base.schemaVersion, mode: base.mode, style: base.style,
+                        clickIDs: [targetClick], kept: base.kept, obscured: base.obscured,
+                        timestamp: base.timestamp, appVersion: base.appVersion, dof: base.dof,
+                        dofTier: base.dofTier, removed: base.removed, photographerEmail: photographerEmail)
+    }
 }
