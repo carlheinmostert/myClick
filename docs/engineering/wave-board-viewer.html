@@ -1366,8 +1366,8 @@
             {
               "id": "X59",
               "text": "",
-              "status": "In progress",
-              "notes": "build 1698 — Carl: 1-COLUMN continuous shrink is VERY GOOD. OWED: (1) the 2/3/4/5-column transitions must interpolate the SAME continuous way (no stepping); (2) as the 1-up shrinks, neighbouring cells must grow IN to fill the space continuously — currently black margins collect instead. Whole-grid continuous zoom like Apple Photos."
+              "status": "To test",
+              "notes": "build 1699 — CONTINUOUS FLOW-IN + SNAP: photos slide in from the trailing edge as you pinch (no black margins), column count continuous across 2/3/4/5, snaps to nearest clean grid on release (~240ms). TRADE-OFF flagged: thumbs now square, so 1-up is a square crop not true-aspect; masonry (true-aspect flow-in) is the follow-up if Carl wants the feed hero back. Feel-verify on glass."
             }
           ],
           "stack": {
@@ -1377,7 +1377,7 @@
           "notes": "X69 FIXED both halves. (b) SERVER: sidecar now delivered — migration 0073 (fetch_stream_blob_ciphertext returns face_regions_ciphertext_b64) + stream-blob-url edge fn v7 (forward on deliver), LIVE on staging; new envelope stills+videos decrypt, Carl-CONFIRMED. (a) CLIENT: try-envelope-then-legacy fallback in SupabaseStreamRelayApiClient for the ~1/8 legacy blobs the 1-byte looksLikeEnvelope guess misroutes (CBOR truncated/unsupported) — BUILD 1691 on iPhone CHM (5401879c), AWAITING Carl test (old Jul5-6 stills should decrypt). Server coordination brief on main: docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md. Pinpoint diag still in 1691 as verifier. NEXT: Live Photo->Stream FULL-support feature (design-first, protocol-first; lift §8.21.8 Stream exclusion, new media-kind=live atomic aggregate) — awaiting Carl's 2 confirmations. X70 'video won't publish' = likely the Live Photo block's misleading error; real videos publish+open fine.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
-          "build": "1698"
+          "build": "1699"
         },
         {
           "label": "O2",
@@ -1571,7 +1571,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3a66b6a5",
+      "tip": "b7c6907a",
       "deviceBuild": null
     }
   ],
