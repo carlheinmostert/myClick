@@ -1,8 +1,9 @@
 # Video Develop — Sampled Recognition Speed-Up (spec)
 
-> Status: **Proposed** (for founder sign-off) · Triggered by workline X · stack item **X63**
+> Status: **Design signed off** (founder, 2026-07-13) · Triggered by workline X · stack item **X63**
 > Date: 2026-07-13 · Owner: video-develop pipeline
-> Ratification: once signed off, this lands as an ADR + a `PROTOCOL.md` §8.14–8.15 delta, then implementation + bench verification.
+> Visual: Library → Design studies → *Video develop — sampled recognition (proposed)* (`docs/diagrams/video-develop-sampled-recognition.html`).
+> Ratification: an ADR + a `PROTOCOL.md` §8.14–8.15 delta land with the implementation, after bench verification.
 
 ## Table of Contents
 
@@ -65,16 +66,15 @@ Any speed-up must hold this frame-by-frame. "We only looked every N frames" is *
 
 The core idea: **separate cheap *localisation* (where are the faces?) from expensive *identification* (who is this?)**. Do the cheap part on every frame; sample the expensive part.
 
-### 1. Detect every frame (cheap), identify on a sample
+### 1. Detect every frame (cheap), audit deeply on change
 
-- **Localisation — every frame.** Run a single-pass (non-tiled) face **detector on a downscaled frame** to find face boxes. This is cheap and runs on all frames, so no face-bearing region is ever un-localised.
-- **Identification — sampled.** Run the expensive embed + roster-match (MobileFaceNet) only:
-  - on a track's **first appearance**,
-  - every **N frames** while the track persists, and
-  - when the track **moves significantly** (motion above a threshold, so a fast walk-through re-checks identity).
-- **Carry the verdict** for the frames in between along the track (IoU association — the existing `VideoTrackAnalyser` already links detections into tracks) and **backtrack-correct** earlier provisional frames when identity resolves (also existing).
+- **Localisation — every frame.** A single-pass (non-tiled) face **detector on a downscaled frame** finds face boxes. Cheap, runs on all frames, so no face-bearing region is ever un-localised. This cheap pass doubles as a **change sensor**.
+- **Deep audit — triggered by change, not a clock.** Run the expensive step (full tiled detector + embed + roster-match) only when the cheap pass signals the scene changed in a way that could alter who is present: a **new** face box appears, the **face count** changes, two tracks **cross / merge** (identity may have swapped), or a track **moves/resizes past a threshold**. Plus a **1-second timer floor** — a deep audit runs at least every ~1 s even if nothing tripped, to catch slow drift.
+- **The deep audit does two jobs:** (a) **identify** each face (keep vs obscure), and (b) **catch what the cheap pass missed** — if its full-quality detector finds a face with no cheap track, that face is backfilled.
+- **Backtrack corrects the plan.** Develop is **offline** — the whole blur plan is built before any pixel is rendered — so the audit can reach *back*: identity resolved late → fix earlier frames; a cheap-pass miss caught → obscure the gap frames since the last audit. Nothing sharp is ever written, because the plan is finalised first. (`VideoTrackAnalyser` already links detections into IoU tracks and backtrack-corrects on identity; this extends the backtrack to detection misses.)
+- **Cost tracks risk.** A calm, static scene coasts on carried verdicts and develops fast; a busy scene (crossings, motion) automatically spends more audits — exactly where identity is uncertain.
 
-The expensive step is what costs ~200 ms; the strong hypothesis (from the 1 s clip still costing 171 ms/frame with ~no faces to blur) is that the **tiled detector** dominates. So step 0 of implementation is a one-build measurement that splits detect-vs-embed, to confirm where to spend the effort.
+The strong hypothesis (the 1 s clip still cost 171 ms/frame with ~no faces to blur) is that the **tiled detector** dominates the ~200 ms. Step 0 of implementation is a one-build measurement splitting detect-vs-embed, to confirm where to spend the effort.
 
 ### 2. Downscale for detection
 
@@ -92,7 +92,9 @@ Independent of sampling: **any detected face without a confident keep verdict on
 
 - A stranger who walks in is **detected on the very first frame they appear** (detection is every-frame) and, having no confident keep verdict, is **obscured immediately** — before any identification runs.
 - Identification can only ever **promote** a track from the default (obscure) to keep, and only on a confident match. Sampling identification less often can therefore only make us obscure *more*, never less — it cannot turn a stranger sharp.
-- The only new fail-closed risk is **detection missing a face** because of the downscale. That is not a cadence question; it is a detector-recall question, and it is gated by the bench acceptance test below (recall must not drop versus the every-frame full-res baseline).
+- **Track hijack at a crossing.** The one way carrying a verdict could leak is if two people swap places and a kept track is wrongly continued onto a stranger. The cheap pass *sees* the crossing (overlapping/ambiguous boxes) and forces a deep re-check there, so the stranger is re-evaluated (and, unmatched, obscured) instead of inheriting the keep — change-triggered audits close a hole a fixed clock would leave open.
+- **Offline backtrack makes misses recoverable.** The deep audit is a periodic full-quality check on the cheap pass; when it finds a face the cheap pass missed, we backtrack-obscure the frames since the last audit, and because no pixel has been rendered yet, no sharp frame ever reaches the saved clip. This is what lets the cheap pass be genuinely cheap.
+- The **residual** risk is a face so small the cheap pass *never* detects it that also appears and vanishes *entirely between* two deep audits. That is a detector-recall question, not a cadence one, and it is gated by the bench acceptance test (recall must not drop versus the every-frame full-res baseline); if a case slips, tighten the timer or the downscale.
 
 ## PROTOCOL delta (§8.14–8.15)
 
@@ -118,7 +120,7 @@ The recognition bench (`ios/testbench/`, threshold 0.40) gates the change. Befor
 | # | Decision | Recommendation |
 |---|----------|----------------|
 | D1 | Detect **every frame** (cheap) vs detect every Nth + track between | **Every frame, cheaper detector.** Safest for fail-closed; only the detector cost changes, not the cadence. |
-| D2 | Identification cadence **N** | Re-identify a track on first-appearance + every ~0.5 s (~15 frames @30fps) + on significant motion. Tune on bench. |
+| D2 | Deep-audit cadence | **Change-triggered** — new face / crossing / count change / big motion — with a **~1 s timer floor** backstop; not a fixed clock. Tune thresholds on bench. |
 | D3 | Detection **downscale** longest side | Start 960 px; drop toward 720 only if the bench recall gate stays green. |
 | D4 | Acceptance bar | **Zero** new missed strangers vs baseline (non-negotiable); speed is best-effort within that. |
 
