@@ -553,6 +553,11 @@
           "file": "docs/adr/0042-flow-pricing-photographer-metered.md",
           "title": "ADR 0042 — Flow pricing",
           "desc": "The full pricing model — quality never gated; a R49 Streaming licence and a R99 Photographer licence (shoot + stream + 200 GB Flow); Flow is a value meter charging the publisher for real deliveries (you are metered only for what you control); prepaid roll-over Flow Expansion Packs at a flat R0.50/GB; no free tier, families share one licence. Resolves the pricing parked by ADR-0041 and ADR-0012 §6; adds the photographer meter alongside ADR-0016's Streaming subscription."
+        },
+        {
+          "file": "docs/adr/0043-home-out-of-band-migrations-into-git-replay-folder.md",
+          "title": "ADR 0043 — Home out-of-band streaming migrations into git's replay folder",
+          "desc": "How git's from-scratch migration replay folder is reconciled with the apply_migration-deployed database, non-destructively. The Slice-C/D streaming control-plane was applied out-of-band to staging and never committed; it is homed verbatim into the reserved 0039-0051 gap in deployed apply order, with pure-integer versions only (the CLI silently skips letter-suffixed versions). Objects already reproduced by a later git migration are not backfilled; workline X69 keeps 0073 and the final fetch_stream_blob_ciphertext. The deployed schema_migrations is never touched."
         }
       ]
     },
