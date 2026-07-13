@@ -741,7 +741,7 @@ struct StreamGridView: UIViewRepresentable {
             flushScrollPublish(scrollView)
             publishVisibleBlocks(scrollView)
             #if DEBUG || MYCLICK_DEVELOPER
-            StreamScrollPerfProbe.shared.endScroll()
+            StreamScrollPerfProbe.shared.end()
             #endif
         }
 
