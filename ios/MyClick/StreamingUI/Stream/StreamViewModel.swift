@@ -81,13 +81,6 @@ final class StreamViewModel: ObservableObject {
     /// the real path goes through `PHPhotoLibrary` add-only authorization + `performChanges`.
     private let photoSaver: PhotoSaving
 
-    /// Resolves the signed-in account's email for the downloaded copy's provenance accountability field
-    /// (ADR-0025). On Download the signed-in account is the RECIPIENT developing the shared copy into THEIR
-    /// library — the leak-boundary act — so per "use the signed-in account's email" it is their email that
-    /// stamps the copy they created. Injected for tests; production default reads the live GoTrue session.
-    /// `nil` when signed out / offline — the copy still develops (the stamp is a marker, not court-proof).
-    private let photographerEmail: () async -> String?
-
     /// The encrypted on-disk DISPLAY cache (Part a) — persists downsampled display copies across cold
     /// relaunch so a cache hit needs NO network and NO group-key recovery (PROTOCOL.md §8.x). `nil` on the
     /// mock path (the mock has no real bytes to cache) — the cache is meaningful only on the live encrypted
@@ -1073,12 +1066,10 @@ final class StreamViewModel: ObservableObject {
 
     init(api: StreamRelayApiClient, readState: ReadStateStore,
          photoSaver: PhotoSaving = PhotoLibrarySaver(),
-         photographerEmail: @escaping () async -> String? = { await Backend.auth.currentSession()?.user.email },
          displayCache: StreamDisplayCacheStore? = nil) {
         self.api = api
         self.readState = readState
         self.photoSaver = photoSaver
-        self.photographerEmail = photographerEmail
         self.displayCache = displayCache
         // Task C — seed the persisted filters BEFORE the publishers below could fire, so the first render
         // already shows the user's last direction / zoom / hidden-Click selection. Set the backing stored
@@ -2005,8 +1996,8 @@ final class StreamViewModel: ObservableObject {
     /// developing to Apple Photos syncs to iCloud and is irreversible / unrevokable, so the toolbar two-tap
     /// arm-confirms ("Save N photos to your library?") BEFORE calling this (same arm-confirm gate as the
     /// single-photo Download). Each photo runs the SAME per-photo `download` path (fetch -> decrypt ->
-    /// provenance-stamped Photos write -> mark downloaded), so the per-recipient stamp + the fail-loud posture
-    /// are identical.
+    /// provenance-stamped Photos write -> mark downloaded), so the sealed-stamp inheritance (ADR-0040 §2.4 —
+    /// bake the PHOTOGRAPHER's sealed stamp verbatim, never the recipient's) + the fail-loud posture are identical.
     ///
     /// DESELECT-ON-DOWNLOAD (polish 3) — the selection is NOT cleared synchronously up front. Each id is removed
     /// from `selection` as THAT photo's develop COMPLETES, so the lit/checked affordances visibly DRAIN as the
@@ -2049,25 +2040,17 @@ final class StreamViewModel: ObservableObject {
                 }
                 decryptedImages[id] = img
                 // DOWNLOAD is the receive-side verb (data-model §4.4): write the developed shared copy to
-                // Apple Photos. This is the gated leak-boundary act — the FloatingToolPill's Stream card two-tap arm-confirms
-                // it before we get here. The copy carries the ADR-0014 provenance stamp recomputed for THIS
-                // recipient: the single target Click this copy was published to, develop time = now. (kept =
-                // the entry's clear-face count; a precise obscured split from the face-region sidecar is a
-                // documented follow-up — the stamp is a marker, never court-proof, and degrades gracefully.)
-                let entry = entries.first(where: { $0.id == id })
-                // The signed-in account (this recipient) is developing the copy into their library — the
-                // leak-boundary act — so their email is the accountability stamp for the copy they created
-                // (ADR-0025; "use the signed-in account's email"). nil when signed out/offline — still develops.
-                let email = await photographerEmail()
-                let stamp = ProvenanceStamp(
-                    mode: .capture,
-                    clickIDs: entry.map { [$0.clickID] } ?? [],
-                    kept: entry?.faceCount ?? 0,
-                    obscured: 0,
-                    timestamp: Date(),
-                    appVersion: Self.developAppVersion,
-                    photographerEmail: email)
-                try await photoSaver.save(cg, stamp: stamp)
+                // Apple Photos. This is the gated leak-boundary act — the FloatingToolPill's Stream card two-tap
+                // arm-confirms it before we get here. The copy carries the accountable PHOTOGRAPHER's provenance
+                // stamp that was sealed INSIDE the E2EE stream payload at PUBLISH and travelled here verbatim
+                // (ADR-0040 §2.4): bake THAT stamp unchanged. The recipient NEVER re-stamps with their own
+                // identity on the stream path — deriving `photographer` from the signed-in account here would
+                // name the recipient, the wrong (non-accountable) party. A blob sealed before this field
+                // (legacy / stub / mock) carries no token: develop WITHOUT a stamp rather than synthesise the
+                // recipient's email — gracefully absent, never re-attributed (the stamp is a marker, not
+                // court-proof; ADR-0040 §5 / alternative 7).
+                let sealedStamp = ref.provenanceToken.flatMap { ProvenanceStamp(token: $0) }
+                try await photoSaver.save(cg, stamp: sealedStamp)
                 readState.markDownloaded(id)
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
                 flash("Saved to your Photos")
@@ -2086,10 +2069,6 @@ final class StreamViewModel: ObservableObject {
             }
         }
     }
-
-    /// The provenance `appVersion` string for a developed copy — the SAME format the capture/import develop
-    /// path stamps (`EncryptedPocketStore`): the build number + environment.
-    private static var developAppVersion: String { "\(BuildInfo.number) · \(SupabaseConfig.environmentName)" }
 
     private func describeDownloadError(_ error: Error) -> String {
         switch error {

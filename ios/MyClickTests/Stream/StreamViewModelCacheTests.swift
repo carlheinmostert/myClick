@@ -429,13 +429,18 @@ final class StreamViewModelCacheTests: XCTestCase {
 final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     private let entries: [StreamEntry]
     private let plaintext: Data?
+    /// The photographer's provenance token the relay "decrypted" out of the sealed payload (ADR-0040 §2.4) —
+    /// carried on the ref exactly as `SupabaseStreamRelayApiClient` carries the opened envelope's token. `nil`
+    /// mirrors a pre-field / stub blob (no sealed stamp).
+    private let provenanceToken: String?
     private(set) var fetchCount = 0
     private(set) var fetchedIDs: Set<BlobID> = []
     private var retracted: Set<BlobID> = []
 
-    init(entries: [StreamEntry], plaintext: Data? = nil) {
+    init(entries: [StreamEntry], plaintext: Data? = nil, provenanceToken: String? = nil) {
         self.entries = entries
         self.plaintext = plaintext
+        self.provenanceToken = provenanceToken
     }
 
     func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
@@ -451,7 +456,8 @@ final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         fetchCount += 1
         fetchedIDs.insert(blobID)
-        return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "fake://\(blobID)", decryptedJPEG: plaintext)
+        return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "fake://\(blobID)",
+                                       decryptedJPEG: plaintext, provenanceToken: provenanceToken)
     }
     func retractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws { retracted.insert(blobID) }
 
