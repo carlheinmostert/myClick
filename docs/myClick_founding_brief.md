@@ -1,12 +1,16 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.8, 2026-07-10*
+*Prepared for Cat · By Carl-Hein Mostert · v2.9, 2026-07-13*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.9 — 2026-07-13 (Flow pricing — two licences + metered Flow + prepaid packs)
+
+The payment model (§4) was rewritten after two decisions: photos move to Cloudflare R2 ([ADR-0041](adr/0041-encrypted-blobs-on-cloudflare-r2.md)), whose free egress makes delivery nearly costless; and the pricing rework that followed ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)). Quality is never gated. Two licences replace the single volume-curve licence: a flat **Streaming licence (R49/mo)** to receive, and a **Photographer licence (R99/mo)** to shoot and publish that includes Streaming plus 200 GB of monthly **Flow**. Flow is a fair-use meter — real deliveries, charged to the publisher, "metered only for what you control" — and overflow is bought as prepaid, rolling-over **Flow Expansion Packs at a flat R0.50/GB**. The free own-family licence is retired: no free tier, a free trial on both licences, and a household shares one licence with pooled Flow. §5 (school bulk pricing) and §14 (revenue) are flagged as owed rebases onto this model — the parent Streaming licence in particular is a new revenue line the old projection lacked. **Note:** the customer-facing PDF is regenerated separately and currently lags the markdown (an owed, pre-existing gap).
 
 ### v2.8 — 2026-07-10 (Mode B automatic union; Normal Mode remains planned)
 
@@ -330,37 +334,39 @@ A small chip in the viewfinder shows which Clicks are active right now ("Active:
 
 ### How payment works — photographer licences
 
-The unit of payment is a **photographer licence**. Each licence is held by an account and assigned to a specific person — themselves, a family member, a school staffer. A licence grants the assignee the ability to be a photographer (`can_capture = true`) in any Click where they've been granted that permission.
+This model was reworked after the storage decision to host photos on Cloudflare R2 ([ADR-0041](adr/0041-encrypted-blobs-on-cloudflare-r2.md)) and the pricing work that followed ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md), the full detail). The essentials:
 
-The governing principle, locked after the billing reframe: **photographers pay; subjects don't.** The act being monetised is *taking the photo* — not appearing in one, and not opting a child into a Click. Parents whose only role is consenting to their child appearing in a school's photos pay nothing, ever.
+**Quality is never gated.** Full resolution and unlimited video, for everyone, automatically. We never cripple a camera to force an upgrade.
 
-**Free baseline:** every account starts with **one free personal licence**, good only for capturing in their own family Click. The vast majority of personal users — anyone whose only photography happens inside their household — pay nothing.
+**The governing principle, kept and sharpened: photographers pay, subjects don't — and you're only ever metered for what you control.** Taking and sending photos is the paid act; appearing in a photo, or opting a child into a Click, is free forever.
 
-**Paid licences:** to capture in any non-family Click (a class WhatsApp Click, a school's Admin Photos Click, a sports team Click), the photographer needs a paid licence. Either:
+**Two licences, each with a free trial:**
 
-- The photographer's own account purchases one (a parent buying their own licence so they can be a photographer in their class Click)
-- Another account purchases and assigns one (a school buying 5 licences and assigning them to 5 staff)
+| Licence | Price/month | What it grants |
+|---|---|---|
+| **Streaming** | R49 | Receive photos of your child into your private Stream. Flat — never metered, because you can't control how much a school sends you. |
+| **Photographer** | R99 | Take and publish photos, Streaming included, plus **200 GB of Flow a month**. |
 
-**Volume pricing — one curve, no tier names:**
+**No free tier.** Enrolling your family and being a protected subject stay free, but to *shoot* or *receive* you hold a licence — the free trial is the on-ramp. (This retires the old "one free personal licence for your own family": a household now buys a licence and shares it.)
 
-| Licences bought | Per-licence/mo (SA) | International | Common buyer |
-|---|---|---|---|
-| 1 | R49 | $3.49 | Individual photographer in non-family Clicks |
-| 2-4 | R45 | $3.19 | Household with multiple adult photographers |
-| 5-19 | R39 | $2.79 | Small school, sports club, photography collective |
-| 20-49 | R29 | $2.09 | Medium school |
-| 50-199 | R19 | $1.39 | Large school |
-| 200+ | R15 | $1.09 | Enterprise school or school district |
+**Flow is the meter — a fair-use measure, not a cost.** Because photos live on R2, delivering them costs us almost nothing, so Flow exists to fairly charge heavy senders, not to recover a cost. Flow counts what a photographer actually *sends*: a delivery is counted when a recipient genuinely opens a photo — once per person per photo — and charged to the photographer who published it, never the receiver. A family photographing its own children uses a few gigabytes a month; a teacher shooting five classes a day to their parents runs into the hundreds — and by the time they cross 200 GB they're deeply embedded in myClick and happy to top up.
 
-Annual pricing equivalent to ~10 months billed monthly (2 months free for annual commit).
+**Flow Expansion Packs — prepaid, and they roll over.** When you outgrow your monthly 200 GB you buy a pack: a once-off prepaid top-up (not another subscription), it *rolls over* for ~12 months, and it draws down only after your monthly allowance is spent. Flat, proportional pricing — **R0.50 a gigabyte**:
 
-**The assignment moment is the billing moment.** When a Click admin proposes `can_capture` to a member, the member sees a single screen: *"Anna at Greenfield wants you to be a photographer at Greenfield Admin Photos. You'll need a photographer licence — either your own (R49/mo) or one Anna is offering from her school's licences. Accept or decline."* Two-sided grant; one UX flow; the consent moment and the billing moment are the same moment.
+| Pack | Price |
+|---|---|
+| 100 GB | R50 |
+| 250 GB | R125 |
+| 500 GB | R250 |
+| 1 TB | R500 |
 
-**30-day no-card free trial** activates at the first paid-licence purchase. **Apple Family Sharing** applies at the personal level — your one paid licence extends to up to 6 iCloud-Family members via Apple's standard mechanism.
+**You're never cut off mid-shoot.** As you near your Flow we warn you (around 80% and 90%); if you go over there's a grace window; only after that does *new publishing* pause — and even then capture keeps working, photos already sent stay live, and nothing on your phone is lost. A prepaid pack resumes publishing instantly.
 
-The "Pro subscription" and "every member of a Pro-gated Click must be on Pro" framing from earlier drafts is retired — see [Revision history](#revision-history) for the rationale. The licence-as-unit model is what scales from a chatty mom to a 500-pupil school without separate "Family plan / Institutional plan" tier names.
+**The family shares one licence.** A household — up to six, via Apple Family Sharing — buys a single licence and shares it; the 200 GB and any packs are pooled and metered across the whole family, not per person.
 
-The paywall sits at the moment of *peak demonstrated value* — when an admin invites you to be a photographer in a shared Click, or when a school staffer is granted a licence by their administrator. That conversion moment is the strongest possible: the user has already lived in the product, and someone they trust is asking them to take on the capturer role.
+**The assignment moment is still the billing moment.** When a Click admin proposes the photographer role to a member, the same screen carries the licence: *"Anna at Greenfield wants you to be a photographer at Greenfield Admin Photos — that needs a Photographer licence (R99/mo), either your own or one Anna assigns from the school's."* The consent moment and the billing moment stay one moment, at the point of peak demonstrated value.
+
+> **Being rebased (see [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)):** how the R99 Photographer licence scales for a *school* buying many seats (§5 below) and the year-3 revenue picture (§14) were written against the retired single-licence volume curve. Both are owed a rebase onto this two-licence + Flow model — the parent Streaming licence in particular is a new revenue line the old projection did not have. Treat the numbers in §5 and §14 as pending until then.
 
 ---
 
@@ -463,6 +469,8 @@ The same mechanic covers extended-window cases without ceremony: the Year 7 camp
 The consent model travels properly. The parent's opt-in to "Greenfield Admin Photos" remains a single conscious act, not a recurring per-event burden, and POPIA's right to withdraw is honoured by the always-available per-event opt-out.
 
 ### Pricing for schools
+
+> **Pending rebase ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)).** This section was written against the retired single-licence volume curve. Under the current model a school buys **Photographer licences (R99/mo each — Streaming + 200 GB Flow included, Flow pooled across the account)** and tops up with prepaid **Flow Expansion Packs (R0.50/GB)**; parents who want to receive hold the flat **Streaming licence (R49/mo)**. How the R99 seat scales in bulk for a school is an owed pricing decision — treat the figures below as the old model until rebased.
 
 Schools buy photographer licences in bulk on the same volume curve as everyone else (see §4). The school account purchases N licences and assigns each one to a specific staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). Each licensed staffer can then be granted `can_capture` in any of the school's Clicks.
 
@@ -1032,6 +1040,8 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 | **Total ongoing** | **R7-12k/month** |
 
 ### Revenue at scale (year-3 projection)
+
+> **Pending rebase ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)).** The mix below is priced on the retired R49-volume-curve model and is now stale. It needs re-projecting on the current model — Photographer licences at R99, prepaid Flow packs at R0.50/GB, and a **new revenue line the old projection did not have: the parent Streaming licence (R49/mo)**, potentially the largest line given the parent population. Treat the totals below as the old model until re-projected.
 
 Conservative mix under the v2.1 photographer-licence model:
 
