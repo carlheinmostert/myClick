@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — Flow cost model: what a photographer costs us per month</title>
+<style>
+  /* ============================================================
+     Theme tokens. Dark is the house default (matches the Library
+     artifacts); light is a fully-selected second theme, not an
+     auto-flip. prefers-color-scheme is respected, and the in-page
+     toggle (data-theme on <html>) always wins over the system.
+     ============================================================ */
+  :root{
+    --bg:#0f1115; --panel:#161a21; --panel-2:#1b212b; --inset:#12151b;
+    --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c; --node-stroke:#3a4452;
+    --accent:#e6b34d;                 /* gold — structure/emphasis, never a data series */
+    --accent-soft:#1c1a12;
+    --grid:#2c2c2a; --axis:#3a4452;
+    /* INSTRUCTIVE data palette (validated, CVD-safe, >=3:1 both surfaces):
+       storage = calm blue; egress = hot orange (the big cost); loss = red; profit = green */
+    --storage:#3987e5; --egress:#d95926; --loss:#f0605f; --profit:#3fbf7f;
+    --shadow:0 10px 30px rgba(0,0,0,.55);
+    color-scheme:dark;
+  }
+  @media (prefers-color-scheme: light){
+    :root:not([data-theme]){
+      --bg:#f4f5f2; --panel:#ffffff; --panel-2:#f7f7f4; --inset:#fbfbf9;
+      --ink:#14171c; --dim:#5c6470; --line:#e4e6e1; --node-stroke:#d8dbd4;
+      --accent:#a06d00; --accent-soft:#f6efdd;
+      --grid:#e1e0d9; --axis:#c3c2b7;
+      --storage:#2a78d6; --egress:#eb6834; --loss:#cf2b2b; --profit:#0a7a0a;
+      --shadow:0 10px 30px rgba(20,23,28,.12);
+      color-scheme:light;
+    }
+  }
+  :root[data-theme="light"]{
+    --bg:#f4f5f2; --panel:#ffffff; --panel-2:#f7f7f4; --inset:#fbfbf9;
+    --ink:#14171c; --dim:#5c6470; --line:#e4e6e1; --node-stroke:#d8dbd4;
+    --accent:#a06d00; --accent-soft:#f6efdd;
+    --grid:#e1e0d9; --axis:#c3c2b7;
+    --storage:#2a78d6; --egress:#eb6834; --loss:#cf2b2b; --profit:#0a7a0a;
+    --shadow:0 10px 30px rgba(20,23,28,.12);
+    color-scheme:light;
+  }
+  :root[data-theme="dark"]{
+    --bg:#0f1115; --panel:#161a21; --panel-2:#1b212b; --inset:#12151b;
+    --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c; --node-stroke:#3a4452;
+    --accent:#e6b34d; --accent-soft:#1c1a12;
+    --grid:#2c2c2a; --axis:#3a4452;
+    --storage:#3987e5; --egress:#d95926; --loss:#f0605f; --profit:#3fbf7f;
+    --shadow:0 10px 30px rgba(0,0,0,.55);
+    color-scheme:dark;
+  }
+
+  *{box-sizing:border-box}
+  html,body{margin:0;max-width:100%;overflow-x:hidden}
+  body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+  a{color:var(--accent)}
+
+  header{padding:22px 26px 6px;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
+  .head-text{max-width:78ch}
+  h1{font-size:22px;margin:0 0 6px;font-weight:650;letter-spacing:.005em}
+  h2{font-size:15px;margin:0 0 10px;font-weight:650}
+  h3{font-size:13px;margin:0 0 4px;font-weight:650;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+  .sub{color:var(--dim);margin:0}
+  .sub b{color:var(--ink)}
+  .disclaimer{margin-top:8px;font-size:12.5px;color:var(--dim);border-left:3px solid var(--accent);padding:2px 0 2px 10px}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+  .theme-toggle{flex:0 0 auto;font:inherit;font-size:13px;color:var(--ink);border:1px solid var(--node-stroke);
+    background:var(--panel-2);border-radius:8px;padding:8px 12px;cursor:pointer;white-space:nowrap}
+  .theme-toggle:hover{border-color:var(--accent)}
+  .theme-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  .wrap{display:flex;gap:22px;align-items:flex-start;padding:8px 26px 44px;flex-wrap:wrap}
+  .rail{flex:1 1 330px;min-width:290px;max-width:400px;position:sticky;top:8px}
+  .outputs{flex:3 1 520px;min-width:320px;display:flex;flex-direction:column;gap:16px}
+  @media (max-width:900px){ .rail{position:static;max-width:none} }
+
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px 17px}
+  .panel + .panel{margin-top:14px}
+
+  /* controls */
+  .ctl{margin:14px 0 4px}
+  .ctl:first-child{margin-top:2px}
+  .ctl label,.ctl .lab{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-weight:600;margin:0 0 5px;color:var(--ink)}
+  .ctl .val{font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums}
+  .note{font-size:12px;color:var(--dim);margin:5px 0 0}
+  input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;height:22px}
+  input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+  input[type=number]{font:inherit;color:var(--ink);background:var(--inset);border:1px solid var(--node-stroke);
+    border-radius:7px;padding:6px 8px;width:100%;-moz-appearance:textfield}
+  input[type=number]:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+  .seg{display:flex;gap:6px;flex-wrap:wrap}
+  .seg button,.presets button{flex:1 1 auto;font:inherit;font-size:13.5px;color:var(--ink);border:1px solid var(--node-stroke);
+    background:var(--panel-2);border-radius:8px;padding:8px 10px;cursor:pointer;transition:background .12s,border-color .12s}
+  .seg button:hover,.presets button:hover{border-color:var(--accent)}
+  .seg button:focus-visible,.presets button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .seg button.active,.presets button.active{background:var(--accent);color:#12151b;border-color:var(--accent);font-weight:650}
+  .presets{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  details.adv{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}
+  details.adv > summary{cursor:pointer;color:var(--dim);font-size:12.5px;list-style:none}
+  details.adv > summary::-webkit-details-marker{display:none}
+  details.adv > summary::before{content:"+ ";color:var(--accent)}
+  details.adv[open] > summary::before{content:"– "}
+  .adv .field{margin-top:9px}
+  .adv .field label{display:block;font-size:12.5px;font-weight:600;margin-bottom:3px}
+  .adv .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+
+  /* hero */
+  .hero-fig{font-size:46px;font-weight:700;line-height:1.05;margin:2px 0 2px;letter-spacing:-.01em}
+  .hero-usd{font-size:15px;color:var(--dim);font-weight:500}
+  .hero-cap{font-size:13px;color:var(--dim);margin:0}
+  .ratio-line{margin:12px 0 0;font-size:14.5px}
+  .ratio-line b{color:var(--egress)}
+  .split-legend{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0 4px;font-size:13px}
+  .split-legend .k{display:flex;align-items:center;gap:7px;color:var(--dim)}
+  .split-legend .k b{color:var(--ink);font-variant-numeric:tabular-nums}
+  .sw{display:inline-block;width:14px;height:14px;border-radius:3px;flex:0 0 auto}
+  .sw-storage{background:var(--storage)} .sw-egress{background:var(--egress)} .sw-loss{background:var(--loss)}
+
+  /* charts */
+  .chart-scroll{overflow-x:auto;overflow-y:hidden;margin-top:4px}
+  svg.chart{display:block;min-width:460px;width:100%;height:auto}
+  .chart-cap{font-size:12.5px;color:var(--dim);margin:8px 0 0}
+  .chart-cap b{color:var(--ink)}
+  .grid line{stroke:var(--grid);stroke-width:1}
+  .axis-txt{fill:var(--dim);font-size:11px}
+  .cap-txt{fill:var(--ink);font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
+  .xlab{fill:var(--ink);font-size:11.5px;font-weight:600}
+  .xsub{fill:var(--dim);font-size:10.5px}
+  .col-hl{stroke:var(--accent);stroke-width:2;fill:none}
+
+  /* fleet + margin */
+  .stat-row{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-end}
+  .stat .v{font-size:30px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+  .stat .l{font-size:12.5px;color:var(--dim);margin-top:2px}
+  .margin-v.pos{color:var(--profit)} .margin-v.neg{color:var(--loss)}
+  .loss-flag{display:inline-block;margin-top:8px;font-size:13px;font-weight:600;color:var(--loss)}
+  .loss-flag::before{content:"\26A0  ";}
+  .ok-flag{display:inline-block;margin-top:8px;font-size:13px;color:var(--dim)}
+  .meter{height:16px;border-radius:8px;background:var(--inset);border:1px solid var(--line);overflow:hidden;margin-top:8px;position:relative}
+  .meter > i{display:block;height:100%;background:var(--egress);border-radius:8px 0 0 8px;transition:width .15s}
+  .meter.over > i{background:var(--loss)}
+  .mini-input{display:flex;align-items:center;gap:8px;margin:8px 0 2px}
+  .mini-input label{font-weight:600;font-size:13px;white-space:nowrap}
+  .mini-input .unit{color:var(--dim);font-size:12.5px}
+  .mini-input input{max-width:110px}
+
+  /* table view */
+  table{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:600}
+  td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
+  tbody tr:last-child td{border-bottom:0}
+  tfoot td{font-weight:700;border-top:2px solid var(--node-stroke)}
+
+  details.calc{margin:0 26px 40px}
+  details.calc > summary{cursor:pointer;font-weight:650;padding:12px 16px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+  details.calc[open] > summary{border-radius:12px 12px 0 0;border-bottom:0}
+  .calc-body{background:var(--panel);border:1px solid var(--line);border-top:0;border-radius:0 0 12px 12px;padding:4px 18px 16px}
+  .calc-body ul{padding-left:18px} .calc-body li{margin:4px 0}
+  .calc-body code{background:var(--inset);border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:12.5px;color:var(--ink)}
+  kbd{background:var(--inset);border:1px solid var(--node-stroke);border-radius:4px;padding:0 5px;font:inherit;font-size:12px;color:var(--dim)}
+
+  [data-tip]{cursor:default}
+  [data-tip]:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+  /* house tooltip (from the canonical post-shutter pipeline) */
+  #tip{position:fixed;z-index:80;max-width:330px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease,transform .09s ease;
+    background:var(--inset);color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;padding:11px 13px;font-size:12.5px;line-height:1.5;box-shadow:var(--shadow)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-body{color:var(--dim)}
+  #tip .tt-body b{color:var(--ink)}
+</style>
+</head>
+<body>
+<h2 class="sr-only">An interactive model of what one myClick Pro photographer costs the company per month in cloud fees, split into storage (holding encrypted photos for a retention window) and egress (bandwidth every time a recipient device fetches a photo). Move the dials — shooting volume, shoot-days per week, clip length, fan-out (recipients per photo), view rate, resolution, retention days, cloud vendor, and fleet size — and every figure and chart updates live. The headline finding: egress equals photo size times recipients, so it dwarfs storage, often forty to four hundred times over, which makes fan-out the dominant cost driver rather than resolution. Vendor choice swings it hard because Supabase charges for egress while Cloudflare R2 does not, and dropping to low resolution is the relief valve. Colour is instructive and consistent across every chart: calm blue is storage, hot orange is egress the big cost, and red marks a loss. These are planning estimates, not a quote.</h2>
+
+<header>
+  <div class="head-text">
+    <h1>What a photographer costs us — storage plus egress</h1>
+    <p class="sub">Every photo a photographer publishes into a Click sits as an encrypted blob on a blind relay for a while (that is <b>storage</b>), and burns bandwidth each time a family member's phone opens it (that is <b>egress</b>). Those two are our whole cloud bill per photographer. Drag the dials and watch where the money actually goes. The short version, which this tool is built to make obvious: <b>egress is photo size times recipients, so fan-out — how many people receive each photo — drives the cost, not resolution.</b></p>
+    <p class="disclaimer">Planning estimates, not a quote. Real bills depend on each vendor's fine print, tiers and free grants, and on how often photos actually get opened. Every number here is editable — treat the defaults as a starting guess, not gospel.</p>
+  </div>
+  <button class="theme-toggle" id="themeToggle" data-tip="theme" aria-label="Switch between light and dark theme">Theme: dark</button>
+</header>
+
+<div class="wrap">
+  <!-- ================= CONTROLS ================= -->
+  <div class="rail">
+    <div class="panel">
+      <h2>The dials</h2>
+
+      <div class="ctl">
+        <div class="lab"><span>Shooting volume <span data-tip="volume" tabindex="0" aria-label="What shooting volume means">(?)</span></span><span class="val" id="volVal">Medium</span></div>
+        <div class="seg" role="group" aria-label="Shooting volume preset">
+          <button data-vol="low"    data-tip="volLow">Low</button>
+          <button data-vol="medium" data-tip="volMed" class="active">Medium</button>
+          <button data-vol="high"   data-tip="volHigh">High</button>
+        </div>
+        <p class="note" id="volNote"></p>
+        <details class="adv">
+          <summary>Set exact keepers per shoot-day</summary>
+          <div class="row2">
+            <div class="field"><label for="photosDay">Photos / shoot-day</label>
+              <input type="number" id="photosDay" min="0" max="2000" step="1" value="40" data-tip="photosDay" aria-label="Kept photos per shoot-day"></div>
+            <div class="field"><label for="clipsDay">Clips / shoot-day</label>
+              <input type="number" id="clipsDay" min="0" max="500" step="1" value="4" data-tip="clipsDay" aria-label="Kept video clips per shoot-day"></div>
+          </div>
+        </details>
+      </div>
+
+      <div class="ctl">
+        <label for="shootDays">Shoot-days per week <span class="val" id="shootDaysVal">3</span></label>
+        <input type="range" id="shootDays" min="1" max="7" step="1" value="3" data-tip="shootDays" aria-label="Shoot-days per week, 1 to 7">
+      </div>
+
+      <div class="ctl">
+        <label for="clipLen">Clip length <span class="val" id="clipLenVal">10 s</span></label>
+        <input type="range" id="clipLen" min="5" max="60" step="1" value="10" data-tip="clipLen" aria-label="Video clip length in seconds, 5 to 60">
+      </div>
+
+      <div class="ctl">
+        <div class="lab"><span>Fan-out — recipients per photo <span data-tip="fanout" tabindex="0" aria-label="What fan-out means">(?)</span></span><span class="val" id="fanoutVal">30</span></div>
+        <input type="range" id="fanout" min="1" max="800" step="1" value="30" data-tip="fanout" aria-label="Fan-out: recipients per published photo, 1 to 800">
+        <div class="presets" role="group" aria-label="Fan-out presets">
+          <button data-fan="5"   data-tip="fanFam">Family 5</button>
+          <button data-fan="30"  data-tip="fanClass" class="active">Class 30</button>
+          <button data-fan="150" data-tip="fanSmall">Small school 150</button>
+          <button data-fan="400" data-tip="fanLarge">Large school 400</button>
+        </div>
+      </div>
+
+      <div class="ctl">
+        <label for="viewRate">View rate — who actually opens it <span class="val" id="viewRateVal">100%</span></label>
+        <input type="range" id="viewRate" min="0" max="100" step="1" value="100" data-tip="viewRate" aria-label="View rate: fraction of recipients who fetch each photo, 0 to 100 percent">
+        <p class="note">100% is the worst case — every recipient opens every photo.</p>
+      </div>
+
+      <div class="ctl">
+        <div class="lab"><span>Resolution</span></div>
+        <div class="seg" role="group" aria-label="Resolution">
+          <button data-res="full" data-tip="resFull" class="active">Full-res</button>
+          <button data-res="low"  data-tip="resLow">Low-res</button>
+        </div>
+      </div>
+
+      <div class="ctl">
+        <label for="retention">Retention — days a photo is held <span class="val" id="retentionVal">90 days</span></label>
+        <input type="range" id="retention" min="1" max="90" step="1" value="90" data-tip="retention" aria-label="Retention window in days, 1 to 90">
+      </div>
+
+      <div class="ctl">
+        <div class="lab"><span>Cloud vendor</span></div>
+        <div class="seg" role="group" aria-label="Cloud vendor">
+          <button data-vendor="supabase" data-tip="vSupabase" class="active">Supabase</button>
+          <button data-vendor="r2"       data-tip="vR2">Cloudflare R2</button>
+        </div>
+        <p class="note" id="vendorNote"></p>
+        <details class="adv">
+          <summary>Edit raw prices and exchange rate</summary>
+          <div class="row2">
+            <div class="field"><label for="stoPrice">Storage (R / GB-month)</label>
+              <input type="number" id="stoPrice" min="0" max="20" step="0.01" value="0.40" data-tip="stoPrice" aria-label="Storage price, Rand per gigabyte-month"></div>
+            <div class="field"><label for="egrPrice">Egress (R / GB)</label>
+              <input type="number" id="egrPrice" min="0" max="20" step="0.01" value="1.67" data-tip="egrPrice" aria-label="Egress price, Rand per gigabyte"></div>
+          </div>
+          <div class="field"><label for="fx">Exchange rate (R per USD, for the dollar figures)</label>
+            <input type="number" id="fx" min="1" max="60" step="0.05" value="18.50" data-tip="fx" aria-label="Foreign-exchange rate, Rand per US dollar"></div>
+        </details>
+      </div>
+
+      <div class="ctl">
+        <label for="fleet">Fleet — number of Pro photographers <span class="val" id="fleetVal">100</span></label>
+        <input type="number" id="fleet" min="1" max="1000000" step="1" value="100" data-tip="fleet" aria-label="Fleet size: number of paying Pro photographers">
+      </div>
+
+      <details class="adv">
+        <summary>Edit the byte-size assumptions</summary>
+        <div class="row2">
+          <div class="field"><label for="pFull">Photo full-res (MB)</label>
+            <input type="number" id="pFull" min="0.1" max="100" step="0.1" value="4.0" data-tip="pFull" aria-label="Full-resolution photo size in megabytes"></div>
+          <div class="field"><label for="pLow">Photo low-res (MB)</label>
+            <input type="number" id="pLow" min="0.05" max="100" step="0.05" value="0.6" data-tip="pLow" aria-label="Low-resolution photo size in megabytes"></div>
+          <div class="field"><label for="vFull">Video full-res (MB / s)</label>
+            <input type="number" id="vFull" min="0.1" max="100" step="0.1" value="4.0" data-tip="vFull" aria-label="Full-resolution video size, megabytes per second"></div>
+          <div class="field"><label for="vLow">Video low-res (MB / s)</label>
+            <input type="number" id="vLow" min="0.1" max="100" step="0.1" value="1.2" data-tip="vLow" aria-label="Low-resolution video size, megabytes per second"></div>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <!-- ================= OUTPUTS ================= -->
+  <div class="outputs">
+
+    <!-- A. HERO -->
+    <div class="panel">
+      <h3>Per photographer, per month</h3>
+      <div class="hero-fig" id="heroCogs" data-tip="heroCogs" tabindex="0">R0</div>
+      <div class="hero-usd" id="heroUsd">about $0 / month</div>
+      <p class="hero-cap">Total cloud cost of goods sold (COGS) for one photographer at these settings.</p>
+
+      <div class="chart-scroll"><svg class="chart" id="heroBar" viewBox="0 0 560 70" role="img" aria-label="Stacked bar splitting the monthly cost into storage and egress"></svg></div>
+      <div class="split-legend">
+        <span class="k" data-tip="legStorage" tabindex="0"><i class="sw sw-storage"></i>Storage&nbsp;<b id="legStoVal">R0</b></span>
+        <span class="k" data-tip="legEgress" tabindex="0"><i class="sw sw-egress"></i>Egress&nbsp;<b id="legEgrVal">R0</b></span>
+      </div>
+      <p class="ratio-line" id="ratioLine"></p>
+    </div>
+
+    <!-- B. SENSITIVITY -->
+    <div class="panel">
+      <h2>Cost vs fan-out <span data-tip="chartB" tabindex="0" aria-label="About this chart">(?)</span></h2>
+      <p class="chart-cap">Same shoot, same everything — only the number of recipients changes. Watch egress (orange) run away while storage (blue) barely moves. This is the whole thesis in one picture.</p>
+      <div class="chart-scroll"><svg class="chart" id="chartB" viewBox="0 0 560 320" role="img" aria-label="Stacked columns of monthly cost at fan-out 5, 30, 150, 400 and 800"></svg></div>
+      <p class="chart-cap" id="chartBnote"></p>
+    </div>
+
+    <!-- C. VENDOR -->
+    <div class="panel">
+      <h2>Vendor swing — Supabase vs Cloudflare R2 <span data-tip="chartC" tabindex="0" aria-label="About this chart">(?)</span></h2>
+      <p class="chart-cap">Your exact scenario, priced two ways. Supabase bills for egress; R2 gives egress away free. Everything else is held identical.</p>
+      <div class="chart-scroll"><svg class="chart" id="chartC" viewBox="0 0 560 300" role="img" aria-label="Stacked columns comparing the current scenario under Supabase and under Cloudflare R2"></svg></div>
+      <p class="chart-cap" id="chartCnote"></p>
+    </div>
+
+    <!-- D. RESOLUTION -->
+    <div class="panel">
+      <h2>The relief valve — full vs low resolution <span data-tip="chartD" tabindex="0" aria-label="About this chart">(?)</span></h2>
+      <p class="chart-cap">If a scenario is bleeding money, dropping the delivered copy to low-res is the lever. Same fan-out, same retention — just smaller bytes.</p>
+      <div class="chart-scroll"><svg class="chart" id="chartD" viewBox="0 0 560 300" role="img" aria-label="Stacked columns comparing full-resolution and low-resolution cost for the current scenario"></svg></div>
+      <p class="chart-cap" id="chartDnote"></p>
+    </div>
+
+    <!-- E. FLEET -->
+    <div class="panel">
+      <h2>Fleet total</h2>
+      <p class="chart-cap">Per-photographer cost multiplied by the whole paying fleet.</p>
+      <div class="stat-row" style="margin-top:10px">
+        <div class="stat"><div class="v" id="fleetMonth" data-tip="fleetMonth" tabindex="0">R0</div><div class="l">per month · <span id="fleetN">100</span> photographers</div></div>
+        <div class="stat"><div class="v" id="fleetYear">R0</div><div class="l">per year (× 12)</div></div>
+        <div class="stat"><div class="v" id="fleetUsd" style="font-size:20px;color:var(--dim)">$0</div><div class="l">per month, USD</div></div>
+      </div>
+    </div>
+
+    <!-- F. MARGIN (secondary) -->
+    <div class="panel">
+      <h2>Does the price cover it? <span data-tip="marginH" tabindex="0" aria-label="About this panel">(?)</span></h2>
+      <div class="mini-input">
+        <label for="price">Reference price</label>
+        <span class="unit">R</span><input type="number" id="price" min="0" max="100000" step="1" value="49" data-tip="price" aria-label="Reference monthly subscription price in Rand">
+        <span class="unit">/ photographer / month</span>
+      </div>
+      <div class="stat-row" style="margin-top:8px">
+        <div class="stat"><div class="v margin-v" id="marginV" data-tip="marginV" tabindex="0">R0</div><div class="l">gross margin (price − COGS)</div></div>
+      </div>
+      <div id="marginFlag"></div>
+      <div style="margin-top:16px;border-top:1px dashed var(--line);padding-top:12px">
+        <div class="mini-input">
+          <label for="allowance">Free allowance</label>
+          <input type="number" id="allowance" min="1" max="100000" step="1" value="50" data-tip="allowance" aria-label="Free monthly delivered-gigabyte allowance">
+          <span class="unit">GB delivered / month</span>
+        </div>
+        <div class="meter" id="allowMeter" aria-hidden="true"><i id="allowFill"></i></div>
+        <p class="chart-cap" id="allowNote"></p>
+      </div>
+    </div>
+
+    <!-- TABLE VIEW (accessibility / the numbers) -->
+    <details class="panel" id="tableView">
+      <summary style="cursor:pointer;font-weight:650">Show the numbers</summary>
+      <h3 style="margin-top:12px">This scenario, line by line</h3>
+      <table id="lineTable"><tbody></tbody></table>
+      <h3 style="margin-top:16px">Cost vs fan-out</h3>
+      <table id="sensTable">
+        <thead><tr><th>Recipients</th><th class="r">Storage</th><th class="r">Egress</th><th class="r">Total / mo</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </details>
+  </div>
+</div>
+
+<details class="calc">
+  <summary>How this is calculated</summary>
+  <div class="calc-body">
+    <p class="sub" style="margin:10px 0">Two costs, both per photographer, at steady state (the pipeline has been running long enough that photos are being deleted at the far end of the retention window as fast as new ones arrive).</p>
+    <h3>The formulas</h3>
+    <ul>
+      <li><code>shootDaysPerMonth = shootDaysPerWeek × 52 ÷ 12</code> — turns a weekly rhythm into a monthly one.</li>
+      <li><code>perShootDay bytes = photos × photoSize + clips × (clipSeconds × videoRate)</code></li>
+      <li><code>monthlyUpload = perShootDay × shootDaysPerMonth</code> — everything published in a month.</li>
+      <li><code>storageHeld = (perShootDay × shootDaysPerWeek ÷ 7) × retentionDays</code> — steady-state concurrent bytes on the relay: the daily-average upload, held for the retention window.</li>
+      <li><code>storageCost = storageHeld × storagePricePerGBMonth</code></li>
+      <li><code>egress = monthlyUpload × recipients × viewRate</code> — every delivered copy is a download.</li>
+      <li><code>egressCost = egress × egressPricePerGB</code></li>
+      <li><code>total COGS = storageCost + egressCost</code></li>
+    </ul>
+    <h3>Constants and assumptions (all editable above)</h3>
+    <ul>
+      <li><b>1 GB = 1000 MB</b> — decimal, the way cloud providers bill (not 1024).</li>
+      <li><b>Photo:</b> full-res 4.0 MB, low-res 0.6 MB. <b>Video:</b> full-res 4.0 MB/s, low-res 1.2 MB/s (so a 10 s clip is 40 MB full / 12 MB low).</li>
+      <li><b>Volume presets (keepers per shoot-day):</b> Low = 10 photos + 1 clip; Medium = 40 + 4; High = 150 + 12.</li>
+      <li><b>Storage price:</b> Supabase R0.40 / GB-month, Cloudflare R2 R0.28. <b>Egress price:</b> Supabase R1.67 / GB, <b>R2 R0.00</b> — R2's free egress is the single biggest lever in the whole model.</li>
+      <li><b>Exchange rate:</b> R18.50 per USD, for the dollar figures only (it never touches the Rand costs).</li>
+      <li><b>Steady state:</b> storage is the concurrent bytes held, not the monthly upload — a photo occupies the relay for its retention window and then is crypto-shredded.</li>
+    </ul>
+    <p class="sub" style="margin:12px 0 2px">These are planning estimates. Vendor free tiers, request fees, storage-class minimums, and real open-rates all move the true bill; this model deliberately keeps to the two dominant terms so the shape of the cost is legible.</p>
+  </div>
+</details>
+
+<div id="tip" role="status" aria-live="polite" aria-hidden="true"></div>
+
+<script>
+"use strict";
+// ============================================================
+// MODEL — verbatim from the node-verified harness (all four sanity
+// checks reproduce within +/-2%). Units: 1 GB = 1000 MB (decimal).
+// ============================================================
+function computeCogs(p){
+  const shootDaysPerMonth = p.shootDaysPerWeek * 52 / 12;
+  const photoSizeMB = p.fullRes ? p.pFull : p.pLow;
+  const videoSizeMB = p.clipLengthSec * (p.fullRes ? p.vFull : p.vLow);
+  const perShootDayMB   = p.photos * photoSizeMB + p.clips * videoSizeMB;
+  const perShootDayGB   = perShootDayMB / 1000;
+  const monthlyUploadGB = perShootDayGB * shootDaysPerMonth;
+  const dailyAvgUploadGB= perShootDayGB * p.shootDaysPerWeek / 7;
+  const storageHeldGB   = dailyAvgUploadGB * p.retentionDays;
+  const storageCostMonth= storageHeldGB * p.storagePerGBMonth;
+  const monthlyEgressGB = monthlyUploadGB * p.recipients * p.viewRate;
+  const egressCostMonth = monthlyEgressGB * p.egressPerGB;
+  const totalCogsMonth  = storageCostMonth + egressCostMonth;
+  const ratio = storageCostMonth > 0 ? egressCostMonth / storageCostMonth : Infinity;
+  return { shootDaysPerMonth, photoSizeMB, videoSizeMB, perShootDayMB, perShootDayGB,
+    monthlyUploadGB, dailyAvgUploadGB, storageHeldGB, storageCostMonth,
+    monthlyEgressGB, egressCostMonth, totalCogsMonth, ratio };
+}
+
+const VENDORS = {
+  supabase:{ storagePerGBMonth:0.40, egressPerGB:1.67, label:"Supabase" },
+  r2:      { storagePerGBMonth:0.28, egressPerGB:0.00, label:"Cloudflare R2" },
+};
+const VOLUMES = { low:{photos:10,clips:1}, medium:{photos:40,clips:4}, high:{photos:150,clips:12} };
+const FAN_X = [5,30,150,400,800];
+
+// ---- editable state ----
+const S = {
+  photos:40, clips:4, shootDaysPerWeek:3, clipLengthSec:10, recipients:30,
+  viewRate:1.0, fullRes:true, retentionDays:90,
+  storagePerGBMonth:0.40, egressPerGB:1.67, fx:18.50, fleet:100,
+  pFull:4.0, pLow:0.6, vFull:4.0, vLow:1.2,
+  price:49, allowance:50, vendor:"supabase", volume:"medium",
+};
+function params(over){ return Object.assign({}, S, over || {}); }
+
+// ---- formatters ----
+function money(x, sym){
+  sym = sym || "R";
+  const neg = x < 0, a = Math.abs(x);
+  const s = a < 100 ? a.toFixed(2) : Math.round(a).toLocaleString("en-US");
+  return (neg ? "−" : "") + sym + s;
+}
+function usd(x){ return money(x / S.fx, "$"); }
+function gb(x){
+  if(x < 10) return x.toFixed(2) + " GB";
+  if(x < 1000) return x.toFixed(1) + " GB";
+  return Math.round(x).toLocaleString("en-US") + " GB";
+}
+function axisR(v){
+  if(v >= 1000) return "R" + (v/1000).toFixed(v>=10000?0:1) + "k";
+  if(v >= 10)   return "R" + Math.round(v);
+  return "R" + v.toFixed(1);
+}
+function niceMax(m){
+  if(m <= 0) return 1;
+  const pow = Math.pow(10, Math.floor(Math.log10(m)));
+  const n = m / pow;
+  const step = n<=1?1 : n<=1.5?1.5 : n<=2?2 : n<=2.5?2.5 : n<=3?3 : n<=4?4 : n<=5?5 : n<=6?6 : n<=8?8 : 10;
+  return step * pow;
+}
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function roundedTop(x,y,w,h,r){
+  r = Math.min(r, w/2, h);
+  return `M${x} ${y+h} L${x} ${y+r} Q${x} ${y} ${x+r} ${y} L${x+w-r} ${y} Q${x+w} ${y} ${x+w} ${y+r} L${x+w} ${y+h} Z`;
+}
+
+// dynamic tooltip store (chart marks + live figures), rebuilt each render
+let dynTips = {};
+
+// ============================================================
+// CHART BUILDERS (hand-authored inline SVG; 2px surface gap between
+// stacked segments; rounded top; direct total labels; recessive grid)
+// ============================================================
+function stackedColumns(svg, rows, opt){
+  // rows: [{label, sub, storage, egress, highlight}]
+  const W = 560, H = opt.height, padL = 52, padR = 16, padT = 30, padB = 46;
+  const plotW = W - padL - padR, plotH = H - padT - padB, base = padT + plotH;
+  const max = niceMax(Math.max(1, ...rows.map(r => r.storage + r.egress)));
+  const y = v => padT + plotH * (1 - v/max);
+  const band = plotW / rows.length;
+  const colW = Math.min(46, band * 0.5);
+  let s = "";
+  // gridlines + y ticks
+  s += `<g class="grid">`;
+  for(let i=0;i<=4;i++){ const gy = padT + plotH*i/4; s += `<line x1="${padL}" y1="${gy}" x2="${W-padR}" y2="${gy}"/>`; }
+  s += `</g>`;
+  for(let i=0;i<=4;i++){ const val = max*(4-i)/4, gy = padT + plotH*i/4;
+    s += `<text class="axis-txt" x="${padL-8}" y="${gy+3}" text-anchor="end">${axisR(val)}</text>`; }
+  // columns
+  dynTips[opt.id] = dynTips[opt.id] || {};
+  rows.forEach((r,i) => {
+    const cx = padL + band*i + (band - colW)/2;
+    const total = r.storage + r.egress;
+    const MIN = 2;                                   // floor so a non-zero sliver still reads
+    const hSto = r.storage > 0 ? Math.max(plotH*r.storage/max, MIN) : 0;
+    const hEgr = r.egress  > 0 ? Math.max(plotH*r.egress/max,  MIN) : 0;
+    const gap  = (hSto > 0 && hEgr > 0) ? 2 : 0;
+    const yStoTop = base - hSto;
+    const yEgrTop = yStoTop - gap - hEgr;
+    const colTop  = hEgr > 0 ? yEgrTop : yStoTop;
+    if(total > 0 && r.highlight)
+      s += `<rect class="col-hl" x="${cx-4}" y="${colTop-4}" width="${colW+8}" height="${base-colTop+8}" rx="5"/>`;
+    if(hSto > 0)
+      s += `<rect data-tip="${opt.id}:${i}:s" tabindex="0" role="img" x="${cx}" y="${yStoTop}" width="${colW}" height="${hSto}" fill="var(--storage)"/>`;
+    if(hEgr > 0)
+      s += `<path data-tip="${opt.id}:${i}:e" tabindex="0" role="img" d="${roundedTop(cx, yEgrTop, colW, hEgr, 4)}" fill="var(--egress)"/>`;
+    if(total > 0)
+      s += `<text class="cap-txt" x="${cx+colW/2}" y="${colTop-8}" text-anchor="middle">${money(total)}</text>`;
+    s += `<text class="xlab" x="${cx+colW/2}" y="${base+16}" text-anchor="middle">${esc(r.label)}</text>`;
+    if(r.sub) s += `<text class="xsub" x="${cx+colW/2}" y="${base+30}" text-anchor="middle">${esc(r.sub)}</text>`;
+    dynTips[opt.id][i] = { title:opt.title(r), s:r.storage, e:r.egress, total };
+  });
+  svg.innerHTML = s;
+  // wire per-segment tooltips
+  svg.querySelectorAll("[data-tip]").forEach(el => {
+    const parts = el.getAttribute("data-tip").split(":");
+    const rec = dynTips[opt.id][+parts[1]], seg = parts[2];
+    wireTip(el, () => ({
+      title: rec.title,
+      body: seg==="s"
+        ? `<b>Storage: ${money(rec.s)} / month</b> (${usd(rec.s)}). The calm-blue slice — the cost of holding the encrypted photos on the relay for the retention window.`
+        : `<b>Egress: ${money(rec.e)} / month</b> (${usd(rec.e)}). The hot-orange slice — bandwidth for every download. Total here is ${money(rec.total)}. Egress is ${rec.s>0?(rec.e/rec.s).toFixed(0)+"× the storage":"the whole cost"}.`
+    }));
+  });
+}
+
+// ============================================================
+// RENDER
+// ============================================================
+function render(){
+  const r = computeCogs(params());
+
+  // A. hero
+  set("heroCogs", money(r.totalCogsMonth));
+  set("heroUsd", "about " + usd(r.totalCogsMonth) + " / month");
+  set("legStoVal", money(r.storageCostMonth));
+  set("legEgrVal", money(r.egressCostMonth));
+  heroBar(r);
+  const ratio = r.storageCostMonth > 0 ? r.egressCostMonth / r.storageCostMonth : Infinity;
+  const rl = document.getElementById("ratioLine");
+  if(!isFinite(ratio)) rl.innerHTML = `At these settings there is <b>no egress cost at all</b> — this vendor gives bandwidth away free, so storage is the entire bill.`;
+  else if(r.egressCostMonth === 0 && r.storageCostMonth === 0) rl.innerHTML = `Nothing published, nothing costs.`;
+  else rl.innerHTML = `Here, <b>egress is ${ratio>=10?Math.round(ratio):ratio.toFixed(1)}× storage</b> — for every rand we spend holding photos, we spend ${ratio>=10?Math.round(ratio):ratio.toFixed(1)} sending them out.`;
+  dynTips.hero = {
+    title:"Total monthly COGS — one photographer",
+    body:`<b>${money(r.totalCogsMonth)} / month</b> (${usd(r.totalCogsMonth)}). Storage ${money(r.storageCostMonth)} + egress ${money(r.egressCostMonth)}. COGS = cost of goods sold: the raw cloud bill for one photographer, before support, Apple's cut, or tax. Uploads ${gb(r.monthlyUploadGB)}/mo; delivered (egress) ${gb(r.monthlyEgressGB)}/mo; held on the relay ${gb(r.storageHeldGB)} at steady state.`
+  };
+
+  // B. sensitivity
+  stackedColumns(document.getElementById("chartB"),
+    FAN_X.map(f => { const c = computeCogs(params({recipients:f}));
+      return { label:String(f), sub:f===5?"family":f===30?"class":f===150?"small sch.":f===400?"large sch.":"cap",
+               storage:c.storageCostMonth, egress:c.egressCostMonth, highlight:(f===S.recipients) }; }),
+    { id:"B", height:320, title:r => `Fan-out ${r.label} — ${money(r.storage+r.egress)}/mo` });
+  const hiB = FAN_X.includes(S.recipients);
+  set("chartBnote", `Your current fan-out is ${S.recipients} recipient${S.recipients===1?"":"s"}${hiB?" (the highlighted column)":" (between the columns shown)"}. From family (5) to large school (400) the cost climbs about ${Math.round(computeCogs(params({recipients:400})).totalCogsMonth / Math.max(0.01, computeCogs(params({recipients:5})).totalCogsMonth))}× — almost all of it egress.`, true);
+
+  // C. vendor
+  const supP = params({storagePerGBMonth:VENDORS.supabase.storagePerGBMonth, egressPerGB:VENDORS.supabase.egressPerGB});
+  const r2P  = params({storagePerGBMonth:VENDORS.r2.storagePerGBMonth, egressPerGB:VENDORS.r2.egressPerGB});
+  const supC = computeCogs(supP), r2C = computeCogs(r2P);
+  stackedColumns(document.getElementById("chartC"),
+    [ {label:"Supabase", sub:"egress R1.67/GB", storage:supC.storageCostMonth, egress:supC.egressCostMonth},
+      {label:"Cloudflare R2", sub:"egress free", storage:r2C.storageCostMonth, egress:r2C.egressCostMonth} ],
+    { id:"C", height:300, title:r => `${r.label} — ${money(r.storage+r.egress)}/mo` });
+  const swing = r2C.totalCogsMonth>0 ? supC.totalCogsMonth / r2C.totalCogsMonth : Infinity;
+  set("chartCnote", `Same shoot, ${money(supC.totalCogsMonth)} on Supabase vs ${money(r2C.totalCogsMonth)} on R2` +
+    (isFinite(swing) ? ` — a ${swing>=10?Math.round(swing):swing.toFixed(1)}× difference, entirely because R2 does not bill for egress.` : ` — because R2 does not bill for egress.`), true);
+
+  // D. resolution
+  const fullC = computeCogs(params({fullRes:true})), lowC = computeCogs(params({fullRes:false}));
+  stackedColumns(document.getElementById("chartD"),
+    [ {label:"Full-res", sub:"4.0 MB / photo", storage:fullC.storageCostMonth, egress:fullC.egressCostMonth, highlight:S.fullRes},
+      {label:"Low-res", sub:"0.6 MB / photo", storage:lowC.storageCostMonth, egress:lowC.egressCostMonth, highlight:!S.fullRes} ],
+    { id:"D", height:300, title:r => `${r.label} — ${money(r.storage+r.egress)}/mo` });
+  const saved = fullC.totalCogsMonth>0 ? (1 - lowC.totalCogsMonth/fullC.totalCogsMonth)*100 : 0;
+  set("chartDnote", `Dropping to low-res takes this scenario from ${money(fullC.totalCogsMonth)} to ${money(lowC.totalCogsMonth)} — about ${Math.round(saved)}% off. It is the relief valve when a photographer's fan-out makes full-res uneconomic.`, true);
+
+  // E. fleet
+  const fleetMonth = r.totalCogsMonth * S.fleet;
+  set("fleetMonth", money(fleetMonth));
+  set("fleetYear", money(fleetMonth*12));
+  set("fleetUsd", usd(fleetMonth));
+  set("fleetN", S.fleet.toLocaleString("en-US"));
+  dynTips.fleetMonth = { title:"Fleet monthly COGS",
+    body:`${money(r.totalCogsMonth)}/photographer × ${S.fleet.toLocaleString("en-US")} photographers = <b>${money(fleetMonth)}/month</b> (${usd(fleetMonth)}), or ${money(fleetMonth*12)}/year.` };
+
+  // F. margin
+  const margin = S.price - r.totalCogsMonth;
+  const mv = document.getElementById("marginV");
+  mv.textContent = money(margin);
+  mv.className = "v margin-v " + (margin < 0 ? "neg" : "pos");
+  const flag = document.getElementById("marginFlag");
+  if(margin < 0) flag.innerHTML = `<span class="loss-flag">This scenario loses money — the photo bill (${money(r.totalCogsMonth)}) is bigger than the ${money(S.price)} price.</span>`;
+  else flag.innerHTML = `<span class="ok-flag">Covered — ${money(margin)} left over per photographer before support, Apple's cut, and tax.</span>`;
+  dynTips.marginV = { title:"Gross margin",
+    body:`Reference price ${money(S.price)} − COGS ${money(r.totalCogsMonth)} = <b>${money(margin)}</b> per photographer per month. Turns red the moment COGS overtakes the price.` };
+
+  // allowance meter (delivered = egress GB)
+  const delivered = r.monthlyEgressGB, frac = S.allowance>0 ? delivered/S.allowance : 0;
+  const meter = document.getElementById("allowMeter");
+  document.getElementById("allowFill").style.width = Math.max(0, Math.min(1, frac))*100 + "%";
+  meter.classList.toggle("over", delivered > S.allowance);
+  set("allowNote", delivered > S.allowance
+    ? `Delivered ${gb(delivered)} this month vs a ${S.allowance} GB allowance — over by ${gb(delivered - S.allowance)}. Past here the photographer buys a top-up or drops to low-res.`
+    : `Delivered ${gb(delivered)} this month, inside the ${S.allowance} GB allowance (${Math.round(frac*100)}% used).`, true);
+
+  // tables
+  lineTable(r);
+  sensTable();
+
+  // rewire the static live figures' tooltips
+  wireStaticDyn();
+}
+
+function heroBar(r){
+  const svg = document.getElementById("heroBar");
+  const W = 560, H = 70, x0 = 6, y0 = 18, barW = W - 12, barH = 30;
+  const total = r.totalCogsMonth;
+  let s = "";
+  if(total <= 0){
+    s += `<rect x="${x0}" y="${y0}" width="${barW}" height="${barH}" rx="8" fill="var(--inset)" stroke="var(--line)"/>`;
+    s += `<text class="axis-txt" x="${W/2}" y="${y0+barH/2+4}" text-anchor="middle">nothing published</text>`;
+    svg.innerHTML = s; return;
+  }
+  // track
+  s += `<rect x="${x0}" y="${y0}" width="${barW}" height="${barH}" rx="8" fill="var(--inset)"/>`;
+  let wSto = barW * r.storageCostMonth/total, wEgr = barW * r.egressCostMonth/total;
+  if(r.storageCostMonth > 0) wSto = Math.max(wSto, 4);
+  if(r.egressCostMonth > 0)  wEgr = Math.max(wEgr, 4);
+  const gap = (r.storageCostMonth>0 && r.egressCostMonth>0) ? 2 : 0;
+  // storage (left, rounded left)
+  if(r.storageCostMonth > 0)
+    s += `<rect data-tip="hero:s" tabindex="0" role="img" x="${x0}" y="${y0}" width="${Math.max(0,wSto-gap)}" height="${barH}" rx="8" fill="var(--storage)"/>`;
+  // egress (right, rounded right) — fills the remainder
+  if(r.egressCostMonth > 0){
+    const ex = x0 + wSto, ew = barW - wSto;
+    s += `<rect data-tip="hero:e" tabindex="0" role="img" x="${ex}" y="${y0}" width="${Math.max(0,ew)}" height="${barH}" rx="8" fill="var(--egress)"/>`;
+  }
+  // percentage labels inside if room
+  const pSto = Math.round(r.storageCostMonth/total*100), pEgr = 100 - pSto;
+  if(wEgr > 44) s += `<text x="${x0+wSto+ (barW-wSto)/2}" y="${y0+barH/2+4}" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">${pEgr}%</text>`;
+  s += `<text class="axis-txt" x="${x0}" y="${y0+barH+16}" text-anchor="start">storage ${pSto}%</text>`;
+  s += `<text class="axis-txt" x="${x0+barW}" y="${y0+barH+16}" text-anchor="end">egress ${pEgr}%</text>`;
+  svg.innerHTML = s;
+  svg.querySelectorAll("[data-tip]").forEach(el => {
+    const seg = el.getAttribute("data-tip").split(":")[1];
+    wireTip(el, () => seg==="s"
+      ? { title:"Storage share", body:`<b>${money(r.storageCostMonth)} / month</b> (${usd(r.storageCostMonth)}), ${pSto}% of the bill. Holding ${gb(r.storageHeldGB)} of encrypted photos for the retention window.` }
+      : { title:"Egress share", body:`<b>${money(r.egressCostMonth)} / month</b> (${usd(r.egressCostMonth)}), ${pEgr}% of the bill. ${gb(r.monthlyEgressGB)} delivered — photo size times recipients times view rate.` });
+  });
+}
+
+function lineTable(r){
+  const rows = [
+    ["Kept per shoot-day", `${S.photos} photos + ${S.clips} clips`],
+    ["Per shoot-day", gb(r.perShootDayMB/1000).replace(" GB"," GB") + ` (${r.perShootDayMB.toFixed(0)} MB)`],
+    ["Shoot-days / month", r.shootDaysPerMonth.toFixed(2)],
+    ["Uploaded / month", gb(r.monthlyUploadGB)],
+    ["Held on relay (steady state)", gb(r.storageHeldGB)],
+    ["Delivered / month (egress)", gb(r.monthlyEgressGB)],
+    ["Storage cost", money(r.storageCostMonth) + " / mo"],
+    ["Egress cost", money(r.egressCostMonth) + " / mo"],
+  ];
+  let b = "";
+  rows.forEach(x => b += `<tr><td>${x[0]}</td><td class="r">${x[1]}</td></tr>`);
+  b += `<tr><td><b>Total COGS</b></td><td class="r"><b>${money(r.totalCogsMonth)} / mo</b></td></tr>`;
+  document.querySelector("#lineTable tbody").innerHTML = b;
+}
+function sensTable(){
+  let b = "";
+  FAN_X.forEach(f => { const c = computeCogs(params({recipients:f}));
+    b += `<tr${f===S.recipients?' style="font-weight:700"':''}><td class="r">${f}</td><td class="r">${money(c.storageCostMonth)}</td><td class="r">${money(c.egressCostMonth)}</td><td class="r">${money(c.totalCogsMonth)}</td></tr>`; });
+  document.querySelector("#sensTable tbody").innerHTML = b;
+}
+
+function set(id, txt, html){ const el = document.getElementById(id); if(!el) return; if(html) el.innerHTML = txt; else el.textContent = txt; }
+
+// ============================================================
+// TOOLTIP SYSTEM (house standard: fixed HTML div, self-contained,
+// acronym-expanding. Static control tips + dynamic live-figure tips.)
+// ============================================================
+const tip = document.getElementById("tip");
+let current = null;
+const TIPS = {
+  theme:{ title:"Light / dark", body:"Flips the page theme. It defaults to dark to match the rest of the Library, follows your system setting until you touch it, and then stays where you put it." },
+  volume:{ title:"Shooting volume", body:"How much a photographer keeps on a typical shoot-day (kept, not shot — the blurred keepers that get published). Low = 10 photos + 1 clip; Medium = 40 + 4; High = 150 + 12. Use the presets or set exact numbers below." },
+  volLow:{ title:"Low volume", body:"10 photos + 1 clip per shoot-day — a parent grabbing a few at a birthday party." },
+  volMed:{ title:"Medium volume", body:"40 photos + 4 clips per shoot-day — a busy class outing or a keen parent." },
+  volHigh:{ title:"High volume", body:"150 photos + 12 clips per shoot-day — a working shoot, e.g. a school sports day." },
+  photosDay:{ title:"Photos per shoot-day", body:"Kept (published) photos per shoot-day. Editing this overrides the volume preset." },
+  clipsDay:{ title:"Clips per shoot-day", body:"Kept video clips per shoot-day. Each clip's size is its length times the per-second video rate." },
+  shootDays:{ title:"Shoot-days per week", body:"How many days a week this photographer actually shoots. Converted to a month with x 52 / 12. It scales both upload (and so egress) and the steady-state bytes held." },
+  clipLen:{ title:"Clip length", body:"Seconds per video clip. A clip's size is length times the per-second rate (full-res 4.0 MB/s, low-res 1.2 MB/s), so a 10 s full-res clip is 40 MB — as heavy as ten photos." },
+  fanout:{ title:"Fan-out — recipients per photo", body:"How many people receive each published photo. Egress = photo size x recipients x view rate, so fan-out is the single biggest cost driver. A family is ~5; a class ~30; a small school ~150; a large school ~400." },
+  fanFam:{ title:"Family", body:"5 recipients per photo — a private family Click." },
+  fanClass:{ title:"Class", body:"30 recipients — one class's parent group." },
+  fanSmall:{ title:"Small school", body:"150 recipients — a small school's marketing Click." },
+  fanLarge:{ title:"Large school", body:"400 recipients — a big school. This is where egress runs away." },
+  viewRate:{ title:"View rate", body:"The fraction of recipients who actually open (fetch) each photo. Egress is only spent on a real download, so 60% view rate is 60% of the worst-case egress. 100% is the worst case — everyone opens everything." },
+  resFull:{ title:"Full resolution", body:"The delivered copy is full-res: 4.0 MB per photo, 4.0 MB/s of video. Best quality, heaviest egress." },
+  resLow:{ title:"Low resolution", body:"The delivered copy is low-res: 0.6 MB per photo, 1.2 MB/s of video. This is the relief valve in the pricing pivot — when the free allowance is used up, delivery continues at low-res instead of stopping." },
+  retention:{ title:"Retention — days held", body:"How many days a published photo stays on the relay before it is crypto-shredded. It only affects storage (the concurrent bytes held), never egress. At steady state, storage = daily-average upload x retention days." },
+  vSupabase:{ title:"Supabase", body:"Today's relay. Storage R0.40 / GB-month and — the expensive part — egress R1.67 / GB. Because it bills for egress, fan-out hits the bill directly." },
+  vR2:{ title:"Cloudflare R2", body:"Object storage with FREE egress (R0.00 / GB) and slightly cheaper storage (R0.28 / GB-month). Moving delivery here would erase the egress cost almost entirely — the biggest single lever in the model." },
+  stoPrice:{ title:"Storage price", body:"Rand per gigabyte held for a month. 1 GB = 1000 MB (decimal, the way providers bill)." },
+  egrPrice:{ title:"Egress price", body:"Rand per gigabyte sent out (downloaded). Supabase R1.67; Cloudflare R2 R0.00. This one number dominates everything." },
+  fx:{ title:"Exchange rate", body:"Rand per US dollar, used only for the secondary dollar figures. It never changes any Rand cost." },
+  fleet:{ title:"Fleet size", body:"How many paying Pro photographers there are. The fleet total is just the per-photographer cost times this." },
+  pFull:{ title:"Full-res photo size", body:"Megabytes for one full-resolution photo. Default 4.0 MB." },
+  pLow:{ title:"Low-res photo size", body:"Megabytes for one low-resolution photo. Default 0.6 MB." },
+  vFull:{ title:"Full-res video rate", body:"Megabytes per second of full-resolution video. Default 4.0 MB/s." },
+  vLow:{ title:"Low-res video rate", body:"Megabytes per second of low-resolution video. Default 1.2 MB/s." },
+  chartB:{ title:"Cost vs fan-out", body:"Monthly cost at five fan-out levels (5, 30, 150, 400, 800 recipients), everything else held to your scenario. Each column is storage (blue) stacked under egress (orange). The orange runs away; the blue barely moves — that is the whole point." },
+  chartC:{ title:"Vendor swing", body:"Your exact scenario priced under both vendors. Supabase bills egress at R1.67 / GB; Cloudflare R2 gives it away. The gap is almost entirely egress." },
+  chartD:{ title:"Resolution relief valve", body:"Full-res vs low-res for your scenario on the current vendor. Low-res shrinks every byte — both what is stored and what is delivered — so it cuts egress and storage together." },
+  marginH:{ title:"Does the price cover it?", body:"A quick check: a reference monthly price minus the per-photographer COGS. If COGS is bigger, the margin goes red and the scenario loses money on cloud alone — before support, Apple's cut, or tax." },
+  price:{ title:"Reference price", body:"A monthly subscription price per photographer to test against. Default R49. Not a decided price — a yardstick." },
+  allowance:{ title:"Free allowance", body:"A monthly free allowance of delivered gigabytes (egress). The meter shows where the current scenario lands against it; past the line the photographer buys a top-up or drops to low-res. This is the Flow-allowance pivot in miniature." },
+  legStorage:{ title:"Storage (blue)", body:"The calm-blue cost of holding encrypted photos on the relay for the retention window. Small and steady." },
+  legEgress:{ title:"Egress (orange)", body:"The hot-orange cost of bandwidth every time a recipient fetches a photo. Usually the whole story." },
+};
+
+function showTip(d, cx, cy){ if(!d) return; tip.className="show";
+  tip.innerHTML = `<div class="tt-title">${esc(d.title)}</div><div class="tt-body">${d.body}</div>`;
+  tip.setAttribute("aria-hidden","false"); positionTip(cx,cy); }
+function hideTip(){ tip.className=""; tip.setAttribute("aria-hidden","true"); current=null; }
+function positionTip(cx, cy){ const pad=16, tw=tip.offsetWidth, th=tip.offsetHeight;
+  let x=cx+18, y=cy+18;
+  if(x+tw+pad > innerWidth) x = cx-tw-18; if(x<pad) x=pad;
+  if(y+th+pad > innerHeight) y = cy-th-18; if(y<pad) y=pad;
+  tip.style.left=x+"px"; tip.style.top=y+"px"; }
+function wireTip(el, getData){
+  el.addEventListener("mouseenter", e => { current=el; showTip(getData(), e.clientX, e.clientY); });
+  el.addEventListener("mousemove",  e => { if(current===el) positionTip(e.clientX, e.clientY); });
+  el.addEventListener("mouseleave", hideTip);
+  el.addEventListener("focus", () => { const r=el.getBoundingClientRect(); current=el; showTip(getData(), r.left+r.width/2, r.top+r.height/2); });
+  el.addEventListener("blur", hideTip);
+}
+// static control/legend tips (wired once)
+document.querySelectorAll("[data-tip]").forEach(el => {
+  const k = el.getAttribute("data-tip");
+  if(TIPS[k]) wireTip(el, () => TIPS[k]);
+});
+// live-figure tips that map to dynTips (wired once; read the store lazily)
+function wireStaticDyn(){}
+[["heroCogs","hero"],["fleetMonth","fleetMonth"],["marginV","marginV"]].forEach(([id,key]) => {
+  const el = document.getElementById(id);
+  if(el) wireTip(el, () => dynTips[key]);
+});
+
+// ============================================================
+// WIRING
+// ============================================================
+function syncLabels(){
+  set("shootDaysVal", S.shootDaysPerWeek);
+  set("clipLenVal", S.clipLengthSec + " s");
+  set("fanoutVal", S.recipients);
+  set("viewRateVal", Math.round(S.viewRate*100) + "%");
+  set("retentionVal", S.retentionDays + (S.retentionDays===1?" day":" days"));
+  set("fleetVal", S.fleet.toLocaleString("en-US"));
+  set("volVal", S.volume ? (S.volume[0].toUpperCase()+S.volume.slice(1)) : "Custom");
+  set("volNote", `${S.photos} photos + ${S.clips} clips per shoot-day.`);
+  set("vendorNote", S.vendor==="supabase" ? "Storage R0.40/GB-mo, egress R1.67/GB." :
+    S.vendor==="r2" ? "Storage R0.28/GB-mo, egress free." : "Custom prices.");
+}
+function activate(sel, attr, val){
+  document.querySelectorAll(sel).forEach(b => b.classList.toggle("active", b.getAttribute(attr) === String(val)));
+}
+function num(id){ return parseFloat(document.getElementById(id).value); }
+
+// sliders
+on("shootDays","input", () => { S.shootDaysPerWeek = num("shootDays"); go(); });
+on("clipLen","input",  () => { S.clipLengthSec = num("clipLen"); go(); });
+on("fanout","input",   () => { S.recipients = num("fanout"); activate("[data-fan]","data-fan",S.recipients); go(); });
+on("viewRate","input", () => { S.viewRate = num("viewRate")/100; go(); });
+on("retention","input",() => { S.retentionDays = num("retention"); go(); });
+on("fleet","input",    () => { S.fleet = Math.max(1, Math.round(num("fleet"))||1); go(); });
+
+// volume presets + advanced
+document.querySelectorAll("[data-vol]").forEach(b => b.addEventListener("click", () => {
+  S.volume = b.getAttribute("data-vol"); const v = VOLUMES[S.volume];
+  S.photos = v.photos; S.clips = v.clips;
+  document.getElementById("photosDay").value = v.photos;
+  document.getElementById("clipsDay").value = v.clips;
+  activate("[data-vol]","data-vol",S.volume); go();
+}));
+on("photosDay","input", () => { S.photos = Math.max(0, num("photosDay")||0); S.volume = detectVolume(); activate("[data-vol]","data-vol",S.volume); go(); });
+on("clipsDay","input",  () => { S.clips  = Math.max(0, num("clipsDay")||0);  S.volume = detectVolume(); activate("[data-vol]","data-vol",S.volume); go(); });
+function detectVolume(){ for(const k in VOLUMES){ if(VOLUMES[k].photos===S.photos && VOLUMES[k].clips===S.clips) return k; } return null; }
+
+// fan-out presets
+document.querySelectorAll("[data-fan]").forEach(b => b.addEventListener("click", () => {
+  S.recipients = +b.getAttribute("data-fan");
+  document.getElementById("fanout").value = S.recipients;
+  activate("[data-fan]","data-fan",S.recipients); go();
+}));
+
+// resolution
+document.querySelectorAll("[data-res]").forEach(b => b.addEventListener("click", () => {
+  S.fullRes = b.getAttribute("data-res")==="full";
+  activate("[data-res]","data-res", S.fullRes?"full":"low"); go();
+}));
+
+// vendor + advanced prices
+document.querySelectorAll("[data-vendor]").forEach(b => b.addEventListener("click", () => {
+  S.vendor = b.getAttribute("data-vendor"); const v = VENDORS[S.vendor];
+  S.storagePerGBMonth = v.storagePerGBMonth; S.egressPerGB = v.egressPerGB;
+  document.getElementById("stoPrice").value = v.storagePerGBMonth;
+  document.getElementById("egrPrice").value = v.egressPerGB;
+  activate("[data-vendor]","data-vendor",S.vendor); go();
+}));
+on("stoPrice","input", () => { S.storagePerGBMonth = Math.max(0, num("stoPrice")||0); S.vendor = detectVendor(); activate("[data-vendor]","data-vendor",S.vendor); go(); });
+on("egrPrice","input", () => { S.egressPerGB = Math.max(0, num("egrPrice")||0); S.vendor = detectVendor(); activate("[data-vendor]","data-vendor",S.vendor); go(); });
+function detectVendor(){ for(const k in VENDORS){ if(Math.abs(VENDORS[k].storagePerGBMonth-S.storagePerGBMonth)<1e-9 && Math.abs(VENDORS[k].egressPerGB-S.egressPerGB)<1e-9) return k; } return null; }
+on("fx","input", () => { S.fx = Math.max(1, num("fx")||18.5); go(); });
+
+// byte sizes
+on("pFull","input", () => { S.pFull = Math.max(0.01, num("pFull")||4); go(); });
+on("pLow","input",  () => { S.pLow  = Math.max(0.01, num("pLow")||0.6); go(); });
+on("vFull","input", () => { S.vFull = Math.max(0.01, num("vFull")||4); go(); });
+on("vLow","input",  () => { S.vLow  = Math.max(0.01, num("vLow")||1.2); go(); });
+
+// margin panel
+on("price","input",     () => { S.price = Math.max(0, num("price")||0); go(); });
+on("allowance","input", () => { S.allowance = Math.max(1, num("allowance")||1); go(); });
+
+function on(id, ev, fn){ const el=document.getElementById(id); if(el) el.addEventListener(ev, fn); }
+function go(){ syncLabels(); render(); }
+
+// theme toggle
+const html = document.documentElement, tbtn = document.getElementById("themeToggle");
+function applyThemeLabel(){
+  const explicit = html.getAttribute("data-theme");
+  const dark = explicit ? explicit==="dark" : !matchMedia("(prefers-color-scheme: light)").matches;
+  tbtn.textContent = "Theme: " + (dark ? "dark" : "light");
+}
+tbtn.addEventListener("click", () => {
+  const explicit = html.getAttribute("data-theme");
+  const dark = explicit ? explicit==="dark" : !matchMedia("(prefers-color-scheme: light)").matches;
+  html.setAttribute("data-theme", dark ? "light" : "dark");
+  applyThemeLabel();
+});
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyThemeLabel);
+
+// Force every control to the default state on load, so a fresh render is
+// always deterministic (a browser restoring old form values can't desync it).
+function initControls(){
+  const sv = (id,v) => { const el=document.getElementById(id); if(el) el.value=v; };
+  sv("shootDays",S.shootDaysPerWeek); sv("clipLen",S.clipLengthSec);
+  sv("fanout",S.recipients); sv("viewRate",Math.round(S.viewRate*100));
+  sv("retention",S.retentionDays); sv("fleet",S.fleet);
+  sv("photosDay",S.photos); sv("clipsDay",S.clips);
+  sv("stoPrice",S.storagePerGBMonth); sv("egrPrice",S.egressPerGB); sv("fx",S.fx);
+  sv("pFull",S.pFull); sv("pLow",S.pLow); sv("vFull",S.vFull); sv("vLow",S.vLow);
+  sv("price",S.price); sv("allowance",S.allowance);
+  activate("[data-vol]","data-vol",S.volume);
+  activate("[data-fan]","data-fan",S.recipients);
+  activate("[data-res]","data-res",S.fullRes?"full":"low");
+  activate("[data-vendor]","data-vendor",S.vendor);
+}
+
+// go
+initControls();
+applyThemeLabel();
+go();
+</script>
+</body>
+</html>
