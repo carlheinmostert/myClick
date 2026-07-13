@@ -287,6 +287,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let ttl = ttlDays(for: click)
         let rootExpiresAt = UInt64(Date().addingTimeInterval(Double(ttl) * 86400).timeIntervalSince1970)
 
+        // The accountable PHOTOGRAPHER's account email (ADR-0040 §2.4), resolved at the seal boundary — the
+        // pocket record stores no PII at rest, so the publishing account resolves its own email here (auth is
+        // main-actor; keep it OFF the detached seal closure). It seals INSIDE the E2EE payload with the rest of
+        // the stamp; `nil` when signed out / offline (the stamp still seals — a marker, not court-proof).
+        let photographerEmail = await auth.currentSession()?.user.email
+
         // (b) The FRESH per-Click distribution read (async; not CPU-heavy) — on the main path.
         let distribute = await distributeByPerson(click)
 
@@ -299,6 +305,15 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // 1. The reviewed obscured rendition + face set (no Photos write, no shred). Videos return the
             // render MOVIE — never the poster (poster escape would silently flatten motion to a still).
             let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
+            // The accountable photographer's COMPLETE provenance stamp for THIS published copy (ADR-0040 §2.4):
+            // the SAME token the photographer's own develop writes (assembled from the pocket record), re-scoped
+            // to the single target Click and carrying the photographer's email. Sealed INSIDE the payload
+            // manifest below (still + video), so it travels E2EE to Click members and NEVER to the blind relay.
+            let baseStamp = try pocket.baseProvenanceStamp(for: pocketID)
+            let provenanceToken = try ProvenanceStamp
+                .forPublishedStreamCopy(base: baseStamp, targetClick: click,
+                                        photographerEmail: photographerEmail)
+                .encode()
             switch reviewed {
             case let .image(jpeg, reviewedFaces, styleToken, dof):
                 let style = styleToken.flatMap(ObscureStyle.init(token:))
@@ -333,7 +348,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     stillComponentCBOR: component,
                     observationSidecarCBOR: stillSidecar,
                     groupKey: groupKey,
-                    groupKeyVersionID: groupKeyVersionID)
+                    groupKeyVersionID: groupKeyVersionID,
+                    provenanceToken: provenanceToken)
                 return StreamCrypto.SealedBlob(
                     wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
                     faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
@@ -382,7 +398,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         videoComponentCBOR: component,
                         observationSidecarCBOR: videoSidecar,
                         groupKey: groupKey,
-                        groupKeyVersionID: groupKeyVersionID)
+                        groupKeyVersionID: groupKeyVersionID,
+                        provenanceToken: provenanceToken)
                     return StreamCrypto.SealedBlob(
                         wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
                         faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
@@ -583,7 +600,10 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             let signedURL = signed.signedURL
             let sidecarB64 = signed.faceRegionsCiphertextB64
             do {
-                let jpeg: Data = try await Task.detached(priority: .userInitiated) {
+                // Carry BOTH the plaintext media AND the sealed provenance token out of the off-main decrypt.
+                // The token was sealed INSIDE the payload manifest at publish (ADR-0040 §2.4) — it is decrypted
+                // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
+                let opened: (jpeg: Data, provenanceToken: String?) = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
                     // §11.2.1 stream-envelope-v1 path (still + video): fail loud if envelope present but open fails.
                     // Pre-break BlobCrypto stills remain openable until the destructive §11.2.1 wipe (ADR-0038).
@@ -594,27 +614,32 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         else {
                             throw StreamEnvelopeCrypto.Error.malformedTransport
                         }
-                        let opened = try StreamEnvelopeCrypto.openPublication(
+                        let publication = try StreamEnvelopeCrypto.openPublication(
                             payloadEnvelope: ciphertext,
                             sidecarEnvelope: sidecar,
                             transportWrap: wrap,
                             groupKey: groupKey)
-                        switch opened.mediaKind {
+                        // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
+                        switch publication.mediaKind {
                         case 0:
-                            return try StreamStillWire.decodeStillComponentJPEG(opened.mediaComponentCBOR)
+                            return (try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
+                                    publication.provenanceToken)
                         case 1:
-                            return opened.mediaComponentCBOR
+                            return (publication.mediaComponentCBOR, publication.provenanceToken)
                         default:
                             throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
                         }
                     }
                     // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
                     // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the
-                    // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline.
-                    return try StreamCrypto.decryptWithGroupKey(
+                    // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline. Legacy
+                    // pre-break BlobCrypto stills carry no sealed stamp — nil, never the recipient's identity.
+                    let jpeg = try StreamCrypto.decryptWithGroupKey(
                         ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey)
+                    return (jpeg, nil)
                 }.value
-                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
+                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
+                                               decryptedJPEG: opened.jpeg, provenanceToken: opened.provenanceToken)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
                 Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
