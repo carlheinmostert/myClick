@@ -204,6 +204,15 @@ final class StreamGridLayout: UICollectionViewLayout {
     private func prepareFeedZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let rowSpacing: CGFloat = 12
+        // CONTINUOUS 1-up SHRINK (X59 — the pinch dead-zone fix): the single feed photo is no longer pinned at the
+        // full `feedWidth` regardless of the pinch. Its width rides the SAME continuous `cellSize` ramp the grid
+        // reads, so from the Feed floor (pos 0 => exactly `feedWidth`, unchanged at rest) it shrinks SMOOTHLY as you
+        // pinch out and reaches the 2-column cell width `(feedWidth - spacing)/2` EXACTLY where `continuousColumns`
+        // crosses 2 — so the 1-up flows seamlessly into the 2-up masonry with no static hold and no width jump. The
+        // photo is CENTRED in the content width (growing side margins) as it shrinks, like Apple Photos' 1-up.
+        let oneUpWidth = min(feedWidth,
+                             StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth))
+        let xInset = hInset + max(0, (feedWidth - oneUpWidth) / 2)
         var y = topInset
         var laidOutAny = false
         for (section, rawCount) in itemCounts.enumerated() {
@@ -211,9 +220,9 @@ final class StreamGridLayout: UICollectionViewLayout {
             for item in 0..<count {
                 let indexPath = IndexPath(item: item, section: section)
                 // TRUE-ASPECT 1-up: height = width / aspect (aspect = w/h). Unknown aspect => 1:1 square.
-                let cellHeight = feedWidth / aspect(at: indexPath)
+                let cellHeight = oneUpWidth / aspect(at: indexPath)
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attrs.frame = CGRect(x: hInset, y: y, width: feedWidth, height: cellHeight)
+                attrs.frame = CGRect(x: xInset, y: y, width: oneUpWidth, height: cellHeight)
                 itemAttributes[indexPath] = attrs
                 y += cellHeight + rowSpacing
                 laidOutAny = true
@@ -334,8 +343,18 @@ final class StreamGridLayout: UICollectionViewLayout {
         let topInset: CGFloat = 10
         let cols = max(1, columns)
         let spacing = StreamLayoutEstimate.cellSpacing
-        // Column width: the content width split into `cols` columns with `spacing` gutters between them.
-        let colWidth = (feedWidth - CGFloat(cols - 1) * spacing) / CGFloat(cols)
+        // Column width: the content width split into `cols` columns with `spacing` gutters between them. At cols==1
+        // the single column rides the SAME continuous `cellSize` ramp as the feed 1-up (X59 — the pinch dead-zone
+        // fix), so the lone photo keeps SHRINKING as you pinch past the Feed floor instead of holding at full width
+        // until 2 columns floor in; it reaches `(feedWidth - spacing)/2` exactly where `continuousColumns` crosses 2,
+        // so it flows seamlessly into this same masonry at cols==2. At cols>=2 the justified full-width split is
+        // UNCHANGED (the 2-up masonry the crop-relax design ships).
+        let colWidth = cols == 1
+            ? min(feedWidth, StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth))
+            : (feedWidth - CGFloat(cols - 1) * spacing) / CGFloat(cols)
+        // Centre the packed columns in the content width. For cols>=2 the justified split fills the width exactly, so
+        // this inset is 0 (unchanged); at cols==1 the shrinking photo gets growing side margins (centred 1-up).
+        let rowInset = max(0, (feedWidth - (CGFloat(cols) * colWidth + CGFloat(cols - 1) * spacing)) / 2)
 
         // ONE continuous masonry over the WHOLE feed: a single set of column bottoms (NOT reset per section), so a
         // section boundary is invisible — the next photo drops into the shortest column wherever the run is.
@@ -347,7 +366,7 @@ final class StreamGridLayout: UICollectionViewLayout {
                 let shortest = columnBottoms.firstIndex(of: columnBottoms.min() ?? 0) ?? 0
                 let indexPath = IndexPath(item: item, section: section)
                 let cellHeight = colWidth / aspect(at: indexPath)   // unknown aspect => 1:1 square
-                let x = hInset + CGFloat(shortest) * (colWidth + spacing)
+                let x = hInset + rowInset + CGFloat(shortest) * (colWidth + spacing)
                 let cellY = topInset + columnBottoms[shortest]
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                 attrs.frame = CGRect(x: x, y: cellY, width: colWidth, height: cellHeight)

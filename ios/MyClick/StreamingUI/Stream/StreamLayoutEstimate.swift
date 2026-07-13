@@ -181,9 +181,14 @@ enum StreamLayoutEstimate {
             return blockHeight(memberCount: memberCount, feedWidth: feedWidth, isFeedLevel: isFeedLevel,
                                rungPosition: pos)
         }
-        // <=2 columns — the MASONRY estimate. Column width mirrors `prepareMasonryGridZone` exactly.
+        // <=2 columns — the MASONRY estimate. Column width mirrors `prepareMasonryGridZone` exactly, INCLUDING the
+        // cols==1 continuous-shrink ramp (X59 — the pinch dead-zone fix): the lone-photo column rides
+        // `cellSize(forRungPosition:feedWidth:)`, so the spine's pre-measurement height tracks the shrinking 1-up
+        // instead of a full-width block (keeps the spine <-> block 1:1 invariant across the whole 1-up shrink).
         let safeCols = max(1, cols)
-        let colWidth = (feedWidth - CGFloat(safeCols - 1) * cellSpacing) / CGFloat(safeCols)
+        let colWidth = safeCols == 1
+            ? min(feedWidth, cellSize(forRungPosition: pos, feedWidth: feedWidth))
+            : (feedWidth - CGFloat(safeCols - 1) * cellSpacing) / CGFloat(safeCols)
         let count = max(1, memberCount)
         let rows = Int((Double(count) / Double(safeCols)).rounded(.up))
         let safeRows = max(1, rows)
