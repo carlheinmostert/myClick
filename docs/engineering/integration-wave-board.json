@@ -1246,6 +1246,12 @@
               "text": "",
               "status": "To test",
               "notes": "build 1708 — video render fails loud instead of hanging"
+            },
+            {
+              "id": "X43",
+              "text": "",
+              "status": "To test",
+              "notes": "build 1708 — L1-expand one clean shape"
             }
           ],
           "stack": {
@@ -1449,7 +1455,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "952815b0",
+      "tip": "8942a940",
       "deviceBuild": null
     }
   ],
