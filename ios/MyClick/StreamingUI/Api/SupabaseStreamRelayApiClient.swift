@@ -626,38 +626,48 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
                 let opened: (jpeg: Data, provenanceToken: String?) = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
-                    // §11.2.1 stream-envelope-v1 path (still + video): fail loud if envelope present but open fails.
-                    // Pre-break BlobCrypto stills remain openable until the destructive §11.2.1 wipe (ADR-0038).
-                    if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext) {
-                        guard let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
-                              let sidecarB64,
-                              let sidecar = Data(base64Encoded: sidecarB64, options: .ignoreUnknownCharacters)
-                        else {
-                            throw StreamEnvelopeCrypto.Error.malformedTransport
-                        }
-                        let publication = try StreamEnvelopeCrypto.openPublication(
-                            payloadEnvelope: ciphertext,
-                            sidecarEnvelope: sidecar,
-                            transportWrap: wrap,
-                            groupKey: groupKey)
-                        // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
-                        switch publication.mediaKind {
-                        case 0:
-                            return (try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
-                                    publication.provenanceToken)
-                        case 1:
-                            return (publication.mediaComponentCBOR, publication.provenanceToken)
-                        default:
-                            throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
+                    // Legacy pre-break BlobCrypto open (still or video): the SAME pure-symmetric unwrap+open as
+                    // `StreamCrypto.open` (#549) — one home for the wrap-decode + `BlobCrypto` steps so this
+                    // off-main path and `open` cannot drift. Pre-envelope publications stay openable until the
+                    // destructive §11.2.1 wipe (ADR-0038) and carry no sealed stamp — nil, never the recipient's.
+                    func openLegacy() throws -> (jpeg: Data, provenanceToken: String?) {
+                        (try StreamCrypto.decryptWithGroupKey(
+                            ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey), nil)
+                    }
+                    // §11.2.1 stream-envelope-v1 path (still + video). `looksLikeEnvelope` is a 1-byte CBOR-major
+                    // HINT, not a hard gate (X69 candidate a): a legacy BlobCrypto blob whose first byte collides
+                    // with the CBOR map major type used to dead-end in the envelope opener (CBOR `truncated`/
+                    // `unsupported` on its 60-byte wrap). So TRY the envelope open, and on ANY failure FALL BACK
+                    // to the legacy open. A genuine envelope that ALSO fails legacy surfaces its original envelope
+                    // error. AES-GCM is authenticated, so a wrong-path open can only fail, never mis-decode.
+                    if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext),
+                       let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
+                       let sidecarB64,
+                       let sidecar = Data(base64Encoded: sidecarB64, options: .ignoreUnknownCharacters) {
+                        do {
+                            let publication = try StreamEnvelopeCrypto.openPublication(
+                                payloadEnvelope: ciphertext,
+                                sidecarEnvelope: sidecar,
+                                transportWrap: wrap,
+                                groupKey: groupKey)
+                            // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
+                            switch publication.mediaKind {
+                            case 0:
+                                return (try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
+                                        publication.provenanceToken)
+                            case 1:
+                                return (publication.mediaComponentCBOR, publication.provenanceToken)
+                            default:
+                                throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
+                            }
+                        } catch {
+                            // Mis-identified legacy blob (1-byte collision) or a broken envelope: try legacy; if
+                            // that ALSO fails, the blob really is an undecryptable envelope — surface THAT error.
+                            if let legacy = try? openLegacy() { return legacy }
+                            throw error
                         }
                     }
-                    // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
-                    // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the
-                    // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline. Legacy
-                    // pre-break BlobCrypto stills carry no sealed stamp — nil, never the recipient's identity.
-                    let jpeg = try StreamCrypto.decryptWithGroupKey(
-                        ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey)
-                    return (jpeg, nil)
+                    return try openLegacy()
                 }.value
                 Self.pinpointDiag("blob=\(blobID.uuidString.prefix(8)) keyBranch=\(keyBranch) blobGkvID=\(gkvID.uuidString.prefix(8)) result=OK bytes=\(opened.jpeg.count)")
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
