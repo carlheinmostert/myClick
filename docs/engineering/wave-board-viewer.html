@@ -1550,7 +1550,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "PRICING done+on main (model, ADR-0041 R2, ADR-0042 Flow, brief §4). PROTOCOL §11 pre-signed (residual ticket-refs sweep owed). RECOVERY done: streaming SQL control-plane homed to git on chore/home-streaming-backend-from-staging (5a18ca32, 20 migrations, capture-of-record; NOT merged). Edge fn deferred to X69 (feat/rats-and-mice, canonical v7 + 0073, deployed). OWED: git↔DB migration-numbering reconciliation; R2 build on X69 v7 (needs Cloudflare acct); school/§14 revenue; brief PDF (stale v2.4).",
+          "notes": "#1 MIGRATION RECONCILIATION DONE (non-destructive): 13 pure-integer streaming migrations 0039-0051 homed verbatim from deployed staging into git's replay folder (commit 982708f3 + README note 6cb8dbce), pushed to feat/flow-allowance UNMERGED. schema_migrations untouched; nothing re-applied. 3 'strays' NOT backfilled (git 0067/0009/0031 already reproduce them). X69 keeps 0073 + the final fetch_stream_blob_ciphertext (my batch ordered ahead). ADR-0043 landing on main + Library. Static-verified (no forward refs, idempotent, pure-int versions); full db-reset replay optional (needs Docker). Pre-existing dup-0065 filed as its own issue. OWED (GO): #2 R2 blob-storage migration plan on X69 v7 (Cloudflare acct EXISTS per Carl); #3 PROTOCOL S11 ticket-ref sweep, school/S14 revenue re-projection, brief PDF (stale v2.4).",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md"
         }
@@ -1571,7 +1571,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5ea92011",
+      "tip": "b3a49f6e",
       "deviceBuild": null
     }
   ],
