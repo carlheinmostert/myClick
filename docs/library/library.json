@@ -566,6 +566,11 @@
           "desc": "Why video develop crawls (measured: the recognise pass is 80–92% of develop time, ~200 ms/frame) and the fail-closed fix — cheap detect every frame, sampled identification, downscaled detection. Proposed; bench-gated."
         },
         {
+          "file": "docs/design/live-photo-stream-support-spec.md",
+          "title": "Live Photo → Stream: full-support design",
+          "desc": "Atomic live-aggregate wire schema (new media-kind) to share a Live Photo to a Click and receive a real tap-and-hold Live Photo — one still + one paired movie, obscured whole-pair, provenance baked into both, both-or-nothing atomicity. Rides the existing key hierarchy unchanged; protocol amendment first."
+        },
+        {
           "file": "docs/implementation-plan.md",
           "title": "Implementation plan & tracker",
           "desc": "The living, cross-session source of truth for build progress."
