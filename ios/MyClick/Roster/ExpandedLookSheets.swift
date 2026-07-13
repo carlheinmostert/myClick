@@ -56,10 +56,6 @@ struct ExpandedLookSheets: View {
     /// Dismiss the sheet (the parent clears `expandedCell`).
     let onClose: () -> Void
 
-    /// The remove-taught confirmation (destructive, honest wording) on the expanded two-up. Local to the
-    /// sheet: it gates the `onRemoveTaught` callback, so it is pure presentation and never leaves the view.
-    @State private var confirmRemoveTaught = false
-
     var body: some View {
         if let sweep = cell.sweep, let taught = cell.taught {
             contestedTwoUpSheet(cell, sweep: sweep, taught: taught)
@@ -153,13 +149,15 @@ struct ExpandedLookSheets: View {
                 }
                 seatColumn(seat: taught,
                            caption: "Taught · \(Self.plainDate(taught.capturedAt) ?? "date not recorded")") {
-                    Button(role: .destructive) {
-                        confirmRemoveTaught = true
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                            .font(.footnote)
-                    }
-                    .buttonStyle(.bordered)
+                    // X45 — arm-then-confirm IN PLACE (no modal popup): the button morphs to "Tap again",
+                    // a second tap crypto-shreds the taught crop. Compact form keeps the seat column tight.
+                    InlineConfirmButton(
+                        title: "Remove",
+                        systemImage: "trash",
+                        confirmVerb: "remove",
+                        compact: true,
+                        accessibilityID: "remove-taught",
+                        action: { onRemoveTaught(taught) })
                 }
             }
             .padding(.horizontal, 24)
@@ -171,13 +169,8 @@ struct ExpandedLookSheets: View {
                 .padding(.bottom, 16)
         }
         .presentationDetents([.medium])
-        .confirmationDialog("Remove this taught look? Its picture is deleted.",
-                            isPresented: $confirmRemoveTaught, titleVisibility: .visible) {
-            Button("Remove taught look", role: .destructive) {
-                onRemoveTaught(taught)
-            }
-            Button("Cancel", role: .cancel) {}
-        }
+        // X45 — the taught-remove confirms IN PLACE now (the compact arm-then-confirm button in the taught
+        // seat column), so there is no modal confirmation dialog here.
         // A FAILED removal fails loud (no silent fallback): the look is still on file and we say so.
         .alert("Couldn't remove this look",
                isPresented: Binding(get: { removeFailure != nil },

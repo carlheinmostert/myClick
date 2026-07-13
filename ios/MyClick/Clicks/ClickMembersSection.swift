@@ -128,7 +128,8 @@ struct ClickMembersSubscreen: View {
     /// section folded IN here: minting is the Members "Add" action (#5).
     @State private var inviteToken: String?
     @State private var inviteFailure: String?
-    @State private var confirmRevoke = false
+    // X45 — the invite REVOKE arm-then-confirms inline (no modal dialog), so its old `confirmRevoke` flag
+    // is gone; `runRevoke()` is called directly from the inline confirm row.
     @State private var isCreatingInvite = false
     /// Drives the mandatory photographer-role disclosure (ADR-0025). The "Request to be a photographer" button
     /// opens it rather than requesting silently, so the viewer is told — before they opt in — that their account
@@ -187,7 +188,13 @@ struct ClickMembersSubscreen: View {
                                                              inviterName: inviterDisplayName)) {
                         Label("Share invite", systemImage: "square.and.arrow.up")
                     }
-                    Button("Revoke this invite", role: .destructive) { confirmRevoke = true }
+                    // X45 — arm-then-confirm INLINE (no modal popup): first tap arms, second tap revokes.
+                    InlineConfirmButton(
+                        title: "Revoke this invite",
+                        confirmVerb: "revoke",
+                        message: "The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.",
+                        accessibilityID: "revoke-invite",
+                        action: { runRevoke() })
                 } footer: {
                     Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
                         .onFrostedBackdrop()
@@ -329,15 +336,9 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.decisionFailure ?? "")
         }
-        // REVOKE INVITE confirm — honest about the one-sided effect: it stops NEW joins, it does not
-        // remove anyone already in (revocation is forward-only).
-        .confirmationDialog("Revoke this invite?",
-                            isPresented: $confirmRevoke, titleVisibility: .visible) {
-            Button("Revoke", role: .destructive) { runRevoke() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.")
-        }
+        // X45 — REVOKE INVITE confirms INLINE now (the arm-then-confirm row above), so there is no modal
+        // confirmation dialog. The photographer-email disclosure below is a NON-destructive consent gate
+        // (it discloses, then sends a request), so it deliberately stays a dialog.
         // PHOTOGRAPHER EMAIL DISCLOSURE (ADR-0025) — the mandatory, non-silent opt-in. Shown when the viewer taps
         // "Request to be a photographer", BEFORE the request is sent: they're told plainly that their account
         // email is written into every photo they take. Confirming sends the request; cancelling does nothing.

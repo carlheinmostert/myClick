@@ -75,9 +75,6 @@ struct PersonDetailView: View {
     @State private var newLookName = ""
     /// A FAILED taught-look removal, surfaced loudly (never silently): nil = no failure pending.
     @State private var removeFailure: String?
-    /// The "Remove this look" confirmation (item B) — prune the SELECTED named variant set whole, keeping
-    /// the bare set and every other look. Shown only for a variant set; never for the protected bare base.
-    @State private var confirmRemoveLook = false
     /// A FAILED look removal, surfaced loudly (never silently): nil = no failure pending. Distinct from
     /// `removeFailure` (the taught-seat removal) so the two destructive paths never cross wires.
     @State private var removeLookFailure: String?
@@ -226,12 +223,15 @@ struct PersonDetailView: View {
                 // foundation and is NOT removable here (to redo it you Recapture; to drop everything you
                 // "Remove from roster" below). Destructive, with an honest confirm that names the shred.
                 if !selectedSet.isBase {
-                    Button(role: .destructive) {
-                        confirmRemoveLook = true
-                    } label: {
-                        Label("Remove this look", systemImage: "trash")
-                    }
-                    .accessibilityIdentifier("remove-this-look")
+                    // X45 — arm-then-confirm INLINE (no modal popup): first tap arms the row (it names the
+                    // shred beneath), a second tap prunes the look. Reads `removeLookDialogMessage` for copy.
+                    InlineConfirmButton(
+                        title: "Remove this look",
+                        systemImage: "trash",
+                        confirmVerb: "remove",
+                        message: removeLookDialogMessage,
+                        accessibilityID: "remove-this-look",
+                        action: { removeSelectedLook() })
                 }
             } header: {
                 // K9: explicit header closure (matching the "Face" section above) so this legible-header
@@ -362,16 +362,8 @@ struct PersonDetailView: View {
                                onRemoveTaught: { seat in removeTaughtCapture(seat) },
                                onClose: { expandedCell = nil })
         }
-        // REMOVE THIS LOOK confirm (item B): honest, founder-voice wording that names the shred and what
-        // survives. The destructive button reads "Remove look"; Cancel is the safe default. The title/message
-        // name the selected variant, its picture count, and that the bare set + other looks stay on the person.
-        .confirmationDialog(removeLookDialogTitle,
-                            isPresented: $confirmRemoveLook, titleVisibility: .visible) {
-            Button("Remove look", role: .destructive) { removeSelectedLook() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(removeLookDialogMessage)
-        }
+        // REMOVE THIS LOOK confirms INLINE now (X45): the row arms-then-confirms in place (see the compass
+        // section's `InlineConfirmButton`, which shows `removeLookDialogMessage` while armed) — no modal.
         // A FAILED look removal fails loud (no silent fallback): the look is still on file and we say so.
         .alert("Couldn't remove this look",
                isPresented: Binding(get: { removeLookFailure != nil },
@@ -462,14 +454,6 @@ struct PersonDetailView: View {
     }
 
     // MARK: - Remove this look (item B: prune a whole named-variant set, keep the bare set + other looks)
-
-    /// The confirm title for "Remove this look", naming the selected variant in the founder voice, e.g.
-    /// "Remove the Glasses look?". Capitalised to read as the named look. Empty-safe (the row is only shown
-    /// for a variant set, so `selectedSet.variant` is non-nil there; this falls back gracefully regardless).
-    private var removeLookDialogTitle: String {
-        guard let variant = selectedSet.variant else { return "Remove this look?" }
-        return "Remove the \(variant.capitalized) look?"
-    }
 
     /// The confirm message for "Remove this look": honest about the shred (its pictures are deleted from
     /// THIS phone) and honest about what survives (the bare set and any other looks stay on the person).
