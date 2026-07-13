@@ -1080,7 +1080,12 @@ struct StreamGridView: UIViewRepresentable {
             #if DEBUG || MYCLICK_DEVELOPER
             StreamScrollPerfProbe.shared.begin("pinch")
             #endif
-            livePinchScale = model.zoomScale
+            // X59 snap (Carl 2026-07-13): a fresh pinch during the settle-snap animation TAKES OVER — cancel the
+            // snap and keep the live scale where the animation had reached (don't reseed from the not-yet-committed
+            // `model.zoomScale`, which still holds the pre-gesture value until `settleZoom` runs).
+            let wasSnapping = snapLink != nil
+            cancelSnapAnimation()
+            if !wasSnapping { livePinchScale = model.zoomScale }
             model.beginGridPinch()
             // Sample the start zone ONCE — at the floor the gesture sits ON the boundary (may cross into Focus);
             // above the floor it is a browse gesture (confined, clamps at the floor).
@@ -1102,10 +1107,82 @@ struct StreamGridView: UIViewRepresentable {
             pinchStartZone = nil
             firedBoundaryHaptic = false
             crossedToFocusThisGesture = false
-            focalAnchorIndexPath = nil    // no anchoring outside a live pinch — a fresh gesture re-captures
-            focalAnchorScreenY = nil
-            settleZoom()
-            model.endGridPinch()
+            // X59 SNAP-TO-GRID ON RELEASE (Carl 2026-07-13 — reinstating a settle-snap, but to whole COLUMNS, not
+            // ladder rungs). Continuous while the fingers move; on lift-off ease to the nearest whole-column grid so
+            // it never rests on a half-column with a clipped trailing thumb. The focal anchor stays pinned THROUGH
+            // the animation (cleared in `stepSnapAnimation` on completion) so the photo under the fingers doesn't
+            // drift as it settles. A target within a hair of the current scale (already whole, or parked in Focus at
+            // the floor) skips the animation and settles at once.
+            if let target = nearestWholeColumnScale(), abs(target - livePinchScale) > 0.001 {
+                beginSnapAnimation(to: target)
+            } else {
+                focalAnchorIndexPath = nil    // no anchoring outside a live pinch — a fresh gesture re-captures
+                focalAnchorScreenY = nil
+                settleZoom()
+                model.endGridPinch()
+            }
+        }
+
+        // MARK: X59 settle-snap to the nearest whole-column grid
+
+        /// A `CADisplayLink` driving the release settle-snap. Non-nil ONLY while the snap is animating; a fresh
+        /// `.began` or the snap's own completion invalidates it.
+        private var snapLink: CADisplayLink?
+        private var snapStart: CFTimeInterval = 0
+        private var snapFromScale: CGFloat = StreamZoomScale.minScale
+        private var snapToScale: CGFloat = StreamZoomScale.minScale
+        private let snapDuration: CFTimeInterval = 0.24
+
+        /// The continuous scale whose flow-in layout lands EXACTLY on the NEAREST whole column count to where the
+        /// pinch left off — the settle-snap target. `nil` when there is no collection view yet. At the Feed floor
+        /// the nearest whole count is 1, so this returns ~`minScale` (a no-op snap that leaves the 1-up untouched).
+        private func nearestWholeColumnScale() -> CGFloat? {
+            guard let cv = collectionView else { return nil }
+            let feedWidth = max(0, cv.bounds.width - StreamView.contentHPadding * 2)
+            guard feedWidth > 0 else { return nil }
+            let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: livePinchRungPosition)
+            let k = max(1, Int(c.rounded()))
+            let pos = StreamLayoutEstimate.rungPosition(forColumns: k, feedWidth: feedWidth)
+            return StreamZoomScale.scale(forRungPosition: pos)
+        }
+
+        /// Start the settle-snap: ease `livePinchScale` from where the fingers left it to the nearest whole-column
+        /// `target` over `snapDuration` (ease-out cubic), reflowing the grid every frame so the thumbs glide into a
+        /// clean grid. The grid-pinch gate stays CLOSED (we defer `model.endGridPinch()` to the animation's final
+        /// frame) so `updateUIView` doesn't fight the animation, and the focal anchor stays pinned through the settle.
+        private func beginSnapAnimation(to target: CGFloat) {
+            cancelSnapAnimation()
+            snapFromScale = livePinchScale
+            snapToScale = target
+            snapStart = CACurrentMediaTime()
+            let link = CADisplayLink(target: self, selector: #selector(stepSnapAnimation))
+            link.add(to: .main, forMode: .common)
+            snapLink = link
+        }
+
+        /// One frame of the settle-snap. On the final frame it clears the focal anchor, commits the snapped scale
+        /// into the model (`settleZoom`), and REOPENS the grid-pinch gate (`endGridPinch`) — the same lift-off
+        /// bookkeeping the no-snap path did inline, now deferred to the end of the animation.
+        @objc private func stepSnapAnimation() {
+            let elapsed = CACurrentMediaTime() - snapStart
+            let t = snapDuration > 0 ? min(1, elapsed / snapDuration) : 1
+            let eased = 1 - pow(1 - CGFloat(t), 3)     // ease-out cubic
+            livePinchScale = snapFromScale + (snapToScale - snapFromScale) * eased
+            gridLayout?.rungPosition = livePinchRungPosition
+            reflowLayoutForZoomTick()
+            if t >= 1 {
+                cancelSnapAnimation()
+                focalAnchorIndexPath = nil
+                focalAnchorScreenY = nil
+                settleZoom()
+                model.endGridPinch()
+            }
+        }
+
+        /// Tear down the snap display link — on completion, or when a fresh pinch takes over. Idempotent.
+        private func cancelSnapAnimation() {
+            snapLink?.invalidate()
+            snapLink = nil
         }
 
         /// Route ONE pinch tick through the zoom gate and apply it. The start zone (sampled once on `.began`,

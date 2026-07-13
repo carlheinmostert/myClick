@@ -158,11 +158,13 @@ final class StreamGridLayout: UICollectionViewLayout {
         let sectionCount = collectionView.numberOfSections
         let itemCounts = (0..<sectionCount).map { collectionView.numberOfItems(inSection: $0) }
 
-        if isFeedZone {
-            prepareFeedZone(itemCounts: itemCounts, feedWidth: feedWidth, hInset: hInset, width: width)
-        } else {
-            prepareGridZone(itemCounts: itemCounts, feedWidth: feedWidth, hInset: hInset, width: width)
-        }
+        // X59 (continuous flow-in + snap, Carl 2026-07-13): ONE continuous flow-in layout across the WHOLE zoom
+        // range — square thumbs of the continuous `cellSize` ramp laid out CONTIGUOUSLY, so as you pinch the photos
+        // shrink and the next ones SLIDE IN from the trailing edge (no centred-1up black margins, no per-column
+        // step — the column count is continuous). The pinch handler snaps to a whole-column grid on release. The old
+        // feed-1up / masonry / justified-square split (`prepareFeedZone` / `prepareGridZone`) is SUPERSEDED by this
+        // and retained below only for reference while the flow-in feel is tuned.
+        prepareFlowIn(itemCounts: itemCounts, feedWidth: feedWidth, hInset: hInset, width: width)
 
         // Fold the just-computed frames into the per-section unions (#608). Done ONCE per `prepare()` — a
         // layout pass — so the per-scroll-frame reader (`sectionRect(at:)`) is a plain array lookup. Derived
@@ -184,6 +186,41 @@ final class StreamGridLayout: UICollectionViewLayout {
             }
             return true
         }(), "StreamGridLayout vended an item with no attribute — section/zone desync (overlap-bug guard)")
+    }
+
+    /// X59 CONTINUOUS FLOW-IN (Carl 2026-07-13) — the single grid-zoom layout across the WHOLE range. Square thumbs
+    /// of edge `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` (the SAME continuous size ramp the size
+    /// axis already rides, so the zoom stays as smooth as the 1-up shrink Carl signed off) are laid CONTIGUOUSLY
+    /// left-to-right at `pitch = cellEdge + spacing`. A row wraps when the next thumb would START past the content
+    /// edge; the LAST thumb on a row runs past `feedWidth` and is clipped by the collection view's bounds — so as
+    /// you pinch OUT the thumbs shrink and the next photo SLIDES IN from the right (no black margins, no per-column
+    /// step, the column count is continuous). Because `cellEdge == cellSize` and `continuousColumns ==
+    /// (feedWidth+spacing)/(cellSize+spacing)`, a rung position whose `continuousColumns` is a whole number K lands
+    /// EXACTLY K full thumbs across with a clean right edge — which is what the pinch handler snaps to on release.
+    /// `computedContentSize.width` stays the collection view width, so the clipped trailing thumb never adds
+    /// horizontal scroll. Overlap-free by construction (a plain contiguous grid — no LERP through occupied cells).
+    private func prepareFlowIn(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
+        let topInset: CGFloat = 10
+        let spacing = StreamLayoutEstimate.cellSpacing
+        let cellEdge = max(1, StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth))
+        let pitch = cellEdge + spacing
+        var x: CGFloat = 0
+        var y: CGFloat = topInset
+        var maxBottom: CGFloat = topInset
+        for (section, rawCount) in itemCounts.enumerated() {
+            let count = max(0, rawCount)
+            for item in 0..<count {
+                let indexPath = IndexPath(item: item, section: section)
+                let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                attrs.frame = CGRect(x: hInset + x, y: y, width: cellEdge, height: cellEdge)
+                itemAttributes[indexPath] = attrs
+                maxBottom = max(maxBottom, attrs.frame.maxY)
+                x += pitch
+                if x >= feedWidth - 0.5 { x = 0; y += cellEdge + spacing }
+            }
+        }
+        let bottomInset: CGFloat = 80     // clearance for the floating pill, as the eager feed reserves
+        computedContentSize = CGSize(width: width, height: maxBottom + bottomInset)
     }
 
     /// FEED zone (1-up) — full-width cells, one per row, at the photo's TRUE ASPECT (true-aspect crop-relax,

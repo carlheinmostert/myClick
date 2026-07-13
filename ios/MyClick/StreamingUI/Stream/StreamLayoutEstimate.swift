@@ -82,6 +82,24 @@ enum StreamLayoutEstimate {
     static func cellSize(forRung rung: Int) -> CGFloat {
         cellSize(forRungPosition: CGFloat(rung))
     }
+
+    /// The INVERSE of `continuousColumns` (X59 snap-to-grid, Carl 2026-07-13): the continuous `rungPosition` whose
+    /// flow-in layout lands EXACTLY `columns` whole thumbs across `feedWidth`. On pinch release the grid snaps to
+    /// the nearest whole column count; this returns the scale-position to animate to. Derived by inverting the
+    /// log-linear `cellSize` ramp: `continuousColumns == K` needs `cellSize == (feedWidth+spacing)/K - spacing`, and
+    /// `cellSize(pos) = ceiling·(minCell/ceiling)^(pos/coarsest)` inverts to `pos = coarsest·ln(target/ceiling) /
+    /// ln(minCell/ceiling)`. `columns == 1` yields `pos == 0` (the Feed floor / 1-up). Clamped to `[0, coarsest]`.
+    static func rungPosition(forColumns columns: Int, feedWidth: CGFloat) -> CGFloat {
+        let coarsest = max(1, CGFloat(BucketLadder.count - 1))
+        let k = max(1, columns)
+        let ceiling = max(cell, feedWidth)
+        guard ceiling > minCell else { return 0 }
+        let targetCell = max(minCell, min(ceiling, (feedWidth + cellSpacing) / CGFloat(k) - cellSpacing))
+        let den = log(Double(minCell / ceiling))
+        guard den != 0 else { return 0 }
+        let pos = Double(coarsest) * (log(Double(targetCell / ceiling)) / den)
+        return max(0, min(coarsest, CGFloat(pos)))
+    }
     /// The big-photo feed ROW height estimate (Feed level): a ~full-width 4:3 photo. Only the RELATIVE weight
     /// matters at the Feed level (every row is one member, so all weights are equal) — the absolute value is
     /// immaterial, but a sane default keeps the math non-degenerate before measurement.
