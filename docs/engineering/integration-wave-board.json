@@ -1362,7 +1362,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pricing arc COMPLETE on main: Flow cost model (cdfbf376), ADR-0041 R2 storage (da2f8bb5), ADR-0042 Flow pricing (f0895f8c), brief §4 rewritten to Flow model v2.9 (02a49122). Model: quality never gated; Streaming R49 + Photographer R99 (incl 200GB Flow); value-meter charged to publisher at link-handoff; prepaid roll-over packs flat R0.50/GB; no free tier, family shares one licence. OWED: brief PDF regen (no in-repo builder; md v2.9 vs PDF v2.4 pre-existing skew), school/bulk seat pricing off R99, brief §14 revenue re-projection (+ new parent-Streaming revenue line). Next: R2 build (post-v1.0).",
+          "notes": "PRICING done+on main (model, ADR-0041 R2, ADR-0042 Flow, brief §4). PROTOCOL §11 pre-signed (residual ticket-refs sweep owed). RECOVERY done: streaming SQL control-plane homed to git on chore/home-streaming-backend-from-staging (5a18ca32, 20 migrations, capture-of-record; NOT merged). Edge fn deferred to X69 (feat/rats-and-mice, canonical v7 + 0073, deployed). OWED: git↔DB migration-numbering reconciliation; R2 build on X69 v7 (needs Cloudflare acct); school/§14 revenue; brief PDF (stale v2.4).",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -1382,7 +1382,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6166c9d8",
+      "tip": "d249f05d",
       "deviceBuild": null
     }
   ],
