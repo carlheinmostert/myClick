@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 
 // MARK: - StreamGridView — the UICollectionView-backed Stream grid (Stream grid rebuild, Slices 0 + 1)
 //
@@ -172,6 +173,10 @@ struct StreamGridView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UICollectionView, context: Context) {
+        #if DEBUG || MYCLICK_DEVELOPER
+        let _probeT0 = StreamScrollPerfProbe.shared.isScrolling ? CACurrentMediaTime() : nil
+        defer { if let t = _probeT0 { StreamScrollPerfProbe.shared.recordUpdate(ms: (CACurrentMediaTime() - t) * 1000) } }
+        #endif
         // SwiftUI re-runs this on EVERY `@Published` mutation of the `@ObservedObject` model — including pure
         // background churn that does NOT change the item/section set (a decrypt landing, the ~1 Hz `viewTimes`
         // tick, a selection / peek / selectMode flip, a `status` flash, a per-tick `zoomScale`). So we keep the
@@ -700,6 +705,10 @@ struct StreamGridView: UIViewRepresentable {
         // PRIVACY: pure on-device UI — `scrollViewDidScroll` reads only laid-out frames + the model's in-memory
         // decrypt supply; no protocol, no server field, nothing synced.
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            #if DEBUG || MYCLICK_DEVELOPER
+            let _probeT0 = StreamScrollPerfProbe.shared.isScrolling ? CACurrentMediaTime() : nil
+            defer { if let t = _probeT0 { StreamScrollPerfProbe.shared.recordHandler(ms: (CACurrentMediaTime() - t) * 1000) } }
+            #endif
             // X59 — while a grid pinch is live the focal-anchor re-pin drives `setContentOffset` every tick, which
             // echoes through here. Skip BOTH spine publishes for the gesture's life (same shape as the
             // `feedIsScrolling` defer below); they run once on `.ended` via `settleZoom`'s `publishSpineState`.
@@ -711,6 +720,9 @@ struct StreamGridView: UIViewRepresentable {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             model.setFeedScrolling(true)
+            #if DEBUG || MYCLICK_DEVELOPER
+            StreamScrollPerfProbe.shared.beginScroll()
+            #endif
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -718,6 +730,9 @@ struct StreamGridView: UIViewRepresentable {
                 model.setFeedScrolling(false)
                 flushScrollPublish(scrollView)
                 publishVisibleBlocks(scrollView)
+                #if DEBUG || MYCLICK_DEVELOPER
+                StreamScrollPerfProbe.shared.endScroll()
+                #endif
             }
         }
 
@@ -725,6 +740,9 @@ struct StreamGridView: UIViewRepresentable {
             model.setFeedScrolling(false)
             flushScrollPublish(scrollView)
             publishVisibleBlocks(scrollView)
+            #if DEBUG || MYCLICK_DEVELOPER
+            StreamScrollPerfProbe.shared.endScroll()
+            #endif
         }
 
         /// FEED → THUMB (the auto-track half). Maps the collection view's live scroll offset onto the spine's
