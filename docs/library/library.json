@@ -548,6 +548,11 @@
           "file": "docs/adr/0041-encrypted-blobs-on-cloudflare-r2.md",
           "title": "ADR 0041 — Encrypted blobs on Cloudflare R2",
           "desc": "Encrypted stream blobs live on Cloudflare R2 (free egress), not Supabase Storage; Supabase stays the control plane (auth, RLS, gating RPCs, metadata) and the app fetches ciphertext directly from R2. Driven by the Flow cost model — egress dominates cost and Supabase egress pricing was a market-limiter (a ~62x swing). Amends ADR-0016; parks the pricing/metering question."
+        },
+        {
+          "file": "docs/adr/0042-flow-pricing-photographer-metered.md",
+          "title": "ADR 0042 — Flow pricing",
+          "desc": "The full pricing model — quality never gated; a R49 Streaming licence and a R99 Photographer licence (shoot + stream + 200 GB Flow); Flow is a value meter charging the publisher for real deliveries (you are metered only for what you control); prepaid roll-over Flow Expansion Packs at a flat R0.50/GB; no free tier, families share one licence. Resolves the pricing parked by ADR-0041 and ADR-0012 §6; adds the photographer meter alongside ADR-0016's Streaming subscription."
         }
       ]
     },
