@@ -1326,7 +1326,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pricing model DECIDED + on main: Flow cost model (cdfbf376), ADR-0041 R2 storage (da2f8bb5), ADR-0042 Flow pricing (f0895f8c). Model: quality never gated; Streaming R49 + Photographer R99 (incl. 200GB Flow); value-meter charged to publisher at link-handoff (meter only what you control); prepaid roll-over packs flat R0.50/GB; no free tier, family shares one licence. OWED: brief 4 rewrite (blocked on PDF build method - md is v2.8 but PDF stale at v2.4), school/bulk seat pricing off R99, brief 14 revenue re-projection. Next: R2 build (post-v1.0).",
+          "notes": "Pricing arc COMPLETE on main: Flow cost model (cdfbf376), ADR-0041 R2 storage (da2f8bb5), ADR-0042 Flow pricing (f0895f8c), brief §4 rewritten to Flow model v2.9 (02a49122). Model: quality never gated; Streaming R49 + Photographer R99 (incl 200GB Flow); value-meter charged to publisher at link-handoff; prepaid roll-over packs flat R0.50/GB; no free tier, family shares one licence. OWED: brief PDF regen (no in-repo builder; md v2.9 vs PDF v2.4 pre-existing skew), school/bulk seat pricing off R99, brief §14 revenue re-projection (+ new parent-Streaming revenue line). Next: R2 build (post-v1.0).",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -1346,7 +1346,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c661b094",
+      "tip": "02a49122",
       "deviceBuild": null
     }
   ],
