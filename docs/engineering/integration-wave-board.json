@@ -1108,6 +1108,12 @@
               "text": "Light Table peanut open — no MainActor freeze / no Publishing-changes-from-within-view-updates flood",
               "status": "Pass",
               "notes": "build 1650, Carl device-confirmed 2026-07-12 — no freeze/watchdog kill"
+            },
+            {
+              "id": "X58",
+              "text": "",
+              "status": "Pass",
+              "notes": "Station 2 — LT control band: clean image + band below (Lens/Provenance tap-popups left, Status chip right); both orientations. build 1688"
             }
           ],
           "stack": {
@@ -1310,7 +1316,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "da2f8bb5",
+      "tip": "f0895f8c",
       "deviceBuild": null
     }
   ],
