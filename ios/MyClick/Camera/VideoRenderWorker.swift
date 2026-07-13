@@ -85,6 +85,18 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// in lock-step with the capture pin (a future bolt-on that lifts the cap moves both).
     static let pinnedRenderVideoBitrate = 10_000_000
 
+    /// X63 fail-loud escape: the longest a Pass-2 writer spin waits for
+    /// `AVAssetWriterInput.isReadyForMoreMediaData` to flip true for a SINGLE buffer before it treats
+    /// the writer as wedged and throws `VideoRenderError.writerFailed`. A healthy
+    /// `expectsMediaDataInRealTime = false` writer flips ready in milliseconds per frame even under
+    /// thermal load, so this many seconds of a NON-ready writer means a stalled / failed
+    /// `AVAssetWriter` — the X63 symptom where the render progress bar fills partway then sticks
+    /// forever with nothing thrown. Bounding the spin turns that silent hang into a loud, retryable
+    /// failure (the `kick()` catch runs `_onRenderFailed` and clears the tile). Deliberately generous
+    /// (fail-closed): err toward waiting a little so a genuinely slow-but-healthy encode is never
+    /// killed mid-render — the win is bounded-vs-infinite, not a tight bound.
+    static let writerReadyStallTimeout: TimeInterval = 10
+
     /// The Pass-2 render writer's H.264 video output settings: pinned codec + even dimensions + a bounded average
     /// bitrate so the published re-render fits the §11.2.1 wire cap. Extracted so the bitrate pin is unit-testable.
     static func renderVideoOutputSettings(width: Int, height: Int) -> [String: Any] {
@@ -321,7 +333,23 @@ final class VideoRenderWorker: @unchecked Sendable {
             _diagP2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             let _w0 = CFAbsoluteTimeGetCurrent()
-            while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+            // X63 fail-loud escape — a stalled/failed AVAssetWriter leaves isReadyForMoreMediaData
+            // false forever, sticking the progress bar with nothing thrown. Bound the wait: throw on
+            // an explicit writer failure, or after writerReadyStallTimeout of a NON-ready writer, so
+            // the kick() catch runs _onRenderFailed and clears the tile (loud Retry, not silent hang).
+            let _readyWaitStart = CFAbsoluteTimeGetCurrent()
+            while !writerInput.isReadyForMoreMediaData {
+                if writer.status == .failed {
+                    throw VideoRenderError.writerFailed(
+                        writer.error.map { String(describing: $0) } ?? "video writer failed while awaiting readiness")
+                }
+                if CFAbsoluteTimeGetCurrent() - _readyWaitStart > Self.writerReadyStallTimeout {
+                    let underlying = writer.error.map { " error=\(String(describing: $0))" } ?? ""
+                    throw VideoRenderError.writerFailed(
+                        "video writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s (status=\(writer.status.rawValue))\(underlying)")
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
             guard let pool = adaptor.pixelBufferPool else { return }
             var outPB: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB) == kCVReturnSuccess,
@@ -348,7 +376,21 @@ final class VideoRenderWorker: @unchecked Sendable {
                 throw VideoRenderError.readerFailed(audioReader.error.map { String(describing: $0) } ?? "audio startReading failed")
             }
             while let sample = out.copyNextSampleBuffer() {
-                while !audioWriterIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                // X63 fail-loud escape (audio twin of the video spin above): same bounded wait so a
+                // wedged writer during audio pass-through fails loud instead of spinning forever.
+                let _audioReadyWaitStart = CFAbsoluteTimeGetCurrent()
+                while !audioWriterIn.isReadyForMoreMediaData {
+                    if writer.status == .failed {
+                        throw VideoRenderError.writerFailed(
+                            writer.error.map { String(describing: $0) } ?? "audio writer failed while awaiting readiness")
+                    }
+                    if CFAbsoluteTimeGetCurrent() - _audioReadyWaitStart > Self.writerReadyStallTimeout {
+                        let underlying = writer.error.map { " error=\(String(describing: $0))" } ?? ""
+                        throw VideoRenderError.writerFailed(
+                            "audio writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s (status=\(writer.status.rawValue))\(underlying)")
+                    }
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
                 _ = audioWriterIn.append(sample)
             }
             audioWriterIn.markAsFinished()
