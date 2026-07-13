@@ -228,6 +228,11 @@ final class VideoRenderWorker: @unchecked Sendable {
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
                             onProgress: ((Double) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+        // TEMP diagnostic (X63) — per-pass timing accumulators; remove with appendVideoRenderDiag after measuring.
+        let _diagT0 = CFAbsoluteTimeGetCurrent()
+        var _diagP1Recognize = 0.0, _diagP1Frames = 0, _diagP1Wall = 0.0
+        var _diagP2Obscure = 0.0, _diagP2Write = 0.0, _diagP2Frames = 0, _diagP2Wall = 0.0
+        var _diagFinishWall = 0.0
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
@@ -250,15 +255,21 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
+        let _diagAfterLoad = CFAbsoluteTimeGetCurrent()   // TEMP diagnostic (X63): async-load boundary
         let timeline: VideoTrackTimeline
         if let timelineOverride {
             timeline = timelineOverride
         } else {
             var analyser = VideoTrackAnalyser(engine: engine)
+            let _p1s = CFAbsoluteTimeGetCurrent()
             try streamFrames(asset: asset, track: track) { frame, _ in
+                let _r0 = CFAbsoluteTimeGetCurrent()
                 analyser.ingest(frame: frame.image, roster: roster)
+                _diagP1Recognize += CFAbsoluteTimeGetCurrent() - _r0
+                _diagP1Frames += 1
                 emitProgress(pass: 1, frameIndex: frame.frameIndex)
             }
+            _diagP1Wall = CFAbsoluteTimeGetCurrent() - _p1s
             timeline = analyser.finalize()
         }
 
@@ -301,11 +312,15 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         let style = AppSettings.storedObscureStyle()
         var wroteAny = false
+        let _p2s = CFAbsoluteTimeGetCurrent()
         try streamFrames(asset: asset, track: track) { frame, pts in
+            let _o0 = CFAbsoluteTimeGetCurrent()
             let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
             let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
                 ?? frame.image
+            _diagP2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
+            let _w0 = CFAbsoluteTimeGetCurrent()
             while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
             guard let pool = adaptor.pixelBufferPool else { return }
             var outPB: CVPixelBuffer?
@@ -315,8 +330,11 @@ final class VideoRenderWorker: @unchecked Sendable {
             adaptor.append(outBuffer, withPresentationTime: pts)
             wroteAny = true
             sharedObscurerContext.clearCaches()
+            _diagP2Write += CFAbsoluteTimeGetCurrent() - _w0   // TEMP diagnostic (X63): CI render + writer append + clearCaches
+            _diagP2Frames += 1
             emitProgress(pass: 2, frameIndex: frame.frameIndex)
         }
+        _diagP2Wall = CFAbsoluteTimeGetCurrent() - _p2s
         writerInput.markAsFinished()
 
         // Copy audio samples after video (separate reader — Pass 2 video already consumed its reader).
@@ -338,8 +356,18 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         _ = audioReaderOut
 
+        let _fs = CFAbsoluteTimeGetCurrent()
         try finishWriting(writer)
+        _diagFinishWall = CFAbsoluteTimeGetCurrent() - _fs
         guard wroteAny else { throw VideoRenderError.noFramesProduced }
+
+        // TEMP diagnostic (X63): one line per render to <AppSupport>/videorender-diag.txt (pull via devicectl copy).
+        Self.appendVideoRenderDiag(
+            estimatedFrames: estimatedFrames, hasPass1: hasPass1,
+            loadWall: _diagAfterLoad - _diagT0,
+            p1Wall: _diagP1Wall, p1Recognize: _diagP1Recognize, p1Frames: _diagP1Frames,
+            p2Wall: _diagP2Wall, p2Obscure: _diagP2Obscure, p2Write: _diagP2Write, p2Frames: _diagP2Frames,
+            finishWall: _diagFinishWall, totalWall: CFAbsoluteTimeGetCurrent() - _diagT0)
 
         // Live Photo default key: full-res obscured shutter still when sealed; else movie-res upright poster.
         let poster: CGImage
@@ -482,6 +510,35 @@ final class VideoRenderWorker: @unchecked Sendable {
         sem.wait()
         if writer.status != .completed {
             throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "writer did not complete")
+        }
+    }
+
+    // TEMP diagnostic (X63) — REMOVE after measuring. Appends one line per video render to
+    // <ApplicationSupport>/videorender-diag.txt so per-pass timings can be pulled off-device (no root):
+    //   xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
+    //     --domain-identifier camera.myclick.ios.dev \
+    //     --source "Library/Application Support/videorender-diag.txt" --destination <local>
+    private static func appendVideoRenderDiag(estimatedFrames: Int, hasPass1: Bool,
+                                              loadWall: Double,
+                                              p1Wall: Double, p1Recognize: Double, p1Frames: Int,
+                                              p2Wall: Double, p2Obscure: Double, p2Write: Double, p2Frames: Int,
+                                              finishWall: Double, totalWall: Double) {
+        func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
+        func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
+        let line = "estFrames=\(estimatedFrames) hasPass1=\(hasPass1) total=\(ms(totalWall))ms load=\(ms(loadWall))ms "
+            + "P1[wall=\(ms(p1Wall)) recog=\(ms(p1Recognize)) frames=\(p1Frames) recogPerFrame=\(per(p1Recognize, p1Frames))ms] "
+            + "P2[wall=\(ms(p2Wall)) obscure=\(ms(p2Obscure)) write=\(ms(p2Write)) frames=\(p2Frames) obscurePerFrame=\(per(p2Obscure, p2Frames))ms] "
+            + "finish=\(ms(finishWall))ms\n"
+        log.error("videorender-diag: \(line, privacy: .public)")
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("videorender-diag.txt")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+        } else {
+            try? line.data(using: .utf8)?.write(to: url)
         }
     }
 }
