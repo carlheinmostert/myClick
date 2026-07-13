@@ -563,6 +563,25 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     // MARK: Receive — the BYTE path via the stream-blob-url edge function
 
+    // PINPOINT DIAG (X69, TEMP — remove after the fix): append the INNER decrypt outcome to
+    // <AppSupport>/stream-crypto-pinpoint-diag.txt (pulled via devicectl copy). Captures the exact crypto
+    // failure the outer `cannotDecrypt` hides — for stills, video, AND Live (all flow this path). Opaque ids only.
+    nonisolated static func pinpointDiag(_ line: String) {
+        #if DEBUG || MYCLICK_DEVELOPER
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("stream-crypto-pinpoint-diag.txt")
+        let stamped = ISO8601DateFormatter().string(from: Date()) + "\t" + line + "\n"
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let h = try? FileHandle(forWritingTo: url) {
+            defer { try? h.close() }
+            _ = try? h.seekToEnd()
+            if let d = stamped.data(using: .utf8) { try? h.write(contentsOf: d) }
+        } else {
+            try? stamped.data(using: .utf8)?.write(to: url)
+        }
+        #endif
+    }
+
     public func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         // R2 — DECOUPLE the Click id from which side was last listed. If the caller (the view-model) already
         // holds the blob's Click id, seed the learned map with it so the decrypt below can pick the group key
@@ -587,12 +606,14 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // (a) ENCLAVE STEP — on the main path. Recover the group key for the blob's version (mirrors
             //     `StreamCrypto.open`'s selection: exact version, else newest held). Fail-closed if none.
             let groupKey: SymmetricKey
+            let keyBranch: String   // PINPOINT DIAG (X69): which group-key version resolved
             if let exact = try? await crypto.heldGroupKey(forClick: clickID, versionID: gkvID) {
-                groupKey = exact
+                groupKey = exact; keyBranch = "exact"
             } else if let newest = try? await crypto.heldGroupKeyVersion(forClick: clickID)?.key.symmetricKey {
-                groupKey = newest
+                groupKey = newest; keyBranch = "newest-fallback"
             } else {
                 Self.log.error("fetchStreamBlobCiphertext: no held group key for blob \(blobID, privacy: .public)")
+                Self.pinpointDiag("blob=\(blobID.uuidString.prefix(8)) keyBranch=NONE blobGkvID=\(gkvID.uuidString.prefix(8)) result=no_group_key")
                 throw StreamRelayError.cannotDecrypt
             }
             // (b) HEAVY — OFF the main actor: download the ciphertext + the pure-symmetric unwrap+open. All
@@ -638,11 +659,16 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey)
                     return (jpeg, nil)
                 }.value
+                Self.pinpointDiag("blob=\(blobID.uuidString.prefix(8)) keyBranch=\(keyBranch) blobGkvID=\(gkvID.uuidString.prefix(8)) result=OK bytes=\(opened.jpeg.count)")
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
                                                decryptedJPEG: opened.jpeg, provenanceToken: opened.provenanceToken)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
                 Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
+                // PINPOINT DIAG (X69): the INNER crypto error the outer cannotDecrypt hides — StreamEnvelopeCrypto
+                // .Error (envelope: authenticationFailed / contextMismatch / malformedTransport), StreamVideoWire
+                // .WireError (video caps), or a legacy BlobCrypto error — plus which key version resolved. All media.
+                Self.pinpointDiag("blob=\(blobID.uuidString.prefix(8)) keyBranch=\(keyBranch) blobGkvID=\(gkvID.uuidString.prefix(8)) innerError=\(String(describing: error))")
                 throw StreamRelayError.cannotDecrypt
             }
         }
