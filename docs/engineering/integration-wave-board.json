@@ -1277,6 +1277,21 @@
           "notes": "Build 1570 installed on CHM from stack/ortu-device-test a0e4634c; feature tip e520b6de. Fixed unique temp-file ownership, live strip track geometry, correction blocking, and atomic restored-time replacement. Device retest pending. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1570"
+        },
+        {
+          "label": "AE",
+          "featureBranch": "feat/flow-allowance",
+          "base": "staging",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-flow-allowance",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -1295,7 +1310,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "546e3733",
+      "tip": "9c923e80",
       "deviceBuild": null
     }
   ],
