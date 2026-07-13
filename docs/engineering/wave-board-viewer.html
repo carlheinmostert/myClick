@@ -1366,8 +1366,8 @@
             {
               "id": "X59",
               "text": "",
-              "status": "Fail",
-              "notes": "Station 7 — grid pinch-zoom still not Apple-Photos-smooth, feels same as before. CV-grid flag REMOVED 2026-07-03 so the fix IS active; gridPinchActive gate insufficient. Needs a dedicated perf pass (recurring: cf F10 overhaul, feed-vs-grid pinch dispatch). build 1688"
+              "status": "To test",
+              "notes": "build 1698 — 1-up photo now shrinks continuously into 2-up (pinch dead-zone fix); feel-verify on glass"
             }
           ],
           "stack": {
@@ -1377,7 +1377,7 @@
           "notes": "X69 FIXED both halves. (b) SERVER: sidecar now delivered — migration 0073 (fetch_stream_blob_ciphertext returns face_regions_ciphertext_b64) + stream-blob-url edge fn v7 (forward on deliver), LIVE on staging; new envelope stills+videos decrypt, Carl-CONFIRMED. (a) CLIENT: try-envelope-then-legacy fallback in SupabaseStreamRelayApiClient for the ~1/8 legacy blobs the 1-byte looksLikeEnvelope guess misroutes (CBOR truncated/unsupported) — BUILD 1691 on iPhone CHM (5401879c), AWAITING Carl test (old Jul5-6 stills should decrypt). Server coordination brief on main: docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md. Pinpoint diag still in 1691 as verifier. NEXT: Live Photo->Stream FULL-support feature (design-first, protocol-first; lift §8.21.8 Stream exclusion, new media-kind=live atomic aggregate) — awaiting Carl's 2 confirmations. X70 'video won't publish' = likely the Live Photo block's misleading error; real videos publish+open fine.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
-          "build": "1687"
+          "build": "1698"
         },
         {
           "label": "O2",
@@ -1571,7 +1571,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "169c70a7",
+      "tip": "55980eaf",
       "deviceBuild": null
     }
   ],
