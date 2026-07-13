@@ -174,7 +174,7 @@ struct StreamGridView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UICollectionView, context: Context) {
         #if DEBUG || MYCLICK_DEVELOPER
-        let _probeT0 = StreamScrollPerfProbe.shared.isScrolling ? CACurrentMediaTime() : nil
+        let _probeT0 = StreamScrollPerfProbe.shared.isActive ? CACurrentMediaTime() : nil
         defer { if let t = _probeT0 { StreamScrollPerfProbe.shared.recordUpdate(ms: (CACurrentMediaTime() - t) * 1000) } }
         #endif
         // SwiftUI re-runs this on EVERY `@Published` mutation of the `@ObservedObject` model — including pure
@@ -706,7 +706,7 @@ struct StreamGridView: UIViewRepresentable {
         // decrypt supply; no protocol, no server field, nothing synced.
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             #if DEBUG || MYCLICK_DEVELOPER
-            let _probeT0 = StreamScrollPerfProbe.shared.isScrolling ? CACurrentMediaTime() : nil
+            let _probeT0 = StreamScrollPerfProbe.shared.isActive ? CACurrentMediaTime() : nil
             defer { if let t = _probeT0 { StreamScrollPerfProbe.shared.recordHandler(ms: (CACurrentMediaTime() - t) * 1000) } }
             #endif
             // X59 — while a grid pinch is live the focal-anchor re-pin drives `setContentOffset` every tick, which
@@ -721,7 +721,7 @@ struct StreamGridView: UIViewRepresentable {
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             model.setFeedScrolling(true)
             #if DEBUG || MYCLICK_DEVELOPER
-            StreamScrollPerfProbe.shared.beginScroll()
+            StreamScrollPerfProbe.shared.begin("scroll")
             #endif
         }
 
@@ -731,7 +731,7 @@ struct StreamGridView: UIViewRepresentable {
                 flushScrollPublish(scrollView)
                 publishVisibleBlocks(scrollView)
                 #if DEBUG || MYCLICK_DEVELOPER
-                StreamScrollPerfProbe.shared.endScroll()
+                StreamScrollPerfProbe.shared.end()
                 #endif
             }
         }
@@ -1056,7 +1056,13 @@ struct StreamGridView: UIViewRepresentable {
                 let raw = recognizer.scale
                 let factor = lastPinchScale > 0 ? raw / lastPinchScale : 1
                 lastPinchScale = raw
+                #if DEBUG || MYCLICK_DEVELOPER
+                let _pinchT0 = CACurrentMediaTime()
                 applyZoom(factor: factor)
+                StreamScrollPerfProbe.shared.recordHandler(ms: (CACurrentMediaTime() - _pinchT0) * 1000)
+                #else
+                applyZoom(factor: factor)
+                #endif
             case .ended, .cancelled, .failed:
                 lastPinchScale = 1
                 endPinch()
@@ -1071,6 +1077,9 @@ struct StreamGridView: UIViewRepresentable {
         /// heavy per-tick work), samples the start zone ONCE (at the floor the gesture sits ON the boundary and may
         /// cross into Focus; above it, a confined browse that clamps at the floor), and resets the per-gesture latches.
         func beginPinch() {
+            #if DEBUG || MYCLICK_DEVELOPER
+            StreamScrollPerfProbe.shared.begin("pinch")
+            #endif
             livePinchScale = model.zoomScale
             model.beginGridPinch()
             // Sample the start zone ONCE — at the floor the gesture sits ON the boundary (may cross into Focus);
@@ -1087,6 +1096,9 @@ struct StreamGridView: UIViewRepresentable {
         /// spine once — `settleZoom`), then REOPENS the reactive gate (`endGridPinch`) LAST, so the single coalesced
         /// `updateUIView` that follows sees the committed state and reconciles snapshot / cell shapes / spine in one pass.
         func endPinch() {
+            #if DEBUG || MYCLICK_DEVELOPER
+            StreamScrollPerfProbe.shared.end()
+            #endif
             pinchStartZone = nil
             firedBoundaryHaptic = false
             crossedToFocusThisGesture = false

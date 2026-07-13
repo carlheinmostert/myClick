@@ -1,4 +1,5 @@
 import UIKit
+import QuartzCore
 
 // MARK: - StreamGridLayout — the custom UICollectionViewLayout that rides ONE scalar (Stream grid rebuild, Slice 1)
 //
@@ -133,6 +134,10 @@ final class StreamGridLayout: UICollectionViewLayout {
     }
 
     override func prepare() {
+        #if DEBUG || MYCLICK_DEVELOPER
+        let _probeT0 = StreamScrollPerfProbe.shared.isActive ? CACurrentMediaTime() : nil
+        defer { if let t = _probeT0 { StreamScrollPerfProbe.shared.recordPrepare(ms: (CACurrentMediaTime() - t) * 1000) } }
+        #endif
         super.prepare()
         itemAttributes.removeAll(keepingCapacity: true)
         sectionUnionRects.removeAll(keepingCapacity: true)
