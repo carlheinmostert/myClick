@@ -1,12 +1,16 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.9, 2026-07-13*
+*Prepared for Cat · By Carl-Hein Mostert · v2.10, 2026-07-13*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.10 — 2026-07-13 (§14 revenue rebased onto the Flow model)
+
+§14's year-3 revenue projection is rebased off the retired single-licence volume curve onto the two-licence + Flow model: photographer seats at R99, prepaid Flow packs at R0.50/GB, and — the biggest change — a new demand-side line, the parent **Streaming licence (R49/mo)** that receiving households hold, which becomes the larger engine. Headline ~R4.8M MRR at a conservative 20% receive-adoption (vs the old ~R1.475M supply-only). §5's school **bulk-seat** pricing remains an owed rebase. §5's "parents pay nothing" line is clarified: enrolling and appearing are free (a child's protection is never charged); receiving photos is the separate paid Streaming service. The customer-facing PDF still lags the markdown (a pre-existing, owed gap).
 
 ### v2.9 — 2026-07-13 (Flow pricing — two licences + metered Flow + prepaid packs)
 
@@ -366,7 +370,7 @@ This model was reworked after the storage decision to host photos on Cloudflare 
 
 **The assignment moment is still the billing moment.** When a Click admin proposes the photographer role to a member, the same screen carries the licence: *"Anna at Greenfield wants you to be a photographer at Greenfield Admin Photos — that needs a Photographer licence (R99/mo), either your own or one Anna assigns from the school's."* The consent moment and the billing moment stay one moment, at the point of peak demonstrated value.
 
-> **Being rebased (see [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)):** how the R99 Photographer licence scales for a *school* buying many seats (§5 below) and the year-3 revenue picture (§14) were written against the retired single-licence volume curve. Both are owed a rebase onto this two-licence + Flow model — the parent Streaming licence in particular is a new revenue line the old projection did not have. Treat the numbers in §5 and §14 as pending until then.
+> **Being rebased (see [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)):** how the R99 Photographer licence scales for a *school* buying many seats (§5 below) is still owed. The year-3 revenue picture (§14) is now rebased onto this two-licence + Flow model, including the new parent Streaming line. Treat the §5 bulk-seat figures as pending until the school-pricing rebase lands.
 
 ---
 
@@ -485,7 +489,7 @@ Typical SA private-school sizes:
 
 Schools may need additional capacity for special events (e.g., contracted event photographer at graduation); the volume curve continues linearly, so adding a 4th or 31st licence is incremental, not tier-bumping.
 
-The school pays one bill, gets one management UI to allocate, transfer, and revoke seats. Parents whose children appear in school photos pay nothing. Parents who want to be photographers in their own non-school Clicks (a class WhatsApp Click, a friend group) buy a single licence on their own account at R49/mo.
+The school pays one bill, gets one management UI to allocate, transfer, and revoke seats. Parents pay nothing for their children to appear in or be enrolled for school photos — that protection is always free. Receiving those photos into a private Stream is a separate choice: a household holds a **Streaming licence (R49/mo)** to receive, and a parent who wants to *shoot and publish* in their own non-school Clicks (a class WhatsApp Click, a friend group) holds a **Photographer licence (R99/mo)** on their own account.
 
 There is no separate "Institutional plan" name. The volume curve is the only differentiator — and the school's procurement person sees a familiar per-seat structure that maps cleanly to budgeting conventions.
 
@@ -1041,29 +1045,54 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 
 ### Revenue at scale (year-3 projection)
 
-> **Pending rebase ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)).** The mix below is priced on the retired R49-volume-curve model and is now stale. It needs re-projecting on the current model — Photographer licences at R99, prepaid Flow packs at R0.50/GB, and a **new revenue line the old projection did not have: the parent Streaming licence (R49/mo)**, potentially the largest line given the parent population. Treat the totals below as the old model until re-projected.
+The Flow model ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)) gives myClick **two revenue engines**, where the old model had one:
 
-Conservative mix under the v2.1 photographer-licence model:
+- **Supply side — photographers pay to shoot and publish.** The Photographer licence (R99/mo, Streaming + 200 GB Flow included), bought by individuals and by schools in bulk, plus prepaid Flow Expansion Packs (R0.50/GB) for the heaviest publishers.
+- **Demand side — receivers pay to receive.** The Streaming licence (R49/mo) that a household holds to receive photos of its children into a private Stream. This is **new** — the old single-licence projection did not have it — and because receiving households vastly outnumber photographers, it is the larger engine.
 
-| Segment | Volume | Avg revenue per buyer | Monthly contribution |
+Nothing here charges a family to *protect* a child: enrolling a child's biometrics and having them recognised-and-kept (or obscured) is free, always. The Streaming licence is a charge for the *delivery service*, not for the child's safety — the two are deliberately separate.
+
+**Assumptions** (conservative; the honest uncertainties are called out below):
+
+- Photographer licence R99/mo; Streaming licence R49/mo; Flow packs R0.50/GB.
+- School photographer seats priced at the flat R99 (a bulk-seat discount is an owed §5 decision and would lower the supply side).
+- One Streaming licence per receiving household (families share one, Flow pooled, up to six).
+- A ~514,000-pupil base across the modelled adopting schools ≈ **~350,000 receiving households**.
+
+| Line | Volume | Price | Monthly contribution |
 |---|---|---|---|
-| Single-licence individuals (chatty moms, hobby photographers, friend-group organisers) | 5,000 | R49/mo | R245,000 |
-| Small schools (2-4 licences) | 200 | R400/mo | R80,000 |
-| Medium schools (5-19 licences) | 500 | R900/mo | R450,000 |
-| Large schools (20-49 licences) | 250 | R2,000/mo | R500,000 |
-| Enterprise schools / school districts (50+ licences) | 50 | R4,000/mo | R200,000 |
-| **Total** | | | **~R1,475,000 MRR** |
+| **Supply — photographers** | | | |
+| Individual photographers (chatty moms, hobbyists, friend-group organisers) | 5,000 | R99/mo | R495,000 |
+| School photographer seats (≈ 200×3 + 500×5 + 250×15 + 50×30) | ~8,350 seats | R99/mo | R826,650 |
+| Flow Expansion Packs (overage beyond pooled bundles) | — | R0.50/GB | ~R50,000 |
+| **Supply subtotal** | | | **~R1,371,650** |
+| **Demand — receivers (new)** | | | |
+| Streaming licences, receiving households | ~350,000 households | R49/mo | see sensitivity ↓ |
 
-Two reference targets to compare against:
+**Streaming-licence sensitivity** (the single biggest swing in the whole model — only closed-beta data settles it):
 
-- **Breakeven**: ~R30-50k MRR (covers DPO + hosting + a part-time VA at ~50 tickets/week)
-- **Audit trigger**: R500k MRR (the trust-stack commitment to a paid third-party audit when we reach this)
+| Receive-adoption | Paying households | Streaming MRR | **Total year-3 MRR** |
+|---|---|---|---|
+| 10% | ~35,000 | R1,715,000 | **~R3.1M** |
+| 20% (headline) | ~70,000 | R3,430,000 | **~R4.8M** |
+| 30% | ~105,000 | R5,145,000 | **~R6.5M** |
 
-At the conservative year-3 mix above, we clear both thresholds comfortably. Even if school adoption is half what's projected, we hit R450-500k MRR — still strong.
+At the conservative **20% headline** the model reaches **~R4.8M MRR** — roughly **3×** the retired supply-only projection (~R1.475M), with the new Streaming line contributing the majority. Individual-Click receivers (parents in a class or friend-group Click who receive but do not shoot) are additional upside not counted here.
 
-The real execution risk is **sales-cycle length on the institutional side**. Schools take longer to close than parents subscribe. If we hit 50 schools in year 1 instead of 100, we're under breakeven and leaning on the Family-individual tail. Mitigation: the closed-beta school is a flagship case study used to compress year-2 sales cycles.
+**Two reference targets to compare against:**
 
-Comparison with the retired v1/v2 "every member pays Pro" model: that model would have driven ~5x higher revenue per individual school (R13,800/mo per 200-parent school vs ~R2,000/mo under licence-based) but with significantly higher parent-side friction at the moment of joining. The v2.1 model trades revenue-per-school for adoption velocity, and aligns payment with budget-holders (schools have budget; parents don't).
+- **Breakeven**: ~R30-50k MRR (covers DPO + hosting + a part-time VA at ~50 tickets/week).
+- **Audit trigger**: R500k MRR (the trust-stack commitment to a paid third-party audit).
+
+Both are cleared many times over — in fact the **supply side alone (~R1.37M)** clears them, so the business is viable even if the Streaming-receive line adopts far slower than modelled.
+
+**Where the honesty lives:**
+
+- **Receive-adoption is the dominant, least-certain input.** Will an SA private-school parent pay R49/mo to receive their child's photos into a private, no-strangers Stream? Plausibly yes for engaged private-school families, but the headline deliberately uses a low 20%. This number is the first thing the closed beta must measure.
+- **School bulk-seat pricing (§5) is still owed.** A volume discount below R99/seat lowers the supply side; it does not touch the demand engine.
+- **School Flow pooling** (how a school account's seats share Flow, and where overage packs kick in) is an owed detail that moves the small Flow-packs line, not the headline.
+
+Comparison with the retired "every member pays Pro" model: that model would have driven higher revenue per individual school but with heavy parent-side friction at the moment of joining. The Flow model separates the two audiences cleanly — schools and photographers pay to *produce*, households choose to pay to *receive* — trading per-school extraction for adoption velocity and a much larger, demand-driven ceiling.
 
 ### Source of capital (proposed)
 
