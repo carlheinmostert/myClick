@@ -323,7 +323,7 @@ struct StreamView: View {
             }
             // UNIFIED 1-UP overlay (item 4 + 2026-07-05) — feed-scale photo over a frosted grid with continuous
             // pinch zoom, browse-at-fit, pan-when-zoomed, and tap-out dismiss. Below the pill so it stays reachable.
-            .overlay { peekOverlay }
+            .overlay { peekOverlay(topInset: scrubStripTopInset) }
             .overlay { pillOverlay }
             .overlay(alignment: .topTrailing) {
                 if settings.showStreamBeansDiagnostic {
@@ -716,15 +716,18 @@ struct StreamView: View {
     }
 
     /// The unified 1-up overlay — present while a photo is peeked. Continuous pinch zoom, browse-at-fit, pan-when-
-    /// zoomed, tap-out dismiss. The model owns `peekedID`; this mirrors it for animation.
+    /// zoomed, tap-out dismiss. The model owns `peekedID`; this mirrors it for animation. `topInset` is the
+    /// Dynamic-Island-clearing inset (the SAME `StreamScrubBucketStripLayout` measure the scrub strip uses),
+    /// threaded down so the provenance info pill rides just below the Island rather than under it.
     @ViewBuilder
-    private var peekOverlay: some View {
+    private func peekOverlay(topInset: CGFloat) -> some View {
         if let id = peekedID {
             StreamPeekOverlay(
                 model: model,
                 peekedID: id,
                 onDismiss: { model.endPeek(); withAnimation(.easeOut(duration: 0.16)) { peekedID = nil } },
-                active: backdropActive
+                active: backdropActive,
+                provenanceTopInset: topInset
             )
             .transition(.opacity)
             .ignoresSafeArea()
@@ -2226,6 +2229,10 @@ private struct StreamPeekOverlay: View {
     let peekedID: BlobID
     let onDismiss: () -> Void
     var active: Bool = false
+    /// Dynamic-Island-clearing top inset for the provenance info pill (threaded from the Stream body's root
+    /// safe-area reader, since this overlay `.ignoresSafeArea()`). Floors to the same Island fraction the scrub
+    /// strip uses, so the pill never tucks under the Island when a nested reader under-reports the inset.
+    var provenanceTopInset: CGFloat = 0
 
     private var liveID: BlobID { model.peekedID ?? peekedID }
 
@@ -2351,6 +2358,7 @@ private struct StreamPeekOverlay: View {
             .simultaneousGesture(pinch(aperture: aperture))
             .simultaneousGesture(drag(aperture: aperture))
             .highPriorityGesture(doubleTap(aperture: aperture))
+            .overlay(alignment: .topLeading) { provenanceInfoOverlay(aperture: aperture) }
         }
         .accessibilityIdentifier("stream-peek")
         .onChange(of: model.peekedID) { _, newValue in
@@ -2456,6 +2464,23 @@ private struct StreamPeekOverlay: View {
             EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    /// The provenance info pill — CHROME over the 1-up media (never baked into the image). Shown only when the
+    /// peeked media carries a stamp we could read back locally (`model.provenanceStamp`); otherwise gracefully
+    /// absent. Top-leading and Island-cleared, clear of the trailing heart / leading hide HUDs (both centred).
+    /// Especially meaningful on a RECEIVED video: the parent sees who took it (the "Taken by …" headline).
+    @ViewBuilder
+    private func provenanceInfoOverlay(aperture: CGSize) -> some View {
+        if let stamp = model.provenanceStamp(liveID) {
+            ProvenanceInfoPill(
+                content: ProvenanceInfoContent(stamp: stamp, clickName: { model.clickName($0) }),
+                maxWidth: min(max(0, aperture.width - 24), 340)
+            )
+            .padding(.leading, 12)
+            .padding(.top, provenanceTopInset + 8)
+            .accessibilityIdentifier("stream-peek-provenance")
         }
     }
 
