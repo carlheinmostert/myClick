@@ -1178,8 +1178,8 @@
             {
               "id": "X59",
               "text": "",
-              "status": "To test",
-              "notes": "build 1699 — CONTINUOUS FLOW-IN + SNAP: photos slide in from the trailing edge as you pinch (no black margins), column count continuous across 2/3/4/5, snaps to nearest clean grid on release (~240ms). TRADE-OFF flagged: thumbs now square, so 1-up is a square crop not true-aspect; masonry (true-aspect flow-in) is the follow-up if Carl wants the feed hero back. Feel-verify on glass."
+              "status": "Pass",
+              "notes": "build 1699 — Carl: 'that is beautiful' 2026-07-13. Continuous flow-in (photos slide in from the trailing edge, no black margins, column count continuous 1->2->3->4->5) + snap-to-nearest-whole-column on release (~240ms ease). Square thumbs accepted (1-up is a square crop; masonry/true-aspect flow-in remains available as a follow-up if ever wanted)."
             }
           ],
           "stack": {
@@ -1383,7 +1383,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b7c6907a",
+      "tip": "6cf4e561",
       "deviceBuild": null
     }
   ],
