@@ -1374,10 +1374,10 @@
             "count": 55,
             "building": 1
           },
-          "notes": "X69 FIXED both halves. (b) SERVER: sidecar now delivered — migration 0073 (fetch_stream_blob_ciphertext returns face_regions_ciphertext_b64) + stream-blob-url edge fn v7 (forward on deliver), LIVE on staging; new envelope stills+videos decrypt, Carl-CONFIRMED. (a) CLIENT: try-envelope-then-legacy fallback in SupabaseStreamRelayApiClient for the ~1/8 legacy blobs the 1-byte looksLikeEnvelope guess misroutes (CBOR truncated/unsupported) — BUILD 1691 on iPhone CHM (5401879c), AWAITING Carl test (old Jul5-6 stills should decrypt). Server coordination brief on main: docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md. Pinpoint diag still in 1691 as verifier. NEXT: Live Photo->Stream FULL-support feature (design-first, protocol-first; lift §8.21.8 Stream exclusion, new media-kind=live atomic aggregate) — awaiting Carl's 2 confirmations. X70 'video won't publish' = likely the Live Photo block's misleading error; real videos publish+open fine.",
+          "notes": "Overnight autonomous batch (build 1708 on CHM, feat/rats-and-mice @8dc640d3, merged+pushed, compile-verified sim). Built+merged: X57 X65 X66 X62 X34 X67 X61 X71 X64 X45 X63. Design docs X42(ADR-0044)+X52 on main+Library. X11 deferred -> issue #689. X43/X47 device-verify (already coded). Awaiting Carl morning device test.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
-          "build": "1699"
+          "build": "1708"
         },
         {
           "label": "O2",
@@ -1571,7 +1571,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8b6a45e2",
+      "tip": "7024e96b",
       "deviceBuild": null
     }
   ],
