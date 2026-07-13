@@ -1362,7 +1362,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "#1 MIGRATION RECONCILIATION DONE (non-destructive): 13 pure-integer streaming migrations 0039-0051 homed verbatim from deployed staging into git's replay folder (commit 982708f3 + README note 6cb8dbce), pushed to feat/flow-allowance UNMERGED. schema_migrations untouched; nothing re-applied. 3 'strays' NOT backfilled (git 0067/0009/0031 already reproduce them). X69 keeps 0073 + the final fetch_stream_blob_ciphertext (my batch ordered ahead). ADR-0043 landing on main + Library. Static-verified (no forward refs, idempotent, pure-int versions); full db-reset replay optional (needs Docker). Pre-existing dup-0065 filed as its own issue. OWED (GO): #2 R2 blob-storage migration plan on X69 v7 (Cloudflare acct EXISTS per Carl); #3 PROTOCOL S11 ticket-ref sweep, school/S14 revenue re-projection, brief PDF (stale v2.4).",
+          "notes": "#1 DONE: 13 pure-int streaming migrations 0039-0051 homed (982708f3+6cb8dbce), non-destructive; ADR-0043 on main (b3a49f6e)+Library. #2 DONE: R2 blob-storage migration PLAN on main+Library (docs/engineering/2026-07-13-r2-blob-storage-migration-plan.md) - control/data-plane split, edge-fn v8 S3 pre-sign PUT/GET (build on X69 v7), crypto-shred re-route (discard wrap NOW + queued R2 delete drain), Flow meter in fetch_stream_blob_ciphertext (once/recipient, publisher, NOT reblur), stream_blob.size_bytes + stream_delivery ledger. R2 BUILD gated on: R2 creds (bucket + S3 key/secret as edge-fn secrets) + explicit go. OWED #3 (smaller): PROTOCOL S11 ticket-ref coherence sweep, school/bulk + brief S14 revenue re-projection, brief PDF regen (stale v2.4, need PDF-build method). Landmine flagged: dup-0065 -> issue #757 (needs gh project scope to board).",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md"
         }
@@ -1383,7 +1383,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b3a49f6e",
+      "tip": "60bb3911",
       "deviceBuild": null
     }
   ],
