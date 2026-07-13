@@ -1132,6 +1132,12 @@
               "text": "",
               "status": "Pass",
               "notes": "Station 5 — face markers OFF inert, ON returns Who-is-this. build 1688"
+            },
+            {
+              "id": "X51",
+              "text": "",
+              "status": "Pass",
+              "notes": "Station 5 — LT opens on newest capture. build 1688"
             }
           ],
           "stack": {
@@ -1334,7 +1340,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "734af187",
+      "tip": "0b8257c7",
       "deviceBuild": null
     }
   ],
