@@ -97,6 +97,30 @@ final class LivePhotoPocketItemTests: XCTestCase {
         }
     }
 
+    /// ADR-0014 end-to-end: the store's Live Photo develop path stamps BOTH halves with the same identity-free
+    /// stamp plus the accountable photographer email — the still (EXIF+XMP) and the paired movie (QuickTime
+    /// mdta + XMP). A stamp-reading saver reads each half back and asserts the stamp is present on both.
+    func test_livePhoto_develop_stampsBothHalves_withPhotographerEmail() async throws {
+        let store = try makeStore()
+        let renderMovie = try Self.makeTinyClip()   // a real MOV so pairing remuxes on the sim
+        let id = try store.putRenderingVideo(originalMovie: Data([1, 2, 3, 4]),
+                                             placeholderThumbnail: solid(8, 100), isLivePhoto: true)
+        try store.setVideoRender(id: id, renderMovie: renderMovie,
+                                 posterRender: solid(20, 180), faces: [])
+        try store.stamp(id)
+
+        let liveSaver = StampReadingLiveSaver()
+        try await store.commit(using: SpyPhotoSaver(), videoSaver: SpyVideoSaver(),
+                               livePhotoSaver: liveSaver, photographerEmail: "carl@myclickapp.com")
+
+        XCTAssertEqual(liveSaver.stillStamp?.photographerEmail, "carl@myclickapp.com",
+                       "the Live Photo still half must carry the stamp + email")
+        XCTAssertEqual(liveSaver.movieStamp?.photographerEmail, "carl@myclickapp.com",
+                       "the Live Photo movie half must carry the stamp + email")
+        XCTAssertEqual(liveSaver.stillStamp?.mode, .capture)
+        XCTAssertEqual(liveSaver.movieStamp?.mode, .capture)
+    }
+
     func test_livePhoto_withoutLiveSaver_failsLoud() async throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: Data([1]),
@@ -218,4 +242,17 @@ private final class SpyVideoSaver: VideoSaving {
 private final class SpyPhotoSaver: PhotoSaving {
     private(set) var saved: [CGImage] = []
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { saved.append(image) }
+}
+
+/// A Live Photo saver that reads the provenance stamp back OUT of each pre-stamped half the store hands it
+/// (still via the stills reader, movie via the video reader), so a store-level test can assert both halves
+/// carry it (ADR-0014).
+private final class StampReadingLiveSaver: LivePhotoSaving {
+    private(set) var stillStamp: ProvenanceStamp?
+    private(set) var movieStamp: ProvenanceStamp?
+    func saveLivePhoto(stillAt stillURL: URL, pairedVideoAt videoURL: URL,
+                       stamp: ProvenanceStamp?) async throws {
+        stillStamp = ProvenanceReader.read(from: try Data(contentsOf: stillURL))
+        movieStamp = await ProvenanceReader.read(fromVideoAt: videoURL)
+    }
 }
