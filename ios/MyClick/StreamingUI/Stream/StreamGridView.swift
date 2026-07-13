@@ -197,8 +197,8 @@ struct StreamGridView: UIViewRepresentable {
         // recorded its real shape) must reshape just that <=2-column cell in place — invalidate the layout when
         // the `@Published displayAspects` map moved. A cached-aspect feed (the common case after first view /
         // warmEntireFeed / relaunch) painted true-aspect on the first frame, so this is a no-op there.
-        context.coordinator.invalidateLayoutIfAspectsChanged()
-        context.coordinator.rebuildSnapshot(animatingDifferences: true)
+        let aspectsChanged = context.coordinator.invalidateLayoutIfAspectsChanged()
+        let snapshotApplied = context.coordinator.rebuildSnapshot(animatingDifferences: true)
         // After any structural re-grain, re-assert the cell SHAPE for the current zone. `updateUIView` fires on
         // every `@Published zoomScale` tick of the zoom animation, so this idempotently catches the Feed<->grid
         // crossing the instant it happens (and re-asserts on the following ticks), independent of when the
@@ -214,7 +214,13 @@ struct StreamGridView: UIViewRepresentable {
         // (the section set + heights changed). Re-publishing here keeps the spine's thumb proportion + the heatmap
         // mark heights in lock-step with the live layout WITHOUT waiting for the next scroll. Deferred to the next
         // runloop so it reads the SETTLED layout (the snapshot apply + the layout invalidate above commit first).
-        DispatchQueue.main.async { context.coordinator.publishSpineState() }
+        // #608 — gate this to REAL layout moves (a structural apply / an aspect reshape / a zoom-rung change). Pure
+        // background churn — a decrypt landing, the ~1 Hz ViewTime tick, a selection / peek / selectMode flip — no
+        // longer fans out the O(all-items) `publishVisibleBlocks` walk here. The scroll hooks keep the spine synced
+        // on scroll settle (`scrollViewDidEndDragging` / `...DidEndDecelerating` publish `publishVisibleBlocks`).
+        if aspectsChanged || snapshotApplied || context.coordinator.spineRungMovedSinceLastPublish() {
+            DispatchQueue.main.async { context.coordinator.publishSpineState() }
+        }
     }
 
     /// Tear down any live paint auto-scroll timer when SwiftUI removes the representable (the Stream surface left,
@@ -350,13 +356,26 @@ struct StreamGridView: UIViewRepresentable {
         /// / 1-up cell that fell back to 1:1 reshapes to its true aspect IN PLACE. A no-op when the map is
         /// unchanged (pure churn) or the zone is >=3 columns (square grid never reads aspect). Driven from
         /// `updateUIView`, which re-runs on the `@Published displayAspects` mutation.
-        func invalidateLayoutIfAspectsChanged() {
+        @discardableResult
+        func invalidateLayoutIfAspectsChanged() -> Bool {
             let now = model.displayAspects
-            guard now != lastAspectFingerprint else { return }
+            guard now != lastAspectFingerprint else { return false }
             lastAspectFingerprint = now
             // Only the <=2-column zones read aspect; a >=3-column square grid is unaffected, but invalidating is
             // cheap (a no-op reflow at the same square frames) so we don't branch on the zone here.
             gridLayout?.invalidateLayout()
+            return true
+        }
+
+        /// #608 — the rung the spine was last published at, so pure background churn (a decrypt landing, the ~1 Hz
+        /// ViewTime tick, a selection / peek flip) that does NOT move the layout skips the O(all-items) spine
+        /// re-publish. A zoom tick moves the rung and re-publishes; scroll settle re-publishes via the scroll hooks.
+        private var lastSpineRung: CGFloat = .nan
+        func spineRungMovedSinceLastPublish() -> Bool {
+            let r = model.visibleRungPosition
+            guard lastSpineRung.isNaN || abs(r - lastSpineRung) > 0.0001 else { return false }
+            lastSpineRung = r
+            return true
         }
 
         /// The Feed-vs-grid zone the VISIBLE cells were last reconfigured for. Separate from `appliedZoneWasFeed`
@@ -533,8 +552,9 @@ struct StreamGridView: UIViewRepresentable {
         /// no longer split it into per-cluster sections. The Feed-vs-grid difference is a pure LAYOUT concern, synced
         /// onto the layout here via `appliedIsFeedZone` + `rungPosition` every call, so the layout and the snapshot
         /// stay in lock-step off the same model state.
-        func rebuildSnapshot(animatingDifferences: Bool) {
-            guard let dataSource else { return }
+        @discardableResult
+        func rebuildSnapshot(animatingDifferences: Bool) -> Bool {
+            guard let dataSource else { return false }
             let sections = currentSectionModel()
             appliedSections = sections
 
@@ -559,7 +579,7 @@ struct StreamGridView: UIViewRepresentable {
             // animation-free `invalidateLayout()` the pinch path drives, re-introducing the per-tick stutter the
             // pinch path deliberately avoids. A real change (arrival / retract) shifts the fingerprint and still applies.
             let fingerprint = Dictionary(sections.map { ($0.section, $0.items) }, uniquingKeysWith: { a, _ in a })
-            if fingerprint == appliedFingerprint { return }
+            if fingerprint == appliedFingerprint { return false }
             appliedFingerprint = fingerprint
 
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
@@ -596,6 +616,7 @@ struct StreamGridView: UIViewRepresentable {
                 refresh.reconfigureItems(refresh.itemIdentifiers)
                 dataSource.apply(refresh, animatingDifferences: false)
             }
+            return true
         }
 
         /// FEED-section apply over an EXPLICIT entry array — the Slice 0 entry point, kept so the Slice 0 tests
