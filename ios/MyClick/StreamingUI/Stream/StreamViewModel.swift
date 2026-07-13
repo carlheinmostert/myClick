@@ -68,7 +68,7 @@ protocol StreamGridScrolling: AnyObject {
 }
 
 private enum StreamDisplayMediaResult {
-    case image(display: UIImage, jpeg: Data, expiresAt: Date?, version: Int)
+    case image(display: UIImage, jpeg: Data, stamp: ProvenanceStamp?, expiresAt: Date?, version: Int)
     case video(url: URL, version: Int)
 }
 
@@ -170,6 +170,17 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var decryptedImages: [BlobID: UIImage] = [:]
 
     func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
+
+    /// In-memory map of blob id -> the media's OWN provenance stamp, parsed from the DECRYPTED plaintext at
+    /// display-decrypt time (`ProvenanceReader`, off the FULL plaintext — the downsampled display JPEG strips
+    /// metadata). Drives the 1-up viewer's provenance info pill ("Taken by …" + the identity-free context).
+    /// Empty for any blob whose bytes carry no stamp — the pill is then gracefully ABSENT (never a guess, never
+    /// a lie), the same honest posture the provenance report takes. Memory-only, like `decryptedImages`; never
+    /// persisted, never a server flow. Cleared with the view model.
+    @Published private(set) var provenanceStamps: [BlobID: ProvenanceStamp] = [:]
+
+    /// The media's own provenance stamp for a blob when one was read from its bytes — else nil (no stamp).
+    func provenanceStamp(_ id: BlobID) -> ProvenanceStamp? { provenanceStamps[id] }
 
     /// Decrypted video posts as protected temporary movies only (never JPEG cache / poster).
     @Published private(set) var decryptedVideoURLs: [BlobID: URL] = [:]
@@ -309,7 +320,11 @@ final class StreamViewModel: ObservableObject {
                     if let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel) {
                         let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
                             ?? plaintext
-                        return .image(display: img, jpeg: downJPEG,
+                        // Read the media's OWN provenance stamp off the FULL plaintext (the downsampled display
+                        // JPEG re-encode strips EXIF/XMP). Pure, cheap (metadata parse, no pixel decode), and
+                        // safe off-main. nil when the bytes carry no stamp — the 1-up pill is then absent.
+                        let stamp = ProvenanceReader.read(from: plaintext)
+                        return .image(display: img, jpeg: downJPEG, stamp: stamp,
                                       expiresAt: entry?.expiresAt, version: entry?.version ?? 0)
                     }
                     let movie = try StreamVideoWire.extractMoviePlaintext(plaintext)
@@ -339,8 +354,11 @@ final class StreamViewModel: ObservableObject {
                 return
             }
             switch result {
-            case let .image(display, jpeg, expiresAt, version):
+            case let .image(display, jpeg, stamp, expiresAt, version):
                 decryptedImages[id] = display
+                // Retain the media's own stamp (when present) so the 1-up viewer's info pill can read it back
+                // locally. Absent bytes leave the map untouched — the pill stays gracefully hidden.
+                if let stamp { provenanceStamps[id] = stamp }
                 markFirstPhotoRenderedIfNeeded()
                 try? cache?.store(blobID: id, displayJPEG: jpeg, expiresAt: expiresAt, version: version)
                 recordDisplayAspect(id, from: display)
@@ -1380,6 +1398,11 @@ final class StreamViewModel: ObservableObject {
         // visible there. Here we only fill the in-memory render state (images + aspects) for every entry.
         var images: [BlobID: UIImage] = decryptedImages
         var aspects: [BlobID: Double] = displayAspects
+        // Companion seed for the 1-up provenance info pill: a representative in-file stamp per entry so the
+        // camera-less sim can VISUALLY verify the pill (collapsed "ⓘ" -> expanded "Taken by …"). Pure on-device
+        // render seed — no relay, no persistence, DEBUG-only — exactly what a real decrypt's `ProvenanceReader`
+        // read would populate. The photographer email is an obvious sim value.
+        var stamps: [BlobID: ProvenanceStamp] = provenanceStamps
         for (i, entry) in entries.enumerated() {
             // Alternate shapes so the masonry visibly staggers: portrait 3:4 (w/h 0.75), landscape 3:2 (1.5),
             // plus a tall 9:16 (0.5625) and a wide 16:9 (1.7778) in the rotation for variety.
@@ -1389,9 +1412,15 @@ final class StreamViewModel: ObservableObject {
                 images[entry.id] = img
                 aspects[entry.id] = Double(shape.w) / Double(shape.h)
             }
+            stamps[entry.id] = ProvenanceStamp(
+                mode: .capture, style: "mosaic.hex", clickIDs: [entry.clickID],
+                kept: entry.faceCount, obscured: i % 3, timestamp: entry.uploadedAt,
+                appVersion: Self.developAppVersion, removed: i % 2,
+                photographerEmail: "photographer@greenfield.test")
         }
         decryptedImages = images
         displayAspects = aspects
+        provenanceStamps = stamps
     }
 
     /// A flat-coloured `w` x `h` UIImage for the sim aspect seed — a distinct hue per `seed` so the staggered
@@ -2117,6 +2146,7 @@ final class StreamViewModel: ObservableObject {
                 if peekedID == id { peekedID = nil }
                 readState.purgeSeen(id)
                 decryptedImages.removeValue(forKey: id)
+                provenanceStamps.removeValue(forKey: id)
                 discardVideo(id)
                 // Crypto-shred the on-disk cache copy of a retracted blob — LOUD, never `try?` (must-fix 2:
                 // every shred path fails loud). A failed shred surfaces in the dev log and is retried by the
