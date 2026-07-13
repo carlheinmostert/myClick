@@ -1186,6 +1186,12 @@
               "text": "",
               "status": "To test",
               "notes": "build 1708 — 'Taken by <email>' now in the Light Table provenance popup"
+            },
+            {
+              "id": "X65",
+              "text": "",
+              "status": "To test",
+              "notes": "build 1708 — off-centre plates show no #/total counter (hidden until focused)"
             }
           ],
           "stack": {
@@ -1389,7 +1395,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b93227f5",
+      "tip": "1bbfe855",
       "deviceBuild": null
     }
   ],
