@@ -67,7 +67,10 @@ final class VideoPocketItemTests: XCTestCase {
         try await store.saveOneToPhotos(id, using: photoSaver, videoSaver: videoSaver)
         XCTAssertEqual(videoSaver.savedBytes, [renderMovie])
         XCTAssertNotEqual(videoSaver.savedBytes.first, originalMovie)  // privacy invariant: never the original
-        XCTAssertNil(videoSaver.lastStamp)                            // video provenance deferred (nil for now)
+        // Video develop now carries the unified identity-free provenance stamp (ADR-0014), same as a still.
+        // This record was sealed as a capture ("c"), so the develop path stamps mode `.capture`.
+        let stamp = try XCTUnwrap(videoSaver.lastStamp, "video develop must hand the provenance stamp to the saver")
+        XCTAssertEqual(stamp.mode, .capture)
         XCTAssertTrue(photoSaver.saved.isEmpty)
 
         // 4) shred -> ALL blobs of the item are gone: both movie blobs, the render image, the thumbnail, and
