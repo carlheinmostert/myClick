@@ -163,6 +163,12 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
+        # ProMotion (120 Hz) opt-in. WITHOUT this key iOS caps the ENTIRE app at 60 Hz on
+        # ProMotion iPhones (Pro models) — so the Stream grid scroll + pinch render at HALF the
+        # rate Apple Photos does, no matter how fast the code is. The #608 / X59 perf probe proved
+        # exactly that: a steady 16.7 ms (60 Hz) frame cadence with sub-millisecond callbacks and
+        # zero real stalls — refresh-capped, not compute-bound. This unlocks up to 120 Hz.
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
