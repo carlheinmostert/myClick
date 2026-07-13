@@ -94,6 +94,30 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
     }
 
+    // MARK: - Wire-cap guarantee: the published re-render pins its average bitrate
+
+    /// The Pass-2 render's video output settings MUST pin `AVVideoAverageBitRateKey` (mirroring the capture pin),
+    /// so a ~10 s obscure re-render fits the 16 MiB §11.2.1 wire cap instead of re-encoding at AVFoundation's
+    /// default 1080p bitrate — which a motion-heavy clip can overshoot, tripping `streamVideoPublicationBlocked`
+    /// at publish. Before the fix these settings omitted the bitrate key entirely.
+    func test_renderVideoOutputSettings_pinAverageBitrate_underWireCap() throws {
+        let settings = VideoRenderWorker.renderVideoOutputSettings(width: 1920, height: 1080)
+        XCTAssertEqual(settings[AVVideoCodecKey] as? AVVideoCodecType, .h264)
+        XCTAssertEqual(settings[AVVideoWidthKey] as? Int, 1920)
+        XCTAssertEqual(settings[AVVideoHeightKey] as? Int, 1080)
+
+        let compression = try XCTUnwrap(settings[AVVideoCompressionPropertiesKey] as? [String: Any],
+                                        "the render must pin compression properties (bitrate), not omit them")
+        XCTAssertEqual(compression[AVVideoAverageBitRateKey] as? Int, VideoRenderWorker.pinnedRenderVideoBitrate,
+                       "the render bitrate must be pinned to the capture-matching wire budget")
+
+        // The whole point of the pin: a max-duration clip at the pinned bitrate must sit UNDER the wire cap.
+        let cap = StreamDistributionCap.current
+        let worstCaseBytes = Double(VideoRenderWorker.pinnedRenderVideoBitrate) / 8.0 * cap.maxDurationSeconds
+        XCTAssertLessThan(worstCaseBytes, Double(cap.maxEncodedBytes),
+                          "a max-duration clip at the pinned render bitrate must fit the §11.2.1 wire cap")
+    }
+
     // MARK: - Synthetic clip generator (a few real H.264 frames)
 
     /// Write a short real `.mov` — `frames` H.264 frames, each a solid backdrop with a drawn rectangle standing in

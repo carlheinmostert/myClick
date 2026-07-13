@@ -77,6 +77,23 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
+    /// Pinned H.264 average bitrate for the obscure RE-RENDER — the bytes actually PUBLISHED to a Click. Mirrors
+    /// the capture pin (`CameraSession`'s `pinnedVideoBitrate`, 10 Mbps) so the re-encoded clip honours the SAME
+    /// 16 MiB §11.2.1 wire budget the capture was sized for (10 Mbps × 10 s = 12.5 MB, ~28% headroom for VBR
+    /// overshoot). Without an explicit pin AVFoundation re-encodes at its default 1080p bitrate, which a
+    /// motion-heavy ~10 s clip can push OVER the wire cap → `streamVideoPublicationBlocked` at publish. Keep this
+    /// in lock-step with the capture pin (a future bolt-on that lifts the cap moves both).
+    static let pinnedRenderVideoBitrate = 10_000_000
+
+    /// The Pass-2 render writer's H.264 video output settings: pinned codec + even dimensions + a bounded average
+    /// bitrate so the published re-render fits the §11.2.1 wire cap. Extracted so the bitrate pin is unit-testable.
+    static func renderVideoOutputSettings(width: Int, height: Int) -> [String: Any] {
+        [AVVideoCodecKey: AVVideoCodecType.h264,
+         AVVideoWidthKey: width,
+         AVVideoHeightKey: height,
+         AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: pinnedRenderVideoBitrate]]
+    }
+
     init(store: EncryptedPocketStore,
          engine: RecognitionEngine = RecognitionEngine(
              pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
@@ -253,8 +270,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mov)
         let writerInput = AVAssetWriterInput(
             mediaType: .video,
-            outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
-                             AVVideoWidthKey: width, AVVideoHeightKey: height])
+            outputSettings: Self.renderVideoOutputSettings(width: width, height: height))
         writerInput.expectsMediaDataInRealTime = false
         writerInput.transform = transform
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
