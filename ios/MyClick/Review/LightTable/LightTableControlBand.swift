@@ -98,6 +98,11 @@ struct LightTableStatusChip: View {
             Text(counter)
                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
+                // X66 — the `index / total` counter must never fold onto two lines. Pin it to one line at its
+                // ideal width; the Lens / Provenance labels (already `lineLimit(1)`) truncate instead when the
+                // band is tight (the chip carries `.layoutPriority(1)` in the assembled band).
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
             stateDot
         }
@@ -382,7 +387,10 @@ struct LightTableControlBand<Playback: View>: View {
                     ProvenanceBandLabel(summary: provenance)
                 }
                 Spacer(minLength: 8)
+                // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
+                // Lens / Provenance labels give way (truncate) when the aperture is narrow.
                 LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
+                    .layoutPriority(1)
             }
             .frame(height: LightTableControlBandLayout.baseRowHeight)
             .padding(.horizontal, 10)

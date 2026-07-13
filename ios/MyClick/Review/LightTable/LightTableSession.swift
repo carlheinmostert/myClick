@@ -365,6 +365,32 @@ final class LightTableSession: ObservableObject {
         return current[currentIndex]
     }
 
+    /// X62 — the STRIP PAGING set: undecided negatives PLUS still-rendering video / Live tiles, in strip order.
+    /// Negatives come FIRST so the leading `negativeFrames.count` entries are byte-identical to `negativeFrames` —
+    /// every keep / cut / splice / drying-line / cover-flow computation stays on `negativeFrames` unchanged, and
+    /// a centred tile in the undecided range resolves the same frame from either set. The rendering tiles are
+    /// appended at the end (matching the reel's X46 `base + k` placement), so a just-captured video/Live that is
+    /// still developing is REACHABLE by paging and lands centred (`focusNewestNegative`) instead of being
+    /// skipped. A centred rendering tile shows its X46 progress but is fail-closed BLOCKED from
+    /// keep/cut/develop/brush/scrub until it flips to `.undecided` (guards live on the surfaces). `.rendering`
+    /// covers BOTH video and Live Photo renders, so Live is handled the same as plain video for free.
+    var pageableFrames: [LightTableFrame] { negativeFrames + renderingVideoFrames }
+
+    /// The tile `currentIndex` addresses in the widened paging set (X62) — an undecided negative or a
+    /// still-rendering placeholder. `nil` when the strip is empty. The strip's centred frame resolves from this
+    /// so a centred rendering tile shows (with its progress) rather than being unreachable.
+    var currentPageableFrame: LightTableFrame? {
+        let current = pageableFrames
+        guard current.indices.contains(currentIndex) else { return nil }
+        return current[currentIndex]
+    }
+
+    /// X57 — the signed-in account email, resolved the SAME way `develop` resolves it (the injected
+    /// `photographerEmail` closure → `Backend.auth.currentSession()?.user.email`). Surfaced live for the in-app
+    /// Light Table provenance popups (band + loupe), which are built from the review record and so never carried
+    /// the email the developed file is stamped with. `nil` when signed-out / offline (graceful absence).
+    func currentPhotographerEmail() async -> String? { await photographerEmail() }
+
     /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
     /// same strip order. The clothesline scrubs through these; the deliberate, gated Develop action develops them
     /// to Photos and clears the line (leaving the table no longer develops — develop is its own explicit action).
@@ -450,14 +476,15 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
-    /// X51 — point `currentIndex` at the NEWEST negative so the Light Table opens scrolled to the latest capture.
-    /// The strip is ordered oldest→newest (ascending `displayOrder`, newest appended last), so the newest item is
-    /// the LAST index. Deliberately the absolute last index — NOT `negativeFrames.last(where: !isRendering)`: a
-    /// newest item that is still rendering (a video finishing its export) must STILL be the one we land on, never
-    /// skipped for an older, already-rendered frame. An empty strip clamps harmlessly to 0. `currentIndex`'s
-    /// didSet re-reconciles the hydration window around the new focus.
+    /// X51 / X62 — point `currentIndex` at the NEWEST tile so the Light Table opens scrolled to the latest
+    /// capture. The strip is ordered oldest→newest (ascending `displayOrder`, newest appended last), so the
+    /// newest item is the LAST index of the PAGEABLE set (undecided + rendering). Deliberately the absolute last
+    /// index: a newest item that is still rendering (a video / Live finishing its export) must STILL be the one
+    /// we land on — `pageableFrames` INCLUDES it, so it is now genuinely reachable (before X62, `negativeFrames`
+    /// excluded it and this landed on an older, already-rendered frame). An empty strip clamps harmlessly to 0.
+    /// `currentIndex`'s didSet re-reconciles the hydration window around the new focus.
     func focusNewestNegative() {
-        currentIndex = max(0, negativeFrames.count - 1)
+        currentIndex = max(0, pageableFrames.count - 1)
     }
 
     /// Append ONE just-persisted capture to the in-memory `frames` without re-reading the disk. The
@@ -2130,7 +2157,11 @@ final class LightTableSession: ObservableObject {
     /// inside `currentIndex ± radius` even when the index value itself doesn't move. If the clamp DOES move the
     /// index, the `didSet` reconcile and this one coincide — both idempotent, so the double call is harmless.
     private func clampIndex() {
-        if currentIndex >= negativeFrames.count { currentIndex = max(0, negativeFrames.count - 1) }
+        // X62 — clamp against the PAGEABLE set (undecided + rendering) so `currentIndex` can address a
+        // still-rendering tile at the newest end (it would otherwise be pulled back onto the last undecided
+        // negative the instant it was reached). The hydration window below still indexes `negativeFrames` —
+        // rendering tiles are thumbnail-only placeholders with nothing to hydrate.
+        if currentIndex >= pageableFrames.count { currentIndex = max(0, pageableFrames.count - 1) }
         reconcileHydrationWindow()
     }
 

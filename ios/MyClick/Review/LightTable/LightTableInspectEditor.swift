@@ -573,9 +573,11 @@ struct LightTableInspectEditor: View {
                         .padding(.horizontal, 22)
                         .padding(.bottom, max(safeArea.bottom, 12) + 64)
                     }
+                    // X34 — mount EXACTLY like the working video controls VStack: sibling of `trueGlass`, zIndex
+                    // 19, no `.allowsHitTesting(true)` (the anomalous modifier a prior failed mirror-fix added; the
+                    // scrubber now wins via its own `.highPriorityGesture`, not this container's hit-testing).
                     .frame(width: screen.width, height: screen.height)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .allowsHitTesting(true)
                     .zIndex(19)
                 }
 
@@ -1084,7 +1086,11 @@ struct LightTableInspectEditor: View {
     private let neighbourGap: CGFloat = 16
 
     private func neighbour(at index: Int) -> LightTableFrame? {
-        let f = session.negativeFrames
+        // X62 — the PAGEABLE set (undecided + still-rendering), so a loupe-slide can PEEK the newest rendering
+        // tile as a static neighbour. The slide is prevented from COMMITTING onto a rendering tile (see the
+        // `onEnded` guard) and `clampIndex(_:)` bounds the index to editable negatives, so the loupe's ACTIVE
+        // frame is always a reviewable negative — fail-closed, a rendering placeholder is never edited here.
+        let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
     }
@@ -1734,9 +1740,13 @@ struct LightTableInspectEditor: View {
                         return
                     }
                     let commit = region.size.width * slideCommitFraction
-                    if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
+                    // X62 fail-closed — a still-rendering neighbour may PEEK during the slide but the loupe never
+                    // COMMITS onto it (there is no reviewable render to edit): rubber-band back instead.
+                    if value.translation.width <= -commit,
+                       let next = neighbour(at: session.currentIndex + 1), !next.isRendering {
                         commitSlide(direction: 1, in: region.size)
-                    } else if value.translation.width >= commit, neighbour(at: session.currentIndex - 1) != nil {
+                    } else if value.translation.width >= commit,
+                              let prev = neighbour(at: session.currentIndex - 1), !prev.isRendering {
                         commitSlide(direction: -1, in: region.size)
                     } else {
                         snapSlideBack()
