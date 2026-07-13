@@ -5,9 +5,14 @@ import AVFoundation
 /// Scrubs the OBSCURED render movie — never the sealed original. A pick stores movie-timeline
 /// seconds (movie-res key still); "Use shutter still" restores the full-res default when available.
 ///
-/// Chrome + hit-testing mirror `EmbeddedVideoPlaybackControls` (capsule bar + `ExclusiveScrubSlider`).
-/// Mount as a sibling of `trueGlass`, not a descendant — otherwise the loupe's highPriorityGesture
-/// steals the drag and pans the photo (X34 / build 1616).
+/// X34 — WHY THE DRAG IS A `.highPriorityGesture`, not the bare `ExclusiveScrubSlider` touch. Even mounted as a
+/// sibling of `trueGlass` with an `isExclusiveTouch` UISlider (matching `EmbeddedVideoPlaybackControls`), the
+/// slider's bare UIKit touch-down still LOST the arbitration to the loupe container's SwiftUI high-priority pan —
+/// the photo panned instead of the scrubber (build 1616; a prior "match the video chrome" mirror-fix did not fix
+/// it). A SwiftUI `.highPriorityGesture` drag competes in the SAME arbitration domain as that container pan and,
+/// on the frontmost track, WINS it. Because it is scoped to the track's own frame it never steals the photo-area
+/// keep/cut/slide swipe. The `ExclusiveScrubSlider` stays as the VISUAL track only (`isInteractive: false`) so
+/// the chrome still reads identically to the video scrubber; the gesture drives its value.
 struct LivePhotoKeyPhotoScrub: View {
     let frameID: UUID
     let session: LightTableSession
@@ -22,15 +27,29 @@ struct LivePhotoKeyPhotoScrub: View {
     var body: some View {
         VStack(spacing: 6) {
             VStack(spacing: 4) {
-                ExclusiveScrubSlider(
-                    value: $scrub,
-                    range: 0...max(duration, 0.01),
-                    onEditingChanged: { editing in
-                        isScrubbing = editing
-                        if !editing {
-                            _ = session.setKeyPhoto(id: frameID, timeSeconds: scrub)
-                        }
-                    })
+                // X34 — the track is driven by a `.highPriorityGesture` drag (see the type doc), scoped to the
+                // track's frame so it wins the loupe pan without stealing the photo-area keep/cut/slide swipe.
+                // The `ExclusiveScrubSlider` is a NON-INTERACTIVE visual track that reflects `scrub`.
+                GeometryReader { geo in
+                    ExclusiveScrubSlider(
+                        value: $scrub,
+                        range: 0...max(duration, 0.01),
+                        onEditingChanged: { _ in },
+                        isInteractive: false)
+                        .frame(width: geo.size.width, height: 36)
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { v in
+                                    isScrubbing = true
+                                    let frac = min(max(v.location.x / max(geo.size.width, 1), 0), 1)
+                                    scrub = frac * max(duration, 0.01)
+                                }
+                                .onEnded { _ in
+                                    _ = session.setKeyPhoto(id: frameID, timeSeconds: scrub)
+                                    isScrubbing = false
+                                })
+                }
                 .frame(height: 36)
 
                 HStack {

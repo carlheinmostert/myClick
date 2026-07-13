@@ -73,21 +73,24 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.currentNegativeFrame?.id, newest)                 // the newest capture, centred
     }
 
-    /// X51 "still rendering" guard — a `.rendering` video is the newest CAPTURE but is NOT a reviewable negative
-    /// (X46 shows it as a non-interactive in-place tile at the reel's newest end, and it flips in as a negative
-    /// when the render completes). Focus therefore lands on the newest NEGATIVE — never skipped for an older one,
-    /// never trying to centre a non-negative item.
-    func test_focusNewestNegative_targetsNewestNegative_withRenderingVideoNewer() throws {
+    /// X62 — a `.rendering` video/Live is the newest CAPTURE, and `focusNewestNegative` now LANDS ON IT (before
+    /// X62 it was skipped for an older, already-rendered negative — the "newest can't be reached while still
+    /// developing" bug). It rides the PAGEABLE set's newest end (`currentPageableFrame`) and shows its X46
+    /// progress; it is NOT a reviewable negative yet (`currentNegativeFrame` is nil there, and the surface
+    /// fail-closed blocks its verdict/brush), and it becomes fully interactive when the render completes.
+    func test_focusNewestNegative_landsOnRenderingTile_whenNewest() throws {
         let s = try store()
         _ = try s.putUndecided(original: img(), render: img(), faces: [])
-        let newestNegative = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
         let session = LightTableSession(store: s)
         try session.load()
-        session.appendRenderingVideo(id: UUID(), placeholder: img())            // newer, but rendering → not a negative
+        let renderingID = UUID()
+        session.appendRenderingVideo(id: renderingID, placeholder: img())       // newest capture, still rendering
         XCTAssertTrue(session.hasRenderingVideos)
         session.focusNewestNegative()
-        XCTAssertEqual(session.currentNegativeFrame?.id, newestNegative)
-        XCTAssertEqual(session.currentIndex, session.negativeFrames.count - 1)
+        XCTAssertEqual(session.currentIndex, session.pageableFrames.count - 1)   // the absolute newest tile
+        XCTAssertEqual(session.currentPageableFrame?.id, renderingID)            // the rendering tile, centred + reachable
+        XCTAssertNil(session.currentNegativeFrame)                              // not a reviewable negative yet
     }
 
     /// X51 — an empty strip clamps harmlessly to 0 (no out-of-range index).

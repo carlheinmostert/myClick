@@ -34,6 +34,10 @@ extension ProvenanceOverlaySummary {
             return clickName(id)
         }
         timestamp = stamp.timestamp
+        // X57 — the stamp-based summary (Stream 1-up pill) carries NO "Taken by" line here: `ProvenanceInfoContent`
+        // renders its own verbatim-email headline off `stamp.photographerEmail`, so folding it in via
+        // `ProvenancePillContent` too would double it. The LIVE Light Table summary sets this instead.
+        takenBy = nil
     }
 }
 

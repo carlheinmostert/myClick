@@ -286,6 +286,11 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
+
+    /// X57 — the signed-in account email, resolved LIVE from the session (the SAME source develop stamps into the
+    /// file). Threaded into the band + loupe provenance popups as the "Taken by <email>" line. nil until resolved
+    /// / when signed-out (graceful absence).
+    @State private var accountEmail: String?
     // K33 — `loupeZoomToFitTick` (the bar's zoom-back-to-fit command) is RETIRED: double-tap toggles
     // fit <-> zoom (K32) and pinch handles finer zoom, so the bar carries no zoom-out control any more.
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
@@ -831,11 +836,17 @@ struct LightTableView: View {
 
     private var current: LightTableFrame? { frame(at: session.currentIndex) }
 
-    /// A frame at an absolute index in the NEGATIVES strip, or nil when out of range (so the filmstrip can
-    /// ask for prev/next and get nothing past the ends — no neighbour peeks there). The strip pages
-    /// undecided negatives only; kept prints have left for the drying line.
+    /// X62 — the centred tile is a still-rendering video / Live placeholder. It is reachable by paging and shows
+    /// its X46 progress, but the vertical keep/cut/publish verdict and the strip brush are fail-closed BLOCKED
+    /// until it flips to a reviewable negative. Keyed on `.isRendering`, so it covers Live exactly like video.
+    private var isCurrentRendering: Bool { current?.isRendering == true }
+
+    /// A frame at an absolute index in the PAGEABLE strip (undecided negatives + still-rendering tiles, X62), or
+    /// nil when out of range (so the filmstrip can ask for prev/next and get nothing past the ends — no neighbour
+    /// peeks there). Kept prints have left for the drying line; a still-rendering video/Live tile rides the
+    /// newest end and is reachable here (shown with its X46 progress, verdict/brush fail-closed blocked).
     private func frame(at index: Int) -> LightTableFrame? {
-        let f = session.negativeFrames
+        let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
     }
@@ -852,29 +863,16 @@ struct LightTableView: View {
     /// successor — a different identity at its own computed x — can inherit NOTHING from the dead negative.
     private var windowedFrames: [(index: Int, frame: LightTableFrame)] {
         let centre = session.currentIndex
-        let frames = session.negativeFrames
+        // X46 / X62 — the PAGEABLE set is undecided negatives followed by still-rendering video / Live tiles
+        // (which ride the reel's newest end with their in-place X46 progress bar). Windowing the unified set
+        // (rather than special-casing rendering at `base + k`) keeps ONE index→frame map so a rendering tile can
+        // now be the centred `current` — reachable + shown, but fail-closed blocked from keep/cut/develop/brush
+        // until it flips to `.undecided`. Only `|index - centre| <= radius` mount; the rest stay unmounted.
+        let frames = session.pageableFrames
         let lo = max(0, centre - windowRadius)
         let hi = min(frames.count - 1, centre + windowRadius)
-        var entries: [(index: Int, frame: LightTableFrame)] = (lo <= hi)
-            ? (lo...hi).map { (index: $0, frame: frames[$0]) }
-            : []
-        // X46 — a just-captured video / Live Photo that is still rendering rides the reel at its NEWEST end
-        // (indices PAST the last negative) as a NON-INTERACTIVE tile with an in-place render-progress bar,
-        // instead of the retired "finishing video" banner. `negativeFrames` (undecided-only) is UNTOUCHED, so
-        // paging / keep / cut / publish / the loupe never see these — they can never be the current frame
-        // (`frameView` forces `isCurrent` false for a rendering tile). Only mount those inside the same ±radius
-        // window as the negatives, so paged far away they unmount exactly like distant negatives.
-        let rendering = session.renderingVideoFrames
-        if !rendering.isEmpty {
-            let base = frames.count
-            for (k, frame) in rendering.enumerated() {
-                let index = base + k
-                if abs(index - centre) <= windowRadius {
-                    entries.append((index: index, frame: frame))
-                }
-            }
-        }
-        return entries
+        guard lo <= hi else { return [] }
+        return (lo...hi).map { (index: $0, frame: frames[$0]) }
     }
 
     /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times
@@ -1035,7 +1033,8 @@ struct LightTableView: View {
 
     private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
         ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
-                                            clickName: provenanceClickName)
+                                            clickName: provenanceClickName,
+                                            photographerEmail: accountEmail)   // X57 — "Taken by <email>"
     }
 
 var body: some View {
@@ -1415,6 +1414,9 @@ var body: some View {
                     importBannerView(banner)
                 }
             }
+            // X57 — resolve the signed-in account email once the surface appears (same source as develop's
+            // stamp), so the band + loupe provenance popups can show the "Taken by <email>" accountability line.
+            .task { accountEmail = await session.currentPhotographerEmail() }
             .onAppear {
                 LightTableOpenTrace.complete("LightTableView.onAppear")
                 // X38 — capture geometry + configure + warm-up ALL off this appear turn.
@@ -2433,7 +2435,8 @@ var body: some View {
     /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
     /// always present; the old toggle-gated on-photo pill is retired). nil only when the frame carries no stamp.
     private func bandProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
-        ProvenanceOverlayPresentation.strip(isVisible: true, frame: frame, clickName: provenanceClickName)
+        ProvenanceOverlayPresentation.strip(isVisible: true, frame: frame, clickName: provenanceClickName,
+                                            photographerEmail: accountEmail)   // X57 — "Taken by <email>"
     }
 
     /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
@@ -2540,11 +2543,11 @@ var body: some View {
             && !frame.isRendering
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
-        // The on-photo media+counter chip is SUPPRESSED on the centred plate (band-visible) — it is relocated
-        // into the control band's merged Status chip. Neighbours keep their own on-photo chip (they are not the
-        // editing canvas). "" draws no chip (see NegativeTrimFrame).
-        NegativeTrimFrame(frameNumber: (index == session.currentIndex && centreBandVisible)
-                            ? "" : positionTop(at: index),
+        // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
+        // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
+        // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
+        // chip (see NegativeTrimFrame). When the band is not up (loupe / import / dark strip) the chip returns.
+        NegativeTrimFrame(frameNumber: centreBandVisible ? "" : positionTop(at: index),
                           positionLabel: positionBottom(at: index),
                           captureMode: CaptureMode.forLightTableMedia(
                             isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto)) {
@@ -2630,7 +2633,9 @@ var body: some View {
             let brushIdle = session.stripPendingRemoval == nil
                 && !session.removalFlow.isRemoving
             let centreCanvas = Group {
-                if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
+                // X62 fail-closed — never mount the DoF / removal brush on a still-rendering centred tile (it has
+                // only a placeholder, no reviewable render); the brush arms again once it flips to a negative.
+                if index == session.currentIndex, !frame.isRendering, brushOn, brushIdle, inspecting == nil {
                     let img = frame.render ?? frame.displayRender
                     let imageSize = CGSize(width: img.width, height: img.height)
                     // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
@@ -3078,6 +3083,7 @@ var body: some View {
     /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
     /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
     private func keepCurrentFromLoupe() {
+        guard !isCurrentRendering else { return }   // X62 fail-closed — never decide a still-rendering tile
         let n = session.negativeFrames.count
         let next = session.currentIndex + 1
         if next < n {
@@ -3091,7 +3097,7 @@ var body: some View {
     /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
     /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
     private func cutCurrentFromLoupe() {
-        guard let f = current else { return }
+        guard let f = current, !f.isRendering else { return }   // X62 fail-closed — never cut a still-rendering tile
         commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
         let id = f.id
         session.requestShred(id)          // leaves the strip; not yet destroyed
@@ -3646,6 +3652,11 @@ var body: some View {
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
                     dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
+                    // X62 fail-closed — a still-rendering centred tile is reachable + shows its X46 progress, but
+                    // the vertical keep/cut/publish verdict is BLOCKED until it flips to a reviewable negative.
+                    // Coerce a vertical lock back to none so ONLY horizontal paging survives (you can still page
+                    // to and away from it). Re-evaluated each tick, so a sustained vertical drag stays inert.
+                    if dragAxis == .vertical, isCurrentRendering { dragAxis = .none }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -3841,7 +3852,7 @@ var body: some View {
     /// then swap the centred index and reset `pageOffset` to 0 — because the strip re-renders centred on the
     /// new frame, the reset is invisible (the new centre frame is exactly where the neighbour just settled).
     private func page(_ d: Int) {
-        let n = session.negativeFrames.count
+        let n = session.pageableFrames.count   // X62 — horizontal paging can reach the newest rendering tile
         guard n > 0 else { return }
         let next = min(max(0, session.currentIndex + d), n - 1)
         guard next != session.currentIndex else { snapBack(); return }   // at an end: rubber-band back

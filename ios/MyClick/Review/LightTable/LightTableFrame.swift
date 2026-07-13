@@ -165,8 +165,14 @@ struct ProvenanceOverlaySummary: Equatable {
     let removed: Int
     let clickNames: [String]
     let timestamp: Date
+    /// X57 — the "Taken by <account email>" accountability line for the IN-APP Light Table provenance popups
+    /// (band + loupe). The signed-in photographer email is what develop stamps into the file (ADR-0040), but the
+    /// review record the LT popup is built from never carried it — so it is resolved LIVE and threaded in here.
+    /// `nil` when signed-out / offline (graceful absence, never a placeholder). The stamp-based init (Stream 1-up
+    /// pill) leaves this nil because that surface renders its own verbatim-email "Taken by" headline.
+    let takenBy: String?
 
-    init(frame: LightTableFrame, clickName: (UUID) -> String?) {
+    init(frame: LightTableFrame, clickName: (UUID) -> String?, photographerEmail: String? = nil) {
         switch frame.mode {
         case ProvenanceStamp.Mode.capture.rawValue: mode = "Capture"
         case ProvenanceStamp.Mode.import.rawValue: mode = "Import"
@@ -193,6 +199,9 @@ struct ProvenanceOverlaySummary: Equatable {
             return clickName(id)
         }
         timestamp = frame.createdAt
+        // X57 — the accountability headline, verbatim email, matching the Stream `ProvenanceInfoPill` treatment
+        // (`ProvenanceInfoContent.takenByPrefix`), so the two surfaces read identically. Absent when no email.
+        takenBy = photographerEmail.map { "\(ProvenanceInfoContent.takenByPrefix) \($0)" }
     }
 
     private static func disposition(of face: FaceRecord) -> FaceDisposition {
@@ -217,18 +226,22 @@ struct ProvenanceOverlaySummary: Equatable {
 /// to test without inspecting SwiftUI implementation text.
 enum ProvenanceOverlayPresentation {
     static func strip(isVisible: Bool, frame: LightTableFrame,
-                      clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
-        summary(isVisible: isVisible, frame: frame, clickName: clickName)
+                      clickName: (UUID) -> String?,
+                      photographerEmail: String? = nil) -> ProvenanceOverlaySummary? {
+        summary(isVisible: isVisible, frame: frame, clickName: clickName, photographerEmail: photographerEmail)
     }
 
     static func loupe(isVisible: Bool, currentFrame: LightTableFrame,
-                      clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
-        summary(isVisible: isVisible, frame: currentFrame, clickName: clickName)
+                      clickName: (UUID) -> String?,
+                      photographerEmail: String? = nil) -> ProvenanceOverlaySummary? {
+        summary(isVisible: isVisible, frame: currentFrame, clickName: clickName,
+                photographerEmail: photographerEmail)
     }
 
     private static func summary(isVisible: Bool, frame: LightTableFrame,
-                                clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+                                clickName: (UUID) -> String?,
+                                photographerEmail: String? = nil) -> ProvenanceOverlaySummary? {
         guard isVisible else { return nil }
-        return ProvenanceOverlaySummary(frame: frame, clickName: clickName)
+        return ProvenanceOverlaySummary(frame: frame, clickName: clickName, photographerEmail: photographerEmail)
     }
 }
