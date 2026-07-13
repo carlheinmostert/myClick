@@ -15,9 +15,9 @@ import Foundation
 ///   reconstruct AAD. Crypto remains AAD-bound; the binding is not secret (same fields the
 ///   delivery record will eventually return).
 ///
-/// New still **and** video publishes share this plane (`media-kind` 0 / 1). Legacy BlobCrypto
-/// publish is closed for Stream; receive may still open pre-break BlobCrypto stills until the
-/// destructive §11.2.1 wipe.
+/// New still, video, **and** Live-aggregate publishes share this plane (`media-kind` 0 / 1 / 2 — a Live
+/// aggregate carries both halves + pairing under one `K_blob`, §11.2.3). Legacy BlobCrypto publish is closed
+/// for Stream; receive may still open pre-break BlobCrypto stills until the destructive §11.2.1 wipe.
 enum StreamEnvelopeCrypto {
 
     /// Deployment world id (public, immutable). Pre-production constant until multi-world exists.
@@ -42,6 +42,7 @@ enum StreamEnvelopeCrypto {
         case malformedTransport
         case videoOnlyRequired
         case stillOnlyRequired
+        case liveOnlyRequired
         case unsupportedMediaKind
 
         var description: String {
@@ -54,6 +55,7 @@ enum StreamEnvelopeCrypto {
             case .malformedTransport: return "Stream envelope transport wrap malformed"
             case .videoOnlyRequired: return "Stream envelope open expected video media-kind"
             case .stillOnlyRequired: return "Stream envelope open expected still media-kind"
+            case .liveOnlyRequired: return "Stream envelope open expected live media-kind"
             case .unsupportedMediaKind: return "Stream envelope unsupported media-kind"
             }
         }
@@ -155,9 +157,21 @@ enum StreamEnvelopeCrypto {
         let streamEpochGeneration: UInt32
     }
 
+    /// PROTOCOL §11.2.3 pairing facts for a `live` aggregate — the exact two things Apple needs to
+    /// reconstitute a Live Photo (§8.21.7): the `output_content_identifier` and the `still_image_time`
+    /// marker `P_output_still` (a CMTime = `value` ticks over `timescale`).
+    struct LivePairing: Equatable {
+        let contentIdentifier: UUID
+        let stillImageTimescale: UInt32
+        let stillImageTimeValue: UInt64
+    }
+
     struct OpenedPublication: Equatable {
         let context: PublicationContext
         let mediaKind: UInt64
+        /// The media component at manifest field 12: `still-component-v1` (kind 0), `video-component-v1`
+        /// (kind 1), or the whole `live-component-v1` aggregate (kind 2). For a Live the individual halves
+        /// are also surfaced separately below.
         let mediaComponentCBOR: Data
         let sidecarCBOR: Data
         let mediaDigest: Data
@@ -168,6 +182,15 @@ enum StreamEnvelopeCrypto {
         /// for a payload sealed before this field (backward-tolerant, additive) — develops with no stamp rather
         /// than attributing the copy to the recipient.
         let provenanceToken: String?
+        /// PROTOCOL §11.2.3 `live` aggregate (mediaKind == 2) ONLY: the obscured key-still component CBOR
+        /// (`still-component-v1`, feed to `StreamStillWire.decodeStillComponentJPEG`). `nil` for still/video.
+        let liveStillComponentCBOR: Data?
+        /// PROTOCOL §11.2.3 `live` aggregate (mediaKind == 2) ONLY: the obscured paired-movie component CBOR
+        /// (`video-component-v1`, feed to `StreamVideoWire.decodeVideoComponentMovie`). `nil` for still/video.
+        let liveMovieComponentCBOR: Data?
+        /// PROTOCOL §11.2.3 `live` aggregate (mediaKind == 2) ONLY: the `output_content_identifier` +
+        /// `still_image_time` marker the recipient re-pairs into a real Live Photo. `nil` for still/video.
+        let livePairing: LivePairing?
     }
 
     // MARK: - Key derivation
@@ -323,7 +346,68 @@ enum StreamEnvelopeCrypto {
             wrapNonce: wrapNonce)
     }
 
-    /// Open any v1 Stream envelope (still or video). Fail-loud on unknown kind.
+    /// Seal a Live aggregate publication (PROTOCOL §11.2.3): ONE `mediaKind = 2` manifest carrying BOTH the
+    /// obscured key-still component AND the obscured paired-movie component, the pairing facts, and each
+    /// component's SHA-256 digest — under ONE `K_blob` with the SAME `K_payload`/`K_sidecar`/transport-wrap
+    /// derivation as still/video. The manifest `media_digest` is the whole-pair aggregate
+    /// `SHA-256(still_digest || movie_digest)`, so `AAD_sidecar` binds both halves at once. Both-or-nothing:
+    /// the components are structurally validated here (decode throws on a malformed half); `openPublication`
+    /// re-derives and re-checks both digests before it will return the pair.
+    ///
+    /// `stillComponentCBOR` / `movieComponentCBOR` are the already-encoded `StreamStillWire` /
+    /// `StreamVideoWire` components of the obscured render. `observationSidecarCBOR` is the ONE whole-pair
+    /// sidecar (§8.21.6); its own `media_digest` MUST be the whole-pair aggregate. `contentIdentifier` is the
+    /// canonical lowercase UUIDv4 `output_content_identifier`; `stillImageTimescale`/`stillImageTimeValue` are
+    /// the `still_image_time` marker `P_output_still` (CMTime value/timescale). `provenanceToken` rides sealed
+    /// inside the payload manifest exactly as for `sealStill`/`sealVideo` (ADR-0040 §2.4); `nil` omits it.
+    static func sealLive(
+        context: PublicationContext,
+        stillComponentCBOR: Data,
+        movieComponentCBOR: Data,
+        observationSidecarCBOR: Data,
+        contentIdentifier: UUID,
+        stillImageTimescale: UInt32,
+        stillImageTimeValue: UInt64,
+        groupKey: SymmetricKey,
+        groupKeyVersionID: UUID,
+        provenanceToken: String? = nil,
+        blobKey: SymmetricKey = SymmetricKey(size: .bits256),
+        payloadNonce: Data? = nil,
+        sidecarNonce: Data? = nil,
+        wrapNonce: Data? = nil
+    ) throws -> SealedPublication {
+        // Digest each component over its EXACT media bytes (the decode helpers also validate each half's
+        // structure/caps and throw on a malformed component — fail closed before any seal).
+        let stillBytes = try StreamStillWire.decodeStillComponentJPEG(stillComponentCBOR)
+        let movieBytes = try StreamVideoWire.decodeVideoComponentMovie(movieComponentCBOR)
+        let stillDigest = Data(SHA256.hash(data: stillBytes))
+        let movieDigest = Data(SHA256.hash(data: movieBytes))
+        // Whole-pair aggregate = the manifest `media_digest` for a Live (bound in the manifest and AAD_sidecar).
+        let aggregateDigest = Data(SHA256.hash(data: stillDigest + movieDigest))
+        let liveComponent = try encodeLiveComponent(
+            stillComponentCBOR: stillComponentCBOR,
+            movieComponentCBOR: movieComponentCBOR,
+            contentIdentifier: contentIdentifier,
+            stillImageTimescale: stillImageTimescale,
+            stillImageTimeValue: stillImageTimeValue,
+            stillDigest: stillDigest,
+            movieDigest: movieDigest)
+        return try sealPublication(
+            context: context,
+            mediaKind: 2,
+            mediaDigest: aggregateDigest,
+            componentCBOR: liveComponent,
+            observationSidecarCBOR: observationSidecarCBOR,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: provenanceToken,
+            blobKey: blobKey,
+            payloadNonce: payloadNonce,
+            sidecarNonce: sidecarNonce,
+            wrapNonce: wrapNonce)
+    }
+
+    /// Open any v1 Stream envelope (still, video, or Live aggregate). Fail-loud on unknown kind.
     static func openPublication(
         payloadEnvelope: Data,
         sidecarEnvelope: Data,
@@ -355,7 +439,7 @@ enum StreamEnvelopeCrypto {
         let manifestPlain = try openEnvelope(
             payloadEnvelope, key: kPayload, aad: context.payloadAAD, kind: .payload)
         let parsed = try decodeMediaManifest(manifestPlain, expectedContext: context)
-        guard parsed.mediaKind == 0 || parsed.mediaKind == 1 else {
+        guard parsed.mediaKind == 0 || parsed.mediaKind == 1 || parsed.mediaKind == 2 else {
             throw Error.unsupportedMediaKind
         }
 
@@ -372,6 +456,19 @@ enum StreamEnvelopeCrypto {
               sideMediaDigest == parsed.mediaDigest
         else { throw Error.contextMismatch }
 
+        // A `live` aggregate (§11.2.3) unpacks its two halves + pairing from the live-component and re-derives
+        // both component digests to check them against the manifest — both-or-nothing (fail closed). Still and
+        // video leave these nil, so mediaKind 0/1 behaviour is unchanged.
+        var liveStillComponentCBOR: Data?
+        var liveMovieComponentCBOR: Data?
+        var livePairing: LivePairing?
+        if parsed.mediaKind == 2 {
+            let live = try decodeLiveComponent(parsed.componentCBOR, aggregateDigest: parsed.mediaDigest)
+            liveStillComponentCBOR = live.stillComponentCBOR
+            liveMovieComponentCBOR = live.movieComponentCBOR
+            livePairing = live.pairing
+        }
+
         return OpenedPublication(
             context: context,
             mediaKind: parsed.mediaKind,
@@ -381,7 +478,10 @@ enum StreamEnvelopeCrypto {
             sidecarDigest: parsed.sidecarDigest,
             // The photographer's stamp, decrypted from the payload manifest — baked VERBATIM by the recipient
             // (ADR-0040 §2.4). Absent on a pre-field payload (additive/backward-tolerant), never a failure.
-            provenanceToken: parsed.provenanceToken)
+            provenanceToken: parsed.provenanceToken,
+            liveStillComponentCBOR: liveStillComponentCBOR,
+            liveMovieComponentCBOR: liveMovieComponentCBOR,
+            livePairing: livePairing)
     }
 
     static func openStill(
@@ -411,6 +511,24 @@ enum StreamEnvelopeCrypto {
             transportWrap: transportWrap,
             groupKey: groupKey)
         guard opened.mediaKind == 1 else { throw Error.videoOnlyRequired }
+        return opened
+    }
+
+    /// Open a known Live aggregate (PROTOCOL §11.2.3). Fail-loud unless the manifest is `mediaKind = 2`; the
+    /// returned `OpenedPublication` carries both halves (`liveStillComponentCBOR` / `liveMovieComponentCBOR`)
+    /// and the `livePairing`, already digest-checked both-or-nothing by `openPublication`.
+    static func openLive(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let opened = try openPublication(
+            payloadEnvelope: payloadEnvelope,
+            sidecarEnvelope: sidecarEnvelope,
+            transportWrap: transportWrap,
+            groupKey: groupKey)
+        guard opened.mediaKind == 2 else { throw Error.liveOnlyRequired }
         return opened
     }
 
@@ -705,6 +823,84 @@ enum StreamEnvelopeCrypto {
     private static func mediaDigest(fromVideoComponent componentCBOR: Data) throws -> Data {
         let movie = try StreamVideoWire.decodeVideoComponentMovie(componentCBOR)
         return Data(SHA256.hash(data: movie))
+    }
+
+    // MARK: - Live aggregate component (§11.2.3)
+
+    /// Encode `live-component-v1`: both already-encoded components, the pairing facts, and each component's
+    /// digest. Nesting the deterministic-CBOR component maps re-encodes them byte-identically (sorted keys,
+    /// shortest ints), so `openPublication` returns each half byte-for-byte as sealed.
+    private static func encodeLiveComponent(
+        stillComponentCBOR: Data,
+        movieComponentCBOR: Data,
+        contentIdentifier: UUID,
+        stillImageTimescale: UInt32,
+        stillImageTimeValue: UInt64,
+        stillDigest: Data,
+        movieDigest: Data
+    ) throws -> Data {
+        guard case let .map(stillMap) = try DeterministicCBOR.decode(stillComponentCBOR) else {
+            throw Error.invalidRecord
+        }
+        guard case let .map(movieMap) = try DeterministicCBOR.decode(movieComponentCBOR) else {
+            throw Error.invalidRecord
+        }
+        let stillImageTime: DeterministicCBOR.Value = .map([
+            0: .uint(UInt64(stillImageTimescale)),
+            1: .uint(stillImageTimeValue),
+        ])
+        let map: [UInt64: DeterministicCBOR.Value] = [
+            0: .uint(2),                                      // live-kind-v1
+            1: .map(stillMap),                                // still-component-v1
+            2: .map(movieMap),                                // video-component-v1
+            3: .bstr(Canonical.uuidBytes(contentIdentifier)), // output_content_identifier
+            4: stillImageTime,                                // still-image-time-v1
+            5: .bstr(stillDigest),                            // still_digest
+            6: .bstr(movieDigest),                            // movie_digest
+        ]
+        return try DeterministicCBOR.encode(.map(map))
+    }
+
+    private struct DecodedLive {
+        let stillComponentCBOR: Data
+        let movieComponentCBOR: Data
+        let pairing: LivePairing
+    }
+
+    /// Decode + fully authenticate a `live-component-v1`: re-derive each component digest over its exact media
+    /// bytes and require equality with the bound digest, and require the manifest aggregate equals
+    /// `SHA-256(still_digest || movie_digest)`. Any missing half or digest mismatch throws — both-or-nothing.
+    private static func decodeLiveComponent(_ componentCBOR: Data, aggregateDigest: Data) throws -> DecodedLive {
+        guard case let .map(map) = try DeterministicCBOR.decode(componentCBOR) else { throw Error.invalidRecord }
+        guard map.count == 7,
+              case let .uint(kind)? = map[0], kind == 2,
+              case let .map(stillMap)? = map[1],
+              case let .map(movieMap)? = map[2],
+              case let .bstr(cidBytes)? = map[3], let contentID = Canonical.uuid(from: cidBytes),
+              case let .map(timeMap)? = map[4], timeMap.count == 2,
+              case let .uint(timescale)? = timeMap[0], timescale >= 1, timescale <= UInt64(UInt32.max),
+              case let .uint(timeValue)? = timeMap[1],
+              case let .bstr(boundStillDigest)? = map[5], boundStillDigest.count == 32,
+              case let .bstr(boundMovieDigest)? = map[6], boundMovieDigest.count == 32
+        else { throw Error.invalidRecord }
+        let stillComponentCBOR = try DeterministicCBOR.encode(.map(stillMap))
+        let movieComponentCBOR = try DeterministicCBOR.encode(.map(movieMap))
+        // Re-derive each component digest over its EXACT media bytes; both must match the bound digests.
+        let stillBytes = try StreamStillWire.decodeStillComponentJPEG(stillComponentCBOR)
+        let movieBytes = try StreamVideoWire.decodeVideoComponentMovie(movieComponentCBOR)
+        guard Data(SHA256.hash(data: stillBytes)) == boundStillDigest else { throw Error.contextMismatch }
+        guard Data(SHA256.hash(data: movieBytes)) == boundMovieDigest else { throw Error.contextMismatch }
+        // The whole-pair aggregate must equal the manifest media_digest (which is itself bound in AAD_sidecar).
+        guard Data(SHA256.hash(data: boundStillDigest + boundMovieDigest)) == aggregateDigest else {
+            throw Error.contextMismatch
+        }
+        return DecodedLive(
+            stillComponentCBOR: stillComponentCBOR,
+            movieComponentCBOR: movieComponentCBOR,
+            pairing: LivePairing(
+                contentIdentifier: contentID,
+                stillImageTimescale: UInt32(timescale),
+                stillImageTimeValue: timeValue))
     }
 
     /// Transport map: `{0:1, 1:binding, 2:stream-key-wrap-v1}`.
