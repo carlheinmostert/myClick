@@ -196,6 +196,11 @@
           "title": "Live hold-ring glyph — diagram",
           "desc": "Companion visual: the anatomy of the Live cell's centre control — the standard Live concentric rings wrapped in an outer ring that races round while you press and hold to play (completing over the clip length, ~1.5s). Interactive (press and hold the ring), with Rest / Racing / Complete reference frames and the rhyme with the ActionTile arm-confirm racing ring. Theme-aware, house dark style.",
           "badge": "diagram"
+        },
+        {
+          "file": "docs/diagrams/video-develop-sampled-recognition.html",
+          "title": "Video develop — sampled recognition (proposed)",
+          "desc": "Proposed fast, fail-closed video-develop pipeline: cheap detect every frame + change cues + a 1-second timer trigger a deep audit that identifies faces and backtracks to catch anything the cheap pass missed — before any frame is rendered. Shows the stranger-walks-in, swap/crossing, and cheap-miss cases."
         }
       ]
     },

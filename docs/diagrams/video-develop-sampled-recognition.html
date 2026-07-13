@@ -1,0 +1,886 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video develop — sampled recognition (fast + fail-closed)</title>
+<style>
+  :root{
+    /* ===== shared neutral chrome (copied verbatim from the house standard) ===== */
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour axis: the PATH / ROLE of each step =====
+       Reuses the canonical semantic tokens, re-labelled for this diagram. */
+    --cheap:#e6b34d;   /* GOLD   — the CHEAP pass, runs on EVERY frame (reuse --sync)  */
+    --deep:#5aa9e6;    /* BLUE   — the DEEP audit run, only when triggered (reuse --async) */
+    --back:#b08ad9;    /* VIOLET — BACKTRACK, corrects the plan retroactively (reuse --queue) */
+    --safe:#5fbf8f;    /* GREEN  — SAFE / obscured, fail-closed (reuse --ram)         */
+    --risk:#d9654f;    /* RED    — the RISK this design prevents: a sharp stranger (reuse --disk) */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1040px}
+  .sub b{color:var(--ink)}
+  .badgeword{display:inline-block;padding:0 6px;border-radius:999px;font-size:12px;font-weight:700;
+    color:#0f1115;line-height:1.7}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  .legend li{margin:8px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .scn li{margin:9px 0;color:var(--dim);font-size:13px}
+  .scn b{color:var(--ink)}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1040px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+  .pill-note{display:inline-block;padding:1px 7px;border-radius:999px;font-weight:700;font-size:11.5px;color:#0f1115}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:370px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-cheap{border-left-color:var(--cheap)} #tip.kind-cheap .tt-title .num{background:var(--cheap)}
+  #tip.kind-deep{border-left-color:var(--deep)}   #tip.kind-deep .tt-title .num{background:var(--deep)}
+  #tip.kind-back{border-left-color:var(--back)}   #tip.kind-back .tt-title .num{background:var(--back)}
+  #tip.kind-safe{border-left-color:var(--safe)}   #tip.kind-safe .tt-title .num{background:var(--safe)}
+  #tip.kind-scn{border-left-color:var(--risk)}    #tip.kind-scn .tt-title .num{background:var(--risk)}
+
+  /* svg interactive affordance */
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+  g.callout-g{cursor:default}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">A flow diagram of the proposed fast video-develop pipeline: a cheap face detector runs on every frame and senses scene changes; a heavier deep audit runs only when a change cue trips or a one-second timer fires; the deep run identifies faces and catches anything the cheap pass missed, backtracking to correct the blur plan before any frame is rendered; a fail-closed floor blurs anything not confidently recognised, so nothing sharp is ever saved.</h2>
+
+  <h1>Video develop — sampled recognition (fast + fail-closed)</h1>
+  <p class="sub"><b>A proposed design.</b> Developing a captured video into its obscured copy, quickly, without ever writing a sharp stranger. Colour marks one axis — the <b>role</b> of each step:
+    <span class="badgeword" style="background:var(--cheap)">GOLD = cheap pass, every frame</span>
+    <span class="badgeword" style="background:var(--deep)">BLUE = deep audit, only when triggered</span>
+    <span class="badgeword" style="background:var(--back)">VIOLET = backtrack</span>
+    <span class="badgeword" style="background:var(--safe)">GREEN = safe / obscured</span>
+    <span class="badgeword" style="background:var(--risk)">RED = the risk this averts</span>.
+    Numbers and the solid-vs-dashed lines carry the diagram on their own — colour only reinforces. Hover any step or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1240 1180" role="img"
+         aria-label="Proposed fast, fail-closed video-develop pipeline: cheap detect on every frame plus change cues and a one-second timer trigger a deep audit that identifies faces and backtracks the blur plan before any frame is rendered. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead"  markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="cheaphead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="deephead"  markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="backhead"  markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+        <marker id="safehead"  markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+        .film-bg{fill:#15121c;stroke:#3a4452;stroke-width:1.4}
+        .cell{fill:none;stroke:#39424f;stroke-width:1}
+        .cell-early{fill:#241a33;stroke:#b08ad9;stroke-width:1.1}
+        .cell-cur{fill:#1c2733;stroke:#5aa9e6;stroke-width:1}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints (reinforce numbers + shape) ===== */
+        .cheap-bg{stroke:var(--cheap);stroke-width:1.9}   /* 3,4  — the cheap pass, every frame */
+        .trigger-bg{stroke:var(--deep);stroke-width:2.4}  /* 5    — boundary into the deep pass */
+        .deep-bg{stroke:var(--deep);stroke-width:1.8}     /* 6,7  — deep audit run */
+        .back-bg{stroke:var(--back);stroke-width:1.9}     /* 8    — backtrack */
+        .plan-bg{stroke:var(--back);stroke-width:1.5}     /* 9    — blur plan (neutral, violet accent) */
+        .safe-bg{stroke:var(--safe);stroke-width:1.9}     /* 10,12 — fail-closed floor + obscured clip */
+        g.node-g:hover .cheap-bg{stroke:var(--cheap)}
+        g.node-g:hover .trigger-bg,
+        g.node-g:hover .deep-bg{stroke:var(--deep)}
+        g.node-g:hover .back-bg,
+        g.node-g:hover .plan-bg{stroke:var(--back)}
+        g.node-g:hover .safe-bg{stroke:var(--safe)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.6;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* edge tints override the base stroke */
+        .fl.cheap{stroke:var(--cheap);stroke-width:2}
+        .fl.deep{stroke:var(--deep);stroke-width:2}
+        .fl.back{stroke:var(--back);stroke-width:2}
+        .fl.safe{stroke:var(--safe);stroke-width:2}
+        .ac.deep{stroke:var(--deep)}
+        .ac.back{stroke:var(--back)}
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-safe{fill:#5fbf8f}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        /* callout sticky notes (annotations, not flow nodes) */
+        .callout-bg{fill:#14171d;stroke:#4a5464;stroke-width:1.2;stroke-dasharray:3 3}
+        .callout-h{font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .callout-t{fill:#c3ccd8;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .g-green{fill:#7bd3a6;font-weight:700}
+        .g-red{fill:#e58a76;font-weight:700}
+        .g-violet{fill:#c9a6e8;font-weight:700}
+        /* connector reference badges (square — read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="360" y="16" text-anchor="middle">DEVELOP PIPELINE</text>
+      <text class="sectlbl" x="1061" y="120" text-anchor="middle">SCENARIOS</text>
+      <text class="sectlbl" x="34" y="360" text-anchor="middle" transform="rotate(-90 34 360)">CHEAP PASS</text>
+      <text class="sectlbl" x="34" y="620" text-anchor="middle" transform="rotate(-90 34 620)">DEEP PASS</text>
+      <text class="sectlbl" x="34" y="850" text-anchor="middle" transform="rotate(-90 34 850)">PLAN</text>
+      <text class="sectlbl" x="34" y="1045" text-anchor="middle" transform="rotate(-90 34 1045)">RENDER</text>
+
+      <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
+      <!-- main spine -->
+      <path class="fl flowedge"       data-edge="F1"  data-tip="F1"  d="M360,64 L360,96"      marker-end="url(#flowhead)"/>
+      <path class="fl flowedge"       data-edge="F2"  data-tip="F2"  d="M360,154 L360,188"    marker-end="url(#flowhead)"/>
+      <path class="fl cheap flowedge" data-edge="F3"  data-tip="F3"  d="M360,250 L360,286"    marker-end="url(#cheaphead)"/>
+      <path class="fl deep flowedge"  data-edge="F4"  data-tip="F4"  d="M360,426 L360,458"    marker-end="url(#deephead)"/>
+      <path class="fl deep flowedge"  data-edge="F5"  data-tip="F5"  d="M360,598 L360,632"    marker-end="url(#deephead)"/>
+      <path class="fl deep flowedge"  data-edge="F6"  data-tip="F6"  d="M360,698 L360,732"    marker-end="url(#deephead)"/>
+      <path class="fl back flowedge"  data-edge="F7"  data-tip="F7"  d="M360,796 L360,836"    marker-end="url(#backhead)"/>
+      <path class="fl flowedge"       data-edge="F8"  data-tip="F8"  d="M360,902 L360,934"    marker-end="url(#flowhead)"/>
+      <path class="fl safe flowedge"  data-edge="F9"  data-tip="F9"  d="M360,994 L360,1026"   marker-end="url(#safehead)"/>
+      <path class="fl safe flowedge"  data-edge="F10" data-tip="F10" d="M360,1084 L360,1116"  marker-end="url(#safehead)"/>
+      <!-- cheap boxes seed the plan (long edge down the right, jogged so its badge clears the A1 crossing) -->
+      <path class="fl cheap flowedge" data-edge="F11" data-tip="F11" d="M530,219 L600,219 L600,650 L580,650 L580,836" marker-end="url(#cheaphead)"/>
+      <!-- no-cue: loop back up to keep streaming the next frame (far-left corridor) -->
+      <path class="fl cheap flowedge" data-edge="F12" data-tip="F12" d="M274,356 L160,356 L160,125 L200,125" marker-end="url(#cheaphead)"/>
+
+      <!-- ================= DASHED ACCESS EDGES (orthogonal) ================= -->
+      <!-- 1-second timer feeds the trigger -->
+      <path class="ac deep accedge" data-edge="A1" data-tip="A1" d="M620,528 L446,528" marker-end="url(#deephead)"/>
+      <!-- backtrack: reach BACK onto earlier cells of the timeline (the visual star) -->
+      <path class="ac back accedge" data-edge="A2" data-tip="A2" d="M300,796 L300,815 L190,815 L190,836" marker-end="url(#backhead)"/>
+
+      <!-- ================= edge labels ================= -->
+      <text class="edgelbl" x="384" y="446" text-anchor="start">cue</text>
+      <text class="edgelbl" x="250" y="344" text-anchor="middle">no cue</text>
+      <text class="edgelbl" x="150" y="240" text-anchor="middle" transform="rotate(-90 150 240)">keep streaming</text>
+      <text class="edgelbl" x="533" y="516" text-anchor="middle">timer &middot; every ~1 s</text>
+      <text class="nd"      x="245" y="832" text-anchor="middle">re-blur earlier frames</text>
+      <text class="edgelbl" x="614" y="470" text-anchor="start">cheap defaults</text>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 sealed original clip (pill, neutral input) -->
+      <g class="node-g" data-tip="t1" data-kind="node">
+        <rect class="pill-bg node-bg" x="210" y="24" width="300" height="40" rx="20"/>
+        <text class="t" x="368" y="49" text-anchor="middle">Sealed original clip</text>
+        <circle class="badge" cx="228" cy="44" r="11"/><text class="bt" x="228" y="48" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 stream frames (neutral) -->
+      <g class="node-g" data-tip="t2" data-kind="node">
+        <rect class="node-bg" x="200" y="96" width="320" height="58" rx="9"/>
+        <text class="t" x="368" y="120" text-anchor="middle">Stream frames · one at a time</text>
+        <text class="ts" x="368" y="139" text-anchor="middle">decode frame-by-frame · memory stays flat</text>
+        <circle class="badge" cx="218" cy="117" r="11"/><text class="bt" x="218" y="121" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 cheap detect EVERY frame (GOLD) -->
+      <g class="node-g" data-tip="t3" data-kind="node">
+        <rect class="node-bg cheap-bg" x="190" y="188" width="340" height="62" rx="9"/>
+        <text class="t" x="360" y="212" text-anchor="middle">Cheap detect — EVERY frame</text>
+        <text class="ts" x="360" y="231" text-anchor="middle">downscaled 1-pass · face boxes + tracks · change sensor</text>
+        <circle class="badge" cx="208" cy="209" r="11"/><text class="bt" x="208" y="213" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 change cues? (diamond, GOLD decision) -->
+      <g class="node-g" data-tip="t4" data-kind="node">
+        <polygon class="dia-bg cheap-bg" points="360,286 446,356 360,426 274,356"/>
+        <text class="t" x="360" y="350" text-anchor="middle">change</text>
+        <text class="t" x="360" y="368" text-anchor="middle">cues?</text>
+        <circle class="badge" cx="360" cy="294" r="11"/><text class="bt" x="360" y="298" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 deep-run trigger (diamond, boundary into the deep pass) -->
+      <g class="node-g" data-tip="t5" data-kind="node">
+        <polygon class="dia-bg trigger-bg" points="360,458 446,528 360,598 274,528"/>
+        <text class="t" x="360" y="522" text-anchor="middle">deep-run</text>
+        <text class="t" x="360" y="540" text-anchor="middle">trigger</text>
+        <circle class="badge" cx="360" cy="466" r="11"/><text class="bt" x="360" y="470" text-anchor="middle">5</text>
+      </g>
+
+      <!-- 6 one-second timer (BLUE) -->
+      <g class="node-g" data-tip="t6" data-kind="node">
+        <rect class="node-bg deep-bg" x="620" y="500" width="250" height="56" rx="9"/>
+        <text class="t" x="753" y="524" text-anchor="middle">1-second timer</text>
+        <text class="ts" x="753" y="542" text-anchor="middle">a floor · deep run at least every ~1 s</text>
+        <circle class="badge" cx="638" cy="521" r="11"/><text class="bt" x="638" y="525" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 deep audit run (BLUE) -->
+      <g class="node-g" data-tip="t7" data-kind="node">
+        <rect class="node-bg deep-bg" x="190" y="632" width="340" height="66" rx="9"/>
+        <text class="t" x="360" y="656" text-anchor="middle">Deep audit run</text>
+        <text class="ts" x="360" y="674" text-anchor="middle">tiled full-res detect + MobileFaceNet + roster match</text>
+        <text class="ts" x="360" y="690" text-anchor="middle">(a) identify · (b) catch what the cheap pass missed</text>
+        <circle class="badge" cx="208" cy="653" r="11"/><text class="bt" x="208" y="657" text-anchor="middle">7</text>
+      </g>
+
+      <!-- 8 backtrack — correct the plan (VIOLET) -->
+      <g class="node-g" data-tip="t8" data-kind="node">
+        <rect class="node-bg back-bg" x="190" y="732" width="340" height="64" rx="9"/>
+        <text class="t" x="360" y="756" text-anchor="middle">Backtrack — correct the plan</text>
+        <text class="ts" x="360" y="775" text-anchor="middle">late identity / caught miss → fix earlier frames</text>
+        <circle class="badge" cx="208" cy="753" r="11"/><text class="bt" x="208" y="757" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 blur plan (timeline / filmstrip, neutral + violet accent) -->
+      <g class="node-g" data-tip="t9" data-kind="node">
+        <rect class="film-bg plan-bg" x="140" y="836" width="540" height="66" rx="9"/>
+        <!-- frame cells: left = earlier, right = current -->
+        <rect class="cell-early" x="152" y="852" width="52" height="38"/>
+        <rect class="cell" x="204" y="852" width="52" height="38"/>
+        <rect class="cell" x="256" y="852" width="52" height="38"/>
+        <rect class="cell" x="308" y="852" width="52" height="38"/>
+        <rect class="cell" x="360" y="852" width="52" height="38"/>
+        <rect class="cell" x="412" y="852" width="52" height="38"/>
+        <rect class="cell" x="464" y="852" width="52" height="38"/>
+        <rect class="cell" x="516" y="852" width="52" height="38"/>
+        <rect class="cell-cur" x="568" y="852" width="52" height="38"/>
+        <text class="ts" x="628" y="875" text-anchor="middle">plan</text>
+        <text class="ts" x="178" y="848" text-anchor="middle" fill="#c9a6e8">earlier</text>
+        <text class="ts" x="594" y="848" text-anchor="middle" fill="#8ec6ef">current</text>
+        <circle class="badge" cx="158" cy="857" r="11"/><text class="bt" x="158" y="861" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 10 fail-closed floor (GREEN gate) -->
+      <g class="node-g" data-tip="t10" data-kind="node">
+        <rect class="node-bg safe-bg" x="180" y="934" width="360" height="60" rx="9"/>
+        <text class="t" x="360" y="958" text-anchor="middle">Fail-closed floor</text>
+        <text class="ts" x="360" y="977" text-anchor="middle">not CONFIDENTLY recognised → obscured · every frame</text>
+        <circle class="badge-safe" cx="198" cy="955" r="11"/><text class="bt" x="198" y="959" text-anchor="middle">10</text>
+      </g>
+
+      <!-- 11 render (Pass 2) (neutral) -->
+      <g class="node-g" data-tip="t11" data-kind="node">
+        <rect class="node-bg" x="200" y="1026" width="320" height="58" rx="9"/>
+        <text class="t" x="360" y="1050" text-anchor="middle">Render (Pass 2)</text>
+        <text class="ts" x="360" y="1069" text-anchor="middle">blur the plan's boxes on every frame</text>
+        <circle class="badge" cx="218" cy="1047" r="11"/><text class="bt" x="218" y="1051" text-anchor="middle">11</text>
+      </g>
+
+      <!-- 12 obscured clip (GREEN, safe output) -->
+      <g class="node-g" data-tip="t12" data-kind="node">
+        <rect class="pill-bg safe-bg" x="210" y="1116" width="300" height="42" rx="21"/>
+        <text class="t" x="368" y="1142" text-anchor="middle">Obscured clip · saved</text>
+        <circle class="badge-safe" cx="228" cy="1137" r="11"/><text class="bt" x="228" y="1141" text-anchor="middle">12</text>
+      </g>
+
+      <!-- ================= SCENARIO CALLOUTS (annotations, not flow nodes) ================= -->
+      <!-- (A) stranger walks in — near nodes 3 / 10 -->
+      <g class="callout-g" data-tip="cA">
+        <rect class="callout-bg" x="900" y="150" width="322" height="132" rx="10"/>
+        <text class="callout-h" x="918" y="176" fill="#e8c06a">A &middot; Stranger walks in</text>
+        <text class="callout-t" x="918" y="199">Cheap detect (3) sees them on frame 1 →</text>
+        <text class="callout-t" x="918" y="216">not confidently known → blurred by</text>
+        <text class="callout-t" x="918" y="233">default at the fail-closed floor (10): <tspan class="g-green">GREEN</tspan>.</text>
+        <text class="callout-t" x="918" y="256" fill="#9aa4b2">Safe without waiting for any deep run.</text>
+      </g>
+
+      <!-- (B) swap / crossing — near nodes 4 / 7 -->
+      <g class="callout-g" data-tip="cB">
+        <rect class="callout-bg" x="900" y="408" width="322" height="150" rx="10"/>
+        <text class="callout-h" x="918" y="434" fill="#e8c06a">B &middot; Swap / crossing</text>
+        <text class="callout-t" x="918" y="457">Two people swap places → a "crossing"</text>
+        <text class="callout-t" x="918" y="474">cue (4) → forces a deep re-check (7) →</text>
+        <text class="callout-t" x="918" y="491">the stranger is re-evaluated, unmatched</text>
+        <text class="callout-t" x="918" y="508">→ blurred: <tspan class="g-green">GREEN</tspan>. It can't inherit the</text>
+        <text class="callout-t" x="918" y="531">kept person's sharp (<tspan class="g-red">RED</tspan>, averted).</text>
+      </g>
+
+      <!-- (C) cheap-pass miss — near nodes 7 / 8 -->
+      <g class="callout-g" data-tip="cC">
+        <rect class="callout-bg" x="900" y="648" width="322" height="156" rx="10"/>
+        <text class="callout-h" x="918" y="674" fill="#e8c06a">C &middot; Cheap-pass miss</text>
+        <text class="callout-t" x="918" y="697">The cheap pass misses a small face</text>
+        <text class="callout-t" x="918" y="714">(would stay sharp = <tspan class="g-red">RED</tspan>) → the 1-second</text>
+        <text class="callout-t" x="918" y="731">deep audit (7) catches it with the full</text>
+        <text class="callout-t" x="918" y="748">detector → backtrack (8) blurs the gap</text>
+        <text class="callout-t" x="918" y="765">frames: <tspan class="g-violet">VIOLET</tspan> → nothing sharp is</text>
+        <text class="callout-t" x="918" y="788">ever saved: <tspan class="g-green">GREEN</tspan>.</text>
+      </g>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READING PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--cheap)">Gold = the cheap pass.</b> A downscaled, single-pass face detector runs on <b>every</b> frame (3, 4) and doubles as a change sensor. Fast — this is what keeps develop quick.</li>
+        <li><b style="color:var(--deep)">Blue = the deep audit.</b> The heavy tiled full-resolution detector + face matcher (6, 7). It runs <b>only</b> when a change cue trips or the 1-second timer fires — never on every frame.</li>
+        <li><b style="color:var(--back)">Violet = backtrack.</b> When the deep run resolves an identity late, or catches a missed face, it reaches <b>back</b> into the plan (8, and access A2) to fix earlier frames — before any pixel is rendered.</li>
+        <li><b style="color:var(--safe)">Green = safe / obscured.</b> The fail-closed floor (10) and the saved clip (12): anything not confidently recognised is blurred, on every frame.</li>
+        <li><b style="color:var(--risk)">Red = the risk this averts.</b> A sharp stranger. It appears <b>only</b> inside the scenario callouts, as the danger the design prevents — never in the flow itself.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the 12 pipeline steps. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--back);font-weight:700">A#</span> = a dashed access edge (the timer feed A1, the backtrack A2). Say "flow F5" or "access A2".</li>
+        <li><b>Plan before pixels (9):</b> the blur plan is a filmstrip — left cells are earlier frames, right cells the current one. The whole plan is finalised <i>before</i> Pass 2 renders, which is why no sharp frame is ever written.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> +/&minus; or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card scn">
+      <h2 class="h">The three cases it has to survive</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>A · Stranger walks in.</b> Seen on frame 1 by the cheap pass; not confidently known, so the fail-closed floor blurs by default — <span class="pill-note" style="background:var(--safe)">safe</span> without waiting for any deep run.</li>
+        <li><b>B · Swap / crossing.</b> Two people cross, their boxes merge — a "crossing" cue forces a deep re-check. The stranger comes back unmatched and is blurred; it cannot inherit the kept person's <span class="pill-note" style="background:var(--risk)">sharp</span> (averted).</li>
+        <li><b>C · Cheap-pass miss.</b> A small face the cheap pass missed would stay <span class="pill-note" style="background:var(--risk)">sharp</span>. The 1-second deep audit catches it with the full detector; <span class="pill-note" style="background:var(--back)">backtrack</span> blurs the gap frames — and because the plan is fixed first, nothing sharp is saved.</li>
+      </ul>
+      <h2 class="h" style="margin-top:14px">Why it's fast</h2>
+      <p style="color:var(--dim);font-size:13px;margin:0">The expensive detector never runs on every frame. It runs on a <b>cue</b> (something actually changed) or, worst case, once a second — so a still scene costs almost nothing, while a busy one is still audited often enough that the fail-closed floor is never leaned on for long.</p>
+    </div>
+  </div>
+
+  <p class="foot"><b>Proposed design — a study, not a shipped pipeline.</b> Two passes over the clip: Pass 1 builds the <b>plan</b> (cheap detect on every frame; deep audit on a cue or the 1-second floor; backtrack to correct earlier frames), and Pass 2 renders it. Because the plan is finalised before Pass 2 writes a single pixel, the obscured clip has <b>no</b> frame where a stranger is briefly sharp — the failure mode a naive per-frame recogniser would leak. <b>IoU</b> = Intersection-over-Union, how much two boxes overlap; <b>MobileFaceNet</b> = the small on-device face-embedding network; <b>ANE</b> = Apple Neural Engine, the dedicated AI chip. Fail-closed throughout: any uncertainty obscures.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"Sealed original clip", body:
+      "The raw recorded video as it sits on disk — encrypted at rest, no recoverable cleartext original. For an OS-owned capture (Cinematic, ProRes, some slow-mo, a Live Photo's paired movie) iOS hands myClick a finished file, held as encrypted scratch (NSFileProtectionComplete — the iOS class that keeps a file's data key locked while the device is locked; excluded from backup) until develop runs. Nothing is decoded yet: this is the input to the develop pass." },
+
+    t2: { n:"2", title:"Stream frames · one at a time", body:
+      "The clip is decoded frame-by-frame with AVFoundation (Apple's audio-visual framework) reading sequentially — never a whole-clip decode. Memory stays flat no matter how long the clip is, so develop can't blow up on a long recording. Each decoded frame is handed straight to the cheap detector." },
+
+    t3: { n:"3", title:"Cheap detect — EVERY frame", kind:"cheap", body:
+      "GOLD = the cheap pass. A downscaled, single-pass face detector runs on EVERY frame and produces face boxes plus short motion tracks. It is fast enough to run continuously — and it doubles as the CHANGE SENSOR: comparing this frame's boxes to the last frame's with IoU (Intersection-over-Union — how much two boxes overlap: 0 = no overlap, 1 = identical) tells the pipeline what changed. This is what keeps develop quick; the heavy work only fires when this pass says something changed." },
+
+    t4: { n:"4", title:"change cues?", kind:"cheap", body:
+      "GOLD decision, from the cheap pass. Did anything change that the fast tracker can no longer be trusted through? A cue is: a NEW face appears; the face-count changes; two faces CROSS (their boxes merge, so identities can be confused); or a box makes a big jump between frames. ANY cue → fire a deep audit. NO cue → nothing changed enough to distrust the tracker, so keep streaming the next frame on the cheap pass alone (edge F12)." },
+
+    t5: { n:"5", title:"deep-run trigger", kind:"deep", body:
+      "The boundary between the fast cheap pass and the heavy deep pass. The trigger fires a deep audit on ANY change cue (F4) OR when the 1-second timer elapses (access A1) — whichever comes first. So the expensive detector runs when something actually changed, and — worst case — at least once a second even if nothing tripped a cue." },
+
+    t6: { n:"6", title:"1-second timer", kind:"deep", body:
+      "BLUE = part of the deep path. A FLOOR on how stale the deep audit can get: even when no cue trips, force a deep run at least every ~1 second. This stops a slow, cue-less drift (a face that eases in gradually, a gentle occlusion) from letting an unknown ride along sharp for long. It feeds the trigger through the dashed access edge A1 — it doesn't sit on the main flow spine." },
+
+    t7: { n:"7", title:"Deep audit run", kind:"deep", body:
+      "BLUE = the deep pass. The full, heavy detector: tiled at FULL resolution (so small/distant/profile faces are found) + MobileFaceNet (a small on-device neural network that turns each face into a numeric signature) + a match against your roster. It runs on the ANE (Apple Neural Engine — the dedicated AI chip). It has TWO jobs: (a) IDENTIFY each face — keep it (recognised) or obscure it (stranger); and (b) CATCH faces the cheap downscaled pass MISSED. Whatever it learns late feeds backtrack." },
+
+    t8: { n:"8", title:"Backtrack — correct the plan", kind:"back", body:
+      "VIOLET = backtrack. When the deep run resolves an identity LATE, or catches a face the cheap pass had missed, the plan already written for EARLIER frames was wrong. Backtrack fixes it: re-mark the gap frames (everything since the last deep audit) as obscure. Crucially this happens while the plan is still being built — BEFORE Pass 2 renders any pixel — so a late correction never means a sharp frame was already written." },
+
+    t9: { n:"9", title:"Blur plan (timeline)", kind:"back", body:
+      "The accumulated per-frame keep/obscure decisions — the PLAN — assembled for the whole clip BEFORE Pass 2 renders a single pixel. Drawn here as a filmstrip: each cell is a frame, left = earlier, right = current. Three things write to it: the cheap pass fills DEFAULT entries as frames stream (flow F11), the deep run's corrections are committed forward (flow F7), and the backtrack reaches BACK onto earlier cells (access A2). Finalise the plan first, render second — that ordering is the whole safety argument." },
+
+    t10:{ n:"10", title:"Fail-closed floor", kind:"safe", body:
+      "GREEN = safe. The safety floor, applied on EVERY frame: anything not CONFIDENTLY recognised is obscured. If the pipeline is unsure for any reason — mid-resolution, a dropped track, a face detected but not yet matched, a frame between audits — it blurs rather than reveals. This is what makes a missed or late identity harmless instead of a leak." },
+
+    t11:{ n:"11", title:"Render (Pass 2)", body:
+      "Pass 2 over the clip: with the plan finalised, walk the frames a second time and blur EXACTLY the boxes the plan marks on each frame, compositing onto the full-resolution frames. Nothing is decided here — only executed. All the recognition and correction already happened while the plan was being built." },
+
+    t12:{ n:"12", title:"Obscured clip · saved", kind:"safe", body:
+      "GREEN = safe output. The saved video. Because the whole plan was finalised BEFORE this render, there is NO frame in it where a stranger is briefly sharp — the exact failure a naive per-frame recogniser leaks when it recognises a face a few frames late. Nothing sharp was ever written." },
+
+    /* ---- scenario callouts ---- */
+    cA:{ title:"Scenario A · stranger walks in", kind:"scn", body:
+      "A stranger enters on frame 1. The cheap detector (3) sees a face it does not confidently know, so the fail-closed floor (10) blurs it by DEFAULT — GREEN, safe — on that very frame. No deep run has to finish first; safety never waits on the heavy pass. Touches nodes 3 and 10." },
+
+    cB:{ title:"Scenario B · swap / crossing", kind:"scn", body:
+      "Two people cross and their boxes merge. That 'crossing' is a change cue (4), which forces a deep re-check (7). The deep run re-identifies each face; the stranger comes back UNMATCHED and is blurred — GREEN. The tracker is not allowed to let the stranger inherit the recognised person's 'keep' — a sharp stranger (RED) is exactly what this averts. Touches nodes 4 and 7." },
+
+    cC:{ title:"Scenario C · cheap-pass miss", kind:"scn", body:
+      "The cheap downscaled pass misses a small/distant face — on the cheap pass alone it would stay sharp (RED). The 1-second deep audit (7) re-runs the full-resolution detector, catches it, and backtrack (8) blurs the gap frames since the last audit (VIOLET). Because the plan is fixed before Pass 2, nothing sharp is ever saved — GREEN. Touches nodes 7 and 8." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · sealed clip → stream frames", body:
+      "Solid flow edge. The sealed original is opened for a streaming read — frames are pulled one at a time, nothing is fully decoded up front." },
+    F2: { n:"F2", edge:true, title:"flow F2 · stream frames → cheap detect", body:
+      "Solid flow edge. Each decoded frame is handed to the cheap, every-frame detector." },
+    F3: { n:"F3", edge:true, title:"flow F3 · cheap detect → change cues?", body:
+      "Solid flow edge (GOLD, the cheap pass). The cheap detector's boxes and tracks feed the change-cue test." },
+    F4: { n:"F4", edge:true, title:"flow F4 · cue → deep-run trigger", body:
+      "Solid flow edge (BLUE, into the deep path). A change cue fired, so ask the trigger to run a deep audit." },
+    F5: { n:"F5", edge:true, title:"flow F5 · trigger → deep audit run", body:
+      "Solid flow edge (BLUE, the deep path). The trigger launches the full tiled, full-resolution deep audit." },
+    F6: { n:"F6", edge:true, title:"flow F6 · deep audit → backtrack", body:
+      "Solid flow edge (BLUE). The deep run's results — late identities, caught misses — go to backtrack to correct the plan." },
+    F7: { n:"F7", edge:true, title:"flow F7 · backtrack → blur plan", body:
+      "Solid flow edge (VIOLET, backtrack). The corrected decisions are committed forward into the blur plan, at the current end of the timeline." },
+    F8: { n:"F8", edge:true, title:"flow F8 · blur plan → fail-closed floor", body:
+      "Solid flow edge. The finalised plan passes through the fail-closed floor, which obscures anything not confidently kept." },
+    F9: { n:"F9", edge:true, title:"flow F9 · floor → render (Pass 2)", body:
+      "Solid flow edge (GREEN, the safe output path). The floored plan drives the Pass 2 render." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · render → obscured clip", body:
+      "Solid flow edge (GREEN). The rendered frames are written to the saved obscured clip." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · cheap detect → blur plan (defaults)", body:
+      "Solid flow edge (GOLD, the cheap pass). The cheap pass's per-frame boxes seed DEFAULT plan entries — a provisional keep/obscure for each frame — long before any deep run touches it. Runs down the right, entering the timeline near the current end." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · no cue → keep streaming", body:
+      "Solid flow edge (GOLD, the cheap loop). No cue: nothing changed enough to distrust the tracker, so skip the deep run and stream the next frame on the cheap pass alone. It loops back up to node 2." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · 1-second timer → trigger", body:
+      "Dashed access edge (BLUE). The 1-second timer feeds the trigger: even with no change cue, a deep audit is forced at least once a second, so the deep view can never get more than ~1 s stale." },
+    A2: { n:"A2", edge:true, title:"access A2 · backtrack → earlier frames", body:
+      "Dashed access edge (VIOLET) — THE backtrack, the star of this design. It reaches BACK onto earlier cells of the timeline to re-mark frames that were provisionally kept but are now known to need obscuring. Because it edits the plan before Pass 2 renders anything, the correction is free: no sharp frame was ever written to disk." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? ' kind-' + data.kind : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges + callouts).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('#diagram g.node-g'), function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#diagram g.callout-g'), function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1-12.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15;
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — one transform on #viewport: translate(tx,ty) scale(s)
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1240, VB_H = 1180;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Proposed fast, fail-closed video-develop pipeline. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g') || target.closest('g.callout-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
