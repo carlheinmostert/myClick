@@ -1414,6 +1414,12 @@ final class StreamViewModel: ObservableObject {
         provenanceStamps = stamps
     }
 
+    /// The provenance `appVersion` string for the sim-seeded stamp — the SAME `build · environment` format the
+    /// real capture/import develop path stamps (`EncryptedPocketStore`). DEBUG-only: on the Download path the
+    /// recipient now bakes the photographer's SEALED stamp verbatim and never re-derives an app version
+    /// (ADR-0040 §2.4), so this helper survives solely to give the sim seed a realistic value for the info pill.
+    private static var developAppVersion: String { "\(BuildInfo.number) · \(SupabaseConfig.environmentName)" }
+
     /// A flat-coloured `w` x `h` UIImage for the sim aspect seed — a distinct hue per `seed` so the staggered
     /// tiles are individually legible in a screenshot. DEBUG sim harness only.
     private static func solidSimImage(w: Int, h: Int, seed: Int) -> UIImage? {
