@@ -323,6 +323,76 @@ public struct RecognitionEngine {
         return merged.map { recognise($0, in: upright, against: roster) }
     }
 
+    // MARK: - Cheap localisation (video Pass-1 change sensor, PROTOCOL §8.14)
+
+    /// CHEAP localisation-only pass for video develop's Pass 1: answers "where are the faces?", NOT "who are
+    /// they?". Runs a SINGLE-PASS base detector on a DOWNSCALED copy of the upright frame and returns face
+    /// boxes in the FULL-RES upright pixel space (the same space `recognizeStill` returns). No tiling, no
+    /// rotation passes, no crop/embed/match — deliberately the cheapest possible "is a face here" pass, so it
+    /// can run on EVERY frame as the change sensor that decides when the expensive `recognizeStill` deep audit
+    /// must run (spec: "separate cheap localisation from expensive identification").
+    ///
+    /// FAIL-CLOSED CONTRACT — identical to the recognize paths, and for the same reason:
+    ///   * `nil`  = detection FAILED (the base detector threw). The caller MUST fail closed (whole-frame obscure).
+    ///   * `[]`   = detection SUCCEEDED and found no faces. The frame is clean.
+    /// Do NOT collapse the two with `?? []`; a `nil` swallowed into `[]` turns a detector crash into "no faces"
+    /// and emits an unobscured frame.
+    ///
+    /// `downscaleLongestSide` bounds the detector input's longest side (`0` = never downscale). Smaller = faster
+    /// but a too-small input can miss tiny/distant faces — the one dial here with a fail-closed cost, so it is
+    /// bench-gated (spec D3). Faces the shrink misses are caught by the full-res tiled `recognizeStill` audit and
+    /// backtrack-obscured; the localiser only needs to be a reliable CHANGE sensor, not a complete detector.
+    public func locateFaces(in image: CGImage,
+                            orientation: CGImagePropertyOrientation = .up,
+                            downscaleLongestSide: CGFloat = RecognitionKitConstants.defaultVideoLocaliseLongestSide)
+        -> [CGRect]? {
+        let upright = Self.makeUpright(image, orientation: orientation)
+        let longest = CGFloat(max(upright.width, upright.height))
+        let scale = (downscaleLongestSide > 0 && longest > downscaleLongestSide) ? downscaleLongestSide / longest : 1.0
+
+        // Downscale for detection ONLY (full-res pixels are still what Pass 2 blurs). A downscale hiccup is not a
+        // privacy event — fall back to detecting on the full-res upright frame (more work, never LESS recall).
+        let detectImage: CGImage
+        let effectiveScale: CGFloat
+        if scale < 1.0, let small = Self.downscaleForLocalisation(upright, scale: scale) {
+            detectImage = small
+            effectiveScale = scale
+        } else {
+            detectImage = upright
+            effectiveScale = 1.0
+        }
+
+        let boxes: [FaceBox]
+        do { boxes = try baseDetector.detectFaces(in: detectImage) }
+        catch { return nil }   // detector threw: cannot decide -> caller fails closed
+
+        guard effectiveScale < 1.0 else { return boxes.map(\.rect) }
+        // Scale boxes back to full-res upright pixel space; clamp to the frame so a rounded edge never escapes it.
+        let inv = 1.0 / effectiveScale
+        let full = CGRect(x: 0, y: 0, width: upright.width, height: upright.height)
+        return boxes.map {
+            $0.rect.applying(CGAffineTransform(scaleX: inv, y: inv)).integral.intersection(full)
+        }
+    }
+
+    /// Downscale a frame for `locateFaces` (Lanczos for detection quality, falling back to an affine transform).
+    /// Returns `nil` on render failure so the caller detects on the full-res frame instead (recall-preserving —
+    /// a downscale failure must never SHRINK coverage). Uses its own non-caching CIContext.
+    private static func downscaleForLocalisation(_ image: CGImage, scale: CGFloat) -> CGImage? {
+        let source = CIImage(cgImage: image)
+        let scaled: CIImage
+        if let lanczos = CIFilter(name: "CILanczosScaleTransform", parameters: [
+            kCIInputImageKey: source, kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1.0,
+        ])?.outputImage {
+            scaled = lanczos
+        } else {
+            scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let w = max(1, Int((CGFloat(image.width) * scale).rounded()))
+        let h = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        return localiseDownscaleContext.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+
     // MARK: - Shared crop -> embed -> match kernel
 
     /// The ONE place a face is cropped, embedded, and matched. Used by both paths so the crop is
@@ -408,4 +478,10 @@ public struct RecognitionEngine {
     /// pile-up at the source (one-shot renders have nothing to reuse anyway), matching every other
     /// capture-path context (`sharedObscurerContext`, `CapturedFrame.decodeContext`, `CameraSession`).
     private static let rotationContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// One non-caching CIContext for the `locateFaces` per-frame downscale. Kept separate from
+    /// `uprightContext` / `rotationContext` so video localisation never contends with orientation baking or
+    /// rotation rendering, and (like them) `.cacheIntermediates: false` because every frame is a unique
+    /// one-shot render — the default intermediate cache would only pile up across a clip's hundreds of frames.
+    private static let localiseDownscaleContext = CIContext(options: [.cacheIntermediates: false])
 }
