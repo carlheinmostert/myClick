@@ -191,9 +191,18 @@ public struct StreamBlobCiphertextRef: Hashable, Sendable {
     /// carries the already-opened plaintext out so the view-model can cache + render it. Memory-only; never
     /// written to Photos here.
     public let decryptedJPEG: Data?
-    public init(blobID: BlobID, ciphertextURL: String, decryptedJPEG: Data? = nil) {
+    /// The accountable PHOTOGRAPHER's provenance stamp token, sealed INSIDE the E2EE stream payload at publish
+    /// and decrypted here with the Click group key (ADR-0040 §2.4) — a `ProvenanceStamp.encode()` JSON string.
+    /// The view-model bakes it VERBATIM into the recipient's developed copy; it NEVER re-derives the stamp from
+    /// the recipient's own account (which would name the wrong party). `nil` on the mock/stub path, on a legacy
+    /// pre-field payload, or when no envelope was opened — the develop then carries NO stamp (never the
+    /// recipient's identity). The relay only ever handled ciphertext, so it never saw this token in plaintext.
+    public let provenanceToken: String?
+    public init(blobID: BlobID, ciphertextURL: String, decryptedJPEG: Data? = nil,
+                provenanceToken: String? = nil) {
         self.blobID = blobID
         self.ciphertextURL = ciphertextURL
         self.decryptedJPEG = decryptedJPEG
+        self.provenanceToken = provenanceToken
     }
 }

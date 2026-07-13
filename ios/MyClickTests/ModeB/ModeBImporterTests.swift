@@ -201,6 +201,28 @@ final class ModeBImporterTests: XCTestCase {
         XCTAssertEqual(records[0].clickRefs, [a.clickID])
     }
 
+    func test_importedFrame_carriesClickContextImmediately_withoutReload() async throws {
+        let click = BackendRosterProvider.ClickRef(clickID: UUID(), name: "Greenfield 3B")
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(
+            roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+            outcome: .ready(contributing: [click]))
+        let importer = ModeBImporter(context: FixedContext(snap: snap),
+                                     recognizer: OneFaceRecognizer(), obscurer: PassThroughObscurer(),
+                                     store: s, session: session)
+
+        _ = await importer.importImages([img()])
+
+        // This is the already-open session: no load/reopen is allowed between import and these assertions.
+        let frame = try XCTUnwrap(session.negativeFrames.first)
+        XCTAssertEqual(frame.mode, ProvenanceStamp.Mode.import.rawValue)
+        XCTAssertEqual(frame.contributingClickIDs, [click.clickID])
+        XCTAssertEqual(
+            ProvenanceOverlaySummary(frame: frame, clickName: { $0 == click.clickID ? click.name : nil }).clickNames,
+            [click.name])
+    }
+
     func test_cancel_finishesCurrentThenStops_keepsWhatWasSealed() async throws {
         // ADR-0026 (item #19): cancel is finish-current-then-stop. Cancel AFTER warm-up once photo 1 is
         // in flight — that photo finishes and stays sealed; later photos do not start.

@@ -59,6 +59,28 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(render.height, 40)
     }
 
+    func test_sealableStill_preservesStyleAndDoFMetadata() throws {
+        let store = try makeStore()
+        let render = solid(24, 180)
+        let id = try store.putUndecided(
+            original: solid(24, 40),
+            render: render,
+            faces: [],
+            styleToken: "mosaic.square"
+        )
+        try store.update(id, render: render, faces: [],
+                         styleToken: "mosaic.square", dof: true)
+
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .image(jpeg, faces, styleToken, dof) = reviewed else {
+            return XCTFail("expected still sealable copy")
+        }
+        XCTAssertFalse(jpeg.isEmpty)
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(styleToken, "mosaic.square")
+        XCTAssertTrue(dof)
+    }
+
     func test_decryptRender_afterShred_throws() throws {
         let store = try makeStore()
         let id = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
@@ -221,4 +243,47 @@ final class EncryptedPocketStoreTests: XCTestCase {
                      thumbnailBlob: r.thumbnailBlob, faces: r.faces,
                      displayOrder: r.displayOrder)
     }
+    func test_putUndecidedReceipt_matchesCommittedItemMetadata() throws {
+        let store = try makeStore()
+        let clickIDs = [UUID(), UUID()]
+        let receipt = try store.putUndecidedWithReceipt(
+            original: solid(16, 50), render: solid(16, 200), faces: [],
+            mode: ProvenanceStamp.Mode.import.rawValue, clickRefs: clickIDs,
+            styleToken: ObscureStyle.sticker(.heart).token)
+
+        let committed = try XCTUnwrap(store.loadAll().first)
+        XCTAssertEqual(receipt.id, committed.id)
+        XCTAssertEqual(receipt.createdAt, committed.createdAt)
+        XCTAssertEqual(receipt.displayOrder, committed.displayOrder)
+        XCTAssertEqual(receipt.mode, committed.mode)
+        XCTAssertEqual(receipt.clickRefs, committed.clickRefs)
+        XCTAssertEqual(receipt.styleToken, committed.styleToken)
+    }
+
+    func test_sealableReviewedCopy_rejectsUnrenderedVideoForStream() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data([0, 1, 2, 3, 4, 5, 6, 7]),
+                                             placeholderThumbnail: solid(8, 1))
+        XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
+            XCTAssertEqual(error as? StoreError, .streamVideoPublicationBlocked(id))
+        }
+    }
+
+    func test_sealableReviewedCopy_returnsRenderedVideoMovie() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 9, count: 32),
+                                             placeholderThumbnail: solid(8, 1))
+        let movie = Data(repeating: 7, count: 64)
+        let timeline = VideoTrackTimeline(tracks: [])
+        try store.setVideoRender(id: id, renderMovie: movie, posterRender: solid(8, 2),
+                                 faces: [], videoTracks: timeline)
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .video(outMovie, faces, outTimeline) = reviewed else {
+            return XCTFail("expected video sealable copy")
+        }
+        XCTAssertEqual(outMovie, movie)
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(outTimeline, timeline)
+    }
+
 }

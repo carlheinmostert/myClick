@@ -2,53 +2,30 @@
 //
 // Host-facing builders that mirror floating-toolbar-model.json trees into `PillChrome`.
 // Closures capture live session / settings truth — the pill stays stateless about behaviour.
-// Misc is always slot 0 (far left). myClick + Settings are navigate chips under Misc L2 (v14/v15);
-// trailing L1 is the collapse/expand handle only (no durable nav on L1).
+// Misc is always slot 0 (far left). Settings stays under Misc L2; the reusable My Clicks Hub chip sits
+// immediately before the collapse handle on L1.
 
 import Foundation
 
 enum PillChromeBuilders {
 
-    /// Live nav closures for myClick + Settings under Misc (settings-to-misc).
+    /// Misc needs only the Settings route. The direct L1 Hub reads `PillSystemControls` in `FloatingToolPill`.
     struct NavInputs {
-        var isOffline: () -> Bool
-        var owedCount: () -> Int
-        var onMyClick: () -> Void
         var onSettings: () -> Void
 
         init(from controls: PillSystemControls) {
-            self.isOffline = { controls.isOffline }
-            self.owedCount = { controls.owedCount }
-            self.onMyClick = controls.onMyClick
             self.onSettings = controls.onSettings
         }
 
-        init(isOffline: @escaping () -> Bool = { false },
-             owedCount: @escaping () -> Int = { 0 },
-             onMyClick: @escaping () -> Void,
-             onSettings: @escaping () -> Void) {
-            self.isOffline = isOffline
-            self.owedCount = owedCount
-            self.onMyClick = onMyClick
+        init(onSettings: @escaping () -> Void) {
             self.onSettings = onSettings
         }
     }
 
-    /// myClick + Settings navigate chips prepended to every Misc L2 (model v14).
-    static func miscNavChildren(prefix: String, nav: NavInputs?) -> [PillNode] {
+    /// Settings remains the only system navigation chip in Misc L2. My Clicks is a direct L1 action.
+    static func miscSettingsChild(prefix: String, nav: NavInputs?) -> [PillNode] {
         guard let nav else { return [] }
         return [
-            PillNode(
-                id: "\(prefix).myClick",
-                kind: .navigate,
-                label: "myClick",
-                glyph: .sfSymbol(on: "person.line.dotted.person", off: "wifi.slash"),
-                statusKind: .none,
-                statusExample: "Open hub",
-                badge: { nav.owedCount() },
-                isOn: { !nav.isOffline() },
-                activate: nav.onMyClick
-            ),
             PillNode(
                 id: "\(prefix).settings",
                 kind: .navigate,
@@ -106,7 +83,7 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: miscNavChildren(prefix: miscPrefix, nav: nav) + [mic]
+            children: miscSettingsChild(prefix: miscPrefix, nav: nav) + [mic]
         )
         let capture = PillNode(
             id: "pill.surface.viewfinder.l1.captureMode",
@@ -118,7 +95,7 @@ enum PillChromeBuilders {
             children: captureChildren
         )
         _ = isRecording // reserved for L1 shutter recording cue via host env
-        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
+        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
         return PillChrome(nodes: [misc, capture])
     }
 
@@ -129,17 +106,27 @@ enum PillChromeBuilders {
         var toggleManualObscure: () -> Void
         var markersOn: () -> Bool
         var toggleMarkers: () -> Void
+        var provenanceOn: () -> Bool = { false }
+        var toggleProvenance: () -> Void = {}
         var stylesSelected: () -> ObscureStyle
         var appDefaultStyle: () -> ObscureStyle
         var applyStyle: (ObscureStyle) -> Void
         var dofOn: () -> Bool
-        var toggleDoF: () -> Void
+        var applyFocus: () -> Void
         var dofBrushOn: () -> Bool
         var toggleDoFBrush: () -> Void
+        var pendingFocusRefinements: () -> Bool = { false }
+        var applyFocusRefinements: () -> Void = {}
+        var discardFocusRefinements: () -> Void = {}
         var removeOn: () -> Bool
-        var toggleRemove: () -> Void
+        var armRemovePerson: () -> Void
+        var disarmRemovePerson: () -> Void
         var removeBrushOn: () -> Bool
         var toggleRemoveBrush: () -> Void
+        var pendingRemoveBrush: () -> Bool = { false }
+        var applyRemoveBrush: () -> Void = {}
+        var discardRemoveBrush: () -> Void = {}
+        var hasAppliedRemovals: () -> Bool = { false }
         var undoAvailable: () -> Bool
         var undoDepth: () -> Int
         var onUndo: () -> Void
@@ -184,50 +171,113 @@ enum PillChromeBuilders {
 
         let styles = styleBranch(i)
 
+        // X25 — L1 Focus = branch opener only. L2: Apply Focus · Refine · Apply refinements.
+        var focusChildren: [PillNode] = [
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.depthOfField.applyFocus",
+                kind: .action,
+                label: "Apply Focus",
+                glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
+                statusKind: .action,
+                statusExample: i.dofOn() ? "Applied" : "Tap",
+                isOn: i.dofOn,
+                isEnabled: { !i.dofOn() },
+                activate: i.applyFocus
+            ),
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.depthOfField.refineFocus",
+                kind: .toggle,
+                label: "Refine",
+                glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
+                statusKind: .onOff,
+                statusExample: "Preview",
+                isOn: i.dofBrushOn,
+                isEnabled: i.dofOn,
+                activate: {
+                    if i.dofBrushOn() {
+                        i.discardFocusRefinements()
+                    }
+                    i.toggleDoFBrush()
+                }
+            ),
+        ]
+        if i.pendingFocusRefinements() {
+            focusChildren.append(
+                PillNode(
+                    id: "pill.surface.lightTable.shared.l1.depthOfField.applyRefinements",
+                    kind: .action,
+                    label: "Apply refinements",
+                    glyph: .sfSymbol(on: "checkmark.circle.fill", off: nil),
+                    statusKind: .action,
+                    statusExample: "Commit",
+                    activate: i.applyFocusRefinements
+                )
+            )
+        }
         let dof = PillNode(
             id: "pill.surface.lightTable.shared.l1.depthOfField",
             kind: .branch,
-            label: "Depth of field",
+            label: "Focus",
             glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
             statusKind: .branch,
-            statusExample: "Refine focus",
-            children: [
-                PillNode(
-                    id: "pill.surface.lightTable.shared.l1.depthOfField.refineFocus",
-                    kind: .toggle,
-                    label: "Refine focus",
-                    glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
-                    statusKind: .onOff,
-                    isOn: i.dofBrushOn,
-                    activate: i.toggleDoFBrush
-                )
-            ],
+            statusExample: "Apply · Refine",
+            children: focusChildren,
             isOn: i.dofOn,
-            onBranchOpen: { if !i.dofOn() { i.toggleDoF() } },
-            onBranchClose: { if i.dofOn() { i.toggleDoF() } }
+            onBranchClose: {
+                if i.dofBrushOn() {
+                    i.discardFocusRefinements()
+                    i.toggleDoFBrush()
+                } else {
+                    i.discardFocusRefinements()
+                }
+            }
         )
 
+        // X27 — L1 Remove = branch opener only. L2: Erase brush · Apply brush (Carl 1616 — drop Remove person;
+        // erase brush is the only remove path).
+        var removeChildren: [PillNode] = [
+            PillNode(
+                id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
+                kind: .toggle,
+                label: "Erase brush",
+                glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
+                statusKind: .onOff,
+                isOn: i.removeBrushOn,
+                activate: i.toggleRemoveBrush
+            ),
+        ]
+        if i.pendingRemoveBrush() {
+            removeChildren.append(
+                PillNode(
+                    id: "pill.surface.lightTable.shared.l1.remove.applyBrush",
+                    kind: .action,
+                    label: "Apply brush",
+                    glyph: .sfSymbol(on: "checkmark.circle.fill", off: nil),
+                    statusKind: .action,
+                    // Erasing a person is irreversible, so Apply brush is gated behind the SAME two-tap
+                    // arm-confirm as the Stream Download/Retract actions: first tap arms (the L2 tile's ring
+                    // races a ~3s window, status reads "Tap again"), a second tap within the window fires the
+                    // erase. There is NO modal confirm card (Carl: never a modal confirm) — the ring IS the gate.
+                    requiresConfirm: true,
+                    activate: i.applyRemoveBrush
+                )
+            )
+        }
         let remove = PillNode(
             id: "pill.surface.lightTable.shared.l1.remove",
             kind: .branch,
             label: "Remove",
             glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
             statusKind: .branch,
-            statusExample: "Erase brush",
-            children: [
-                PillNode(
-                    id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
-                    kind: .toggle,
-                    label: "Erase brush",
-                    glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
-                    statusKind: .onOff,
-                    isOn: i.removeBrushOn,
-                    activate: i.toggleRemoveBrush
-                )
-            ],
-            isOn: i.removeOn,
-            onBranchOpen: { if !i.removeOn() { i.toggleRemove() } },
-            onBranchClose: { if i.removeOn() { i.toggleRemove() } }
+            statusExample: "Erase",
+            children: removeChildren,
+            isOn: { i.removeOn() || i.hasAppliedRemovals() },
+            onBranchClose: {
+                i.discardRemoveBrush()
+                if i.removeOn() || i.removeBrushOn() {
+                    i.disarmRemovePerson()
+                }
+            }
         )
 
         let undo = PillNode(
@@ -254,7 +304,7 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: miscNavChildren(prefix: miscPrefix, nav: i.nav) + [
+            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav) + [
                 PillNode(
                     id: "\(miscPrefix).mic",
                     kind: .toggle,
@@ -263,6 +313,15 @@ enum PillChromeBuilders {
                     statusKind: .onOff,
                     isOn: i.micEnabled,
                     activate: i.onMicToggle
+                ),
+                PillNode(
+                    id: "\(miscPrefix).provenance",
+                    kind: .toggle,
+                    label: ToggleSpec.provenance.name,
+                    glyph: .sfSymbol(on: ToggleSpec.provenance.onGlyph, off: ToggleSpec.provenance.offGlyph),
+                    statusKind: .onOff,
+                    isOn: i.provenanceOn,
+                    activate: i.toggleProvenance
                 ),
                 PillNode(
                     id: "\(miscPrefix).shred",
@@ -286,7 +345,7 @@ enum PillChromeBuilders {
             ]
         )
 
-        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
+        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
         return PillChrome(nodes: [misc, faces, styles, dof, remove, undo])
     }
 
@@ -398,11 +457,13 @@ enum PillChromeBuilders {
         var selectOn: () -> Bool
         var setSelect: (Bool) -> Void
         var heartOn: () -> Bool
+        var heartCount: () -> Int          // X50 — how many the Heart filter would surface (badge; 0 hides)
         var setHeart: (Bool) -> Void
         var showHiddenOn: () -> Bool
+        var showHiddenCount: () -> Int      // X50 — how many hidden photos Show Hidden would reveal (badge; 0 hides)
         var setShowHidden: (Bool) -> Void
         var unseenOn: () -> Bool
-        var unseenCount: () -> Int
+        var unseenCount: () -> Int          // X50 — how many the Unseen filter would surface (badge; 0 hides)
         var setUnseen: (Bool) -> Void
         var clickChips: () -> [(id: String, name: String, on: Bool)]
         var toggleClick: (String) -> Void
@@ -444,6 +505,14 @@ enum PillChromeBuilders {
             glyph: .sfSymbol(on: "line.3.horizontal.decrease.circle", off: nil),
             statusKind: .branch,
             statusExample: "Heart · Hidden · Unseen",
+            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON.
+            badge: {
+                var n = 0
+                if i.heartOn() { n += 1 }
+                if i.unseenOn() { n += 1 }
+                if i.showHiddenOn() { n += 1 }
+                return min(n, 3)
+            },
             children: [
                 PillNode(
                     id: "pill.surface.stream.l1.filters.heart",
@@ -451,6 +520,7 @@ enum PillChromeBuilders {
                     label: "Heart",
                     glyph: .sfSymbol(on: "heart.fill", off: "heart"),
                     statusKind: .onOff,
+                    badge: { i.heartCount() },
                     isOn: i.heartOn,
                     activate: { i.setHeart(!i.heartOn()) }
                 ),
@@ -460,6 +530,7 @@ enum PillChromeBuilders {
                     label: "Show hidden",
                     glyph: .sfSymbol(on: "eye", off: "eye.slash"),
                     statusKind: .onOff,
+                    badge: { i.showHiddenCount() },
                     isOn: i.showHiddenOn,
                     activate: { i.setShowHidden(!i.showHiddenOn()) }
                 ),
@@ -473,7 +544,8 @@ enum PillChromeBuilders {
                     isOn: i.unseenOn,
                     activate: { i.setUnseen(!i.unseenOn()) }
                 ),
-            ]
+            ],
+            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() }
         )
         // multiSelectCloud: All (#71) slot 0 + per-Click chips. Contrast-only On/Off.
         let allChip = PillNode(
@@ -519,7 +591,18 @@ enum PillChromeBuilders {
             statusKind: .branch,
             statusExample: "Wrapping cloud · All + per-Click",
             l2Chrome: .multiSelectCloud,
-            children: clickChildren
+            // X20 Option A — badge = excluded Click count when not all selected.
+            badge: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return 0 }
+                return chips.filter { !$0.on }.count
+            },
+            children: clickChildren,
+            isOn: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return false }
+                return chips.contains { !$0.on }
+            }
         )
         let miscPrefix = "pill.surface.stream.l1.misc"
         let misc = PillNode(
@@ -529,7 +612,7 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Download · Retract",
-            children: miscNavChildren(prefix: miscPrefix, nav: i.nav) + [
+            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav) + [
                 PillNode(
                     id: "\(miscPrefix).download",
                     kind: .action,
@@ -556,7 +639,7 @@ enum PillChromeBuilders {
                 ),
             ]
         )
-        // Misc far left (slot 0); myClick + Settings under Misc; trailing = collapse handle.
+        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
         return PillChrome(nodes: [misc, direction, select, filters, clicks])
     }
 

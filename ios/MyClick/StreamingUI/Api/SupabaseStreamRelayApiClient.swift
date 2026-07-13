@@ -218,6 +218,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // departs the glyph (server ack) when THIS method returns (the publish RPC after the upload).
             bytes = try await sealAndUpload(pocketID: ready.pocketID, into: click,
                                             crypto: ready.crypto, pocket: ready.pocket,
+                                            trimVideoToDistributionCap: capture.trimToDistributionCap,
                                             onProgress: onProgress)
         } else {
             // FALLBACK (no real photo source supplied): metadata-only stub. The `expected_*` arg still
@@ -260,6 +261,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// once we are on the real path — that would publish wrong/absent bytes).
     private func sealAndUpload(pocketID: UUID, into click: ClickID,
                                crypto: CryptoCore, pocket: EncryptedPocketStore,
+                               trimVideoToDistributionCap: Bool = false,
                                onProgress: (@Sendable (Double) -> Void)? = nil)
         async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
         // THREADING (build 897). The seal path used to run ALL of its CPU work INLINE on the @MainActor
@@ -279,6 +281,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
         let groupKey = gkv.key.symmetricKey
         let groupKeyVersionID = gkv.versionID
+        let publisherAccountID = try await myAccountID()
+        let publisherDeviceID = StreamEnvelopeCrypto.deviceID(
+            fromIdentityPublicKey: try crypto.ownIdentityPublicKey().x963Representation)
+        let ttl = ttlDays(for: click)
+        let rootExpiresAt = UInt64(Date().addingTimeInterval(Double(ttl) * 86400).timeIntervalSince1970)
+
+        // The accountable PHOTOGRAPHER's account email (ADR-0040 §2.4), resolved at the seal boundary — the
+        // pocket record stores no PII at rest, so the publishing account resolves its own email here (auth is
+        // main-actor; keep it OFF the detached seal closure). It seals INSIDE the E2EE payload with the rest of
+        // the stamp; `nil` when signed out / offline (the stamp still seals — a marker, not court-proof).
+        let photographerEmail = await auth.currentSession()?.user.email
 
         // (b) The FRESH per-Click distribution read (async; not CPU-heavy) — on the main path.
         let distribute = await distributeByPerson(click)
@@ -289,25 +302,122 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         //     is already a recovered `SymmetricKey` here. `pocket` is `@unchecked Sendable`; `groupKey`/`Data`/
         //     ids are Sendable; we build a fresh `StreamSharedCopy()` inside rather than capture `self`.
         let sealed: StreamCrypto.SealedBlob = try await Task.detached(priority: .userInitiated) {
-            // 1. The reviewed obscured copy + its face set + its persisted style (no Photos write, no shred).
+            // 1. The reviewed obscured rendition + face set (no Photos write, no shred). Videos return the
+            // render MOVIE — never the poster (poster escape would silently flatten motion to a still).
             let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-            // The frame's effective style — the same texture the reviewed copy used. Absent token (a legacy
-            // record) falls back to the app default, never Gaussian (fail-closed). So the seal-time consent
-            // re-blur matches the on-screen lens (spec section 7.3 corollary).
-            let style = reviewed.styleToken.flatMap(ObscureStyle.init(token:))
-                ?? AppSettings.storedObscureStyle()
-            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed), in the
-            //    copy's STYLE (spec section 7.3 corollary — texture matches the rest of the copy).
-            let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                                      distributeByPerson: distribute, style: style,
-                                                      dofApplied: reviewed.dof)
-            // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
-            let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
-            let faceRegions = try sidecar.encoded()
-            // 4. Seal: fresh per-blob key, JPEG under it, the key wrapped under the (already-recovered) group
-            //    key, sidecar under the group key. Pure symmetric crypto — byte-identical to the inline path.
-            return try StreamCrypto.sealWithGroupKey(jpeg: shared.jpeg, faceRegions: faceRegions,
-                                                     groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+            // The accountable photographer's COMPLETE provenance stamp for THIS published copy (ADR-0040 §2.4):
+            // the SAME token the photographer's own develop writes (assembled from the pocket record), re-scoped
+            // to the single target Click and carrying the photographer's email. Sealed INSIDE the payload
+            // manifest below (still + video), so it travels E2EE to Click members and NEVER to the blind relay.
+            let baseStamp = try pocket.baseProvenanceStamp(for: pocketID)
+            let provenanceToken = try ProvenanceStamp
+                .forPublishedStreamCopy(base: baseStamp, targetClick: click,
+                                        photographerEmail: photographerEmail)
+                .encode()
+            switch reviewed {
+            case let .image(jpeg, reviewedFaces, styleToken, dof):
+                let style = styleToken.flatMap(ObscureStyle.init(token:))
+                    ?? AppSettings.storedObscureStyle()
+                let shared = try StreamSharedCopy().build(reviewedJPEG: jpeg, faces: reviewedFaces,
+                                                          distributeByPerson: distribute, style: style,
+                                                          dofApplied: dof)
+                // §11.2.1: full stream-envelope-v1 for stills (same plane as video).
+                // Fail loud — no silent BlobCrypto / FaceRegionSidecar JSON for new still publishes.
+                let caps = try StreamStillWire.measureAndValidate(image: shared.jpeg)
+                let component = try StreamStillWire.encodeStillComponent(image: shared.jpeg, caps: caps)
+                let stillSidecar = try StreamStillWire.encodeObservationSidecar(
+                    image: shared.jpeg, caps: caps, faces: reviewedFaces,
+                    blurredPersonIDs: shared.blurredPersonIDs)
+                var tags: [UUID] = []
+                var seen = Set<UUID>()
+                for face in reviewedFaces {
+                    if let id = face.personID, !seen.contains(id) {
+                        seen.insert(id); tags.append(id)
+                    }
+                }
+                let context = try StreamEnvelopeCrypto.PublicationContext(
+                    clickID: click,
+                    clientPublicationID: UUID(),
+                    publisherAccountID: publisherAccountID,
+                    publisherDeviceID: publisherDeviceID,
+                    rootExpiresAt: rootExpiresAt,
+                    consentEpoch: 0,
+                    subjectTags: tags)
+                let env = try StreamEnvelopeCrypto.sealStill(
+                    context: context,
+                    stillComponentCBOR: component,
+                    observationSidecarCBOR: stillSidecar,
+                    groupKey: groupKey,
+                    groupKeyVersionID: groupKeyVersionID,
+                    provenanceToken: provenanceToken)
+                return StreamCrypto.SealedBlob(
+                    wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
+                    faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
+                    ciphertext: env.payloadEnvelope,
+                    groupKeyVersionID: env.groupKeyVersionID)
+            case let .video(movie, reviewedFaces, timeline):
+                // "Publish the first 10 seconds" (the honest gate's trim option): cut the DISTRIBUTED copy to the
+                // §11.2.1 duration cap before sealing. The full clip is untouched in the pocket and in Apple
+                // Photos — only the wire copy is length-limited. A normal publish (flag false) seals the whole
+                // reviewed movie. Trim is sample-copy (no re-encode), so it stays ≤1080p and under the byte cap.
+                let publishMovie = trimVideoToDistributionCap
+                    ? try StreamVideoTrimmer.trimToDistributionCap(movie: movie, cap: .current)
+                    : movie
+                let shared = try VideoStreamSharedCopy().build(reviewedMovie: publishMovie, timeline: timeline,
+                                                                distributeByPerson: distribute)
+                // §11.2.1: full stream-envelope-v1 (HKDF K_payload/K_sidecar + AAD + Stream-epoch wrap).
+                // Fail loud — no silent BlobCrypto / FaceRegionSidecar legacy for new video publishes.
+                do {
+                    let caps = try StreamVideoWire.measureAndValidate(movie: shared.movie)
+                    let component = try StreamVideoWire.encodeVideoComponent(movie: shared.movie, caps: caps)
+                    let videoSidecar = try StreamVideoWire.encodeObservationSidecar(
+                        movie: shared.movie, caps: caps, faces: reviewedFaces,
+                        blurredPersonIDs: shared.blurredPersonIDs, timeline: timeline)
+                    var tags: [UUID] = []
+                    var seen = Set<UUID>()
+                    for track in timeline.tracks {
+                        if let id = track.personID, !seen.contains(id) {
+                            seen.insert(id); tags.append(id)
+                        }
+                    }
+                    for face in reviewedFaces {
+                        if let id = face.personID, !seen.contains(id) {
+                            seen.insert(id); tags.append(id)
+                        }
+                    }
+                    let context = try StreamEnvelopeCrypto.PublicationContext(
+                        clickID: click,
+                        clientPublicationID: UUID(),
+                        publisherAccountID: publisherAccountID,
+                        publisherDeviceID: publisherDeviceID,
+                        rootExpiresAt: rootExpiresAt,
+                        consentEpoch: 0,
+                        subjectTags: tags)
+                    let env = try StreamEnvelopeCrypto.sealVideo(
+                        context: context,
+                        videoComponentCBOR: component,
+                        observationSidecarCBOR: videoSidecar,
+                        groupKey: groupKey,
+                        groupKeyVersionID: groupKeyVersionID,
+                        provenanceToken: provenanceToken)
+                    return StreamCrypto.SealedBlob(
+                        wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
+                        faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
+                        ciphertext: env.payloadEnvelope,
+                        groupKeyVersionID: env.groupKeyVersionID)
+                } catch let wire as StreamVideoWire.WireError {
+                    // Over-DURATION is the one gateable over-cap case: surface it as the typed gate signal so the
+                    // publish model offers the honest first-N-seconds gate instead of a red failure. Once we have
+                    // ALREADY trimmed and it is STILL over, that's a genuine rare fallback (fail loud) — never a
+                    // gate loop. Every other WireError (byte/resolution/frame/codec/malformed) is a fail-loud block.
+                    if case .overDuration = wire, !trimVideoToDistributionCap {
+                        throw StreamRelayError.videoOverDistributionCap
+                    }
+                    throw StoreError.streamVideoPublicationBlocked(pocketID)
+                } catch is StreamEnvelopeCrypto.Error {
+                    throw StoreError.streamVideoPublicationBlocked(pocketID)
+                }
+            }
         }.value
 
         // (d) Signed upload slot from the edge fn, then upload the ciphertext to the bucket. The upload reports
@@ -488,16 +598,58 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // (b) HEAVY — OFF the main actor: download the ciphertext + the pure-symmetric unwrap+open. All
             //     captured values are Sendable (`SymmetricKey`, `Data`, `String`); no `self`, no `CryptoCore`.
             let signedURL = signed.signedURL
+            let sidecarB64 = signed.faceRegionsCiphertextB64
             do {
-                let jpeg: Data = try await Task.detached(priority: .userInitiated) {
+                // Carry BOTH the plaintext media AND the sealed provenance token out of the off-main decrypt.
+                // The token was sealed INSIDE the payload manifest at publish (ADR-0040 §2.4) — it is decrypted
+                // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
+                let opened: (jpeg: Data, provenanceToken: String?) = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
-                    // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
-                    // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the
-                    // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline.
-                    return try StreamCrypto.decryptWithGroupKey(
-                        ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey)
+                    // Legacy pre-break BlobCrypto open (still or video): the SAME pure-symmetric unwrap+open as
+                    // `StreamCrypto.open` (#549) — one home for the wrap-decode + `BlobCrypto` steps so this
+                    // off-main path and `open` cannot drift. Pre-envelope publications stay openable until the
+                    // destructive §11.2.1 wipe (ADR-0038) and carry no sealed stamp — nil, never the recipient's.
+                    func openLegacy() throws -> (jpeg: Data, provenanceToken: String?) {
+                        (try StreamCrypto.decryptWithGroupKey(
+                            ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey), nil)
+                    }
+                    // §11.2.1 stream-envelope-v1 path (still + video). `looksLikeEnvelope` is a 1-byte CBOR-major
+                    // HINT, not a hard gate (X69 candidate a): a legacy BlobCrypto blob whose first byte collides
+                    // with the CBOR map major type used to dead-end in the envelope opener (CBOR `truncated`/
+                    // `unsupported` on its 60-byte wrap). So TRY the envelope open, and on ANY failure FALL BACK
+                    // to the legacy open. A genuine envelope that ALSO fails legacy surfaces its original envelope
+                    // error. AES-GCM is authenticated, so a wrong-path open can only fail, never mis-decode.
+                    if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext),
+                       let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
+                       let sidecarB64,
+                       let sidecar = Data(base64Encoded: sidecarB64, options: .ignoreUnknownCharacters) {
+                        do {
+                            let publication = try StreamEnvelopeCrypto.openPublication(
+                                payloadEnvelope: ciphertext,
+                                sidecarEnvelope: sidecar,
+                                transportWrap: wrap,
+                                groupKey: groupKey)
+                            // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
+                            switch publication.mediaKind {
+                            case 0:
+                                return (try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
+                                        publication.provenanceToken)
+                            case 1:
+                                return (publication.mediaComponentCBOR, publication.provenanceToken)
+                            default:
+                                throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
+                            }
+                        } catch {
+                            // Mis-identified legacy blob (1-byte collision) or a broken envelope: try legacy; if
+                            // that ALSO fails, the blob really is an undecryptable envelope — surface THAT error.
+                            if let legacy = try? openLegacy() { return legacy }
+                            throw error
+                        }
+                    }
+                    return try openLegacy()
                 }.value
-                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
+                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
+                                               decryptedJPEG: opened.jpeg, provenanceToken: opened.provenanceToken)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
                 Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")

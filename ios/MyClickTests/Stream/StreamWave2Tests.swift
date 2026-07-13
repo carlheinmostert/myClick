@@ -309,6 +309,54 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertTrue(vm.selection.isEmpty, "the selection drains as each photo develops")
     }
 
+    // MARK: - ADR-0040 §2.4 — the recipient bakes the PHOTOGRAPHER's sealed stamp verbatim, never re-stamps
+
+    func test_streamDownload_bakesSealedPhotographerStamp_neverRecipientIdentity() async throws {
+        // The copy a recipient develops carries the PHOTOGRAPHER's provenance stamp — sealed at publish, inherited
+        // verbatim. The recipient NEVER re-stamps with their own identity. The relay hands the sealed token on the
+        // ref (exactly as the live client does after opening the E2EE envelope); assert the developed copy carries
+        // the photographer's email, the single target Click, and the PUBLISH-time counts / app version — not the
+        // signed-in recipient's.
+        let click = UUID()
+        let photographerToken = try ProvenanceStamp(
+            mode: .capture, clickIDs: [click], kept: 3, obscured: 1,
+            timestamp: Date(timeIntervalSince1970: 1_750_000_000), appVersion: "900 · staging",
+            photographerEmail: "photographer@myclickapp.com").encode()
+        let saver = CountingPhotoSaver()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click, side: .inbound, at: Date())],
+                                    plaintext: try tinyJPEG(), provenanceToken: photographerToken)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), photoSaver: saver)
+        await vm.load()
+        vm.download(id)
+        try await waitFor(timeout: 4) { saver.savedCount >= 1 }
+        let baked = try XCTUnwrap(saver.savedStamps.first ?? nil, "the develop wrote a provenance stamp")
+        XCTAssertEqual(baked.photographerEmail, "photographer@myclickapp.com",
+                       "the developed copy carries the PHOTOGRAPHER's email verbatim, never the recipient's")
+        XCTAssertEqual(baked.clickIDs, [click], "the sealed single target Click rides the stamp verbatim")
+        XCTAssertEqual(baked.kept, 3)
+        XCTAssertEqual(baked.obscured, 1)
+        XCTAssertEqual(baked.appVersion, "900 · staging", "the PUBLISHER's app version, sealed at publish")
+    }
+
+    func test_streamDownload_noSealedStamp_developsWithoutStamp_neverRecipientIdentity() async throws {
+        // A blob sealed before the provenance field (legacy / stub / mock) carries no token: the recipient
+        // develops WITHOUT a stamp rather than synthesising its own identity — gracefully absent (ADR-0040 §5).
+        let click = UUID()
+        let saver = CountingPhotoSaver()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click, side: .inbound, at: Date())],
+                                    plaintext: try tinyJPEG(), provenanceToken: nil)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), photoSaver: saver)
+        await vm.load()
+        vm.download(id)
+        try await waitFor(timeout: 4) { saver.savedCount >= 1 }
+        XCTAssertEqual(saver.savedCount, 1, "the copy still develops (the stamp is a marker, not a gate)")
+        let baked = saver.savedStamps.first
+        XCTAssertNotNil(baked, "save was called exactly once")
+        XCTAssertNil(baked ?? nil, "no sealed stamp -> develop with NO stamp, never the recipient's identity")
+    }
+
     // MARK: - Polish 2 — SELECT mode disables Focus/peek but KEEPS the grid pinch ramp
 
     func test_selectMode_pinchKeepsGridRamp_neverFocus() async throws {
@@ -564,8 +612,14 @@ final class StreamWave2Tests: XCTestCase {
 @MainActor
 final class CountingPhotoSaver: PhotoSaving {
     private(set) var savedCount = 0
+    /// Every stamp handed to `save`, in order — so a test can assert WHAT provenance the develop wrote (the
+    /// sealed photographer stamp, verbatim; never the recipient's identity — ADR-0040 §2.4).
+    private(set) var savedStamps: [ProvenanceStamp?] = []
     nonisolated init() {}
     nonisolated func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
-        await MainActor.run { self.savedCount += 1 }
+        await MainActor.run {
+            self.savedCount += 1
+            self.savedStamps.append(stamp)
+        }
     }
 }

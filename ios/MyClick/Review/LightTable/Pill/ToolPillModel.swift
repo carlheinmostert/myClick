@@ -231,6 +231,24 @@ struct PillRest: Codable, Equatable {
 /// resolve round-trip is unit-testable. All points are in the surface's own space; `safe` is the device-true
 /// safe frame the host threads in (already inset out of the shutter / power bands).
 enum PillFloat {
+    /// L2 expansion direction (X26). Prefer south (grow down from a frozen top edge); fall back to north
+    /// (grow up from a frozen bottom edge) when south would clip. Dynamic Island is a north obstruction only.
+    enum L2ExpandDirection: Equatable {
+        case south
+        case north
+    }
+
+    /// Frozen L1 edge for one L2-open session (X26). Direction chosen at open; L1 X/Y stay put until close.
+    struct L2ExpandSession: Equatable {
+        var direction: L2ExpandDirection
+        /// Absolute X of the chrome's leading edge (frozen for the open).
+        var frozenLeadingX: CGFloat
+        /// Absolute Y of the L1 TOP edge when expanding south, or L1 BOTTOM edge when expanding north.
+        var frozenEdgeY: CGFloat
+        /// L1-only height at the moment of open (used to keep the frozen edge on the L1 row).
+        var l1Height: CGFloat
+    }
+
     /// Clamp a desired CENTRE so the whole bar (half its size + margin) stays inside the safe frame. A
     /// degenerate frame returns its centre, harmlessly.
     static func clampCentre(_ c: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGPoint {
@@ -241,6 +259,24 @@ enum PillFloat {
         let x = safe.width  >= hw * 2 ? min(max(safe.minX + hw, c.x), safe.maxX - hw) : safe.midX
         let y = safe.height >= hh * 2 ? min(max(safe.minY + hh, c.y), safe.maxY - hh) : safe.midY
         return CGPoint(x: x, y: y)
+    }
+
+    /// Clamp using the full rendered size, then return the corresponding top-leading frame. Keeping the centre
+    /// and origin conversion together prevents a multi-row toolbar from being clamped as 86pt tall but positioned
+    /// as though it were still the original 46pt single row.
+    static func clampedFrame(
+        around desiredCentre: CGPoint,
+        in safe: CGRect,
+        size: CGSize,
+        margin: CGFloat
+    ) -> CGRect {
+        let centre = clampCentre(desiredCentre, in: safe, size: size, margin: margin)
+        return CGRect(
+            x: centre.x - size.width / 2,
+            y: centre.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 
     /// Normalize a clamped centre to 0...1 of the safe frame for persistence (BOTH axes — free float).
@@ -255,6 +291,110 @@ enum PillFloat {
         guard safe.width > 0, safe.height > 0 else { return CGPoint(x: safe.midX, y: safe.midY) }
         let raw = CGPoint(x: safe.minX + u.x * safe.width, y: safe.minY + u.y * safe.height)
         return clampCentre(raw, in: safe, size: size, margin: margin)
+    }
+
+    /// Resolve a persisted centre fraction and return its full, safely clamped rendered frame.
+    static func resolveFrame(anchorUnit u: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGRect {
+        let centre = resolve(anchorUnit: u, in: safe, size: size, margin: margin)
+        return CGRect(
+            x: centre.x - size.width / 2,
+            y: centre.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    /// Pick L2 expand direction from L1 frame + needed chrome height (X26). Prefers south when the space
+    /// below L1 can hold the growth; otherwise north. `northObstructionMaxY` (e.g. Dynamic Island bottom)
+    /// reduces available north room — Island in the way ⇒ south, never resize/clamp/scroll.
+    static func chooseL2ExpandDirection(
+        l1Frame: CGRect,
+        expandedHeight: CGFloat,
+        in safe: CGRect,
+        margin: CGFloat,
+        northObstructionMaxY: CGFloat? = nil
+    ) -> L2ExpandDirection {
+        let growth = max(0, expandedHeight - l1Frame.height)
+        let southRoom = max(0, safe.maxY - margin - l1Frame.maxY)
+        if growth <= southRoom + 0.5 {
+            return .south
+        }
+        let northCeiling = max(safe.minY + margin, northObstructionMaxY ?? (safe.minY + margin))
+        let northRoom = max(0, l1Frame.minY - northCeiling)
+        if growth <= northRoom + 0.5 {
+            return .north
+        }
+        // Always room N or S by toolbar position — prefer the side with more free space.
+        return southRoom >= northRoom ? .south : .north
+    }
+
+    /// Conservative L2 panel height for X26 direction choice at open (before layout measures).
+    /// Prefer slight over-estimate: under-estimating falsely picks south and clips near the bottom edge.
+    static func estimateL2PanelHeight(
+        nodeCount: Int,
+        chrome: PillL2Chrome,
+        canGoBack: Bool,
+        capsuleWidth: CGFloat = 300
+    ) -> CGFloat {
+        // X47 — the back chevron is now inlined BESIDE the options row (see `PillL2Row`), not stacked on
+        // its own row above it, so a drilled submenu no longer adds a separate header row's worth of
+        // height. `canGoBack` is retained for call-site / test compatibility.
+        _ = canGoBack
+        let back: CGFloat = 0
+        switch chrome {
+        case .captionStatus:
+            // PillL2Tile: 46 glyph + 8 gap + ~28 two-line labels + 20 vertical pad ≈ 102.
+            let tileH: CGFloat = 102
+            let tileW: CGFloat = 88
+            let spacing: CGFloat = 6
+            let hPad: CGFloat = 20
+            let contentW = max(tileW, capsuleWidth - hPad)
+            let perRow = max(1, Int((contentW + spacing) / (tileW + spacing)))
+            let rows = max(1, (max(0, nodeCount) + perRow - 1) / perRow)
+            return back + CGFloat(rows) * tileH + CGFloat(max(0, rows - 1)) * 10
+        case .multiSelectCloud:
+            // One cloud row baseline; wrapped clouds run taller — over-estimate so we prefer north when tight.
+            return back + 96
+        }
+    }
+
+    /// Freeze an L2-open session from the current L1-only frame (X26). Call once when a branch opens.
+    static func beginL2ExpandSession(
+        l1Frame: CGRect,
+        expandedHeight: CGFloat,
+        in safe: CGRect,
+        margin: CGFloat,
+        northObstructionMaxY: CGFloat? = nil
+    ) -> L2ExpandSession {
+        let direction = chooseL2ExpandDirection(
+            l1Frame: l1Frame,
+            expandedHeight: expandedHeight,
+            in: safe,
+            margin: margin,
+            northObstructionMaxY: northObstructionMaxY
+        )
+        return L2ExpandSession(
+            direction: direction,
+            frozenLeadingX: l1Frame.minX,
+            frozenEdgeY: direction == .south ? l1Frame.minY : l1Frame.maxY,
+            l1Height: l1Frame.height
+        )
+    }
+
+    /// Place the full chrome while an L2 session is frozen — L1 edge stays put; height grows south or north.
+    /// X is never recentred. Does not clamp under Island or scroll L2.
+    static func resolveFrame(
+        session: L2ExpandSession,
+        size: CGSize
+    ) -> CGRect {
+        let y: CGFloat
+        switch session.direction {
+        case .south:
+            y = session.frozenEdgeY
+        case .north:
+            y = session.frozenEdgeY - size.height
+        }
+        return CGRect(x: session.frozenLeadingX, y: y, width: size.width, height: size.height)
     }
 }
 
@@ -373,6 +513,16 @@ struct ToggleSpec: Equatable {
         offMeaning: "Markers hidden",
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 
+    /// The Light Table's local, presentation-only provenance pill (As Taken–style chrome). It is deliberately
+    /// in Misc rather than Faces: it describes the reviewed photo; it neither changes face visibility nor writes pixels.
+    static let provenance = ToggleSpec(
+        id: "provenance",
+        name: "Provenance",
+        onGlyph: "checkmark.seal.fill",
+        offGlyph: "checkmark.seal",
+        onMeaning: "Photo provenance shown",
+        offMeaning: "Provenance hidden")
+
     /// The Light Table STYLES rack toggle (Obscure Styles v2). ON = the style rack is open, grown
     /// from the pill; the rack restyles the CURRENT photo's strangers live, pre-develop.
     static let styles = ToggleSpec(
@@ -423,15 +573,12 @@ struct ToggleSpec: Equatable {
     // sub-menu button, so no spec catalogue entry is needed for it any more.
 }
 
-/// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that
-/// now ride the FAR LEFT of the floating toolbar so they are reachable on every surface the pill spans, not
-/// just the viewfinder's old top menu. Ordered left-to-right on the bar: myClick, then Settings, then (across
-/// the divider / left zone) the surface's own toggles and the chevron-down anchor on the right.
+/// System routes shared by every floating-toolbar surface. Redesigned chrome renders My Clicks directly on L1
+/// immediately before collapse and places Settings under Misc L2. Reachable legacy bars may still render both.
 ///
 /// A pure value type carrying only display state + closures, so the pill stays decoupled from the viewfinder
-/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. Left nil on
-/// surfaces that don't vend these controls (the Light Table / Stream pills), where the bar renders exactly as
-/// before. The myClick button preserves ALL four behaviours the viewfinder button carried: the member/contributing
+/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. The myClick
+/// button preserves ALL four behaviours the viewfinder button carried: the member/contributing
 /// COUNT, opening the Clicks hub, the K14 OFFLINE indicator (a `wifi.slash` glyph), and the tap-to-reconnect
 /// route (a tap while offline offers reconnect instead of opening the hub — the host wires `onMyClick` to branch).
 struct PillSystemControls {
@@ -575,8 +722,11 @@ struct PillTool: Identifiable {
     var confirmCue: String? {
         guard isEnabled() else { return nil }
         guard let prefix = confirmCuePrefix else { return nil }
-        let n = confirmCueCount?() ?? 0
-        return "\(prefix)\(n)\(confirmCueSuffix ?? "")"
+        // A COUNT-FREE cue (no `confirmCueCount`) is just the prefix + optional suffix — used by an action whose
+        // stakes are NOT a number (person-removal's "Tap again to remove Alex", X54). The counted actions
+        // (develop / shred) still weave their LIVE N in; a nil count must NOT stamp a stray "0".
+        guard let count = confirmCueCount else { return prefix + (confirmCueSuffix ?? "") }
+        return "\(prefix)\(count())\(confirmCueSuffix ?? "")"
     }
 }
 

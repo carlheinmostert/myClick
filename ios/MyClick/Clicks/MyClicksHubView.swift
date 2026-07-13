@@ -118,10 +118,10 @@ struct MyClicksHubView: View {
     /// The footer's ALWAYS-shown "last updated" line — renders regardless of staleness, so a successful
     /// manual refresh visibly advances to "just now" instead of the footer disappearing (the old
     /// `hubIsStale`-gated behaviour made a successful sync look like nothing happened).
-    static func lastUpdatedCopy(lastSynced: Date) -> String {
+    static func lastUpdatedCopy(lastSynced: Date, relativeTo now: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        let relative = formatter.localizedString(for: lastSynced, relativeTo: Date())
+        let relative = formatter.localizedString(for: lastSynced, relativeTo: now)
         return "Clicks list last updated \(relative)."
     }
 
@@ -137,6 +137,10 @@ struct MyClicksHubView: View {
 
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
+
+    /// Hub streaming rows keep `.animated` motion and pause via `HubScrollDecorationPolicy.matrixAnimates`
+    /// while the list is scrolling (X12 — permanent `.frozen(at: 0)` was the build-1598 resume regression).
+    static let rowMatrixMotion: MatrixFlowMotion = .animated
 
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
@@ -263,10 +267,7 @@ struct MyClicksHubView: View {
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         Task { await manualRefresh() }
                     } label: {
@@ -274,7 +275,7 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-refresh")
                     .accessibilityLabel("Refresh Clicks list")
-                    // The "+ Add a Click" labelled button, pinned to the title bar top-right (item 19).
+                    // The "+ Add a Click" labelled button, pinned beside Refresh on the title bar's left.
                     Button {
                         showCreate = true
                     } label: {
@@ -282,6 +283,9 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-add-click")
                     .accessibilityLabel("Add a Click")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
@@ -328,6 +332,8 @@ struct MyClicksHubView: View {
             if newPath.last != .family { familyAutoEnrol = false }
         }
         .task { await reload() }
+        // X12: also prewarm from whatever the list already hydrated (ClickNameCache) before reload returns.
+        .onAppear { prewarmHubMatrixRain() }
         // Freshness (§8): reload list + counts when the hub returns to the foreground (e.g. after the
         // join sheet dismisses and a new pending row + stashed link name should appear).
         .onChange(of: scenePhase) { _, phase in
@@ -342,6 +348,18 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
+        // X12: raster Reduce-Motion / permanently-frozen rain bitmaps before the user scrolls so the
+        // first flick never pays UIGraphicsImageRenderer on the main thread.
+        prewarmHubMatrixRain()
+    }
+
+    /// Seeds the process-wide Matrix bitmap cache for every streaming Click currently in the hub list
+    /// (Reduce Motion + any `.frozen` caller). Animated hub rows use paused TimelineView instead.
+    private func prewarmHubMatrixRain() {
+        let seeds = clicks.clicks
+            .filter(\.streamingEnabled)
+            .map { MatrixFlowView.clickSeed(for: $0.clickID) }
+        MatrixFlowRasterCache.prewarmHubRain(seeds: seeds)
     }
 
     /// Manual hub refresh: full encrypted snapshot bundle, then rebind list + owed badges from cache/API.
@@ -525,6 +543,10 @@ private struct HubRowList: View, Equatable {
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
 
+    /// X12 — true while the Hub `List` is mid-drag / decelerating (offset motion + ~0.2s idle arm).
+    /// Pauses Matrix TimelineView schedules without swapping Canvas ↔ bitmap.
+    @State private var listIsScrolling = false
+
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
             && lhs.counts === rhs.counts
@@ -622,16 +644,12 @@ private struct HubRowList: View, Equatable {
         "No Clicks are set to recognise people everywhere. Only your family will be recognised in photos until you add or enable one."
 
     var body: some View {
-        // ONE shared TimelineView clock for every streaming row's Matrix rain (MED-2 hub variant) — avoids N
-        // independent animation drivers while scrolling.
-        TimelineView(.animation) { timeline in
-            let rainNow = timeline.date.timeIntervalSinceReferenceDate
-            listBody(rainNow: rainNow)
-        }
+        listBody()
+            .modifier(HubListScrollPhaseModifier(isScrolling: $listIsScrolling))
     }
 
     @ViewBuilder
-    private func listBody(rainNow: TimeInterval) -> some View {
+    private func listBody() -> some View {
         List {
             if hubNeedsConnect {
                 Section {
@@ -651,7 +669,7 @@ private struct HubRowList: View, Equatable {
 
             Section {
                 ForEach(everywhereClicks) { row in
-                    clickRow(row, unavailableReason: nil, rainNow: rainNow)
+                    clickRow(row, unavailableReason: nil)
                 }
                 if everywhereClicks.isEmpty {
                     Text(Self.everywhereEmptyCopy)
@@ -668,7 +686,7 @@ private struct HubRowList: View, Equatable {
                 // manual refresh are secondary cues stacked underneath, not gates on visibility.
                 VStack(alignment: .leading, spacing: 2) {
                     if let synced = hubLastSyncedAt {
-                        Text(MyClicksHubView.lastUpdatedCopy(lastSynced: synced)).onFrostedBackdrop()
+                        HubLastUpdatedText(lastSynced: synced)
                     }
                     if hubRefreshFailed {
                         Text(MyClicksHubView.refreshFailedCopy)
@@ -686,7 +704,7 @@ private struct HubRowList: View, Equatable {
             ForEach(placeSections) { section in
                 Section {
                     ForEach(section.clicks) { row in
-                        clickRow(row, unavailableReason: nil, rainNow: rainNow)
+                        clickRow(row, unavailableReason: nil)
                     }
                 } header: {
                     Text(section.label)
@@ -698,7 +716,7 @@ private struct HubRowList: View, Equatable {
             if !unavailableEntries.isEmpty {
                 Section {
                     ForEach(unavailableEntries) { entry in
-                        clickRow(entry.row, unavailableReason: entry.reason, rainNow: rainNow)
+                        clickRow(entry.row, unavailableReason: entry.reason)
                     }
                 } header: {
                     Text("Unavailable")
@@ -722,16 +740,25 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
         }
+        // X12: scroll phase via `HubListScrollPhaseModifier` (iOS 18 `onScrollGeometryChange` +
+        // contentOffset KVO — NOT `onScrollPhaseChange`, which is silent on automatic List @1602).
+        // Never a competing DragGesture (Fail @1595). Rain stays visible; `animates` pauses
+        // TimelineView only while scrolling, resumes after ~0.2s idle. Reduce-Motion / permanent-
+        // frozen callers still use the raster cache + prewarm path.
     }
 
     // MARK: - Rows
 
     @ViewBuilder private func clickRow(_ row: MyClickRow,
-                                       unavailableReason: String?,
-                                       rainNow: TimeInterval) -> some View {
+                                       unavailableReason: String?) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
+                                  showMatrixRain: HubScrollDecorationPolicy.showsMatrixRain(
+                                    streamingEnabled: row.streamingEnabled,
+                                    isScrolling: listIsScrolling),
                                   seed: MatrixFlowView.clickSeed(for: row.clickID),
-                                  rainNow: rainNow) {
+                                  motion: MyClicksHubView.rowMatrixMotion,
+                                  animates: HubScrollDecorationPolicy.matrixAnimates(
+                                    isScrolling: listIsScrolling)) {
             HStack(spacing: 12) {
                 actionRail(for: row)
 
@@ -884,6 +911,19 @@ private struct HubRowList: View, Equatable {
             return "\(mine)"
         }
         return "\(mine)/\(total)"
+    }
+}
+
+/// Refreshes only the relative-time footer once per minute. The Hub's `List` and rows remain outside this
+/// timeline so scrolling never inherits an animation-rate invalidation clock.
+private struct HubLastUpdatedText: View {
+    let lastSynced: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            Text(MyClicksHubView.lastUpdatedCopy(lastSynced: lastSynced, relativeTo: timeline.date))
+                .onFrostedBackdrop()
+        }
     }
 }
 

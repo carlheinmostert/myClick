@@ -412,12 +412,11 @@ final class TimelineSpineGeometryTests: XCTestCase {
 
         let expectedRows = Int((40.0 / Double(cols)).rounded(.up))
         XCTAssertGreaterThanOrEqual(expectedRows, 8, "40 photos at ~4 columns is ~10 rows, not one")
-        // Many rows, not ~one. The big block's GRID portion (excluding the single shared header) must be several
-        // times a one-row block's grid portion — proving it reserves the full wrapped height, not a one-row clip.
-        // (Compared on grid height so the shared one-line header isn't double-counted per row.)
-        let bigGrid = big - StreamLayoutEstimate.headerHeight - StreamLayoutEstimate.headerToGridSpacing
-        let oneGrid = oneRow - StreamLayoutEstimate.headerHeight - StreamLayoutEstimate.headerToGridSpacing
-        XCTAssertGreaterThan(bigGrid, oneGrid * 6,
+        // Many rows, not ~one. `blockHeight` is now the wrapped GRID height alone — the continuous single-section
+        // grid draws no header band, so the estimate carries no 20pt header term to subtract (dropping it kept the
+        // layout⇄spine 1:1 invariant). The 40-photo block must be several times a one-row block, proving it
+        // reserves the full wrapped height, not a one-row clip.
+        XCTAssertGreaterThan(big, oneRow * 6,
                              "a 40-photo bucket's grid is many rows tall (>6x a one-row block), never ~one row (the clip bug)")
         // Concretely well above the viewport in the repro (~866pt) so the feed genuinely scrolls past one screen.
         XCTAssertGreaterThan(big, 800, "the big bucket block is a tall, scrollable grid (~10 rows)")

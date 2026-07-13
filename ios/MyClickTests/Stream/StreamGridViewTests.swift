@@ -140,9 +140,11 @@ final class StreamGridViewTests: XCTestCase {
     /// THE FIX under test: `updateUIView` re-runs on EVERY `@Published` mutation of the `@ObservedObject` model,
     /// but `rebuildSnapshot` must only COMMIT a diffable `apply` when the section + item identity actually moved.
     /// A pure background churn — a selection flip (standing in for the decrypt-landing / viewTime-tick / status
-    /// family, all of which likewise never touch `visible` / `clusters()` / `isFeedLevel`) — leaves the
-    /// fingerprint unchanged, so NO re-apply. A real change — a retract (item set shrinks) or a rung crossing
-    /// (feed section ⇄ bucket sections) — shifts the fingerprint and DOES re-apply.
+    /// family, all of which likewise never touch `visible` / `isFeedLevel`) — leaves the fingerprint unchanged, so
+    /// NO re-apply. Under the SINGLE CONTINUOUS SECTION model a rung crossing ALSO leaves the fingerprint
+    /// unchanged (the grid is always ONE `.feed` section over the SAME visible ids — only the LAYOUT zone flips),
+    /// so a pure zoom crossing must SKIP the apply too. Only a real ITEM change — a retract / arrival that shifts
+    /// the visible set — moves the fingerprint and DOES re-apply, at ANY zoom.
     func test_rebuildSnapshot_pureChurnDoesNotReapply_realChangeDoes() async throws {
         let click = UUID()
         let now = Date()
@@ -187,29 +189,45 @@ final class StreamGridViewTests: XCTestCase {
         XCTAssertEqual(coordinator.appliedCount, 2, "a retract (item set shrank) re-applies the snapshot")
         XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id })
 
-        // REAL CHANGE 2 — a rung crossing. Stepping off the Feed floor re-grains the single `.feed` section into
-        // `.bucket` sections (a different Section set), so the fingerprint moves and the rebuild MUST apply.
+        // NOT A REAL CHANGE — a rung crossing. Under the single continuous section the item + section identity is
+        // IDENTICAL across a Feed<->zoomed crossing (only the LAYOUT zone flips, synced onto the layout separately),
+        // so the fingerprint does NOT move and the rebuild MUST SKIP the apply. (The visible-cell reshape on the
+        // crossing is `refreshVisibleCellShapesIfZoneChanged`'s job — a separate follow-up, not a snapshot apply.)
         XCTAssertTrue(model.isFeedLevel, "still at the Feed floor before the step")
-        model.stepZoom(inward: false)   // outward one rung — leaves the Feed floor
-        XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into bucket sections")
+        model.stepZoom(inward: false)   // outward one rung — leaves the Feed floor into the grid zone
+        XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into the grid zone")
         coordinator.rebuildSnapshot(animatingDifferences: true)
-        XCTAssertEqual(coordinator.appliedCount, 3, "a rung crossing (feed -> buckets) re-applies the snapshot")
-        XCTAssertGreaterThanOrEqual(coordinator.currentSections().count, 1,
-                                    "the zoomed snapshot is built from bucket sections")
+        XCTAssertEqual(coordinator.appliedCount, 2,
+                       "a pure rung crossing does NOT re-apply — the single continuous `.feed` section is unchanged")
+        XCTAssertEqual(coordinator.currentSections().count, 1,
+                       "the grid is ONE continuous `.feed` section at every zoom (Feed floor AND zoomed)")
+        XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id },
+                       "the item set is identical across the crossing — only the layout zone flipped")
+
+        // REAL CHANGE 2 — a real item change WHILE ZOOMED still moves the fingerprint and re-applies. The
+        // single-section model tracks item changes at EVERY zone; only the zoom crossing itself is a no-op.
+        try await api.retractStreamBlob(blobID: b.id, expectedVersion: 0)
+        await model.reload()
+        XCTAssertEqual(model.visible.count, 1, "a second retract left one photo")
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        XCTAssertEqual(coordinator.appliedCount, 3,
+                       "a real item change re-applies even while zoomed (fingerprint tracks items at any zone)")
+        XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id })
     }
 
     /// THE STALE-SHAPE FIX (device repro: portrait selfies rendering tall among square thumbs at a bucket zoom).
-    /// A feed<->grid crossing moves the SAME blob ids between the `.feed` section and `.bucket` sections, which
-    /// diffable treats as a MOVE — the cell is REUSED, so its `UIHostingConfiguration` (built for the OLD zone's
-    /// `isFeed` shape) is NOT rebuilt by the cell registration unless we explicitly reconfigure it. On a real
-    /// zone crossing `rebuildSnapshot` schedules a reconfigure of every snapshot id (`lastReconfiguredCount`
-    /// records the count synchronously), so each reused cell rebuilds its body at the new zone; a same-zone
-    /// re-apply reconfigures nothing.
+    /// The grid is now ONE continuous `.feed` section at every zoom, so a Feed<->grid crossing is NOT a section
+    /// re-grain — the SAME cells are CARRIED across the crossing and keep their `UIHostingConfiguration` (built for
+    /// the OLD zone's `isFeed` shape) until something reshapes them. That reshape moved out of `rebuildSnapshot`'s
+    /// (now single-section-inert) zone-flip follow-up and into `refreshVisibleCellShapesIfZoneChanged()`, which
+    /// reconfigures the on-screen cells IN PLACE the instant the Feed<->zoom zone flips (driven from `updateUIView`
+    /// on every zoom tick) and does NOTHING within the same zone. This guards that latch: exactly one reshape per
+    /// zone crossing, none within a zone — keeping the portrait-among-squares guarantee under the new mechanism.
     func test_zoneFlip_reconfiguresCarriedCells_sameZoneDoesNot() async throws {
         let click = UUID()
         let now = Date()
-        // Three photos far enough apart in time to land in DISTINCT minute buckets when zoomed (so feed -> grid is
-        // a genuine re-grain), all carried across the crossing (a move, not an insert/delete).
+        // Three photos carried across every crossing (no insert/delete), so any reshape is purely the zone-shape
+        // correction, never an item change.
         let a = entry(UUID(), click: click, at: now)
         let b = entry(UUID(), click: click, at: now.addingTimeInterval(-300))
         let c = entry(UUID(), click: click, at: now.addingTimeInterval(-600))
@@ -219,36 +237,43 @@ final class StreamGridViewTests: XCTestCase {
         model.setZoom(.feed)
         XCTAssertTrue(model.isFeedLevel, "starts at the Feed floor")
 
-        let (coordinator, _) = makeCoordinator(model)
-
-        // First build (feed). The first apply has no PRIOR zone, so nothing is reconfigured.
+        // Real `StreamGridLayout` + a held cv so the reshape's `layoutIfNeeded` / visible-cell reconfigure runs
+        // against a live layout (the coordinator holds `collectionView` weakly).
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
         coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 0, "the first build has no prior zone to flip from")
 
-        // FEED -> GRID crossing: the same three ids move from the `.feed` section into `.bucket` sections (a move).
-        // Every carried-over id must be reconfigured so its reused cell rebuilds the body at the grid (square)
-        // shape — the bug was these cells keeping the feed 4:3 body and overflowing.
+        // First observation establishes the baseline zone (nil -> feed) and reshapes once.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 1,
+                       "the first observation establishes the zone (nil -> feed) and reshapes once")
+
+        // SAME zone (feed): a further tick reshapes NOTHING — the reshape is only the zone-shape correction.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 1, "a same-feed-zone tick reshapes nothing")
+
+        // FEED -> GRID crossing: the carried-over on-screen cells must be reshaped to the grid (square) body — the
+        // bug was these cells keeping the feed 4:3 shape and overflowing among the square thumbs.
         model.stepZoom(inward: false)
         XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into the grid zone")
-        coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 3,
-                       "a feed -> grid crossing reconfigures every carried-over cell (so it re-renders square)")
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 2,
+                       "a feed -> grid crossing reshapes the visible cells (so a portrait cell re-renders square)")
 
-        // GRID -> FEED crossing: the same ids move back into the single `.feed` section — reconfigure them all
-        // again so the reused thumbs rebuild as the 4:3 feed body.
+        // SAME zone (grid): still nothing — the reshape does not re-fire without a crossing.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 2, "a same-grid-zone tick reshapes nothing")
+
+        // GRID -> FEED crossing: reshape the visible cells back to the 4:3 feed body.
         model.setZoom(.feed)
         XCTAssertTrue(model.isFeedLevel, "stepped back to the Feed floor")
-        coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 3,
-                       "a grid -> feed crossing reconfigures every carried-over cell back to the feed shape")
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 3,
+                       "a grid -> feed crossing reshapes the visible cells back to the feed shape")
 
-        // A NON-zone-flip re-apply (a retract at the SAME zone) must reconfigure NOTHING — reconfiguration is only
-        // the zone-shape correction, not a per-apply cost.
-        try await api.retractStreamBlob(blobID: c.id, expectedVersion: 0)
-        await model.reload()
-        coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 0,
-                       "a same-zone re-apply (a retract) reconfigures nothing — zone unchanged")
+        // SAME zone (feed) again: no further reshape.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 3, "a same-feed-zone tick reshapes nothing")
+        withExtendedLifetime(cv) {}   // keep the weakly-held cv alive through the whole sweep
     }
 
     /// THE STALE-BEANS FIX (device repro: HUD hidden=1 but metadata capsules still painted on grid photos).
@@ -544,6 +569,80 @@ final class StreamGridViewTests: XCTestCase {
                                         "column count is monotone non-decreasing as the size coarsens")
         }
         withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
+    }
+
+    // MARK: X59 — pinch smoothness (decouple from @Published, gate the reactive fan-out)
+
+    /// X59 (the crux fix). A live grid pinch drives the layout off the Coordinator's OWN plain live scale and must
+    /// NOT mutate the model's `@Published zoomScale` mid-gesture — each such publish fanned a full SwiftUI re-eval +
+    /// an O(feed) `rebuildSnapshot` out every frame (the jank). It commits the scale into the model EXACTLY ONCE,
+    /// on lift-off, and brackets the gesture with `beginGridPinch` / `endGridPinch`. Driven through the testable
+    /// `beginPinch` / `applyZoom` / `endPinch` seams (a live `UIPinchGestureRecognizer`'s `.state` can't be synthesised).
+    func test_pinch_livesOnCoordinatorScale_committingModelOnceOnEnded_andGatesReactivity() async throws {
+        let click = UUID()
+        let model = await loadedModel((0..<24).map { _ in entry(UUID(), click: click, at: Date()) })
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let layout = try XCTUnwrap(cv.collectionViewLayout as? StreamGridLayout)
+        model.setRung(0)                               // start at the Feed floor, a known scale
+        let scaleAtStart = model.zoomScale
+        XCTAssertFalse(model.gridPinchActive, "no pinch yet")
+
+        coordinator.beginPinch()
+        XCTAssertTrue(model.gridPinchActive, "beginGridPinch closed the reactive gate")
+        XCTAssertEqual(coordinator.livePinchScale, scaleAtStart, accuracy: 1e-9,
+                       "the live scale seeds from the committed model scale")
+
+        // Several coarsening ticks (factor < 1 = pinch together = zoom OUT into the grid; the gate returns `.stream`).
+        for _ in 0..<10 { coordinator.applyZoom(factor: 0.85) }
+
+        XCTAssertGreaterThan(coordinator.livePinchScale, scaleAtStart,
+                             "the live scale advanced off the floor under the pinch")
+        XCTAssertEqual(model.zoomScale, scaleAtStart, accuracy: 1e-9,
+                       "model.zoomScale is NOT mutated mid-gesture — the layout rode the Coordinator-local live scale")
+        XCTAssertEqual(layout.rungPosition,
+                       StreamZoomScale.rungPosition(forScale: coordinator.livePinchScale), accuracy: 1e-6,
+                       "the layout's rungPosition follows the LIVE scale mid-pinch, not the frozen model")
+
+        coordinator.endPinch()
+        XCTAssertFalse(model.gridPinchActive, "endGridPinch reopened the reactive gate")
+        XCTAssertEqual(model.zoomScale, coordinator.livePinchScale, accuracy: 1e-9,
+                       "the live scale is committed into the model exactly once, on `.ended`")
+        withExtendedLifetime(cv) {}
+    }
+
+    /// X59 — the mid-pinch Feed<->grid crossing must STILL flip the layout FRAME zone imperatively (via
+    /// `appliedIsFeedZone`) even though the heavy per-crossing reconciliation (`rebuildSnapshot` + the cell-body
+    /// reshape) is now gated off during the gesture. Start zoomed into the grid, then spread back toward the floor
+    /// and assert the zone flips to the Feed zone as the live scale crosses the boundary — with the model's
+    /// `zoomScale` still frozen (uncommitted) until `.ended`.
+    func test_pinch_midGestureCrossing_flipsLayoutZoneImperatively() async throws {
+        let click = UUID()
+        let model = await loadedModel((0..<40).map { _ in entry(UUID(), click: click, at: Date()) })
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let layout = try XCTUnwrap(cv.collectionViewLayout as? StreamGridLayout)
+
+        // Park in the grid zone (a coarse rung) so the layout starts NOT in the feed zone.
+        model.setRung(3)
+        coordinator.rebuildSnapshot(animatingDifferences: false)   // sync appliedIsFeedZone from the model once
+        XCTAssertFalse(model.isFeedLevel, "parked in the grid zone")
+        XCTAssertFalse(layout.appliedIsFeedZone, "layout starts in the grid zone")
+
+        coordinator.beginPinch()
+        let modelScaleBefore = model.zoomScale
+        // Spread hard toward the Feed floor (factor > 1 = zoom IN). The gesture began up-stream (`.browse`), so it
+        // clamps at the floor rather than crossing to Focus — but on the way down it crosses the feed-zone boundary.
+        for _ in 0..<40 { coordinator.applyZoom(factor: 1.3) }
+
+        XCTAssertLessThanOrEqual(coordinator.livePinchScale, StreamZoomScale.minScale + 0.001,
+                                 "the spread drove the live scale to the Feed floor")
+        XCTAssertTrue(layout.appliedIsFeedZone,
+                      "the layout FRAME zone flipped to Feed imperatively, mid-gesture")
+        XCTAssertEqual(model.zoomScale, modelScaleBefore, accuracy: 1e-9,
+                       "model.zoomScale stayed frozen through the crossing (committed only on `.ended`)")
+
+        coordinator.endPinch()
+        XCTAssertTrue(model.isFeedLevel, "on lift-off the committed model rests in the Feed zone")
+        withExtendedLifetime(cv) {}
     }
 
     // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one

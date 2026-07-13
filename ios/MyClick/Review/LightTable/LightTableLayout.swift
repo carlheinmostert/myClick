@@ -591,10 +591,20 @@ enum LoupeProjection {
 /// it has no view/zoom dependency — the zoom lives entirely in the un-projection the caller ran first.
 enum PhotoTapRouter {
     /// One face as the router sees it — just the fields the decision needs (id, image-space rect, source).
+    /// `isRemoved` faces are GONE (inpainted holes): they stay in the persisted face list for re-render, but
+    /// must never win a tap (no "Who is this?", no select) — build 1616 feedback.
     struct Region {
         let id: UUID
         let rect: CGRect
         let isManual: Bool
+        let isRemoved: Bool
+
+        init(id: UUID, rect: CGRect, isManual: Bool, isRemoved: Bool = false) {
+            self.id = id
+            self.rect = rect
+            self.isManual = isManual
+            self.isRemoved = isRemoved
+        }
     }
 
     /// The action a photo tap resolves to. The view maps each onto its existing handler (`toggleDetected` /
@@ -623,7 +633,10 @@ enum PhotoTapRouter {
     static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool, hitSlop: CGFloat) -> Action {
         guard let p = imagePoint else { return hasSelection ? .deselect : .none }
         // Topmost existing region wins (reversed == last-added first), any source; grown by the hit slop.
-        if let hit = regions.reversed().first(where: { $0.rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(p) }) {
+        // Skip erased faces — their rects still mark the hole but must not open identity / select chrome.
+        if let hit = regions.reversed().first(where: {
+            !$0.isRemoved && $0.rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(p)
+        }) {
             return hit.isManual ? .selectManual(hit.id) : .toggleDetected(hit.id)
         }
         // No region under the finger: a present selection clears first (swallow the add), else add a new blur.
@@ -1075,10 +1088,11 @@ extension PhotoTapRouter {
     }
 
     /// The nearest region to an image point, with its rect-distance (nil when there are no regions).
+    /// Erased (`isRemoved`) faces are skipped — a hole must not magnetize placement / identity taps.
     static func nearestRegion(to p: CGPoint, regions: [Region]) -> (region: Region, distance: CGFloat)? {
         var best: (Region, CGFloat)? = nil
         // Topmost-first (reversed) so an exact tie goes to the later-added region, matching `route`'s priority.
-        for r in regions.reversed() {
+        for r in regions.reversed() where !r.isRemoved {
             let d = distance(from: p, to: r.rect)
             if best == nil || d < best!.1 { best = (r, d) }
         }

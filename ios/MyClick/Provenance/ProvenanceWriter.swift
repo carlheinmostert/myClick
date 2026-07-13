@@ -12,11 +12,6 @@ enum ProvenanceWriter {
     struct WriteError: Error {}
 
     static func embed(_ stamp: ProvenanceStamp, into jpeg: Data) throws -> Data {
-        // `encode()` throws on a serialization failure (#550) rather than yielding an empty token; the
-        // failure propagates out of `embed` (which already throws), so a stamp is never written absent-yet-
-        // silent. In practice the fields are all JSON primitives, so this never fires.
-        let token = try stamp.encode() as CFString
-
         guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil) else { throw WriteError() }
 
         // Build ONE metadata object holding both containers, then rewrite the JPEG's metadata IN PLACE with
@@ -24,18 +19,7 @@ enum ProvenanceWriter {
         // (no pixel decode + re-encode, so no generational quality loss — the spec's "avoid a re-encode")
         // and only merges in the metadata. `kCGImageDestinationMergeMetadata` keeps the source's own
         // metadata (orientation, camera fields) intact.
-        let meta = CGImageMetadataCreateMutable()
-        // EXIF UserComment via the image-property bridge, so it serialises into the EXIF segment and reads
-        // back through CGImageSourceCopyPropertiesAtIndex[Exif][UserComment].
-        guard CGImageMetadataSetValueMatchingImageProperty(
-            meta, kCGImagePropertyExifDictionary, kCGImagePropertyExifUserComment, token) else { throw WriteError() }
-        // Custom XMP namespace property (the modern-pipeline-preserved fallback; no-migration home for a
-        // future signature).
-        guard CGImageMetadataRegisterNamespaceForPrefix(
-            meta, ProvenanceNamespace.xmpURI as CFString,
-            ProvenanceNamespace.xmpPrefix as CFString, nil) else { throw WriteError() }
-        let path = "\(ProvenanceNamespace.xmpPrefix):\(ProvenanceNamespace.xmpProperty)" as CFString
-        guard CGImageMetadataSetValueWithPath(meta, nil, path, token) else { throw WriteError() }
+        let meta = try imageMetadata(for: stamp)
 
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
@@ -49,5 +33,27 @@ enum ProvenanceWriter {
             throw WriteError()
         }
         return out as Data
+    }
+
+    /// Build the shared `CGImageMetadata` carrying the token in BOTH still containers — EXIF `UserComment` and
+    /// the custom XMP property. Extracted so the JPEG `embed` (metadata merge, above) and the Live Photo paired
+    /// HEIC still (`CGImageDestinationAddImageAndMetadata` in `LivePhotoPairing`) write the IDENTICAL token; the
+    /// two still-image write mechanisms must never drift. Throws on any ImageIO failure (fail loud, #550): the
+    /// token comes from `stamp.encode()`, which itself throws rather than yield an empty (unstamped-looking) token.
+    static func imageMetadata(for stamp: ProvenanceStamp) throws -> CGImageMetadata {
+        let token = try stamp.encode() as CFString
+        let meta = CGImageMetadataCreateMutable()
+        // EXIF UserComment via the image-property bridge, so it serialises into the EXIF segment and reads
+        // back through CGImageSourceCopyPropertiesAtIndex[Exif][UserComment].
+        guard CGImageMetadataSetValueMatchingImageProperty(
+            meta, kCGImagePropertyExifDictionary, kCGImagePropertyExifUserComment, token) else { throw WriteError() }
+        // Custom XMP namespace property (the modern-pipeline-preserved fallback; no-migration home for a
+        // future signature).
+        guard CGImageMetadataRegisterNamespaceForPrefix(
+            meta, ProvenanceNamespace.xmpURI as CFString,
+            ProvenanceNamespace.xmpPrefix as CFString, nil) else { throw WriteError() }
+        let path = "\(ProvenanceNamespace.xmpPrefix):\(ProvenanceNamespace.xmpProperty)" as CFString
+        guard CGImageMetadataSetValueWithPath(meta, nil, path, token) else { throw WriteError() }
+        return meta
     }
 }

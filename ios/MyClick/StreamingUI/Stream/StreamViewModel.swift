@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 import os
 
 // MARK: - StreamViewModel — all receive-side Stream logic (no business logic in the view)
@@ -64,6 +65,11 @@ enum StreamZoom: Int, CaseIterable, Sendable {
 protocol StreamGridScrolling: AnyObject {
     /// Scroll the grid so `frac` (0 = newest/top, 1 = oldest/bottom) maps onto the collection view's offset.
     func scrollGrid(toFraction frac: CGFloat)
+}
+
+private enum StreamDisplayMediaResult {
+    case image(display: UIImage, jpeg: Data, stamp: ProvenanceStamp?, expiresAt: Date?, version: Int)
+    case video(url: URL, version: Int)
 }
 
 @MainActor
@@ -158,6 +164,44 @@ final class StreamViewModel: ObservableObject {
 
     func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
 
+    /// In-memory map of blob id -> the media's OWN provenance stamp, parsed from the DECRYPTED plaintext at
+    /// display-decrypt time (`ProvenanceReader`, off the FULL plaintext — the downsampled display JPEG strips
+    /// metadata). Drives the 1-up viewer's provenance info pill ("Taken by …" + the identity-free context).
+    /// Empty for any blob whose bytes carry no stamp — the pill is then gracefully ABSENT (never a guess, never
+    /// a lie), the same honest posture the provenance report takes. Memory-only, like `decryptedImages`; never
+    /// persisted, never a server flow. Cleared with the view model.
+    @Published private(set) var provenanceStamps: [BlobID: ProvenanceStamp] = [:]
+
+    /// The media's own provenance stamp for a blob when one was read from its bytes — else nil (no stamp).
+    func provenanceStamp(_ id: BlobID) -> ProvenanceStamp? { provenanceStamps[id] }
+
+    /// Decrypted video posts as protected temporary movies only (never JPEG cache / poster).
+    @Published private(set) var decryptedVideoURLs: [BlobID: URL] = [:]
+    private var decryptedVideoVersions: [BlobID: Int] = [:]
+
+    func decryptedVideoURL(_ id: BlobID) -> URL? { decryptedVideoURLs[id] }
+
+    /// Blobs the feed knows to be LIVE PHOTOS — the media-kind seam the grid cell's info-bar glyph + centre
+    /// hold-ring read. Kept parallel to `decryptedVideoURLs` so the cell's media type resolves off ONE model
+    /// surface. NOTE: no Stream delivery path marks a received blob as a Live Photo yet (the stream envelope
+    /// carries only still / video — PROTOCOL §8), so this is empty in production today; it is the honest,
+    /// ready seam for when a Live media-kind lands on the envelope/wire (a protocol change owned by that
+    /// feature, per "protocol spec first"). The UI's Live branch is dormant until then, not fabricated.
+    @Published private(set) var livePhotoBlobIDs: Set<BlobID> = []
+
+    /// Whether the feed knows this blob to be a Live Photo (drives the `.live` glyph + the hold-ring).
+    func isLivePhotoBlob(_ id: BlobID) -> Bool { livePhotoBlobIDs.contains(id) }
+
+    /// The media type a grid cell should render for a blob — resolved off the model's in-memory decrypt supply
+    /// through the SAME pure mapping the Light Table media chip uses (`CaptureMode.forLightTableMedia`, where
+    /// Live wins over plain video). Video is known once a protected movie URL is present; Live once the blob is
+    /// in `livePhotoBlobIDs`; otherwise it reads as a photo (including before decrypt). The cell observes the
+    /// model, so the glyph settles reactively as the decrypt lands.
+    func cellCaptureMode(_ id: BlobID) -> CaptureMode {
+        CaptureMode.forLightTableMedia(isVideo: decryptedVideoURLs[id] != nil,
+                                       isLivePhoto: isLivePhotoBlob(id))
+    }
+
     /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
     /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
     /// a duplicate fetch.
@@ -213,7 +257,10 @@ final class StreamViewModel: ObservableObject {
     /// `DecryptLimiter.maxConcurrent` run at once; `displayDecrypting` stays the per-blob de-dupe. `priority`
     /// is `.userInitiated` for a visible row and `.utility` for a prefetched look-ahead.
     func ensureDecryptedForDisplay(_ id: BlobID, priority: TaskPriority = .userInitiated) {
-        guard bytesEncrypted, decryptedImages[id] == nil, !displayDecrypting.contains(id) else { return }
+        guard bytesEncrypted,
+              decryptedImages[id] == nil,
+              decryptedVideoURLs[id] == nil,
+              !displayDecrypting.contains(id) else { return }
         displayDecrypting.insert(id)
         // A fresh attempt clears any prior failure mark so the cell reads "decrypting" again (a retry, or a
         // re-appear after a transient failure), not stuck on the FAILED state.
@@ -248,42 +295,45 @@ final class StreamViewModel: ObservableObject {
             // shows a "Couldn't decrypt — tap to retry" affordance, not a permanent blank) AND record the
             // concrete details to the diagnostic channel. A benign limiter cancellation is distinguished and
             // left as a normal pending row (logged at debug only).
-            let result: (display: UIImage, jpeg: Data, expiresAt: Date?, version: Int)?
+            let result: StreamDisplayMediaResult?
             do {
-                result = try await decryptLimiter.withPermit { [weak self] () -> (UIImage, Data, Date?, Int)? in
+                result = try await decryptLimiter.withPermit { [weak self] () -> StreamDisplayMediaResult? in
                     guard let self else { return nil }
-                    // The fetch/decrypt throws LOUD (e.g. `.cannotDecrypt`) — let it propagate to the classifier
-                    // below rather than swallowing it. A ref with a nil `decryptedJPEG` is the stub / no-plaintext
-                    // path; signal it as a distinct thrown reason so the diagnostic can name it.
                     let ref = try await self.api.fetchStreamBlobCiphertext(blobID: id, knownClickID: knownClickID)
                     guard let plaintext = ref.decryptedJPEG else {
                         throw StreamDisplayDecryptError.noPlaintext
                     }
-                    // Task B — DISPLAY downsample: cap the cached + shown image at a sensible on-screen size.
-                    // The feed's big rows are ~full-width and the cluster thumbs are 34-104pt, so a
-                    // longest-side ~1024px cap is ample yet far cheaper to decode + hold than a multi-MB
-                    // full-res frame. SHOULD-FIX: cache the downsampled JPEG BYTES (JPEG-to-JPEG once), not a
-                    // re-encode of the UIImage — one plaintext lifetime, and a byte-identical cache round-trip.
-                    guard let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
-                    else { throw StreamDisplayDecryptError.downsampleFailed }
-                    let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
-                        ?? plaintext
                     let entry = await self.entries.first(where: { $0.id == id })
-                    return (img, downJPEG, entry?.expiresAt, entry?.version ?? 0)
+                    // Classify OPENED bytes: §11.2.1 video-component CBOR → MOV; else JPEG still; else legacy raw MOV.
+                    // No poster fallback.
+                    if let componentMovie = try? StreamVideoWire.decodeVideoComponentMovie(plaintext) {
+                        let movieURL = try await Self.materializeValidatedMovie(componentMovie, blobID: id)
+                        return .video(url: movieURL, version: entry?.version ?? 0)
+                    }
+                    if let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel) {
+                        let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
+                            ?? plaintext
+                        // Read the media's OWN provenance stamp off the FULL plaintext (the downsampled display
+                        // JPEG re-encode strips EXIF/XMP). Pure, cheap (metadata parse, no pixel decode), and
+                        // safe off-main. nil when the bytes carry no stamp — the 1-up pill is then absent.
+                        let stamp = ProvenanceReader.read(from: plaintext)
+                        return .image(display: img, jpeg: downJPEG, stamp: stamp,
+                                      expiresAt: entry?.expiresAt, version: entry?.version ?? 0)
+                    }
+                    let movie = try StreamVideoWire.extractMoviePlaintext(plaintext)
+                    let movieURL = try await Self.materializeValidatedMovie(movie, blobID: id)
+                    return .video(url: movieURL, version: entry?.version ?? 0)
                 }
             } catch is CancellationError {
-                // Benign — a row scrolled away mid-wait, or the limiter cancelled the waiter. NOT a failure:
-                // leave the blob as a normal pending row so a re-appear re-attempts. Logged at debug only.
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .cancelled,
                                                clickIDKnown: knownClickID != nil, day: uploadedDay, error: nil)
                 return
             } catch {
-                // A REAL failure: mark it so the cell surfaces a retry affordance, and record the concrete
-                // details (stage, whether the Click was known, the error text, the day) to the diagnostic.
                 let stage: StreamDecryptDiagnostic.Stage
                 switch error {
                 case StreamDisplayDecryptError.noPlaintext:       stage = .noPlaintext
                 case StreamDisplayDecryptError.downsampleFailed:  stage = .downsampleFailed
+                case StreamDisplayDecryptError.unplayableVideo:   stage = .unplayableVideo
                 default:                                          stage = .fetchOrDecryptThrew
                 }
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: stage,
@@ -292,24 +342,59 @@ final class StreamViewModel: ObservableObject {
                 return
             }
             guard let result else {
-                // Defensive: the body returns nil only when `self` deallocated mid-flight (the view model went
-                // away). Not a decrypt failure and no cell remains to show a retry — record and return.
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .fetchOrDecryptThrew,
                                                clickIDKnown: knownClickID != nil, day: uploadedDay, error: nil)
                 return
             }
-            decryptedImages[id] = result.display
-            markFirstPhotoRenderedIfNeeded()   // K37b — first real pixels ⇒ drop the cold-start overlay
-            // (3) POPULATE the on-disk cache (SOFT — must-fix 2: display is non-load-bearing). Keyed with
-            // the relay's per-blob version (must-fix 4) so a later re-blur supersede's version bump
-            // invalidates this copy.
-            try? cache?.store(blobID: id, displayJPEG: result.jpeg,
-                              expiresAt: result.expiresAt, version: result.version)
-            // FIRST-decrypt aspect record (true-aspect crop-relax) — AFTER `store`, so the sidecar exists to
-            // re-seal the aspect onto. The masonry layout (<=2 cols) reads this so a never-yet-cached photo,
-            // which fell back to 1:1, relayouts to its true aspect the instant this first decrypt lands +
-            // records it. ON-DEVICE ONLY — never synced, never EXIF/XMP; the server never sees dimensions.
-            recordDisplayAspect(id, from: result.display)
+            switch result {
+            case let .image(display, jpeg, stamp, expiresAt, version):
+                decryptedImages[id] = display
+                // Retain the media's own stamp (when present) so the 1-up viewer's info pill can read it back
+                // locally. Absent bytes leave the map untouched — the pill stays gracefully hidden.
+                if let stamp { provenanceStamps[id] = stamp }
+                markFirstPhotoRenderedIfNeeded()
+                try? cache?.store(blobID: id, displayJPEG: jpeg, expiresAt: expiresAt, version: version)
+                recordDisplayAspect(id, from: display)
+            case let .video(url, version):
+                decryptedVideoURLs[id] = url
+                decryptedVideoVersions[id] = version
+                markFirstPhotoRenderedIfNeeded()
+            }
+        }
+    }
+
+    /// Materialize already-obscured received video as a protected temp MOV for AVPlayer (§8.10.1).
+    nonisolated private static func materializeValidatedMovie(_ plaintext: Data, blobID: BlobID) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("stream-receive-\(blobID.uuidString)-\(UUID().uuidString).mov")
+            do {
+                try FileProtection.writeProtected(plaintext, to: url)
+                let asset = AVURLAsset(url: url)
+                let playable = try await asset.load(.isPlayable)
+                let videoTrack = try await asset.loadTracks(withMediaType: .video).first
+                guard playable, videoTrack != nil else { throw StreamDisplayDecryptError.unplayableVideo }
+                return url
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw error
+            }
+        }.value
+    }
+
+    private func discardVideo(_ id: BlobID) {
+        guard let url = decryptedVideoURLs.removeValue(forKey: id) else { return }
+        decryptedVideoVersions.removeValue(forKey: id)
+        do { try FileManager.default.removeItem(at: url) }
+        catch {
+            Self.cacheLog.error("stream video temp removal failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Drop every protected receive temp (Stream exit / model teardown).
+    func discardAllDecryptedVideos() {
+        for id in Array(decryptedVideoURLs.keys) {
+            discardVideo(id)
         }
     }
 
@@ -416,13 +501,17 @@ final class StreamViewModel: ObservableObject {
     /// (not `@Published` — only the sampler reads it, every tick).
     private var currentAreaShares: [ViewTimeAreaShare] = []
 
-    /// The area shares the sampler ACTUALLY accrues against this tick. Single-photo attention modes accrue;
-    /// navigation / overview / selection grids do not. Peek and Focus funnel 100% to the active photo. The
-    /// feed floor keeps its measured one-column area weighting. Any zoomed-out grid returns no shares.
+    /// The area shares the sampler ACTUALLY accrues against this tick. Accrual is AREA-WEIGHTED across ALL
+    /// on-screen photos at EVERY zoom level (ADR-0022 §2.6 spec): the feed floor accrues each row by its
+    /// measured one-column area, and the zoomed-out grid accrues every on-screen photo by its per-bucket
+    /// area share (one of seven tiled earns ~1/7) — the per-bucket per-photo shares `setVisibleBlocks`
+    /// computes into `currentAreaShares` at any rung, feed or zoomed. Peek and Focus funnel 100% to the
+    /// active photo. Only SELECT mode (a deliberate multi-pick, not looking) and an OFF-SCREEN Stream
+    /// (`currentAreaShares` cleared) accrue nothing.
     private var effectiveAreaShares: [ViewTimeAreaShare] {
         if let id = peekedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
         if let id = streamFocusedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
-        guard isFeedLevel, !selectMode else { return [] }
+        guard !selectMode else { return [] }
         return currentAreaShares
     }
 
@@ -456,6 +545,9 @@ final class StreamViewModel: ObservableObject {
     @Published var showHiddenPhotos = false {
         didSet { AppSettings.storeStreamShowHiddenPhotos(showHiddenPhotos) }
     }
+
+    /// Bumped to remount Stream floating toolbar after Show everything / Change filters (X20).
+    @Published var toolbarChromeEpoch: Int = 0
 
     /// TRANSIENT "arrivals" display FILTER (Live Activity tile Tap-to-View): when non-nil, `visible`
     /// shows ONLY these blob ids — the exact set the tile announced. A pure display filter, never
@@ -508,20 +600,33 @@ final class StreamViewModel: ObservableObject {
     // PRIVACY: pure on-device UI plumbing — no protocol, no server field, nothing synced. Only meaningful while
     // the `UICollectionView` grid is mounted; the eager path keeps its own SwiftUI `@State` wiring untouched.
 
-    /// The grid's scroll fraction (0 = newest/top, 1 = oldest/bottom), written by the grid's `scrollViewDidScroll`
-    /// and read by the re-hosted spine. `@Published` so the spine's binding re-renders the thumb on each scroll
-    /// tick. Mirrors the eager path's `scrollFraction` `@State`, now sourced from the collection view's offset.
-    @Published var gridScrollFraction: CGFloat = 0
+    /// Spine-only scroll bridge (X31). High-frequency FEED→THUMB writes land HERE so they invalidate the spine
+    /// chrome without re-diffing the whole Stream tree (`@ObservedObject` on `StreamViewModel`).
+    let spineScroll = StreamSpineScrollBridge()
+
+    /// The grid's scroll fraction (0 = newest/top, 1 = oldest/bottom). Forwarded onto `spineScroll` so existing
+    /// call sites / tests keep working; the spine chrome observes the bridge directly.
+    var gridScrollFraction: CGFloat {
+        get { spineScroll.fraction }
+        set { spineScroll.fraction = newValue }
+    }
 
     /// The grid's live scroll offset in the `autoTrackFraction` convention (0 at top, negative as content scrolls
-    /// up). Published on every `scrollViewDidScroll` tick so the re-hosted spine can apply the same E1 entry
-    /// seeding as the eager path — without treating the first layout sample as user scroll.
-    @Published private(set) var gridScrollOffsetMinY: CGFloat = 0
+    /// up). Published via `spineScroll` so the re-hosted spine can apply E1 entry seeding without treating the
+    /// first layout sample as user scroll — and without invalidating Matrix / pill / grid host.
+    var gridScrollOffsetMinY: CGFloat { spineScroll.offsetMinY }
 
-    /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5), written by the
-    /// grid's `scrollViewDidScroll` from `contentSize` vs the viewport. Read by the re-hosted spine. Mirrors the
-    /// eager path's `thumbHeightFraction` `@State`.
-    @Published var gridThumbHeightFraction: CGFloat = 1
+    /// True while the feed (`UICollectionView` or eager `ScrollView`) is in an active user scroll — tracking,
+    /// decelerating, or a recent offset delta on the eager path. Drives X31 decoration policy: freeze the
+    /// Matrix backdrop clock and defer visible-block layout publishes until scroll ends.
+    @Published private(set) var feedIsScrolling = false
+
+    /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5). Forwarded onto
+    /// `spineScroll` (spine-only invalidation).
+    var gridThumbHeightFraction: CGFloat {
+        get { spineScroll.thumbHeightFraction }
+        set { spineScroll.thumbHeightFraction = newValue }
+    }
 
     /// The DRAG-VS-AUTO-TRACK guard for the grid spine (§2.5). True while the thumb is being dragged; the grid's
     /// `scrollViewDidScroll` then stands its FEED → THUMB write DOWN so the drag's own offset echo can't fight it.
@@ -595,17 +700,28 @@ final class StreamViewModel: ObservableObject {
     /// FEED → THUMB: the grid's `scrollViewDidScroll` publishes the live scroll fraction + thumb proportion here,
     /// computed with the SAME pure geometry the eager path uses. Stands down (no write) while the thumb is being
     /// dragged so the drag's own offset echo can't fight the auto-track. A tiny deadband avoids thrash.
+    /// X31 — feed scroll phase for decoration policy (Matrix rain freeze + deferred block publishes).
+    func setFeedScrolling(_ scrolling: Bool) {
+        guard feedIsScrolling != scrolling else { return }
+        feedIsScrolling = scrolling
+    }
+
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
-        // DEADBAND (#608): this publish re-renders the whole observing SwiftUI tree, and a live scroll calls
-        // here every frame. Its only reader is the spine's scroll-reveal detector (E1), which needs "the feed
-        // moved", not sub-point precision — so don't publish sub-2pt jitter at 120Hz.
-        if abs(gridScrollOffsetMinY - offsetMinY) > 2 { gridScrollOffsetMinY = offsetMinY }
-        let thumb = TimelineSpineGeometry.thumbHeightFraction(viewport: viewport, content: content)
-        if thumb != gridThumbHeightFraction { gridThumbHeightFraction = thumb }
-        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: gridSpineIsDragging) else { return }
-        let f = TimelineSpineGeometry.autoTrackFraction(
-            offsetMinY: offsetMinY, viewport: viewport, content: content)
-        if abs(f - gridScrollFraction) > 0.002 { gridScrollFraction = f }
+        // X31 — coalesce onto the spine-only bridge. Deadband + min-interval live in
+        // `StreamScrollDecorationPolicy` so slow drags no longer 120 Hz-invalidate StreamView.
+        spineScroll.publish(offsetMinY: offsetMinY,
+                            viewport: viewport,
+                            content: content,
+                            isDraggingThumb: gridSpineIsDragging,
+                            feedIsScrolling: feedIsScrolling)
+    }
+
+    /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
+    func gridFlushScrollPublish(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+        spineScroll.flush(offsetMinY: offsetMinY,
+                          viewport: viewport,
+                          content: content,
+                          isDraggingThumb: gridSpineIsDragging)
     }
 
     /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
@@ -1124,6 +1240,15 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        for id in Array(decryptedVideoURLs.keys) {
+            guard let entry = raw.first(where: { $0.id == id }) else {
+                discardVideo(id)
+                continue
+            }
+            if decryptedVideoVersions[id] != entry.version {
+                discardVideo(id)
+            }
+        }
         logLoadingState("reload-entries-set")
         // K27 INSTRUMENT — summarise this reload's aggregate shape (total, per-side split, oldest day, and the
         // Click-world fan-out size) so a device read can cross-check it against `StreamListDiagnostic`'s
@@ -1264,6 +1389,11 @@ final class StreamViewModel: ObservableObject {
         // visible there. Here we only fill the in-memory render state (images + aspects) for every entry.
         var images: [BlobID: UIImage] = decryptedImages
         var aspects: [BlobID: Double] = displayAspects
+        // Companion seed for the 1-up provenance info pill: a representative in-file stamp per entry so the
+        // camera-less sim can VISUALLY verify the pill (collapsed "ⓘ" -> expanded "Taken by …"). Pure on-device
+        // render seed — no relay, no persistence, DEBUG-only — exactly what a real decrypt's `ProvenanceReader`
+        // read would populate. The photographer email is an obvious sim value.
+        var stamps: [BlobID: ProvenanceStamp] = provenanceStamps
         for (i, entry) in entries.enumerated() {
             // Alternate shapes so the masonry visibly staggers: portrait 3:4 (w/h 0.75), landscape 3:2 (1.5),
             // plus a tall 9:16 (0.5625) and a wide 16:9 (1.7778) in the rotation for variety.
@@ -1273,10 +1403,22 @@ final class StreamViewModel: ObservableObject {
                 images[entry.id] = img
                 aspects[entry.id] = Double(shape.w) / Double(shape.h)
             }
+            stamps[entry.id] = ProvenanceStamp(
+                mode: .capture, style: "mosaic.hex", clickIDs: [entry.clickID],
+                kept: entry.faceCount, obscured: i % 3, timestamp: entry.uploadedAt,
+                appVersion: Self.developAppVersion, removed: i % 2,
+                photographerEmail: "photographer@greenfield.test")
         }
         decryptedImages = images
         displayAspects = aspects
+        provenanceStamps = stamps
     }
+
+    /// The provenance `appVersion` string for the sim-seeded stamp — the SAME `build · environment` format the
+    /// real capture/import develop path stamps (`EncryptedPocketStore`). DEBUG-only: on the Download path the
+    /// recipient now bakes the photographer's SEALED stamp verbatim and never re-derives an app version
+    /// (ADR-0040 §2.4), so this helper survives solely to give the sim seed a realistic value for the info pill.
+    private static var developAppVersion: String { "\(BuildInfo.number) · \(SupabaseConfig.environmentName)" }
 
     /// A flat-coloured `w` x `h` UIImage for the sim aspect seed — a distinct hue per `seed` so the staggered
     /// tiles are individually legible in a screenshot. DEBUG sim harness only.
@@ -1314,16 +1456,25 @@ final class StreamViewModel: ObservableObject {
     // MARK: Display-filtered visible set (the pills + the active side)
 
     var visible: [StreamEntry] {
+        displayFiltered(heart: heartFilterOn, unseen: unseenFilterOn, showHidden: showHiddenPhotos)
+            .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    /// The display-filter pipeline over the current side's loaded `entries`, PARAMETERISED by the three optional
+    /// toggles so BOTH the live `visible` set and each filter chip's preview count (X50) read ONE definition —
+    /// a chip's count can never disagree with the grid its filter produces. The always-on scope — the Click pills
+    /// (`hiddenClicks`) and the transient Live-Activity arrivals filter — is applied UNCONDITIONALLY; only Heart /
+    /// Unseen / Show Hidden vary. Unsorted (callers that need order sort; the counts don't).
+    private func displayFiltered(heart: Bool, unseen: Bool, showHidden: Bool) -> [StreamEntry] {
         entries
             .filter { !hiddenClicks.contains($0.clickID) }
-            .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
+            .filter { showHidden || !isPhotoHidden($0.id) }
             // HEART FILTER (Heart Slice A)
-            .filter { !heartFilterOn || effectiveHearted($0.id) }
+            .filter { !heart || effectiveHearted($0.id) }
             // UNSEEN FILTER (notification accumulation #51)
-            .filter { !unseenFilterOn || isUnseen($0.id) }
+            .filter { !unseen || isUnseen($0.id) }
             // TRANSIENT ARRIVALS FILTER (Live Activity Tap-to-View) — only the announced arrivals.
             .filter { arrivalsFilter?.contains($0.id) ?? true }
-            .sorted { $0.uploadedAt > $1.uploadedAt }
     }
 
     /// Whether an inbound photo is still unseen. Seen when ANY of: ViewTime > 0, hidden, or loved.
@@ -1339,6 +1490,40 @@ final class StreamViewModel: ObservableObject {
         entries.filter { isUnseen($0.id) }.count
     }
 
+    // MARK: Filter-chip preview counts (X50)
+    //
+    // Each Stream toolbar filter chip carries a badge PREVIEWING how many photos it would surface, so the user
+    // knows what to expect BEFORE tapping. Every count runs through the SAME `displayFiltered` pipeline `visible`
+    // uses, over the always-on scope (Click pills + arrivals), with ONLY that one filter engaged — so a chip's
+    // number can never disagree with the grid its filter produces, AND each chip's number is stable regardless of
+    // which OTHER toggles happen to be on. A zero count HIDES the badge (`PillNode` renders only when `> 0`).
+
+    /// How many photos the HEART filter would surface: hearted photos in scope (hidden photos excluded, matching
+    /// the default Show-Hidden-off view). Equals `visible.count` when Heart is the only optional toggle on.
+    var heartFilterPreviewCount: Int {
+        displayFiltered(heart: true, unseen: false, showHidden: false).count
+    }
+
+    /// How many photos the UNSEEN filter would surface: in-scope inbound unseen photos. FIX (X50): the chip badge
+    /// previously read `inboundUnseenCount`, which counts unseen across ALL Clicks (its job is the app-icon /
+    /// peanut rollup) and so OVER-COUNTED versus what the filter actually shows — the filter still honours the
+    /// hidden-Click pills. This scoped count equals `visible.count` when Unseen is the only optional toggle on.
+    var unseenFilterPreviewCount: Int {
+        displayFiltered(heart: false, unseen: true, showHidden: false).count
+    }
+
+    /// How many photos the SHOW HIDDEN filter would surface: the in-scope HIDDEN photos it would reveal. Show
+    /// Hidden REVEALS rather than narrows, so its preview is the count it ADDS (the hidden ones), which is exactly
+    /// `visible`(showHidden on) − `visible`(showHidden off). Counted directly here (one pass) over the same
+    /// always-on scope; a zero count hides the badge, so an unhidden feed shows no Show-Hidden badge.
+    var showHiddenFilterPreviewCount: Int {
+        entries
+            .filter { !hiddenClicks.contains($0.clickID) }
+            .filter { isPhotoHidden($0.id) }
+            .filter { arrivalsFilter?.contains($0.id) ?? true }
+            .count
+    }
+
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
     /// honest empty state ("No hearts yet") instead of a blank grid. Uses the same click + hide filters as
     /// `visible` (minus the heart filter) so hearted-but-hidden photos with showHidden off count as empty.
@@ -1348,6 +1533,65 @@ final class StreamViewModel: ObservableObject {
             .filter { !hiddenClicks.contains($0.clickID) }
             .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
         return !preHeartFilter.contains { effectiveHearted($0.id) }
+    }
+
+    /// X20 — count of ON toggles among Heart + Unseen + Show Hidden (max 3).
+    var activeFilterToggleCount: Int {
+        var n = 0
+        if heartFilterOn { n += 1 }
+        if unseenFilterOn { n += 1 }
+        if showHiddenPhotos { n += 1 }
+        return min(n, 3)
+    }
+
+    /// X20 — excluded Click count (Clicks L2 constrained badge).
+    var excludedClickCount: Int {
+        guard !clicks.isEmpty else { return 0 }
+        return clicks.filter { hiddenClicks.contains($0.id) }.count
+    }
+
+    /// X20 — any Filters or Clicks constraint live (Tools capsule Filtered tag).
+    var streamViewConstrained: Bool {
+        activeFilterToggleCount > 0 || excludedClickCount > 0
+    }
+
+    /// X20 Option D — constraints hide all photos, but this is NOT the Heart-only empty (kept separate).
+    var constraintFilterEmpty: Bool {
+        guard visible.isEmpty, !entries.isEmpty, streamViewConstrained else { return false }
+        // Heart-only empty keeps existing "No hearts yet".
+        if heartFilterEmpty && activeFilterToggleCount == 1 && heartFilterOn && excludedClickCount == 0 {
+            return false
+        }
+        return true
+    }
+
+    /// Plain-English cause line for the constraint empty state (X20 Option D).
+    var constraintEmptySummary: String {
+        let filters = activeFilterToggleCount
+        let hidden = excludedClickCount
+        switch (filters, hidden) {
+        case (0, 1): return "1 hidden Click"
+        case (0, let h) where h > 1: return "\(h) hidden Clicks"
+        case (1, 0) where unseenFilterOn: return "Nothing unseen"
+        case (1, 0) where showHiddenPhotos: return "Nothing matches Show Hidden"
+        case (1, 0): return "1 filter is hiding photos"
+        case (let f, 0) where f > 1: return "\(f) filters are hiding photos"
+        case (let f, let h) where f > 0 && h > 0:
+            let fWord = f == 1 ? "1 filter" : "\(f) filters"
+            let hWord = h == 1 ? "1 hidden Click" : "\(h) hidden Clicks"
+            return "\(fWord) and \(hWord)"
+        default: return "Filters are hiding photos"
+        }
+    }
+
+    /// Reset all Stream display constraints (X20 Show everything).
+    func clearAllStreamConstraints() {
+        heartFilterOn = false
+        unseenFilterOn = false
+        showHiddenPhotos = false
+        for click in clicks where hiddenClicks.contains(click.id) {
+            toggleHidden(click.id)
+        }
     }
 
     var unseenVisibleCount: Int { visible.filter { isUnseen($0.id) }.count }
@@ -1647,66 +1891,108 @@ final class StreamViewModel: ObservableObject {
     }
     #endif
 
-    /// The clustered groups: cluster key → entries (earliest-left within a cluster). Empty at the Feed floor (the
-    /// feed renders per-photo there). Newest cluster first (the spine + feed are top=Now).
+    /// The clustered groups: bucket key → entries (earliest-left within a bucket). Empty at the Feed floor (the
+    /// feed renders per-photo there). Newest bucket first (the spine + feed are top=Now).
     ///
-    /// GAP-BASED ADAPTIVE (replaces the fixed time-rung buckets). The grouping now EMERGES FROM THE DATA: a run
-    /// of consecutive photos stays one cluster until the gap to the next is "meaningfully larger than the LOCAL
-    /// rhythm" (`StreamGapCluster` over `StreamClusterTuning`). A burst (many photos, tiny gaps) is ONE tight
-    /// cluster; sparse photos far apart each flow alone — neither sliced by an arbitrary clock window nor forced
-    /// into an artificial group. DECOUPLED FROM ZOOM: it reads ONLY the timestamps + the tunables, NOT
-    /// `bucketSeconds` / `rungPosition`, so the clusters are STABLE as you pinch (zoom changes photo size, not
+    /// DAY-PERIOD BUCKETING (replaces the adaptive gap clustering). Each photo maps to an "activity day" + one of
+    /// three periods — Morning [05:00,12:00) / Afternoon [12:00,17:00) / Evening [17:00, 05:00 next day) — in the
+    /// device's LOCAL calendar, and a bucket = (activityDay, period). A whole morning of bursts is ONE "Morning"
+    /// bucket; the evening spans naturally into the small hours (a 01:30 photo is the PREVIOUS night's Evening).
+    /// A parent catching up thinks in "morning / afternoon / evening", not timestamp bursts (`StreamDayPeriodBucket`
+    /// over `StreamPeriodBucketTuning`). DECOUPLED FROM ZOOM: it reads ONLY the timestamps + the period cut-offs,
+    /// NOT `bucketSeconds` / `rungPosition`, so the buckets are STABLE as you pinch (zoom changes photo size, not
     /// grouping). The tuple shape `(key, entries)` is unchanged so the renderers + `BucketScrollID` are untouched;
-    /// the `key` is now the head's stable index in the newest-first order, not a clock bucket.
+    /// the `key` is the head's stable index in the newest-first order.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
+        // The spine + scrub label read GROUPING only when zoomed out; at the Feed floor there is no bucketing
+        // to draw, so `clusters()` keeps its long-standing empty-at-feed contract. The underlying grouping is
+        // itself zoom-INDEPENDENT (`dayPeriodGroups()`), shared with the grid cell's bucket position, so the
+        // two can never disagree about where a bucket starts.
         guard !isFeedLevel else { return [] }
-        // MEMOIZED on the visible id ORDER (#608). `clusters()` is read on every SwiftUI render of the spine
-        // (`spineMarks`, twice per body) AND every `updateUIView` section rebuild — during a scroll that is
-        // several gap-clusterings per frame over an unchanged feed. Clustering depends ONLY on the visible
-        // entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache key: any
-        // arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or zoom
-        // tick hits the cache. (Zoom is already decoupled from grouping — gap clustering, 2026-06-30.)
+        return dayPeriodGroups()
+    }
+
+    /// The day-period grouping over the visible feed — INDEPENDENT of zoom (unlike `clusters()`, which returns
+    /// [] at the Feed floor). The single home for the Morning / Afternoon / Evening partition that BOTH the
+    /// spine + scrub label (`clusters()`) and the grid cell's "# / total" bucket position (`bucketPosition`)
+    /// read, so they can never drift.
+    ///
+    /// MEMOIZED on the visible id ORDER (#608). This grouping is read on every SwiftUI render of the spine
+    /// (`spineMarks`, twice per body), every `updateUIView` section rebuild, AND every visible grid cell's info
+    /// bar — during a scroll that is several bucketings per frame over an unchanged feed. Bucketing depends ONLY
+    /// on the visible entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache
+    /// key: any arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or
+    /// zoom tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
+    private func dayPeriodGroups() -> [(key: Int, entries: [StreamEntry])] {
         let vis = visible
         let ids = vis.map { $0.id }
-        if let cached = clustersCache, cached.ids == ids { return cached.clusters }
-        let result = StreamGapCluster.cluster(vis, time: { $0.uploadedAt })
+        if let cached = dayPeriodGroupsCache, cached.ids == ids { return cached.groups }
+        let result = StreamDayPeriodBucket.bucket(vis, time: { $0.uploadedAt })
             .map { (key: $0.key, entries: $0.elements) }
-        clustersCache = (ids, result)
+        dayPeriodGroupsCache = (ids, result)
         return result
     }
 
-    /// The `clusters()` memo (#608) — the last computed grouping keyed by the exact visible id order it was
-    /// computed from. Pure cache; never read directly.
-    private var clustersCache: (ids: [BlobID], clusters: [(key: Int, entries: [StreamEntry])])?
+    /// The item's 1-based position within its day-period bucket and the bucket's size — the "3 / 8" the grid
+    /// cell's bottom info bar shows so bucket boundaries stay legible in the continuous grid. Zoom-INDEPENDENT
+    /// (reads `dayPeriodGroups()`, so it works at the Feed floor too, where `clusters()` is empty). The day-
+    /// period buckets are contiguous runs of `visible` in feed order (the SAME partition `StreamBucketBoundaries`
+    /// walks), so the flat feed index maps straight onto the per-bucket counts via `StreamBucketPosition`. nil
+    /// if the id has left the visible feed. The memoized grouping keeps this cheap on an unchanged feed.
+    func bucketPosition(of id: BlobID) -> (index: Int, total: Int)? {
+        guard let itemIndex = visible.firstIndex(where: { $0.id == id }) else { return nil }
+        let counts = dayPeriodGroups().map { $0.entries.count }
+        return StreamBucketPosition.resolve(itemIndex: itemIndex, clusterCounts: counts)
+    }
 
-    /// The header label for a gap-cluster — its REAL span + count, e.g. "8:52am–8:59am · 23 photos". The cluster
-    /// IS the data now (no fixed window), so its TRUE span is the honest label: a single-photo cluster shows just
-    /// its time; a multi-photo cluster shows the actual first→last range and a "· N photos" count. This
-    /// supersedes the old logical-window label (the window was the arbitrary thing we removed).
-    ///
-    /// DAY TOKEN (Stream wave-2): a sub-day range alone ("8:52am–8:59am") is ambiguous across days once the feed
-    /// spans more than one calendar day, so when it does we prefix the cluster's day — "Today · …", "Yesterday ·
-    /// …", or a short "Mon 23 · …". A single-day feed gets NO prefix. A cluster whose own span crosses a day
-    /// boundary names both ends in full ("Mon 23 8:52am – Tue 24 9:10am") so the range is never ambiguous.
+    /// The `dayPeriodGroups()` memo (#608) — the last computed grouping keyed by the exact visible id order it
+    /// was computed from. Pure cache; never read directly.
+    private var dayPeriodGroupsCache: (ids: [BlobID], groups: [(key: Int, entries: [StreamEntry])])?
+
+    /// The header label for a day-period bucket — its relative day + period + count, e.g. "Today · Morning ·
+    /// 3 photos", "Yesterday · Evening · 12 photos", or an older "Mon 6 · Afternoon · 3 photos" (with the year
+    /// appended when the day is in a different year). Single-line, no emoji. The day + period are derived from the
+    /// bucket's OWN representative instant, respecting the pre-05:00 → previous-day-Evening rule so the label's day
+    /// always matches the bucket. Singular "1 photo" vs plural "N photos". A single feed-row photo (Feed floor)
+    /// reads its own photo's period; a zoomed bucket reads the whole bucket. Delegates to the single-home pure
+    /// `StreamDayPeriodBucket.label` so the label can never drift from the bucketing.
     func bucketLabel(_ entries: [StreamEntry]) -> String {
         guard let first = entries.first else { return "" }
-        let count = entries.count
-        let countSuffix = count > 1 ? " · \(count) photos" : ""
-        // Single-photo cluster: just its time (with the day token on a multi-day feed).
-        guard let last = entries.last, count > 1 else {
-            return Self.subDayLabel(range: Self.fmt(first.uploadedAt), bucketDate: first.uploadedAt,
-                                    spansMultipleDays: feedSpansMultipleDays)
+        return StreamDayPeriodBucket.label(for: first.uploadedAt, count: entries.count)
+    }
+
+    /// X21 — the time label under the spine thumb at scroll `fraction` (Option C scrub strip).
+    /// CONTINUOUS-GRID DERIVATION (Stream Task 4): the grid is now one flowing section, so `fraction` names a
+    /// TOP-OF-VIEWPORT ITEM (photo), not a section/bucket. We map fraction → item index with the SAME
+    /// `TimelineSpineGeometry.index` mapping the grid's `scrollGrid(toFraction:)` uses over the flat item count,
+    /// then resolve which bucket that item falls in via `StreamBucketBoundaries.bucketIndex` — the single home
+    /// for the item→bucket mapping, so the label can't drift from the soft breaks and spine ticks. Formatting is
+    /// UNCHANGED: `bucketLabel` of the resolved bucket's entries — a single feed-row photo at the Feed floor, or
+    /// the full gap-cluster when zoomed out. Empty feed (no items) ⇒ empty string, the placeholder the strip
+    /// already handles. (Before Task 4 the zoomed-out branch used `fraction × bucketCount`, which disagreed with
+    /// where the grid actually scrolls the moment buckets held uneven photo counts.)
+    func scrubBucketLabel(forFraction frac: CGFloat) -> String {
+        let items = visible
+        guard let topItem = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return "" }
+        if isFeedLevel {
+            return bucketLabel([items[topItem]])
         }
-        // A cluster spanning >1 calendar day names BOTH ends with their day, so the range can't be misread.
-        if !Calendar.current.isDate(first.uploadedAt, inSameDayAs: last.uploadedAt) {
-            let from = "\(Self.dayToken(first.uploadedAt)) \(Self.fmt(first.uploadedAt))"
-            let to = "\(Self.dayToken(last.uploadedAt)) \(Self.fmt(last.uploadedAt))"
-            return "\(from) – \(to)\(countSuffix)"
-        }
-        let range = "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))"
-        let dayed = Self.subDayLabel(range: range, bucketDate: first.uploadedAt,
-                                     spansMultipleDays: feedSpansMultipleDays)
-        return "\(dayed)\(countSuffix)"
+        let groups = clusters()
+        guard !groups.isEmpty else { return "" }   // no silent fallback — empty grouping shows the placeholder
+        let clusterCounts = groups.map { $0.entries.count }
+        let bucket = StreamBucketBoundaries.bucketIndex(forItem: topItem, clusterCounts: clusterCounts)
+        return bucketLabel(groups[bucket].entries)
+    }
+
+    /// The gap-cluster boundary positions as fractions (0…1) of the total item count, for the Timeline Spine's
+    /// faint bucket-boundary ticks (Stream Task 5). A pure projection of `clusters()` through
+    /// `StreamBucketBoundaries.bucketFractions` — the SAME single-home item→boundary mapping `scrubBucketLabel`
+    /// reads, so the ticks and the scrub label can never drift from each other or from the continuous grid's soft
+    /// breaks. Empty at the Feed level (`clusters()` is empty there ⇒ no bucketing ⇒ no ticks) and for a
+    /// single-bucket feed (no interior boundary). `clusters()` is memoized (#608), so this is cheap on an
+    /// unchanged feed even though the spine reads it each render.
+    var bucketBoundaryFractions: [CGFloat] {
+        StreamBucketBoundaries.bucketFractions(clusterCounts: clusters().map { $0.entries.count })
     }
 
     /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
@@ -1745,8 +2031,8 @@ final class StreamViewModel: ObservableObject {
     /// developing to Apple Photos syncs to iCloud and is irreversible / unrevokable, so the toolbar two-tap
     /// arm-confirms ("Save N photos to your library?") BEFORE calling this (same arm-confirm gate as the
     /// single-photo Download). Each photo runs the SAME per-photo `download` path (fetch -> decrypt ->
-    /// provenance-stamped Photos write -> mark downloaded), so the per-recipient stamp + the fail-loud posture
-    /// are identical.
+    /// provenance-stamped Photos write -> mark downloaded), so the sealed-stamp inheritance (ADR-0040 §2.4 —
+    /// bake the PHOTOGRAPHER's sealed stamp verbatim, never the recipient's) + the fail-loud posture are identical.
     ///
     /// DESELECT-ON-DOWNLOAD (polish 3) — the selection is NOT cleared synchronously up front. Each id is removed
     /// from `selection` as THAT photo's develop COMPLETES, so the lit/checked affordances visibly DRAIN as the
@@ -1789,20 +2075,17 @@ final class StreamViewModel: ObservableObject {
                 }
                 decryptedImages[id] = img
                 // DOWNLOAD is the receive-side verb (data-model §4.4): write the developed shared copy to
-                // Apple Photos. This is the gated leak-boundary act — the FloatingToolPill's Stream card two-tap arm-confirms
-                // it before we get here. The copy carries the ADR-0014 provenance stamp recomputed for THIS
-                // recipient: the single target Click this copy was published to, develop time = now. (kept =
-                // the entry's clear-face count; a precise obscured split from the face-region sidecar is a
-                // documented follow-up — the stamp is a marker, never court-proof, and degrades gracefully.)
-                let entry = entries.first(where: { $0.id == id })
-                let stamp = ProvenanceStamp(
-                    mode: .capture,
-                    clickIDs: entry.map { [$0.clickID] } ?? [],
-                    kept: entry?.faceCount ?? 0,
-                    obscured: 0,
-                    timestamp: Date(),
-                    appVersion: Self.developAppVersion)
-                try await photoSaver.save(cg, stamp: stamp)
+                // Apple Photos. This is the gated leak-boundary act — the FloatingToolPill's Stream card two-tap
+                // arm-confirms it before we get here. The copy carries the accountable PHOTOGRAPHER's provenance
+                // stamp that was sealed INSIDE the E2EE stream payload at PUBLISH and travelled here verbatim
+                // (ADR-0040 §2.4): bake THAT stamp unchanged. The recipient NEVER re-stamps with their own
+                // identity on the stream path — deriving `photographer` from the signed-in account here would
+                // name the recipient, the wrong (non-accountable) party. A blob sealed before this field
+                // (legacy / stub / mock) carries no token: develop WITHOUT a stamp rather than synthesise the
+                // recipient's email — gracefully absent, never re-attributed (the stamp is a marker, not
+                // court-proof; ADR-0040 §5 / alternative 7).
+                let sealedStamp = ref.provenanceToken.flatMap { ProvenanceStamp(token: $0) }
+                try await photoSaver.save(cg, stamp: sealedStamp)
                 readState.markDownloaded(id)
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
                 flash("Saved to your Photos")
@@ -1821,10 +2104,6 @@ final class StreamViewModel: ObservableObject {
             }
         }
     }
-
-    /// The provenance `appVersion` string for a developed copy — the SAME format the capture/import develop
-    /// path stamps (`EncryptedPocketStore`): the build number + environment.
-    private static var developAppVersion: String { "\(BuildInfo.number) · \(SupabaseConfig.environmentName)" }
 
     private func describeDownloadError(_ error: Error) -> String {
         switch error {
@@ -1852,6 +2131,8 @@ final class StreamViewModel: ObservableObject {
                 if peekedID == id { peekedID = nil }
                 readState.purgeSeen(id)
                 decryptedImages.removeValue(forKey: id)
+                provenanceStamps.removeValue(forKey: id)
+                discardVideo(id)
                 // Crypto-shred the on-disk cache copy of a retracted blob — LOUD, never `try?` (must-fix 2:
                 // every shred path fails loud). A failed shred surfaces in the dev log and is retried by the
                 // next reconcile (it is still in the cache, no longer in the live set, so the receiver-side

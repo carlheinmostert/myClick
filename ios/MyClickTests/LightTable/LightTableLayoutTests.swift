@@ -1186,6 +1186,40 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(action, .toggleDetected(id))
     }
 
+    func test_tapRouter_removedFace_doesNotOpenWhoIsThis() {
+        // Build 1616: erased/removed faces keep their rect for re-render, but a tap on the hole must NOT
+        // route to `.toggleDetected` (strip/loupe "Who is this?"). Treat as empty picture instead.
+        let id = UUID()
+        let removed = PhotoTapRouter.Region(id: id,
+                                            rect: CGRect(x: 100, y: 100, width: 200, height: 200),
+                                            isManual: false,
+                                            isRemoved: true)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150),
+                                            regions: [removed], hasSelection: false),
+                       .addManual)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150),
+                                            regions: [removed], hasSelection: true),
+                       .deselect)
+        // Placement clearance must not magnetize onto an erased hole either.
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: CGPoint(x: 50, y: 50),
+                                            regions: [removed], hasSelection: false,
+                                            hitSlop: 0, placementClearance: 200),
+                       .addManual)
+    }
+
+    func test_tapRouter_removedFace_doesNotBlockLiveNeighbour() {
+        // An erased hole under a still-live neighbour must not steal the tap — live region wins.
+        let removedId = UUID(), liveId = UUID()
+        let removed = PhotoTapRouter.Region(id: removedId,
+                                            rect: CGRect(x: 0, y: 0, width: 300, height: 300),
+                                            isManual: false,
+                                            isRemoved: true)
+        let live = detectedRegion(CGRect(x: 100, y: 100, width: 100, height: 100), id: liveId)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150),
+                                            regions: [removed, live], hasSelection: false),
+                       .toggleDetected(liveId))
+    }
+
     func test_tapRouter_tapInsideManualRegion_selectsIt_unchanged() {
         // The manual branch is BYTE-UNCHANGED: a tap inside a manual ellipse selects it (its handle row appears).
         let id = UUID()

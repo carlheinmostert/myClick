@@ -24,15 +24,28 @@ struct DoFRenderOutcome {
 /// (option unavailable). Missing/bad depth → segmentation tier (never a half-broken hybrid).
 protocol DepthOfFieldRendering {
     /// Render with optional Mode A capture depth. `depthMap` nil / invalid → segmentation tier.
+    ///
+    /// `faceOnlyStrangerRects` are the face rects of strangers the photographer Refine-SHARPENED to face-only
+    /// (ADR-0039): their BODY is traced sharp into the composition while their HEAD stays knocked out of the
+    /// sharp region and obscured. Empty (the default via the convenience overloads) = today's behaviour.
     func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome?
+                quality: StyleFill.Quality, depthMap: CaptureDepthMap?,
+                faceOnlyStrangerRects: [CGRect]) -> DoFRenderOutcome?
 }
 
 extension DepthOfFieldRendering {
+    /// Convenience: render with depth but no refined strangers (the common path before the two-way brush).
+    func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
+                quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
+        render(original: original, faces: faces, style: style, quality: quality, depthMap: depthMap,
+               faceOnlyStrangerRects: [])
+    }
+
     /// Convenience for callers that ignore tier (tests / legacy).
     func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
                 quality: StyleFill.Quality) -> CGImage? {
-        render(original: original, faces: faces, style: style, quality: quality, depthMap: nil)?.image
+        render(original: original, faces: faces, style: style, quality: quality, depthMap: nil,
+               faceOnlyStrangerRects: [])?.image
     }
 }
 
@@ -134,14 +147,26 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
     ///
     /// When `localRadii` is provided (depth-guided tier), each head uses its own depth-derived radius
     /// instead of the flat `sceneBlurRadius`. A missing local radius fails closed to obscure.
+    ///
+    /// `faceOnlyRefinedRects` are the heads of strangers the photographer Refine-SHARPENED to face-only
+    /// (ADR-0039 §6). Their BODY is now traced sharp on the focal plane, so their head is ALWAYS obscured with
+    /// an explicit style patch — never trusted to the bokeh alone (the stronger fail-closed arm). A refined head
+    /// can never land in `melt`, regardless of blur strength.
     static func classifyStrangerHeads(_ hidden: [CGRect], keptFaceRects: [CGRect],
                                       sceneBlurRadius radius: Double,
                                       focusRampRadius ramp: Double,
-                                      localRadii: [Double?]? = nil)
+                                      localRadii: [Double?]? = nil,
+                                      faceOnlyRefinedRects: [CGRect] = [])
         -> (melt: [CGRect], obscure: [CGRect]) {
         var melt: [CGRect] = []
         var obscure: [CGRect] = []
         for (i, head) in hidden.enumerated() {
+            // Face-only-refined stranger: body sharp on the focal plane -> head ALWAYS gets the explicit style
+            // patch (fail-closed, never the bokeh alone). This is the "face stays mosaic'd" half of the refine.
+            if faceOnlyRefinedRects.contains(where: { $0 == head }) {
+                obscure.append(head)
+                continue
+            }
             let floor = StyleFill.dofAnonymityFloorRadius(faceWidth: Double(head.width))
             // Depth-guided: missing local radius fails closed to obscure. Segmentation: flat radius.
             let blurMeetsFloor: Bool
@@ -168,10 +193,17 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
     }
 
     func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
+                quality: StyleFill.Quality, depthMap: CaptureDepthMap?,
+                faceOnlyStrangerRects: [CGRect]) -> DoFRenderOutcome? {
         let keptRects = faces.filter { !$0.isHidden }.map(\.rect)
         guard !keptRects.isEmpty else { return nil }   // no recognised subject — nothing to focus on
-        guard let mask = masker.keptUnionMask(in: original, keptFaceRects: keptRects) else {
+        // ADR-0039 §6: a face-only-refined stranger's BODY is traced sharp too. Add their face rects to the
+        // masker's kept set so instance segmentation traces their body into the sharp region; their HEAD stays
+        // in `hiddenRects` below — knocked out of the sharp mask + obscured — so only the body returns, never
+        // the face. The recognised `keptRects` still anchors every OTHER decision (knockout margin, focal
+        // plane, depth focal rects); refined strangers only ever GROW the sharp region over a body.
+        let bodyRectsForMask = keptRects + faceOnlyStrangerRects
+        guard let mask = masker.keptUnionMask(in: original, keptFaceRects: bodyRectsForMask) else {
             return nil                                 // segmentation failed — option unavailable
         }
         let imageSize = CGSize(width: original.width, height: original.height)
@@ -189,10 +221,11 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
             }
         }
 
-        // Conditional-obscure decision (PROTOCOL.md 7.12). Depth-guided uses per-head local radii.
+        // Conditional-obscure decision (PROTOCOL.md 7.12). Depth-guided uses per-head local radii. Every
+        // face-only-refined stranger head is FORCE-obscured (its body is now sharp — ADR-0039 §6).
         let (_, obscureRects) = Self.classifyStrangerHeads(
             hiddenRects, keptFaceRects: keptRects, sceneBlurRadius: radius, focusRampRadius: ramp,
-            localRadii: localRadii)
+            localRadii: localRadii, faceOnlyRefinedRects: faceOnlyStrangerRects)
         let sceneSourceCG: CGImage
         if obscureRects.isEmpty {
             sceneSourceCG = original

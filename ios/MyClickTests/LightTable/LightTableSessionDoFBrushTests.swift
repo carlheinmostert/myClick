@@ -16,10 +16,13 @@ final class LightTableSessionDoFBrushTests: XCTestCase {
     /// (isHidden == false) vs melted/obscured (isHidden == true) vs dropped (absent entirely).
     private final class FaceRecordingDoF: DepthOfFieldRendering {
         var seenFaces: [[FaceRecord]] = []
+        var seenFaceOnlyStranger: [[CGRect]] = []
         var result: CGImage?
         func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
+                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?,
+                    faceOnlyStrangerRects: [CGRect]) -> DoFRenderOutcome? {
             seenFaces.append(faces)
+            seenFaceOnlyStranger.append(faceOnlyStrangerRects)
             return result.map { DoFRenderOutcome(image: $0, tier: .segmentation) }
         }
     }
@@ -86,9 +89,11 @@ final class LightTableSessionDoFBrushTests: XCTestCase {
         XCTAssertEqual(hidden(rendered), [strangerRect], "the stranger stays hidden (conditional-obscured)")
     }
 
-    // THE STRANGER GUARD at the session level: a stroke crossing a stranger never keeps it, and the gentle
-    // notice fires. The stranger stays a hidden (obscured) face in the render.
-    func test_brushOverStranger_refusesToKeepIt_andSurfacesNotice() throws {
+    // THE STRANGER GUARD + two-way Refine at the session level (ADR-0039): a stroke crossing a stranger never
+    // KEEPS it fully sharp; it narrows the stranger to FACE-ONLY (body traced sharp, face still obscured). The
+    // stranger stays a HIDDEN face (head knocked out + obscured) AND its rect is threaded to the renderer's
+    // body-trace set. The honest notice fires.
+    func test_brushOverStranger_refinesToFaceOnly_bodyTraced_faceStaysObscured() throws {
         let dof = FaceRecordingDoF(); dof.result = blank(64)
         let (session, id) = try makeSession(dof: dof)
         // A stroke covering recognised A AND the stranger.
@@ -97,10 +102,13 @@ final class LightTableSessionDoFBrushTests: XCTestCase {
         brush.extend(to: CGPoint(x: faceA.midX / 64, y: faceA.midY / 64), radius: 0.12)
         brush.extend(to: CGPoint(x: strangerRect.midX / 64, y: strangerRect.midY / 64), radius: 0.12)
         XCTAssertTrue(session.applyDoFBrush(brush, for: id))
-        XCTAssertNotNil(session.dofBrushRejectionNotice, "a stranger stroke must surface the gentle notice")
+        XCTAssertNotNil(session.dofBrushRejectionNotice, "a stranger stroke must surface the honest notice")
         let rendered = try XCTUnwrap(dof.seenFaces.last)
         XCTAssertEqual(kept(rendered), [faceA])
-        XCTAssertTrue(hidden(rendered).contains(strangerRect), "the stranger is NEVER kept sharp")
+        XCTAssertTrue(hidden(rendered).contains(strangerRect), "the stranger's FACE is NEVER kept sharp")
+        // The stranger's BODY is threaded to the renderer's face-only body-trace set — body back, face obscured.
+        XCTAssertEqual(dof.seenFaceOnlyStranger.last, [strangerRect],
+                       "the refined stranger's rect is passed for body-tracing while the head stays obscured")
     }
 
     // FAIL-CLOSED: brushing only the stranger keeps nobody → the option refuses and persists nothing.

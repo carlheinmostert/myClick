@@ -136,10 +136,133 @@ struct PillNode: Identifiable {
     }
 }
 
-/// Host-vended surface pack — L1 tools for the active surface. myClick + Settings compose under Misc L2
-/// (not as L1 durable anchors). Trailing collapse/expand is owned by `FloatingToolPill`, not this tree.
+/// Host-vended surface pack — surface tools plus Misc's children. Settings stays under Misc; the direct
+/// My Clicks Hub and trailing collapse control are composed by `FloatingToolPill`, not duplicated in this tree.
 struct PillChrome {
     var nodes: [PillNode]
+}
+
+/// Adaptive L1 geometry shared by rendering and tests. Surface chips stay L1; when the complete row cannot fit,
+/// the existing flow pattern wraps whole chips while keeping the trailing Hub + collapse anchor atomic.
+struct PillChromeL1Layout: Equatable {
+    enum Anchor: String, Equatable, Hashable {
+        case navigation
+        case myClicksHub
+        case collapse
+    }
+
+    let toolIDs: [String]
+    let anchors: [Anchor]
+    let capsuleWidth: CGFloat
+    let totalWidth: CGFloat
+    let rowCount: Int
+    let fitsAvailableWidth: Bool
+    let showsDivider: Bool
+
+    static func navigationWidth(
+        showsOutHandle: Bool,
+        showsDepthBreadcrumb: Bool,
+        outHandleWidth: CGFloat = 34,
+        depthBreadcrumbWidth: CGFloat = 23,
+        spacing: CGFloat = 7
+    ) -> CGFloat {
+        var widths: [CGFloat] = []
+        if showsOutHandle { widths.append(outHandleWidth) }
+        if showsDepthBreadcrumb { widths.append(depthBreadcrumbWidth) }
+        return widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * spacing
+    }
+
+    func chromeHeight(
+        barHeight: CGFloat,
+        toolHeight: CGFloat,
+        lineSpacing: CGFloat
+    ) -> CGFloat {
+        let rows = max(1, rowCount)
+        return barHeight + CGFloat(rows - 1) * (toolHeight + lineSpacing)
+    }
+
+    static func resolve(
+        toolIDs: [String],
+        availableWidth: CGFloat,
+        navigationWidth: CGFloat,
+        showsHub: Bool,
+        showsCollapse: Bool,
+        toolWidth: CGFloat = 34,
+        hubWidth: CGFloat = 52,
+        collapseWidth: CGFloat = 34,
+        spacing: CGFloat = 7,
+        leadingInset: CGFloat = 10,
+        trailingInset: CGFloat = 3,
+        gripWidth: CGFloat = 14,
+        outerMargin: CGFloat = 4
+    ) -> Self {
+        var anchors: [Anchor] = []
+        if navigationWidth > 0 { anchors.append(.navigation) }
+        if showsHub { anchors.append(.myClicksHub) }
+        if showsCollapse { anchors.append(.collapse) }
+
+        let showsDivider = !toolIDs.isEmpty && !anchors.isEmpty
+        var anchorPartWidths: [CGFloat] = []
+        if showsDivider { anchorPartWidths.append(1) }
+        for anchor in anchors {
+            switch anchor {
+            case .navigation: anchorPartWidths.append(navigationWidth)
+            case .myClicksHub: anchorPartWidths.append(hubWidth)
+            case .collapse: anchorPartWidths.append(collapseWidth)
+            }
+        }
+        let anchorWidth = anchorPartWidths.reduce(0, +)
+            + CGFloat(max(0, anchorPartWidths.count - 1)) * spacing
+
+        var flowItemWidths = Array(repeating: toolWidth, count: toolIDs.count)
+        if anchorWidth > 0 { flowItemWidths.append(anchorWidth) }
+        let preferredContentWidth = flowItemWidths.reduce(0, +)
+            + CGFloat(max(0, flowItemWidths.count - 1)) * spacing
+        let horizontalInsets = leadingInset + trailingInset
+        let preferredCapsuleWidth = preferredContentWidth + horizontalInsets
+
+        let usableTotalWidth = max(0, availableWidth - outerMargin * 2)
+        let maximumCapsuleWidth = max(0, usableTotalWidth - gripWidth)
+        let capsuleWidth = min(preferredCapsuleWidth, maximumCapsuleWidth)
+        let contentWidth = max(0, capsuleWidth - horizontalInsets)
+        let rowCount = rowsNeeded(for: flowItemWidths, maxWidth: contentWidth, spacing: spacing)
+        let widestItem = flowItemWidths.max() ?? 0
+        let totalWidth = capsuleWidth + gripWidth
+        let fits = totalWidth <= usableTotalWidth && widestItem <= contentWidth
+
+        return Self(
+            toolIDs: toolIDs,
+            anchors: anchors,
+            capsuleWidth: capsuleWidth,
+            totalWidth: totalWidth,
+            rowCount: rowCount,
+            fitsAvailableWidth: fits,
+            showsDivider: showsDivider
+        )
+    }
+
+    private static func rowsNeeded(for widths: [CGFloat], maxWidth: CGFloat, spacing: CGFloat) -> Int {
+        guard !widths.isEmpty else { return 0 }
+        var rows = 1
+        var rowWidth: CGFloat = 0
+        for width in widths {
+            let next = rowWidth == 0 ? width : rowWidth + spacing + width
+            if rowWidth > 0 && next > maxWidth {
+                rows += 1
+                rowWidth = width
+            } else {
+                rowWidth = next
+            }
+        }
+        return rows
+    }
+}
+
+/// Direct L1 navigation routes kept pure so the rendered Hub button and composition tests exercise one path.
+enum PillChromeL1Routing {
+    static func openMyClicks(using controls: PillSystemControls) {
+        controls.onMyClick()
+    }
 }
 
 /// Pure exclusive-expand + L2 drill + promotion helpers. Unit-testable with no host.

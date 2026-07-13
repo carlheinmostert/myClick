@@ -150,6 +150,10 @@ final class LightTablePublishModel: ObservableObject {
     /// The failure sheet currently presented for a frozen publish glyph (tap the red badge to open). nil at rest.
     @Published var presentedFailure: LightTablePublishFailureDetail?
 
+    /// The honest video-length gate, presented BEFORE publishing when a clip is longer than the §11.2.1
+    /// distribution cap (spec: "Publish gate"). Reassuring, not a scold — never the old fake-Retry. nil at rest.
+    @Published var presentedVideoCapGate: VideoCapGate?
+
     /// A one-shot bump on a rejected flick (nothing armed-and-valid), so the view can pulse the bands once.
     @Published private(set) var rejectionPulse: Int = 0
 
@@ -805,7 +809,8 @@ final class LightTablePublishModel: ObservableObject {
     /// Launch one publish upload into `clickID`: spawn the glyph at the upstream edge, drive its drift/ring
     /// from REAL byte progress, and depart it ONLY on the relay's success result (server ack). Fail-loud
     /// freezes the glyph in place. The glyph holds the spawning `Task` so a catch can cancel the upload.
-    private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool) {
+    private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool,
+                              trimToDistributionCap: Bool = false) {
         let glyphID = UUID()   // a local render handle until the server mints the real BlobID
         // Spawn IMMEDIATELY on the flick in `.sealing` (build 897): the off-main seal runs while the glyph
         // chases the comet, so it is never static during sealing. The first real onProgress byte flips it to
@@ -822,7 +827,8 @@ final class LightTablePublishModel: ObservableObject {
                 // Real upload + real progress. The glyph's drift + ring track `setProgress`; the relay only
                 // returns once the bytes are on the server (the true two-ticks).
                 let blob = try await self.relay.publishStreamBlob(
-                    capture: self.streamCapture(for: frame, into: clickID),
+                    capture: self.streamCapture(for: frame, into: clickID,
+                                                trimToDistributionCap: trimToDistributionCap),
                     into: clickID,
                     publishBatchID: batch,
                     onProgress: { [weak self] p in
@@ -841,6 +847,16 @@ final class LightTablePublishModel: ObservableObject {
                 // Nothing reached the server (cooperative cancellation aborted the URLSession task). NOT
                 // delivered → keep the photo (build 901: a cancel counts as a failed destination).
                 self.resolveDelivery(frameID: frame.id, success: false)
+            } catch StreamRelayError.videoOverDistributionCap where frame.isVideo && !frame.isLivePhoto
+                        && !trimToDistributionCap {
+                // NOT a failure: the clip is longer than a Stream allows. Nothing reached the server (the seal
+                // throws before the upload slot is requested). Present the honest first-N-seconds gate ONCE for
+                // this frame (deduped across a multi-Click flick) and keep the photo on the table — the full clip
+                // is untouched in the pocket and, if My Photos was armed, saved there in full. No red error badge.
+                self.presentVideoCapGateIfNeeded(frame: frame)
+                self.flowing[clickID]?.removeAll { $0.id == glyphID }
+                self.refreshActiveVisualLanes()
+                self.resolveDelivery(frameID: frame.id, success: false)   // keep the photo
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
                 let detail = self.makeFailureDetail(error: error, glyphID: glyphID, band: clickID,
@@ -865,7 +881,8 @@ final class LightTablePublishModel: ObservableObject {
     /// Build the relay's `StreamCapture` for this frame + target Click. The publish byte path (in
     /// `SupabaseStreamRelayApiClient`) resolves the frame's sealed obscured bytes + subjects from the pocket
     /// by capture id — which is `frame.id` — so the capture id must be the frame id.
-    private func streamCapture(for frame: LightTableFrame, into click: UUID) -> StreamCapture {
+    private func streamCapture(for frame: LightTableFrame, into click: UUID,
+                               trimToDistributionCap: Bool = false) -> StreamCapture {
         let coverageClickIDs = Array(Set(streamingClickIDs.filter { !isFamilyClick($0) } + [click]))
         return StreamCapture(id: frame.id,
                       contributingClickIDs: frame.contributingClickIDs,
@@ -877,7 +894,8 @@ final class LightTablePublishModel: ObservableObject {
                       subjectPersonIDsByClick: Dictionary(uniqueKeysWithValues:
                         coverageClickIDs.map { ($0, subjectIDs(of: frame, in: $0)) }),
                       faceCount: frame.faces.count,
-                      renderSeed: abs(frame.id.hashValue % 7))
+                      renderSeed: abs(frame.id.hashValue % 7),
+                      trimToDistributionCap: trimToDistributionCap)
     }
 
     // MARK: Glyph state transitions (progress / delivered / failed / depart)
@@ -1032,6 +1050,85 @@ final class LightTablePublishModel: ObservableObject {
 
     func dismissFailure() {
         presentedFailure = nil
+    }
+
+    // MARK: The honest video-length gate (spec: "Publish gate")
+
+    /// Present the first-N-seconds gate for an over-length video, once per frame. Deduped so a multi-Click flick
+    /// (each Click's seal independently reports over-cap) raises exactly one sheet. Snapshots the frame's armed,
+    /// valid Click targets so "Publish the first N seconds" re-dispatches to the same set with the trim applied.
+    private func presentVideoCapGateIfNeeded(frame: LightTableFrame) {
+        guard presentedVideoCapGate == nil else { return }
+        let targets = streamingClickIDs.filter { !isFamilyClick($0) && armedClicks.contains($0) }
+        guard !targets.isEmpty else { return }
+        let destination = targets.count == 1 ? clickName(targets[0]) : "\(targets.count) Streams"
+        presentedVideoCapGate = VideoCapGate(frameID: frame.id, clickTargets: targets,
+                                             destinationName: destination,
+                                             capSeconds: Int(StreamDistributionCap.current.maxDurationSeconds.rounded()))
+    }
+
+    /// "Publish the first N seconds": trim the DISTRIBUTED copy to the cap and dispatch to the gated frame's
+    /// armed Streams. The full clip is untouched (pocket + Apple Photos). Uses the retry completion path
+    /// (`maybeCompleteFrameAfterRetry`), so it doesn't collide with the original flick's delivery tally.
+    func publishFirstSecondsFromGate(frame: LightTableFrame) {
+        guard let gate = presentedVideoCapGate, gate.frameID == frame.id else { return }
+        presentedVideoCapGate = nil
+        for clickID in gate.clickTargets {
+            startTrimmedStreamPublish(frame: frame, into: clickID)
+        }
+    }
+
+    /// Upgrade CTA — the stub hook for the future bolt-on that lifts the distribution cap (raises both length and
+    /// resolution). For now it closes the gate honestly; the full clip stays on the Light Table (and in Photos if
+    /// developed). No purchase flow yet — this is the single seam that grows into one.
+    func requestVideoCapUpgrade() {
+        presentedVideoCapGate = nil
+        flash("Full-length sharing is coming soon — your full video stays with you.")
+    }
+
+    /// Back out of the gate. The photo stays on the Light Table; nothing was published.
+    func dismissVideoCapGate() {
+        presentedVideoCapGate = nil
+    }
+
+    /// A retry-style trimmed publish (mirrors `retryStreamPublish` but seals the first-N-seconds clip). Kept
+    /// separate so the gate re-dispatch reuses the retry completion path rather than the flick tally.
+    private func startTrimmedStreamPublish(frame: LightTableFrame, into clickID: UUID) {
+        let glyphID = UUID()
+        assignVisualLane(for: clickID)
+        flowing[clickID, default: []].append(
+            LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: false))
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let blob = try await self.relay.publishStreamBlob(
+                    capture: self.streamCapture(for: frame, into: clickID, trimToDistributionCap: true),
+                    into: clickID,
+                    publishBatchID: UUID(),
+                    onProgress: { [weak self] p in
+                        Task { @MainActor in self?.setProgress(glyphID, in: clickID, to: p) }
+                    })
+                self.setProgress(glyphID, in: clickID, to: 1)
+                self.markDelivered(glyphID, in: clickID, blob: blob)
+                self.flash("Published the first \(Int(StreamDistributionCap.current.maxDurationSeconds.rounded()))s → \(self.clickName(clickID))")
+                Haptics.keepLanded()
+                self.maybeCompleteFrameAfterRetry(frame.id)
+                try? await Task.sleep(nanoseconds: UInt64(self.departureBeat * 1_000_000_000))
+                self.depart(glyphID, in: clickID)
+            } catch is CancellationError {
+                self.flowing[clickID]?.removeAll { $0.id == glyphID }
+                self.refreshActiveVisualLanes()
+            } catch {
+                let detail = self.makeFailureDetail(error: error, glyphID: glyphID, band: clickID,
+                                                    frameID: frame.id)
+                self.markFailed(glyphID, in: clickID, detail: detail)
+                self.presentedFailure = detail
+                self.flash("Publish to \(self.clickName(clickID)) failed — \(detail.shortSummary)")
+                Haptics.cutTear()
+            }
+        }
+        attachTask(task, to: glyphID, in: clickID)
     }
 
     /// Re-attempt publish for the destination named in `presentedFailure`. The host resolves the frame from
@@ -1263,6 +1360,14 @@ final class LightTablePublishModel: ObservableObject {
                         message: "The server sent something myClick didn't expect while publishing to \(destination). Try again in a moment.",
                         technicalDetail: nil,
                         shortSummary: "unexpected server response")
+            case .videoOverDistributionCap:
+                // The honest video-length reason. Normally the gate intercepts this BEFORE any glyph freezes;
+                // this copy only shows in the rare case it surfaces as a failure. Never the fake "upload didn't
+                // finish / Retry" — a Retry could never succeed on an over-length clip.
+                return (title: "Longer than a Stream allows",
+                        message: "This clip is longer than a Stream can carry. Your full video stays with you — publish the first few seconds to share it to \(destination).",
+                        technicalDetail: nil,
+                        shortSummary: "longer than a Stream allows")
             case .notLive, .distributionRevoked, .scopeMismatch, .scopeNotPermitted,
                  .versionConflict:
                 return (title: isMyPhotos ? "Couldn't save" : "Couldn't publish",
@@ -1272,6 +1377,18 @@ final class LightTablePublishModel: ObservableObject {
                         technicalDetail: String(describing: relay),
                         shortSummary: "upload didn't finish")
             }
+        }
+
+        // A video that can't be shared as-is (a Live aggregate, an unfinished render, or a clip still over the
+        // byte cap after trimming). HONEST — never "the upload didn't finish", which would be a lie: nothing was
+        // wrong with the connection. The full video is safe; only the shareable copy was refused.
+        if let store = resolved as? StoreError, case .streamVideoPublicationBlocked = store {
+            return (title: isMyPhotos ? "Couldn't save" : "Can't share this video",
+                    message: isMyPhotos
+                        ? "myClick couldn't save this video to Apple Photos. Nothing was written."
+                        : "myClick couldn't prepare this video to share to \(destination). Your full video is safe on the Light Table.",
+                    technicalDetail: String(describing: store),
+                    shortSummary: "can't share this video")
         }
 
         let fallbackMessage = isMyPhotos
@@ -1334,6 +1451,25 @@ struct LightTablePublishFailureDetail: Identifiable, Equatable {
     let shortSummary: String
 
     var id: UUID { glyphID }
+}
+
+// MARK: - VideoCapGate — the honest "publish the first N seconds" sheet for an over-length clip
+
+/// Presented BEFORE publishing when a clip is longer than the §11.2.1 distribution cap. Carries what the sheet
+/// needs to be honest and to act: which frame, which armed Streams to trim-and-send, and the cap length for the
+/// copy. Reassuring, not a failure — the full clip is never touched.
+struct VideoCapGate: Identifiable, Equatable {
+    /// The over-length video frame awaiting the user's choice (one gate per frame).
+    let frameID: UUID
+    /// The armed, valid Click streams to publish the first-N-seconds trim into on confirm.
+    let clickTargets: [UUID]
+    /// A short destination label for the copy (a single Click's name, or "N Streams").
+    let destinationName: String
+    /// The distribution cap length in whole seconds, read from `StreamDistributionCap` so the copy and the
+    /// countdown never disagree.
+    let capSeconds: Int
+
+    var id: UUID { frameID }
 }
 
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)

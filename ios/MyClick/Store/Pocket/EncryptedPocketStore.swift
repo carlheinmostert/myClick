@@ -1,6 +1,8 @@
 import Foundation
 import CryptoKit
 import CoreGraphics
+import CoreMedia
+import AVFoundation
 import os
 
 /// The encrypted pocket — the persistent backing store for undecided Light Table
@@ -83,6 +85,18 @@ final class EncryptedPocketStore: @unchecked Sendable {
                       mode: String? = nil, clickRefs: [UUID]? = nil,
                       styleToken: String? = nil,
                       depthPayload: Data? = nil) throws -> UUID {
+        try putUndecidedWithReceipt(original: original, render: render, faces: faces,
+                                    mode: mode, clickRefs: clickRefs, styleToken: styleToken,
+                                    depthPayload: depthPayload).id
+    }
+
+    /// The capture/import hot path needs the exact metadata just committed to the sidecar so an already-open
+    /// Light Table can append without a full reload and without re-inventing mode, Click refs, time, or order.
+    /// The receipt is built from the same local values as `PocketRecord`, after the sidecar commit succeeds.
+    func putUndecidedWithReceipt(original: CGImage, render: CGImage, faces: [FaceRecord],
+                                 mode: String? = nil, clickRefs: [UUID]? = nil,
+                                 styleToken: String? = nil,
+                                 depthPayload: Data? = nil) throws -> PocketAppendReceipt {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -121,7 +135,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
             faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs,
             styleToken: styleToken, depthBlob: depthName)
         try journal.upsert(record)     // commit marker, written LAST
-        return id
+        return PocketAppendReceipt(id: record.id, createdAt: record.createdAt,
+                                   displayOrder: record.effectiveOrder, mode: record.mode,
+                                   clickRefs: record.clickRefs ?? [], styleToken: record.styleToken)
     }
 
     /// Every item, decrypting only the SMALL THUMBNAIL for display (wave-lazy-render — never the full render,
@@ -151,10 +167,16 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
+                                  mode: record.mode,
                                   styleToken: record.styleToken, dof: record.dof ?? false,
                                   hasDepth: record.depthBlob != nil,
                                   dofTier: record.dofTier,
-                                  editOps: record.editOps ?? [])
+                                  editOps: record.editOps ?? [],
+                                  isVideo: record.originalVideoBlob != nil,
+                                  videoTracks: record.videoTracks,
+                                  isLivePhoto: record.isLivePhoto == true,
+                                  keyPhotoTimeSeconds: record.keyPhotoTimeSeconds,
+                                  keyPhotoIsFullResShutter: record.keyPhotoIsFullResShutter ?? true)
             }
     }
 
@@ -190,6 +212,32 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return ctx.makeImage() ?? image
     }
 
+    /// Every blob name a record references, for reconcile's delete + orphan-reference sets. Includes the video
+    /// movie blobs (video/Live-Photo spine) so the orphan sweep never deletes a kept item's sealed movies. The
+    /// still `originalBlob`/`renderBlob` names are always included (harmless for a video where `originalBlob` is
+    /// a phantom name that is never a file — a name in the reference set with no backing file is a no-op).
+    private static func blobNames(of record: PocketRecord) -> [String] {
+        var names = [record.originalBlob, record.renderBlob]
+        if let thumb = record.thumbnailBlob { names.append(thumb) }
+        if let depth = record.depthBlob { names.append(depth) }
+        if let originalVideo = record.originalVideoBlob { names.append(originalVideo) }
+        if let renderVideo = record.renderVideoBlob { names.append(renderVideo) }
+        return names
+    }
+
+    /// Whether a record's LOAD-BEARING blobs are all present (reconcile keep-rule). STILL: original + render
+    /// images. VIDEO (`originalVideoBlob != nil`): the original movie must exist; a `.rendering` item needs only
+    /// that (render not yet produced), a rendered item additionally needs its render movie + render poster.
+    private static func isIntact(_ record: PocketRecord, blobs: EncryptedBlobStore) -> Bool {
+        if let originalVideo = record.originalVideoBlob {
+            guard blobs.exists(name: originalVideo) else { return false }
+            if record.state == .rendering { return true }
+            guard let renderVideo = record.renderVideoBlob, blobs.exists(name: renderVideo) else { return false }
+            return blobs.exists(name: record.renderBlob)
+        }
+        return blobs.exists(name: record.originalBlob) && blobs.exists(name: record.renderBlob)
+    }
+
     /// Persist a new strip-order key for an item (issue #153 item 2) — the take-back splice write. This is the
     /// lazy-migration point too: a legacy record whose `displayOrder` was nil gets a concrete key here, on its
     /// first order mutation. Privacy-inert: only the ordering metadata changes; the blobs and content key are
@@ -213,10 +261,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
             throw StoreError.itemNotFound(id)
         }
         try journal.remove(id)                                // delete the sidecar = drop the wrapped content key
-        try blobs.delete(name: record.originalBlob)
-        try blobs.delete(name: record.renderBlob)
-        if let thumbBlob = record.thumbnailBlob { try blobs.delete(name: thumbBlob) }
-        if let depthBlob = record.depthBlob { try blobs.delete(name: depthBlob) }
+        // One auditable deletion set covers still, depth, and both movie blobs. `blobNames` may include phantom
+        // still names for video records; `delete` is idempotent when those files were never materialised.
+        for name in Self.blobNames(of: record) { try blobs.delete(name: name) }
     }
 
     private func setState(_ id: UUID, _ state: PocketState, decidedAt: Date?) throws {
@@ -279,22 +326,44 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try journal.upsert(record)
     }
 
-    /// Decrypt a reviewed item into the OBSCURED render JPEG + its face set, for STREAMING publish — WITHOUT
-    /// saving to Photos and WITHOUT shredding. This is the read the Streaming seal path needs: it returns the
-    /// already-obscured shared-copy bytes (strangers/hidden faces already blurred at review) so `StreamCrypto`
-    /// can seal them, alongside the `[FaceRecord]` subject set the face-region sidecar + the shared-copy mask
-    /// are built from. It reuses the EXACT decrypt path `commit`/`decryptRender` use (unwrap the content key
-    /// under the store key, open the render blob), then re-encodes the CGImage to JPEG via `ImageCodec` so the
-    /// caller gets `Data`, not a CGImage. Throws loud (`itemNotFound` / crypto / codec) — never a silent blank.
-    ///
-    /// It does NOT mutate the pocket: no state change, no shred, no Photos write. Develop (the leak boundary)
-    /// stays a separate, explicitly-gated act — this is the opposite, an on-device read that produces bytes to
-    /// hand to the E2EE streaming pipeline, never to Apple Photos.
-    func sealableReviewedCopy(for id: UUID) throws -> (jpeg: Data, faces: [FaceRecord], styleToken: String?, dof: Bool) {
+    /// Reviewed obscured rendition selected for a Stream publish. Stills carry style/DoF so seal-time
+    /// consent re-blur matches the reviewed texture. Videos carry the rendered MOVIE (never the poster) plus
+    /// the track timeline needed for recipient consent re-mask. PROTOCOL §11.2.1 admits capped whole-file
+    /// video; Live aggregates remain blocked.
+    enum SealableReviewedCopy {
+        case image(jpeg: Data, faces: [FaceRecord], styleToken: String?, dof: Bool)
+        case video(movie: Data, faces: [FaceRecord], timeline: VideoTrackTimeline)
+    }
+
+    /// PROTOCOL §11.2.1 pinned provisional video encoded-byte ceiling (founder-approved 2026-07-11).
+    static let maxStreamVideoEncodedBytes = 16_777_216
+
+    /// Decrypt the reviewed, obscured rendition for Stream without changing state or shredding.
+    func sealableReviewedCopy(for id: UUID) throws -> SealableReviewedCopy {
         guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
             throw StoreError.itemNotFound(id)
         }
+        // Live aggregates are still protocol-blocked for Stream publication (§11.2.1 / §8.21).
+        if record.isLivePhoto == true {
+            throw StoreError.streamVideoPublicationBlocked(id)
+        }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        if let videoBlob = record.renderVideoBlob {
+            guard let timeline = record.videoTracks else {
+                throw StoreError.blobMissing("\(id).video-timeline")
+            }
+            let movie = try BlobCrypto.open(try blobs.read(name: videoBlob), with: key)
+            // Byte ceiling here; full §11.2.1 duration/frame/resolution/codec caps are enforced at
+            // seal time via `StreamVideoWire.measureAndValidate` before K_blob mint.
+            guard movie.count >= 1, movie.count <= Self.maxStreamVideoEncodedBytes else {
+                throw StoreError.streamVideoPublicationBlocked(id)
+            }
+            return .video(movie: movie, faces: record.faces, timeline: timeline)
+        }
+        // Unrendered / original-only video cannot publish (no poster escape hatch).
+        if record.originalVideoBlob != nil {
+            throw StoreError.streamVideoPublicationBlocked(id)
+        }
         let render = try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
         let jpeg = try ImageCodec.encodeJPEG(render)
         // Surface the frame's persisted style so the seal-time consent re-blur renders in the SAME texture the
@@ -302,7 +371,23 @@ final class EncryptedPocketStore: @unchecked Sendable {
         // recorded style; the seal caller falls back to the app-default style, never Gaussian (fail-closed).
         // `dof` marks the reviewed render as softened, so the seal-time re-blur picks the WHOLE-BODY region
         // policy under DoF (matching the on-screen lens — see `ObscureRegionPolicy`).
-        return (jpeg, record.faces, record.styleToken, record.dof ?? false)
+        return .image(jpeg: jpeg, faces: record.faces, styleToken: record.styleToken, dof: record.dof ?? false)
+    }
+
+    /// The BASE provenance stamp for a pocket item, assembled from its record EXACTLY as the develop path does
+    /// (`ProvenanceStamp.from`) — the SAME identity-free token the photographer's own developed copy carries
+    /// (mode, style, kept/obscured/removed counts, timestamp, DoF, app version). The Stream publish seam seals
+    /// this INSIDE the group-key-encrypted payload (ADR-0040 §2.4) so the accountable photographer's stamp
+    /// rides the file; the single-target-Click scoping and the photographer's account email are applied by the
+    /// caller at the seal boundary (`ProvenanceStamp.forPublishedStreamCopy`) — the record stores no PII at
+    /// rest. `appVersion` is the PUBLISHER's build, in the same format the commit/develop seam stamps. O(1) —
+    /// one sidecar read; no blob decrypt.
+    func baseProvenanceStamp(for id: UUID) throws -> ProvenanceStamp {
+        guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
+            throw StoreError.itemNotFound(id)
+        }
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        return ProvenanceStamp.from(record: record, appVersion: appVersion)
     }
 
     /// Decrypt an item's original on demand (for re-review / manual face-fix).
@@ -330,27 +415,299 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return map
     }
 
+    // MARK: - Video pocket items (video / Live-Photo spine, Stage A)
+
+    /// Persist a VIDEO capture as a `.rendering` pocket item — the unobscured original MOVIE is sealed now, the
+    /// obscured render movie is produced later (via `setVideoRender`). Returns its id. Mirrors `putUndecided`,
+    /// but the load-bearing blob is the MOVIE (`<id>.origvid.enc`), not a still. The `placeholderThumbnail` is a
+    /// CONTENT-FREE tile (never a scene frame) shown while the render is in flight — no unobscured pixels reach
+    /// the strip. The `originalBlob`/`renderBlob` names are the item's canonical still names: `renderBlob`
+    /// (the obscured poster) materialises in `setVideoRender`; `originalBlob` never materialises for a video (the
+    /// unobscured source is the movie), it is only a stable name so the record shape matches a still's.
+    ///
+    /// LIVE PHOTO (#669): pass `isLivePhoto: true` (and optionally a full-res shutter still sealed later via
+    /// `setLivePhotoShutterStill`). Develop then re-pairs obscured still + movie instead of writing a plain video.
+    ///
+    /// PRIVACY: the original movie exists ONLY as sealed ciphertext (`BlobCrypto.seal` under the fresh per-item
+    /// content key, `NSFileProtectionComplete` + excluded-from-backup via `EncryptedBlobStore`), never developed
+    /// to Apple Photos, and destroyed with the item on crypto-shred. ATOMICITY (ADR-0008): blobs first, sidecar
+    /// (the commit marker) LAST — a crash before the sidecar leaves orphan blobs that `reconcile` deletes.
+    @discardableResult
+    func putRenderingVideo(originalMovie: Data, placeholderThumbnail: CGImage,
+                           mode: String? = nil, clickRefs: [UUID]? = nil,
+                           isLivePhoto: Bool = false) throws -> UUID {
+        let id = UUID()
+        let contentKey = SymmetricKey(size: .bits256)
+        let originalVideoName = "\(id).origvid.enc"
+        let thumbName = "\(id).thumb.enc"
+        // Blobs first (ADR-0008 §Atomicity) — the sidecar below is the commit marker. The original movie bytes
+        // are opaque to the store: sealed as-is, never transcoded, never inspected.
+        try blobs.write(try BlobCrypto.seal(originalMovie, with: contentKey), name: originalVideoName)
+        try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(placeholderThumbnail), with: contentKey),
+                        name: thumbName)
+        let now = Date()
+        let order = now.timeIntervalSince1970
+        let record = PocketRecord(
+            id: id, state: .rendering, createdAt: now, decidedAt: nil, savedToPhotos: false,
+            wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
+            originalBlob: "\(id).orig.enc",       // phantom for a video (unobscured source is the movie); never written
+            renderBlob: "\(id).render.enc",       // obscured poster / Live key still — materialised by setVideoRender
+            thumbnailBlob: thumbName,
+            faces: [], displayOrder: order, mode: mode, clickRefs: clickRefs,
+            originalVideoBlob: originalVideoName, renderVideoBlob: nil,   // no render movie yet
+            isLivePhoto: isLivePhoto ? true : nil,
+            livePhotoContentIdentifier: isLivePhoto ? UUID().uuidString : nil,
+            keyPhotoIsFullResShutter: isLivePhoto ? true : nil)
+        try journal.upsert(record)                // commit marker, written LAST
+        return id
+    }
+
+    /// Seal the full-resolution UNOBSCURED shutter still for a Live Photo item (#669 / PROTOCOL §8.18).
+    /// Stored as the item's `originalBlob` (still path) under the SAME per-item content key as the movie.
+    /// The render worker obscures it into the key still when `keyPhotoIsFullResShutter` is true. Fail-loud if
+    /// the item is not a Live Photo.
+    func setLivePhotoShutterStill(id: UUID, shutterStill: CGImage) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.isLivePhoto == true else { throw StoreError.itemNotFound(id) }  // fail loud: not a Live item
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(shutterStill), with: key),
+                        name: record.originalBlob)
+        try journal.upsert(record)
+    }
+
+    /// Persist a loupe key-photo pick (#669 / D15). `timeSeconds` is on the OBSCURED render movie timeline.
+    /// A non-nil time means the key still is a movie-resolution frame (Apple parity); nil restores the
+    /// default full-res shutter still when one exists.
+    func setKeyPhoto(id: UUID, timeSeconds: Double?) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.isLivePhoto == true else { throw StoreError.itemNotFound(id) }
+        record.keyPhotoTimeSeconds = timeSeconds
+        // Default (nil time) prefers the full-res shutter still; a scrub pick is always movie-res.
+        record.keyPhotoIsFullResShutter = (timeSeconds == nil)
+        try journal.upsert(record)
+    }
+
+    /// Replace the Pass-1 timeline after a loupe correction / Show-anyway (#669) so the next re-render
+    /// honours editorial reveals and identity teaches. Fail-loud if the item is not a rendered video.
+    func setVideoTracks(id: UUID, timeline: VideoTrackTimeline) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.originalVideoBlob != nil else { throw StoreError.itemNotFound(id) }
+        record.videoTracks = timeline
+        try journal.upsert(record)
+    }
+
+    /// Read the Pass-1 track timeline for a video item (#669 re-render path). Nil when absent (legacy /
+    /// still / first-time render). Fail-loud if the id is unknown.
+    func videoTracks(for id: UUID) throws -> VideoTrackTimeline? {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.videoTracks
+    }
+
+    /// Whether a pocket item is a Live Photo (#669). O(1) sidecar read.
+    func isLivePhoto(_ id: UUID) throws -> Bool {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.isLivePhoto == true
+    }
+
+    /// Decrypt the sealed full-res shutter still for a Live Photo when present (#669). Returns nil when
+    /// the item is not Live or the shutter still was never sealed (movie-res key photo only).
+    func decryptLivePhotoShutterStill(_ id: UUID) throws -> CGImage? {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.isLivePhoto == true else { return nil }
+        guard blobs.exists(name: record.originalBlob) else { return nil }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        return try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.originalBlob), with: key))
+    }
+
+    /// Attach the produced render to a `.rendering` video item and flip it to `.undecided` (reviewable). Seals
+    /// the OBSCURED render MOVIE to `<id>.rendervid.enc`, the obscured POSTER to the item's render-image blob
+    /// (`<id>.render.enc`, reusing the still image-seal machinery), and regenerates the thumbnail from that
+    /// poster so the strip shows the obscured render instead of the placeholder tile. Re-uses the item's existing
+    /// per-item content key (the original movie stays sealed under the SAME key). Updates the face set and,
+    /// when supplied, the Pass-1 per-track timeline (#665) so loupe corrections can target whole tracks.
+    func setVideoRender(id: UUID, renderMovie: Data, posterRender: CGImage, faces: [FaceRecord],
+                        videoTracks: VideoTrackTimeline? = nil) throws {
+        guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
+            throw StoreError.itemNotFound(id)
+        }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        let renderVideoName = "\(id).rendervid.enc"
+        try blobs.write(try BlobCrypto.seal(renderMovie, with: key), name: renderVideoName)
+        // Obscured poster -> the render IMAGE blob (same seal path stills use), then a fresh thumbnail from it.
+        try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(posterRender), with: key), name: record.renderBlob)
+        let thumbName = record.thumbnailBlob ?? "\(id).thumb.enc"
+        try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(Self.thumbnail(of: posterRender)), with: key),
+                        name: thumbName)
+        record.thumbnailBlob = thumbName
+        record.renderVideoBlob = renderVideoName
+        record.faces = faces
+        if let videoTracks { record.videoTracks = videoTracks }
+        record.state = .undecided                             // render produced -> now reviewable
+        try journal.upsert(record)
+    }
+
+    /// Decrypt a video item's UNOBSCURED ORIGINAL MOVIE on demand (for re-review). Mirrors `decryptOriginal`;
+    /// returns opaque movie bytes (the store never transcodes). Throws loud if the item is not a video (no
+    /// `originalVideoBlob`), the blob is missing, or the key is gone. NEVER routed to Apple Photos — this is the
+    /// unobscured original, held in memory only for the duration of the caller's use.
+    func decryptOriginalVideo(_ id: UUID) throws -> Data {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard let name = record.originalVideoBlob else { throw StoreError.blobMissing("\(id).origvid.enc") }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        return try BlobCrypto.open(try blobs.read(name: name), with: key)
+    }
+
+    /// Decrypt a video item's OBSCURED RENDER MOVIE on demand (hydration / develop). Mirrors `decryptRender`;
+    /// returns opaque movie bytes. Throws loud if the render is not yet produced (`.rendering`), the blob is
+    /// missing, or the key is gone.
+    func decryptRenderVideo(_ id: UUID) throws -> Data {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard let name = record.renderVideoBlob else { throw StoreError.blobMissing("\(id).rendervid.enc") }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        return try BlobCrypto.open(try blobs.read(name: name), with: key)
+    }
+
+    /// Develop a video item's OBSCURED render movie to Apple Photos: decrypt it to a temp `.mov`, hand the URL to
+    /// the `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant). The
+    /// identity-free provenance stamp (ADR-0014) is assembled here — the SAME token the stills carry, RECOMPUTED
+    /// from the final face set plus the accountable `photographerEmail` — and the saver bakes it into the movie's
+    /// QuickTime `mdta` + XMP metadata before Apple Photos sees it.
+    private func developRenderVideo(_ record: PocketRecord, using videoSaver: VideoSaving?,
+                                    photographerEmail: String?) async throws {
+        guard let name = record.renderVideoBlob else { throw StoreError.blobMissing("\(record.id).rendervid.enc") }
+        guard let videoSaver else { throw StoreError.videoSaverUnavailable(record.id) }   // fail loud, no fallback
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        let movie = try BlobCrypto.open(try blobs.read(name: name), with: key)
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(record.id).mov")
+        try movie.write(to: tmp, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                         photographerEmail: photographerEmail)
+        try await videoSaver.save(videoAt: tmp, stamp: stamp)
+    }
+
+    /// Develop a Live Photo (#669 / PROTOCOL §8.18): re-pair the OBSCURED key still + OBSCURED render movie
+    /// with a shared content identifier, then write both via `LivePhotoSaving`. NEVER the sealed original
+    /// movie or unobscured shutter still. Crypto-shred of the pocket original happens in `commit` after this.
+    ///
+    /// Key-photo resolution (ADR-0034 §2.9 / D12):
+    /// - Default (`keyPhotoTimeSeconds == nil`): full-res obscured shutter still from `renderBlob`
+    ///   (the render worker wrote the obscured shutter there when sealed; else movie-res poster).
+    /// - Loupe scrub pick: movie-res frame extracted from the OBSCURED render movie at that time.
+    ///   The full-res `renderBlob` is preserved so restoring the shutter default does not need a re-render.
+    private func developLivePhoto(_ record: PocketRecord, using liveSaver: LivePhotoSaving?,
+                                  photographerEmail: String?) async throws {
+        guard record.isLivePhoto == true else { throw StoreError.itemNotFound(record.id) }
+        guard let renderVideoName = record.renderVideoBlob else {
+            throw StoreError.blobMissing("\(record.id).rendervid.enc")
+        }
+        guard let liveSaver else { throw StoreError.livePhotoSaverUnavailable(record.id) }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        let contentId = record.livePhotoContentIdentifier ?? UUID().uuidString
+
+        let movieData = try BlobCrypto.open(try blobs.read(name: renderVideoName), with: key)
+
+        let tmpDir = FileManager.default.temporaryDirectory
+        let rawMovie = tmpDir.appendingPathComponent("\(record.id)-raw.mov")
+        let pairedStill = tmpDir.appendingPathComponent("\(record.id)-live.heic")
+        let pairedMovie = tmpDir.appendingPathComponent("\(record.id)-live.mov")
+        try movieData.write(to: rawMovie, options: .atomic)
+        defer {
+            try? FileManager.default.removeItem(at: rawMovie)
+            try? FileManager.default.removeItem(at: pairedStill)
+            try? FileManager.default.removeItem(at: pairedMovie)
+        }
+
+        let keyTime: CMTime
+        let stillImage: CGImage
+        if let seconds = record.keyPhotoTimeSeconds {
+            // Movie-res scrub pick — extract from the OBSCURED render movie (never the sealed original).
+            keyTime = CMTime(seconds: seconds, preferredTimescale: 600)
+            stillImage = try Self.extractStill(fromMovieAt: rawMovie, at: keyTime)
+        } else {
+            // Full-res shutter / default poster preserved in renderBlob.
+            keyTime = .zero
+            stillImage = try ImageCodec.decode(
+                try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
+        }
+
+        // Provenance (ADR-0014): assemble the stamp ONCE — the SAME identity-free token the stills and plain
+        // videos carry (counts recomputed from the final face set) plus the accountable `photographerEmail` —
+        // and stamp BOTH halves during pairing, in the same single AVFoundation pass that writes the pairing
+        // metadata, so the developed Live Photo carries provenance on the still (EXIF+XMP) AND the movie
+        // (QuickTime mdta + XMP). Fail loud: the stamp build throws rather than develop an unstamped Live Photo.
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                         photographerEmail: photographerEmail)
+        let movieStampItems = try ProvenanceVideoWriter.metadataItems(for: stamp)
+
+        try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId,
+                                              provenance: stamp, to: pairedStill)
+        try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
+                                              keyPhotoTime: keyTime, to: pairedMovie,
+                                              extraMetadata: movieStampItems)
+        try await liveSaver.saveLivePhoto(stillAt: pairedStill, pairedVideoAt: pairedMovie, stamp: stamp)
+    }
+
+    /// Extract an upright still from an OBSCURED movie at `time` (Live Photo key-photo scrub / develop).
+    private static func extractStill(fromMovieAt url: URL, at time: CMTime) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<CGImage, Error>!
+        generator.generateCGImageAsynchronously(for: time) { image, _, error in
+            if let image { outcome = .success(image) }
+            else { outcome = .failure(error ?? StoreError.codec) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
     /// Switch off the Light Table: write each stamped item's render to Photos and crypto-shred its original;
     /// leave undecided items in place. Enumerates all sidecars (`journal.load`), then journals per item — the
     /// per-item saved-to-Photos flag is persisted to that item's OWN sidecar (`upsert`) BEFORE the shred, so an
     /// interrupted commit re-running on the next launch neither saves a photo twice nor loses one (ADR-0008
     /// §Atomicity — the same per-item journaling, now one file each instead of a shared journal).
-    func commit(using saver: PhotoSaving) async throws {
+    /// A `.rendering` video item is never `.stamped`, so the `where record.state == .stamped` filter skips it —
+    /// it is not developable until its render exists. A stamped LIVE PHOTO develops via `livePhotoSaver`
+    /// (obscured still + paired movie); a stamped plain VIDEO develops via `videoSaver`; a still via `saver`.
+    /// Missing savers fail loud — never a silent skip.
+    /// `photographerEmail` is the signed-in account's email, resolved by the develop caller (a `@MainActor`
+    /// leak-boundary site) and threaded down onto the stamp as the accountability field (ADR-0025). `nil` when
+    /// it could not be resolved — the photo still develops (the stamp is a marker, not court-proof). The store
+    /// never reads or persists it; it only forwards it onto the stamp at assembly.
+    func commit(using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                livePhotoSaver: LivePhotoSaving? = nil, photographerEmail: String? = nil) async throws {
         for record in try journal.load() where record.state == .stamped {
             if !record.savedToPhotos {
-                let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
-                let render = try ImageCodec.decode(
-                    try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
-                // Build the identity-free provenance stamp from the FULL record (mode + Click ids persisted by
-                // the seal caller; kept/obscured RECOMPUTED here from the final face set — nothing extra stored).
-                let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
-                let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
-                try await saver.save(render, stamp: stamp)
+                if record.isLivePhoto == true {
+                    try await developLivePhoto(record, using: livePhotoSaver,
+                                               photographerEmail: photographerEmail)
+                } else if record.renderVideoBlob != nil {
+                    // VIDEO: develop the obscured render movie (never the sealed original movie).
+                    try await developRenderVideo(record, using: videoSaver,
+                                                 photographerEmail: photographerEmail)
+                } else {
+                    let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+                    let render = try ImageCodec.decode(
+                        try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
+                    // Build the identity-free provenance stamp from the FULL record (mode + Click ids persisted by
+                    // the seal caller; kept/obscured RECOMPUTED here from the final face set — nothing extra stored).
+                    let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+                    let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                                     photographerEmail: photographerEmail)
+                    try await saver.save(render, stamp: stamp)
+                }
                 var updated = record
                 updated.savedToPhotos = true
                 try journal.upsert(updated)     // persist "saved" to this item's sidecar BEFORE shredding
             }
-            try shred(record.id)
+            try shred(record.id)                // shred destroys ALL blobs, incl. both movie blobs
         }
     }
 
@@ -361,15 +718,26 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// does NOT crypto-shred it — the photo stays on the Light Table (you may also Publish it into a Click).
     /// The identity-free provenance stamp is built from the full record exactly as `commit` does (ADR-0014).
     /// Idempotent: an already-saved item is a no-op (its sidecar's `savedToPhotos` is set). Fail-loud (throws).
-    func saveOneToPhotos(_ id: UUID, using saver: PhotoSaving) async throws {
+    func saveOneToPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                         livePhotoSaver: LivePhotoSaving? = nil, photographerEmail: String? = nil) async throws {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         guard !record.savedToPhotos else { return }
-        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
-        let render = try ImageCodec.decode(
-            try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
-        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
-        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
-        try await saver.save(render, stamp: stamp)
+        if record.isLivePhoto == true {
+            try await developLivePhoto(record, using: livePhotoSaver,
+                                       photographerEmail: photographerEmail)
+        } else if record.renderVideoBlob != nil {
+            // VIDEO: develop the obscured render MOVIE (never the sealed original) via the video saver.
+            try await developRenderVideo(record, using: videoSaver,
+                                         photographerEmail: photographerEmail)
+        } else {
+            let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+            let render = try ImageCodec.decode(
+                try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
+            let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+            let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                             photographerEmail: photographerEmail)
+            try await saver.save(render, stamp: stamp)
+        }
         var updated = record
         updated.savedToPhotos = true
         try journal.upsert(updated)     // persist "saved" so a re-flick into My Photos is idempotent
@@ -387,28 +755,25 @@ final class EncryptedPocketStore: @unchecked Sendable {
         let records = try journal.load()
         var kept: [PocketRecord] = []
         for record in records {
-            // The original + render blobs are load-bearing (the original is needed to re-review, the render to
-            // develop + hydrate); a record missing either is a torn write and is dropped — delete its blobs AND
-            // its sidecar (ADR-0008). The thumbnail blob is NOT load-bearing — a legacy or thumbnail-lost record
-            // re-derives its thumbnail from the render on load — so its absence does not drop the record.
-            if blobs.exists(name: record.originalBlob) && blobs.exists(name: record.renderBlob) {
+            // The load-bearing blobs are what a record cannot be re-reviewed / developed without. For a STILL
+            // they are the original + render images. For a VIDEO the unobscured source is the MOVIE, so a
+            // `.rendering` item (render not yet produced) is kept as long as its original movie is on disk, and a
+            // rendered video is kept while its original + render movies + render poster are present. A record
+            // missing its load-bearing blobs is a torn write and is dropped — its blobs AND sidecar deleted
+            // (ADR-0008). The thumbnail blob is NOT load-bearing (re-derived from the render on load).
+            if Self.isIntact(record, blobs: blobs) {
                 kept.append(record)
             } else {
-                try blobs.delete(name: record.originalBlob)
-                try blobs.delete(name: record.renderBlob)
-                if let thumbBlob = record.thumbnailBlob { try blobs.delete(name: thumbBlob) }
-                if let depthBlob = record.depthBlob { try blobs.delete(name: depthBlob) }
+                for name in Self.blobNames(of: record) { try blobs.delete(name: name) }
                 try journal.remove(record.id)     // drop the dangling sidecar
             }
         }
 
         // Orphan blobs: any `*.enc` that is NOT a metadata sidecar (`*.meta.enc`) and is referenced by no kept
-        // record — a torn write that wrote blobs but never its commit-marker sidecar (ADR-0008 §Atomicity).
-        let referenced = Set(kept.flatMap {
-            [$0.originalBlob, $0.renderBlob]
-                + ($0.thumbnailBlob.map { [$0] } ?? [])
-                + ($0.depthBlob.map { [$0] } ?? [])
-        })
+        // record — a torn write that wrote blobs but never its commit-marker sidecar (ADR-0008 §Atomicity). The
+        // depth and video blobs MUST be in the referenced set or the sweep would delete a kept item's sealed
+        // capture depth or movies.
+        let referenced = Set(kept.flatMap { Self.blobNames(of: $0) })
         // Log, don't silently swallow (issue #554): a `try?` here turned a `contentsOfDirectory` failure
         // (transient I/O, a permission change, the directory momentarily unavailable) into a zero-iteration
         // sweep with no signal, so torn-write blobs accumulated across every subsequent launch unnoticed.
@@ -442,6 +807,17 @@ final class EncryptedPocketStore: @unchecked Sendable {
 /// original AND the full render are decrypted on demand, never eagerly. `displayOrder` is the resolved
 /// strip-order key (issue #153 item 2) — the persisted value or the legacy `createdAt` fallback — so the session
 /// sorts and splices without re-reading the journal.
+/// Exact non-pixel metadata returned only after a new pocket sidecar commits. The open Light Table consumes
+/// this receipt immediately, avoiding both a full reload and a second, guessed reconstruction of record truth.
+struct PocketAppendReceipt: Sendable {
+    let id: UUID
+    let createdAt: Date
+    let displayOrder: Double
+    let mode: String?
+    let clickRefs: [UUID]
+    let styleToken: String?
+}
+
 struct PocketItem: Identifiable {
     let id: UUID
     let thumbnail: CGImage
@@ -455,6 +831,9 @@ struct PocketItem: Identifiable {
     /// never auto-fan" rule the streaming model enforces at the gesture. nil/empty for a legacy or a
     /// zero-Click (solo / Normal-Mode) capture, which is publishable only to the My Photos band.
     var clickRefs: [UUID]? = nil
+    /// The persisted capture/import mode, surfaced only for the local Light Table provenance presentation.
+    /// Nil remains honest for legacy sidecars.
+    var mode: String? = nil
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy), surfaced from
     /// the sidecar so the Light Table session can seed its per-photo style map across relaunches.
     var styleToken: String? = nil
@@ -468,4 +847,18 @@ struct PocketItem: Identifiable {
     /// The durable pre-develop edit op-list (ADR-0035 / PROTOCOL §8.9), surfaced from the sidecar so
     /// the session restores undo depth across relaunches. Empty for legacy / pre-stack records.
     var editOps: [EditOp] = []
+    /// Whether this item is a VIDEO (its unobscured source is a sealed movie, not a still) — surfaced from the
+    /// sidecar's `originalVideoBlob` presence. The Light Table uses it to offer in-loupe playback of the obscured
+    /// render movie and to show the `.rendering` placeholder tile while its render is in flight (video/Live-Photo
+    /// spine). `false` for every still and legacy item.
+    var isVideo: Bool = false
+    /// Pass-1 per-track decision map for a video item (#665). Nil for stills, pre-#665 video, and `.rendering`
+    /// items that have not yet finished Pass 1. Surfaced so loupe corrections / attention badge can target tracks.
+    var videoTracks: VideoTrackTimeline? = nil
+    /// Whether this video item is a Live Photo (#669) — develop re-pairs still + movie; loupe shows key-photo.
+    var isLivePhoto: Bool = false
+    /// Loupe key-photo time on the obscured render movie (nil = default full-res shutter / t=0).
+    var keyPhotoTimeSeconds: Double? = nil
+    /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
+    var keyPhotoIsFullResShutter: Bool = true
 }

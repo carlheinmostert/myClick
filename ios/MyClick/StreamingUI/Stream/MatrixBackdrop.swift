@@ -148,12 +148,11 @@ enum MatrixInk {
 
 /// The subtle falling-glyph backdrop. Renders the whole field in ONE `Canvas` pass (cheap — no per-glyph
 /// SwiftUI views), driven by a single shared `TimelineView(.animation)` clock — exactly the shared-clock
-/// pattern PublishView's flowing bands use. The clock (and thus every redraw) is mounted ONLY while
-/// `active` is true; when the Stream is off-screen or the app is backgrounded `StreamView` flips `active`
-/// false and the whole `TimelineView` is torn down, so nothing animates and no battery is spent.
+/// pattern PublishView's flowing bands use. X31: the schedule is PAUSED (not torn down) when `active` is
+/// false so scroll begin/end never swaps the view tree / `.drawingGroup()` layer under a live pan.
 struct MatrixBackdrop: View {
     /// Whether the rain should animate. Tie this to the Stream's on-screen + scene-active lifecycle so it
-    /// pauses the moment the surface leaves the screen.
+    /// pauses the moment the surface leaves the screen. Also gated off while the feed is scrolling (X31).
     var active: Bool
     /// The ink family. `.light` (default) is the grid/Focus look (white head, grey tail on a dark ground);
     /// `.dark` is the peek look (near-black glyphs that read through the light frosted Material).
@@ -172,17 +171,12 @@ struct MatrixBackdrop: View {
     private let fontSize: CGFloat = 13
 
     var body: some View {
-        // When inactive we render a single STATIC frame (no TimelineView, no clock) so the layer still
-        // occupies the same space but does zero per-frame work. When active the TimelineView drives it.
-        Group {
-            if active {
-                TimelineView(.animation) { timeline in
-                    canvas(now: timeline.date.timeIntervalSinceReferenceDate)
-                }
-            } else {
-                // A still frame at t = 0 — present but frozen; costs one draw, then nothing.
-                canvas(now: 0)
-            }
+        // X31 — keep ONE TimelineView identity and pause its schedule when inactive. Swapping
+        // `TimelineView` ↔ static `Canvas` on every scroll begin tore down `.drawingGroup()` mid-gesture
+        // and hitching the collection view (recording 2026-07-11). Paused schedule freezes the last
+        // frame with zero per-tick work and no view-tree swap.
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { timeline in
+            canvas(now: timeline.date.timeIntervalSinceReferenceDate)
         }
         .drawingGroup()                 // composite the rain off the main render tree (GPU, cheap)
         .allowsHitTesting(false)        // purely decorative — never intercepts a tap/scroll

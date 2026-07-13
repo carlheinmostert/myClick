@@ -34,6 +34,7 @@ struct PublishBandRack: View {
     let thumbnail: (UUID) -> CGImage?
 
     @State private var failureDragOffset: CGFloat = 0
+    @State private var gateDragOffset: CGFloat = 0
 
     /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
     /// `1 - headerShare` is the unified panel (lanes + wrap chips over matrix rain).
@@ -133,6 +134,25 @@ struct PublishBandRack: View {
             }
         }
         .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
+        // The honest video-length gate (spec: "Publish gate") — presented BEFORE publishing an over-length clip.
+        .overlay {
+            if let gate = model.presentedVideoCapGate {
+                VideoCapGateSheet(gate: gate,
+                                  dragOffset: $gateDragOffset,
+                                  onPublishFirst: {
+                                      if let frame = frameLookup(gate.frameID) {
+                                          model.publishFirstSecondsFromGate(frame: frame)
+                                      } else {
+                                          model.dismissVideoCapGate()
+                                          model.flash("That video isn't on the Light Table anymore.")
+                                      }
+                                  },
+                                  onUpgrade: { model.requestVideoCapUpgrade() },
+                                  onDismiss: { model.dismissVideoCapGate() })
+                .zIndex(1001)
+            }
+        }
+        .onChange(of: model.presentedVideoCapGate?.frameID) { _, _ in gateDragOffset = 0 }
     }
 }
 
@@ -716,6 +736,118 @@ private struct PublishFailureSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("lt-publish-failure-retry")
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            StreamingTheme.Palette.bg.opacity(0.96),
+            in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 0,
+                                       bottomTrailingRadius: 0, topTrailingRadius: 18, style: .continuous)
+        )
+        .ignoresSafeArea(edges: .bottom)
+    }
+}
+
+// MARK: - VideoCapGateSheet — the honest "publish the first N seconds" gate for an over-length clip
+//
+// Spec ("Publish gate"): reassuring, not a scold. The full video is never touched — this only trims the copy
+// that goes to a Stream. Three ways out: publish the first N seconds (trim + send), unlock full-length sharing
+// (the future bolt-on stub), or back out. Never the old fake "the upload didn't finish / Retry".
+private struct VideoCapGateSheet: View {
+    let gate: VideoCapGate
+    @Binding var dragOffset: CGFloat
+    let onPublishFirst: () -> Void
+    let onUpgrade: () -> Void
+    let onDismiss: () -> Void
+
+    private var scrimFade: Double { Double(max(0, 1 - max(0, dragOffset) / 280)) }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.42 * scrimFade)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+
+            card
+                .offset(y: dragOffset)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .accessibilityIdentifier("lt-video-cap-gate-sheet")
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Capsule()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: 40, height: 5)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10)
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { value in dragOffset = max(0, value.translation.height) }
+                        .onEnded { value in
+                            if value.translation.height > 80 || value.predictedEndTranslation.height > 180 {
+                                onDismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+                            }
+                        }
+                )
+
+            Text("Streams keep the first \(gate.capSeconds) seconds")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+
+            Text("To \(gate.destinationName)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .textCase(.uppercase)
+                .tracking(0.4)
+
+            Text("Your full video stays with you — this only trims the copy that goes to a Stream. Publish the first \(gate.capSeconds) seconds, or unlock full-length sharing.")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 10) {
+                Button(action: onPublishFirst) {
+                    Text("Publish the first \(gate.capSeconds) seconds")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(Color.black.opacity(0.88))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-video-cap-publish-first")
+
+                Button(action: onUpgrade) {
+                    Text("Unlock full-length sharing")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-video-cap-upgrade")
+
+                Button(action: onDismiss) {
+                    Text("Not now")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-video-cap-dismiss")
             }
             .padding(.top, 4)
         }

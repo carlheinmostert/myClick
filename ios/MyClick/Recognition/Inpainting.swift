@@ -18,10 +18,8 @@ protocol Inpainting {
 }
 
 /// Deterministic, model-free inpainter: fills the hole with the mean colour of the KEPT (black-mask) region.
-/// NOT a plausible fill — it exists so the whole removal pipeline (masker, entanglement gate, session router,
-/// tool-mode UI, provenance) is fully testable and buildable with NO 196 MB model in CI, and so the honest-
-/// partial ships and behaves. Production removal uses `LaMaInpainter`; this is the seam's unit-test double and
-/// the explicit no-model placeholder. Fail-closed like the real one: any allocation failure returns nil.
+/// NOT a plausible fill — **unit-test / CI double only**. Production is `LaMaInpainter() ?? NoInpainter()`
+/// (real fill or honest refuse — never this gray silhouette on device). Fail-closed: allocation failure → nil.
 struct StubInpainter: Inpainting {
     func inpaint(image: CVPixelBuffer, mask: CVPixelBuffer) -> CVPixelBuffer? {
         let w = CVPixelBufferGetWidth(image)

@@ -233,22 +233,34 @@ struct ViewfinderView: View {
     }
 
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
-    /// bar and the landscape trailing bar share it.
+    /// bar and the landscape trailing bar share it. Drawn via `ShutterModeIcon` so it mirrors the pill's
+    /// mode miniatures (#666 / D14 — the two always-on signals stay one visual family).
     @ViewBuilder private var shutterButton: some View {
+        let showStopChrome = model.isRecordingVideo
+            && CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: model.captureMode.rawValue)
         Button {
-            // The TACTILE shutter cue fires INSIDE `model.shutter()` through the single `ShutterFeedback`
-            // seam (issue #153 item 55 revert) — not here — so there is exactly ONE haptic trigger, fired
-            // synchronously at the press. The audible cue is iOS's own `capturePhoto` shutter sound, which the
-            // model grabs SYNCHRONOUSLY at the press (the proven path), so it tracks the press and never trails.
-            // The button just commits the press; the model owns the cue and the synchronous grab.
-            model.shutter()
+            model.shutterPressed()
         } label: {
-            Circle().fill(.white).frame(width: 72, height: 72)
-                .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
+            ShutterModeIcon(mode: model.captureMode,
+                            size: 72,
+                            isRecording: showStopChrome)
         }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
         // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
         // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
         .accessibilityIdentifier("viewfinder.shutter")
+        .accessibilityLabel(model.captureMode.accessibilityName)
+        .accessibilityHint({
+            switch model.captureMode {
+            case .live:
+                return "Captures a Live Photo"
+            case .video:
+                return showStopChrome ? "Stops recording" : "Starts recording"
+            case .photo:
+                return "Takes a photo"
+            }
+        }())
     }
 
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
@@ -502,6 +514,29 @@ struct ViewfinderView: View {
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
+    /// X38 — adopt a GeometryReader glass measurement only when DeviceGlassPolicy trusts it; a collapsed
+    /// (~265pt) or inflated (~655pt) reading against a co-mounted ring overlay is refused so it cannot feed
+    /// the deviceScreenSize <-> overlay.frame loop.
+    private func adoptDeviceGlass(size: CGSize, safeArea: EdgeInsets?) {
+        let known = CGSize(width: max(deviceScreenSize.width, model.deviceScreenSize.width),
+                           height: max(deviceScreenSize.height, model.deviceScreenSize.height))
+        guard let adopted = DeviceGlassPolicy.adopt(candidate: size,
+                                                    known: known,
+                                                    screen: UIScreen.main.bounds.size) else { return }
+        if let safeArea {
+            deviceSafeArea = safeArea
+            model.deviceSafeArea = safeArea
+        }
+        let sizeChanged = abs(adopted.width - deviceScreenSize.width) > 0.5
+            || abs(adopted.height - deviceScreenSize.height) > 0.5
+        deviceScreenSize = adopted
+        model.deviceScreenSize = adopted
+        if sizeChanged {
+            // proxy.size changes on real rotation — keep the shutter anchor honest.
+            model.refreshPhysicalOrientation()
+        }
+    }
+
     // THE DRILL-IN HANDLE STATE + its `openLightTable()` warm-up open were REMOVED in #12. The viewfinder's
     // Light Table entry no longer lives on the floating tool bar — it lives solely on RingNavShell's right-edge
     // PeanutHandle (always visible, #329), which crosses to the `.lightTable` surface. The in-place
@@ -534,18 +569,18 @@ struct ViewfinderView: View {
                     GeometryReader { proxy in
                         Color.clear
                             .onAppear {
-                                deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size
-                                // Mirror to the model so the ring's Light Table mount reads the SAME device-true
-                                // values (it can't measure its own without a camera-collapsing reader).
-                                model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
+                                adoptDeviceGlass(size: proxy.size, safeArea: proxy.safeAreaInsets)
                             }
-                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in
+                                // Safe-area alone does not drive the ring frame loop — adopt freely.
+                                deviceSafeArea = new; model.deviceSafeArea = new
+                            }
                             .onChange(of: proxy.size) { _, new in
-                                deviceScreenSize = new; model.deviceScreenSize = new
-                                // proxy.size changes exactly when the UI rotates (even with the phone held flat,
-                                // where the accelerometer reads faceUp/faceDown), so this is the reliable hook
-                                // that keeps the shutter anchor on the home-indicator edge on every real rotation.
-                                model.refreshPhysicalOrientation()
+                                // X38 — refuse collapsed/inflated measurements. Co-mounting a heavy ring
+                                // overlay (LT/Stream `.ignoresSafeArea`) collapses ViewfinderView to ~265pt;
+                                // writing that into `model.deviceScreenSize` re-frames the overlay and
+                                // re-collapses forever (MainActor event-loop hang on bean→LT).
+                                adoptDeviceGlass(size: new, safeArea: nil)
                             }
                     }
                     .ignoresSafeArea()
@@ -631,6 +666,20 @@ struct ViewfinderView: View {
             // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
             // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
             // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
+        }
+        // Video-only recording HUD: the distribution-cap COUNTDOWN + resolution badge (spec: "Recording HUD").
+        // Live auto-stops and intentionally keeps still-like chrome, so it never shows this.
+        .overlay(alignment: .top) {
+            if !model.showReview,
+               model.isRecordingVideo,
+               CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
+               let started = model.recordingStartedAt {
+                RecordingCapCountdownHUD(startedAt: started)
+                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("viewfinder.recording.timer")
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
@@ -825,7 +874,9 @@ struct ViewfinderView: View {
                                        // `actionableCounts` + `connectivity` sources; `onMyClick` / `onSettings`
                                        // route through THIS view's `showHub` / `showOfflineOptions` / `showSettings`
                                        // destinations, which stay mounted while the Light Table overlay is up.
-                                       systemControls: viewfinderSystemControls)
+                                       systemControls: viewfinderSystemControls,
+                                       // X29 — Hub / Settings / offline dialogs cover LT; silence strip face taps.
+                                       externalModalPresented: showHub || showSettings || showOfflineOptions)
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
@@ -1024,6 +1075,9 @@ struct ViewfinderView: View {
                         systemControls: viewfinderSystemControls,
                         chrome: PillChromeBuilders.viewfinder(
                             captureMode: model.captureMode,
+                            isRecording: model.isRecordingVideo
+                                && CaptureModeRouting.showsRecordingStopAffordance(
+                                    modeRawValue: model.captureMode.rawValue),
                             micEnabled: { settings.micEnabled },
                             onMicToggle: { settings.micEnabled.toggle() },
                             onSelectMode: { model.captureMode = $0 },
@@ -1153,5 +1207,40 @@ struct ViewfinderView: View {
         } message: {
             Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
+    }
+}
+
+/// The VIDEO recording HUD (spec: "Recording HUD"): a distribution-cap COUNTDOWN beside a resolution badge.
+/// It counts the cap's seconds down to `0:00`, then continues into NEGATIVE RED (`-0:03`, `-0:12`, …). The clip
+/// is NEVER auto-stopped — the red only signals "past here it won't distribute in full". Both the countdown and
+/// the badge read the single `StreamDistributionCap`, so a future bolt-on that lifts the cap moves both here.
+/// Mounted only for Video, never Live (Live auto-stops with still-like chrome).
+private struct RecordingCapCountdownHUD: View {
+    let startedAt: Date
+    private let cap = StreamDistributionCap.current
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+            let elapsed = context.date.timeIntervalSince(startedAt)
+            let remaining = RecordingCountdown.remainingWholeSeconds(elapsed: elapsed, cap: cap)
+            let overCap = RecordingCountdown.isOverCap(remainingWholeSeconds: remaining)
+            HStack(spacing: 8) {
+                Text(RecordingCountdown.label(remainingWholeSeconds: remaining))
+                    .font(.system(.body, design: .monospaced).weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(overCap ? Color.red : .white)
+                Text(cap.resolutionBadge)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.18), in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.55), in: Capsule())
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording countdown, \(cap.resolutionBadge)")
     }
 }

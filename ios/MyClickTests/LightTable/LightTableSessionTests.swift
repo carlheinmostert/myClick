@@ -31,6 +31,74 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.keeperCount, 0)
     }
 
+    /// X38 — UI open path must load the pocket off the main actor; async result matches sync `load()`.
+    func test_loadFromPocketAsync_matchesSyncLoad() async throws {
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let syncSession = LightTableSession(store: s)
+        try syncSession.load()
+        let asyncSession = LightTableSession(store: s)
+        await asyncSession.loadFromPocketAsync()
+        XCTAssertEqual(asyncSession.visibleFrames.map(\.id), syncSession.visibleFrames.map(\.id))
+        XCTAssertEqual(asyncSession.visibleFrames.map(\.id), [a, b])
+        XCTAssertNil(asyncSession.lastError)
+    }
+
+    /// X51 — the UI open path lands scrolled to the NEWEST item (the last negative), so a fresh open shows the
+    /// latest capture rather than the oldest (`currentIndex` defaults to 0).
+    func test_loadFromPocketAsync_opensOnNewestNegative() async throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let newest = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        await session.loadFromPocketAsync()
+        XCTAssertEqual(session.currentIndex, session.negativeFrames.count - 1)   // newest, not 0
+        XCTAssertEqual(session.currentNegativeFrame?.id, newest)
+    }
+
+    /// X51 — `focusNewestNegative` points `currentIndex` at the LAST negative (the strip is oldest→newest). The
+    /// sync `load()` (test/harness path) does NOT move the index, so this is the explicit newest-focus seam.
+    func test_focusNewestNegative_landsOnLastCapture() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let newest = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        XCTAssertEqual(session.currentIndex, 0)                                  // sync load leaves the index put
+        session.focusNewestNegative()
+        XCTAssertEqual(session.currentIndex, session.negativeFrames.count - 1)   // last index
+        XCTAssertEqual(session.currentNegativeFrame?.id, newest)                 // the newest capture, centred
+    }
+
+    /// X51 "still rendering" guard — a `.rendering` video is the newest CAPTURE but is NOT a reviewable negative
+    /// (X46 shows it as a non-interactive in-place tile at the reel's newest end, and it flips in as a negative
+    /// when the render completes). Focus therefore lands on the newest NEGATIVE — never skipped for an older one,
+    /// never trying to centre a non-negative item.
+    func test_focusNewestNegative_targetsNewestNegative_withRenderingVideoNewer() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let newestNegative = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        session.appendRenderingVideo(id: UUID(), placeholder: img())            // newer, but rendering → not a negative
+        XCTAssertTrue(session.hasRenderingVideos)
+        session.focusNewestNegative()
+        XCTAssertEqual(session.currentNegativeFrame?.id, newestNegative)
+        XCTAssertEqual(session.currentIndex, session.negativeFrames.count - 1)
+    }
+
+    /// X51 — an empty strip clamps harmlessly to 0 (no out-of-range index).
+    func test_focusNewestNegative_onEmptyStrip_clampsToZero() throws {
+        let s = try store()
+        let session = LightTableSession(store: s)
+        try session.load()
+        session.focusNewestNegative()
+        XCTAssertEqual(session.currentIndex, 0)
+    }
+
     func test_keep_thenUnkeep_togglesStateAndCount() throws {
         let s = try store()
         let id = try s.putUndecided(original: img(), render: img(), faces: [])

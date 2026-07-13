@@ -9,7 +9,11 @@ import CryptoKit
 // ratchet, identity-key ECDH on the Secure Enclave). It does NO networking; the relay client owns the
 // upload/download and hands StreamCrypto only bytes + ids.
 //
-// THE TWO HALVES (PROTOCOL.md §11.3):
+// THE TWO HALVES (PROTOCOL.md §11.3 — **legacy BlobCrypto plane**):
+//
+//   New Stream publishes (still + video) MUST use `StreamEnvelopeCrypto` (§11.2.1).
+//   This type remains for (a) unit tests of the old plane and (b) receive of pre-break
+//   BlobCrypto stills until the destructive wipe (ADR-0038). Do not wire new publishes here.
 //
 //   PUBLISH (seal):  mint a fresh per-blob CONTENT key → seal the obscured JPEG under it (the ciphertext
 //                    uploaded to the `stream-blobs` bucket) → WRAP the content key under the Click's
@@ -129,9 +133,18 @@ struct StreamCrypto {
     /// stays in `seal`, above, never inside an offloaded closure.
     nonisolated static func sealWithGroupKey(jpeg: Data, faceRegions: Data,
                                              groupKey: SymmetricKey, groupKeyVersionID: UUID) throws -> SealedBlob {
+        try sealWithGroupKey(plaintext: jpeg, faceRegions: faceRegions,
+                             groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+    }
+
+    /// Media-neutral seal: payload may be an already-obscured JPEG or a §11.2.1 `video-component-v1`
+    /// CBOR blob (never a raw MOV, never a flattened poster). Callers must not convert a movie into a
+    /// poster before sealing.
+    nonisolated static func sealWithGroupKey(plaintext: Data, faceRegions: Data,
+                                             groupKey: SymmetricKey, groupKeyVersionID: UUID) throws -> SealedBlob {
         // Fresh per-blob content key — one lock per published copy (PROTOCOL.md §11.3). Never reused.
         let contentKey = SymmetricKey(size: .bits256)
-        let ciphertext = try BlobCrypto.seal(jpeg, with: contentKey)
+        let ciphertext = try BlobCrypto.seal(plaintext, with: contentKey)
         let wrapped = try BlobCrypto.wrap(contentKey, under: groupKey)
         // The sidecar is sealed under the GROUP key, not the per-blob key, so any member can re-blur a
         // withdrawn child without first obtaining the per-blob key (PROTOCOL.md §11.3 monotone-region rule).

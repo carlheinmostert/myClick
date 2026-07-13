@@ -10,6 +10,20 @@ import UniformTypeIdentifiers
 @MainActor
 final class StreamWave3Tests: XCTestCase {
 
+    /// Hermetic baseline (mirrors `StreamViewModelViewTimeTests`). The VM seeds EVERY persisted Stream display
+    /// filter + side from `AppSettings` in `init`, and several tests here (e.g. `test_activeFilterToggleCount`)
+    /// FLIP + PERSIST those filters through their `didSet`. Without this reset an alphabetically-earlier test
+    /// leaks `heartFilterOn` / `unseenFilterOn` / `showHiddenPhotos` == true into the `bucketLabel` tests, whose
+    /// fresh VM then starts filtered-to-EMPTY (heart on, nothing hearted ⇒ `visible == []`) and the label reads "".
+    override func setUpWithError() throws {
+        AppSettings.storeStreamSide(.inbound)
+        AppSettings.storeStreamHiddenClicks([])
+        AppSettings.storeStreamZoom(.feed)
+        AppSettings.storeStreamHeartFilter(false)
+        AppSettings.storeStreamUnseenFilter(false)
+        AppSettings.storeStreamShowHiddenPhotos(false)
+    }
+
     private var keep: Double { StreamSettings.keepThresholdSeconds }
 
     // MARK: Fixtures
@@ -106,11 +120,11 @@ final class StreamWave3Tests: XCTestCase {
                       "dates on different calendar days ⇒ multi-day")
     }
 
-    func test_bucketLabel_singleDayFeed_isUnprefixed_butCarriesSpanAndCount() async throws {
-        // A whole feed inside ONE calendar day: the cluster header is the real time range + count, no DAY TOKEN.
+    func test_bucketLabel_producesPeriodFormat_dayPeriodCount() async throws {
+        // The bucket header is now "<relative day> · <period> · <count>" — a day-period label, NOT a clock range.
         let click = UUID()
         let cal = Calendar.current
-        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8, minute: 52))!
+        let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8, minute: 52))!   // Morning
         let a = UUID(), b = UUID()
         let api = CountingFakeRelay(entries: [
             entry(a, click: click, at: base),
@@ -118,22 +132,20 @@ final class StreamWave3Tests: XCTestCase {
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore())
         await vm.load()
-        XCTAssertFalse(vm.feedSpansMultipleDays, "the whole feed is within one day")
         let label = vm.bucketLabel(vm.visible)
-        // The honest cluster label carries the REAL span + count, e.g. "8:52am–8:53am · 2 photos".
-        XCTAssertTrue(label.contains("–"), "a multi-photo cluster shows its real time range: \(label)")
-        XCTAssertTrue(label.contains("2 photos"), "a multi-photo cluster shows its count: \(label)")
-        // A single-day feed carries NO day token — i.e. no "Today"/"Yesterday"/weekday prefix before the range.
-        XCTAssertFalse(label.contains("Today"), "a single-day feed's header carries no day token: \(label)")
-        XCTAssertFalse(label.hasPrefix("Yesterday"), "no day-token prefix on a single-day feed: \(label)")
+        let parts = label.components(separatedBy: " · ")
+        XCTAssertEqual(parts.count, 3, "period header is '<day> · <period> · <count>': \(label)")
+        XCTAssertEqual(parts[1], "Morning", "the 08:52 bucket is Morning: \(label)")
+        XCTAssertEqual(parts[2], "2 photos", "plural count, no clock range: \(label)")
+        XCTAssertFalse(label.contains("–"), "the period label carries NO time range: \(label)")
     }
 
-    func test_bucketLabel_multiDayFeed_prefixesDay() async throws {
-        // A feed spanning two calendar days: a single-photo cluster header gains its day-token prefix.
+    func test_bucketLabel_singlePhotoBucket_isSingularWithItsPeriod() async throws {
+        // A single-photo bucket reads its own photo's period with a singular count.
         let click = UUID()
         let cal = Calendar.current
-        let day1 = cal.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 9))!
-        let day2 = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 11))!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 9))!    // Morning
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 19))!   // Evening
         let a = UUID(), b = UUID()
         let api = CountingFakeRelay(entries: [
             entry(a, click: click, at: day2),
@@ -141,12 +153,106 @@ final class StreamWave3Tests: XCTestCase {
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore())
         await vm.load()
-        XCTAssertTrue(vm.feedSpansMultipleDays, "the feed spans two calendar days")
-        // The single-photo cluster for `a` is sub-day; on a multi-day feed it must carry a day-token prefix
-        // (the "·" middot separator joins the day token to the time).
         let label = vm.bucketLabel([vm.visible.first { $0.id == a }!])
-        XCTAssertTrue(label.contains("·"),
-                      "a multi-day feed's single-photo header carries a day-token prefix: \(label)")
+        let parts = label.components(separatedBy: " · ")
+        XCTAssertEqual(parts.count, 3, "period header shape '<day> · <period> · <count>': \(label)")
+        XCTAssertEqual(parts[1], "Evening", "the 19:00 photo is Evening: \(label)")
+        XCTAssertEqual(parts[2], "1 photo", "a single-photo bucket is singular: \(label)")
+    }
+
+
+    // MARK: - X20 — Stream filter / Clicks constraint counters
+
+    func test_activeFilterToggleCount_countsHeartUnseenShowHidden() async throws {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        await vm.load()
+        XCTAssertEqual(vm.activeFilterToggleCount, 0)
+        XCTAssertFalse(vm.streamViewConstrained)
+        vm.heartFilterOn = true
+        XCTAssertEqual(vm.activeFilterToggleCount, 1)
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.activeFilterToggleCount, 2)
+        vm.showHiddenPhotos = true
+        XCTAssertEqual(vm.activeFilterToggleCount, 3)
+        XCTAssertTrue(vm.streamViewConstrained)
+    }
+
+    func test_clearAllStreamConstraints_resetsFilters() async throws {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        await vm.load()
+        vm.heartFilterOn = true
+        vm.unseenFilterOn = true
+        vm.showHiddenPhotos = true
+        vm.clearAllStreamConstraints()
+        XCTAssertFalse(vm.heartFilterOn)
+        XCTAssertFalse(vm.unseenFilterOn)
+        XCTAssertFalse(vm.showHiddenPhotos)
+        XCTAssertFalse(vm.streamViewConstrained)
+    }
+
+    // MARK: - X50 — filter-chip PREVIEW COUNTS (how many each filter would surface)
+
+    func test_filterPreviewCounts_matchActualFilteredResults_andScopeOutHiddenClicks() async throws {
+        // A real display cache so the hide + heart persist paths run end-to-end (they require a cached blob).
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("x50-counts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+
+        let clickA = UUID()          // stays visible
+        let clickB = UUID()          // gets hidden via its Click pill
+        let now = Date()
+        // Four inbound photos. Under the visible clickA: a1 stays plain-unseen, a2 will be hearted, a3 will be
+        // hidden. Under the HIDDEN clickB: b1 is plain-unseen but entirely OUT OF SCOPE once the pill is off.
+        let a1 = UUID(), a2 = UUID(), a3 = UUID(), b1 = UUID()
+        let jpeg = try tinyJPEG()
+        for id in [a1, a2, a3, b1] {
+            try cache.store(blobID: id, displayJPEG: jpeg, expiresAt: now.addingTimeInterval(3600), version: 0)
+        }
+        let api = CountingFakeRelay(entries: [
+            entry(a1, click: clickA, at: now.addingTimeInterval(-10)),
+            entry(a2, click: clickA, at: now.addingTimeInterval(-20)),
+            entry(a3, click: clickA, at: now.addingTimeInterval(-30)),
+            entry(b1, click: clickB, at: now.addingTimeInterval(-40)),
+        ], plaintext: jpeg)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.visible.count, 4, "all four inbound photos load unfiltered")
+
+        // Arrange marks: heart a2, hide a3, hide the whole clickB.
+        vm.lovePhoto(a2)             // a2 hearted ⇒ not unseen
+        vm.hidePhoto(a3)             // a3 hidden  ⇒ not unseen; revealed only by Show Hidden
+        vm.toggleHidden(clickB)      // clickB pill off ⇒ b1 out of scope entirely
+        XCTAssertTrue(vm.effectiveHearted(a2))
+        XCTAssertTrue(vm.isPhotoHidden(a3))
+        XCTAssertTrue(vm.isHidden(clickB))
+        XCTAssertEqual(vm.visible.count, 2, "baseline scope = clickA minus the hidden a3 ⇒ {a1, a2}")
+
+        // HEART — the badge equals what the Heart filter actually surfaces (a2).
+        vm.heartFilterOn = true
+        XCTAssertEqual(vm.visible.count, 1, "Heart-only surfaces the one hearted, non-hidden photo")
+        XCTAssertEqual(vm.heartFilterPreviewCount, vm.visible.count, "Heart badge == actual Heart result")
+        XCTAssertEqual(vm.heartFilterPreviewCount, 1)
+        vm.heartFilterOn = false
+
+        // UNSEEN — the badge equals what the Unseen filter surfaces (a1), and it SCOPES OUT the hidden Click, so
+        // it is strictly LESS than `inboundUnseenCount` (which still counts b1 for the app-icon / peanut rollup).
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.visible.count, 1, "Unseen-only surfaces the one in-scope unseen photo")
+        XCTAssertEqual(vm.unseenFilterPreviewCount, vm.visible.count, "Unseen badge == actual Unseen result")
+        XCTAssertEqual(vm.unseenFilterPreviewCount, 1)
+        vm.unseenFilterOn = false
+        XCTAssertEqual(vm.inboundUnseenCount, 2, "the rollup still counts b1 under the hidden Click…")
+        XCTAssertLessThan(vm.unseenFilterPreviewCount, vm.inboundUnseenCount,
+                          "…but the chip preview scopes it out — the X50 fix (was inboundUnseenCount)")
+
+        // SHOW HIDDEN — the badge equals the number it REVEALS == visible(on) − visible(off) == the one hidden a3.
+        let offCount = vm.visible.count
+        vm.showHiddenPhotos = true
+        let onCount = vm.visible.count
+        vm.showHiddenPhotos = false
+        XCTAssertEqual(vm.showHiddenFilterPreviewCount, onCount - offCount,
+                       "Show Hidden badge == how many hidden photos it reveals")
+        XCTAssertEqual(vm.showHiddenFilterPreviewCount, 1, "exactly the one hidden a3 (b1 stays out of scope)")
     }
 
     // MARK: - Item 6 — the heart LEVEL is identical between the grid and Focus

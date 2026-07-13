@@ -34,6 +34,9 @@ struct LightTableFrame: Identifiable {
     /// not limited to this provenance set — blur handles missing keys at delivery.
     /// Empty for a legacy or a zero-Click (solo / Normal-Mode) capture.
     var contributingClickIDs: [UUID]
+    /// The persisted capture/import mode. Optional because legacy pocket records did not carry it; the
+    /// provenance presentation omits an unknown mode instead of making one up.
+    var mode: String?
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy). Surfaced from
     /// the sidecar so the session's per-photo style map survives a relaunch.
     var styleToken: String?
@@ -44,26 +47,55 @@ struct LightTableFrame: Identifiable {
     /// The durable pre-develop edit op-list (ADR-0035), seeded from the sidecar on load so undo
     /// depth survives relaunch. Runtime checkpoints are NOT held on the frame.
     var editOps: [EditOp]
+    /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
+    /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
+    var isVideo: Bool
+    /// Whether this video frame is a Live Photo (#669) — key-photo loupe control + Live develop path.
+    var isLivePhoto: Bool
+    /// Loupe key-photo time on the obscured render movie (nil = default full-res shutter / t=0).
+    var keyPhotoTimeSeconds: Double?
+    /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
+    var keyPhotoIsFullResShutter: Bool
+    /// Pass-1 track timeline for video corrections / Show-anyway (#669). Nil for stills.
+    var videoTracks: VideoTrackTimeline?
+
+    /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
+    /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
+    /// `.undecided` (the poster + render movie now exist).
+    var isRendering: Bool { state == .rendering }
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
         contributingClickIDs = item.clickRefs ?? []
+        mode = item.mode
         styleToken = item.styleToken
         dofApplied = item.dof
         editOps = item.editOps
+        isVideo = item.isVideo
+        isLivePhoto = item.isLivePhoto
+        keyPhotoTimeSeconds = item.keyPhotoTimeSeconds
+        keyPhotoIsFullResShutter = item.keyPhotoIsFullResShutter
+        videoTracks = item.videoTracks
     }
 
     #if DEBUG
     /// DEV-ONLY memberwise init for the camera-less sim rigs (e.g. `-TeleportSimDemo`), which need a frame with
     /// a known thumbnail + contributing Clicks WITHOUT a backing `PocketItem`. Never used by production.
-    init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], faces: [FaceRecord] = []) {
+    init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], mode: String? = nil,
+         styleToken: String? = nil, faces: [FaceRecord] = [], createdAt: Date = Date()) {
         self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
-        self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
+        self.createdAt = createdAt; self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
-        self.styleToken = nil
+        self.mode = mode
+        self.styleToken = styleToken
         self.dofApplied = false
         self.editOps = []
+        self.isVideo = false
+        self.isLivePhoto = false
+        self.keyPhotoTimeSeconds = nil
+        self.keyPhotoIsFullResShutter = true
+        self.videoTracks = nil
     }
     #endif
 
@@ -99,7 +131,8 @@ enum FaceBridge {
                    // Persist the removal flag (true ONLY when erased — nil otherwise, like name/personID) so an
                    // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
                    // them (Obscure Styles spec section 4.2).
-                   isRemoved: f.isRemoved ? true : nil)
+                   isRemoved: f.isRemoved ? true : nil,
+                   editorialReveal: f.editorialReveal ? true : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -115,6 +148,87 @@ enum FaceBridge {
                    // leaves obscured, fail-closed). Separate from the review `id` restored just above.
                    personID: r.personID,
                    // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
-                   isRemoved: r.isRemoved ?? false)
+                   isRemoved: r.isRemoved ?? false,
+                   editorialReveal: r.editorialReveal == true)
+    }
+}
+
+struct ProvenanceOverlaySummary: Equatable {
+    /// Exactly one disposition can win for a face. Removal wins first because an erased person is no longer
+    /// visible or obscured; then a still-present hidden face is obscured; then a visible match is kept.
+    private enum FaceDisposition { case kept, obscured, removed, uncounted }
+
+    let mode: String?
+    let style: String
+    let kept: Int
+    let obscured: Int
+    let removed: Int
+    let clickNames: [String]
+    let timestamp: Date
+
+    init(frame: LightTableFrame, clickName: (UUID) -> String?) {
+        switch frame.mode {
+        case ProvenanceStamp.Mode.capture.rawValue: mode = "Capture"
+        case ProvenanceStamp.Mode.import.rawValue: mode = "Import"
+        default: mode = nil
+        }
+        style = ObscureStyle.displayName(forToken: frame.styleToken ?? ProvenanceStamp.legacyStyleToken)
+        var keptCount = 0
+        var obscuredCount = 0
+        var removedCount = 0
+        for face in frame.faces {
+            switch Self.disposition(of: face) {
+            case .kept: keptCount += 1
+            case .obscured: obscuredCount += 1
+            case .removed: removedCount += 1
+            case .uncounted: break
+            }
+        }
+        kept = keptCount
+        obscured = obscuredCount
+        removed = removedCount
+        var seen = Set<UUID>()
+        clickNames = frame.contributingClickIDs.compactMap { id in
+            guard seen.insert(id).inserted else { return nil }
+            return clickName(id)
+        }
+        timestamp = frame.createdAt
+    }
+
+    private static func disposition(of face: FaceRecord) -> FaceDisposition {
+        if face.isRemoved == true { return .removed }
+        if face.isHidden { return .obscured }
+        if face.isMatch { return .kept }
+        return .uncounted
+    }
+
+    var accessibilityLabel: String {
+        var parts = [String]()
+        if let mode { parts.append(mode) }
+        parts += [style, "\(kept) kept", "\(obscured) obscured", "\(removed) removed"]
+        if !clickNames.isEmpty { parts.append(clickNames.joined(separator: ", ")) }
+        parts.append(timestamp.formatted(date: .abbreviated, time: .shortened))
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// The shared presentation gate used by both photo surfaces. Keeping the OFF decision and current-frame
+/// binding in a pure seam makes it impossible for strip and loupe to drift while remaining straightforward
+/// to test without inspecting SwiftUI implementation text.
+enum ProvenanceOverlayPresentation {
+    static func strip(isVisible: Bool, frame: LightTableFrame,
+                      clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+        summary(isVisible: isVisible, frame: frame, clickName: clickName)
+    }
+
+    static func loupe(isVisible: Bool, currentFrame: LightTableFrame,
+                      clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+        summary(isVisible: isVisible, frame: currentFrame, clickName: clickName)
+    }
+
+    private static func summary(isVisible: Bool, frame: LightTableFrame,
+                                clickName: (UUID) -> String?) -> ProvenanceOverlaySummary? {
+        guard isVisible else { return nil }
+        return ProvenanceOverlaySummary(frame: frame, clickName: clickName)
     }
 }

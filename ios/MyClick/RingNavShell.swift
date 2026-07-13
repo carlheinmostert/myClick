@@ -132,6 +132,14 @@ final class StreamHolder: ObservableObject {
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
 }
 
+/// Camera edge peanuts are only useful while the camera occupies a portrait-oriented screen. Keeping this
+/// predicate separate from the shell makes the visibility contract testable and lets hidden glyph clocks stop.
+enum RingCameraPeanutVisibility {
+    static func isVisible(onCamera: Bool, orientation: ViewfinderPhysicalOrientation) -> Bool {
+        onCamera && orientation == .portrait
+    }
+}
+
 struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
@@ -202,13 +210,20 @@ struct RingNavShell: View {
     /// slide over the camera; `.camera` is the untouched full-screen ROOT beneath them.
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
+    /// Freeze the overlay frame to the last GOOD glass size on LT open so a collapsing
+    /// Viewfinder cannot rewrite `model.deviceScreenSize` into a feedback loop with `.frame(width:)`.
+    @State private var frozenRingScreenSize: CGSize = .zero
 
     /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
     /// measures the device-true glass at its own full-bleed root and mirrors it to `model.deviceScreenSize`;
     /// that is correct on both the simulator and device. `UIScreen.main.bounds` is the last-resort fallback
     /// ONLY until the camera's first layout pass lands — it cannot be trusted as the primary source (it
     /// reported a phantom ~655pt width on a 402pt screen, inflating the whole ring overlay in build 957).
+    /// While LT is open we prefer `frozenRingScreenSize` (captured at bean tap) so collapse cannot reframe us.
     private var ringScreenSize: CGSize {
+        if frozenRingScreenSize.width > 1, frozenRingScreenSize.height > 1 {
+            return frozenRingScreenSize
+        }
         let s = model.deviceScreenSize
         return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
     }
@@ -245,6 +260,12 @@ struct RingNavShell: View {
     /// chips or `StreamGridCellMetadataBean`.
     private var streamPeanutHandlesVisible: Bool {
         surface == .stream && !streamHolder.model.streamBeansHidden
+    }
+
+    private var cameraPeanutHandlesVisible: Bool {
+        RingCameraPeanutVisibility.isVisible(
+            onCamera: surface == .camera,
+            orientation: model.physicalOrientation)
     }
 
     var body: some View {
@@ -307,7 +328,11 @@ struct RingNavShell: View {
                     // phantom ~655pt width on a 402pt screen, which INFLATED the whole overlay — build 957's bug);
                     // it is only the last-resort fallback before the camera's first layout pass lands.
                     .frame(width: ringScreenSize.width, height: ringScreenSize.height)
-                    .animation(crossAnimation, value: surface)
+                    // Do NOT spring-animate Surface.lightTable opens. `.animation(value: surface)`
+                    // still ran even when `cross(to:)` skipped `withAnimation`, sliding LightTableView in
+                    // over ~0.34s while remounting the overlay + peanut TimelineViews on the same turns.
+                    // Stream keeps the spring; LT opens under an explicit disablesAnimations transaction.
+                    .animation(surface == .lightTable ? nil : crossAnimation, value: surface)
                     .clipped()
                 }
             }
@@ -325,7 +350,24 @@ struct RingNavShell: View {
                 }
             }
             .onChange(of: surface) { _, newSurface in
-                applyOrientationGate(for: newSurface)
+                if newSurface == .lightTable {
+                    LightTableOpenTrace.begin("ring.surface.lightTable")
+                    Task { @MainActor in
+                        await Task.yield()
+                        applyOrientationGate(for: .lightTable)
+                        LightTableOpenTrace.checkpoint("orientationGate.deferred")
+                    }
+                } else {
+                    frozenRingScreenSize = .zero
+                    applyOrientationGate(for: newSurface)
+                    // Restart the camera when leaving LT (stopped on open so AVFoundation
+                    // cannot contend with LT first paint / preference loops).
+                    if newSurface == .camera {
+                        LightTableOpenTrace.note("camera.start.begin")
+                        model.start()
+                        LightTableOpenTrace.note("camera.start.done")
+                    }
+                }
                 if newSurface == .stream {
                     Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
                 }
@@ -454,9 +496,14 @@ struct RingNavShell: View {
         // directly, whose layout size ballooned to the scaled image (~655pt on a 402pt screen) and corrupted the
         // whole ring overlay — handles flew off-edge, surfaces spilled. NO `ignoresSafeArea` here: the overlay
         // layer is already pinned to the device-true screen, so a flexible `Color` covers it edge to edge.
+        //
+        // At rest on Light Table, skip the live-frame `Image` entirely — the camera is stopped on LT open
+        // and its last obscured frame is already a stable freeze, so there is nothing new to paint. Mid-drag
+        // still needs the freeze so the collapsing camera base stays covered while a surface is partly on screen.
         Color.black
             .overlay {
-                if let frame = model.displayImage {
+                let showFreezeImage = surface != .lightTable || dragTranslation != 0
+                if showFreezeImage, let frame = model.displayImage {
                     Image(decorative: frame, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFill()
@@ -542,16 +589,14 @@ struct RingNavShell: View {
     @ViewBuilder
     private var lightTablePanel: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            // Plain Color.black (NO ignoresSafeArea). The ring overlay is already
+            // full-bleed-pinned; ignoresSafeArea here collapses the live Viewfinder root
+            // (build 954) and fed the deviceScreenSize ↔ overlay.frame feedback hang.
+            Color.black
             if let session = model.lightTable {
-                // The SAME REAL Light Table session the camera's ViewfinderView owns (`model.lightTable`) — the
-                // founder's ACTUAL captures appear here. NOW FULLY WIRED to PARITY with the camera's own mount
-                // (it was a minimal prototype init before, so develop/publish/import didn't work): the live
-                // publish context (so a downward flick seals + uploads through the real relay), the device-true
-                // safe area + size mirrored off the camera root (so the loupe lays out correctly on device), the
-                // mic toggle, the glyph rotation (landscape), and the Mode B import handler. Identical to
-                // `ViewfinderView`'s showReview mount — the ring's Light Table is no longer a half-wired stub.
                 LightTableView(session: session,
+                               // Camera is stopped on LT open — last obscured frame is a stable freeze
+                               // (no per-frame displayImage republish storm into LT layout).
                                liveFrame: model.displayImage,
                                saver: PhotoLibrarySaver(),
                                publishContext: PublishContext.live(
@@ -568,7 +613,7 @@ struct RingNavShell: View {
                                    pocket: model.pocketStore),
                                streamingClickIDs: model.streamingClickIDs,
                                deviceSafeArea: model.deviceSafeArea,
-                               deviceScreenSize: model.deviceScreenSize,
+                               deviceScreenSize: ringScreenSize.width > 1 ? ringScreenSize : model.deviceScreenSize,
                                processingCount: model.processingCount,
                                micEnabled: settings.micEnabled,
                                onMicToggle: { settings.micEnabled.toggle() },
@@ -583,12 +628,14 @@ struct RingNavShell: View {
                                onCancelImport: { model.cancelImport() },
                                // K36b: the myClick + Settings controls ride the Light Table pill too, reachable
                                // independent of surface. Same builder as the Stream panel above.
-                               systemControls: ringSystemControls)
+                               systemControls: ringSystemControls,
+                               // X29 — Hub / Settings / offline dialogs cover LT; silence strip face taps.
+                               externalModalPresented: showHub || showSettings || showOfflineOptions)
             } else {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
                 // same fail-soft state the camera shows. Calm placeholder, never a crash.
-                Color.black.ignoresSafeArea()
-                    .overlay(Text("Light Table unavailable").foregroundStyle(.white.opacity(0.6)))
+                Text("Light Table unavailable")
+                    .foregroundStyle(.white.opacity(0.6))
             }
         }
     }
@@ -618,18 +665,22 @@ struct RingNavShell: View {
                              count: inboundUnseenCount,
                              label: "Open the Stream",
                              identifier: "ring-handle-camera-to-stream",
-                             active: surface == .camera) { cross(to: .stream) },
+                             active: cameraPeanutHandlesVisible) { cross(to: .stream) },
                 alignment: .leading,
-                visible: surface == .camera
+                visible: cameraPeanutHandlesVisible
             )
             handleOnly(
                 PeanutHandle(edge: .trailing, destination: .lightTable,
                              count: lightTableReviewCount,
                              label: "Open the Light Table",
                              identifier: "ring-handle-camera-to-lighttable",
-                             active: surface == .camera) { cross(to: .lightTable) },
+                             active: cameraPeanutHandlesVisible) {
+                                 // X38 — FIRST line of the bean tap, before any navigation.
+                                 LightTableOpenTrace.tapFired("ring-handle-camera-to-lighttable")
+                                 cross(to: .lightTable)
+                             },
                 alignment: .trailing,
-                visible: surface == .camera
+                visible: cameraPeanutHandlesVisible
             )
 
             handleOnly(
@@ -645,7 +696,10 @@ struct RingNavShell: View {
                              count: lightTableReviewCount,
                              label: "Wrap to the Light Table",
                              identifier: "ring-handle-stream-to-lighttable",
-                             active: streamPeanutHandlesVisible) { wrap(to: .lightTable) },
+                             active: streamPeanutHandlesVisible) {
+                                 LightTableOpenTrace.tapFired("ring-handle-stream-to-lighttable")
+                                 wrap(to: .lightTable)
+                             },
                 alignment: .leading,
                 visible: streamPeanutHandlesVisible,
                 edgeInset: streamWrapHandleLeadingInset
@@ -729,6 +783,10 @@ struct RingNavShell: View {
     /// transaction, so a tap or a committed drag both resolve through the one smooth slide (the per-surface
     /// offsets recompute against the new `surface` and the spring interpolates them).
     private func cross(to target: Surface) {
+        if target == .lightTable {
+            openLightTable(reason: "bean.cross")
+            return
+        }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -739,9 +797,43 @@ struct RingNavShell: View {
     /// offsets, so changing it animates the destination in from its off-screen rest position; the quick spring
     /// keeps it smooth (a cross-fade-feeling jump rather than a slow multi-screen sweep).
     private func wrap(to target: Surface) {
+        if target == .lightTable {
+            openLightTable(reason: "bean.wrap")
+            return
+        }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
+        }
+    }
+
+    /// Open the Light Table surface: flip to LT with animations disabled, freeze glass size,
+    /// pause preview publishes immediately, and defer the camera stop. LightTableView mounts
+    /// directly (no deferral stub). No peanut matched-geometry teleport on the ring path
+    /// (handles are opacity tabs only); the underlying republish + size-feedback loops are
+    /// fixed in committed code, so the glass-freeze + preview-pause + deferred stop are all
+    /// that is needed for a prompt, freeze-free open.
+    private func openLightTable(reason: String) {
+        LightTableOpenTrace.begin(reason)
+        // Freeze BEFORE remount so a collapsing Viewfinder cannot rewrite the overlay frame.
+        let glass = ringScreenSize
+        frozenRingScreenSize = glass
+        LightTableOpenTrace.checkpoint("glass.frozen.\(Int(glass.width))x\(Int(glass.height))")
+        // Stop feeding @Published displayImage on this turn (no AV teardown yet).
+        model.pausePreviewPublishing()
+        LightTableOpenTrace.checkpoint("preview.publish.paused")
+        var txn = Transaction()
+        txn.disablesAnimations = true
+        withTransaction(txn) {
+            surface = .lightTable
+            dragTranslation = 0
+        }
+        // Stop AVFoundation after the surface commit — sync stop on the bean-tap turn contended with paint.
+        Task { @MainActor in
+            await Task.yield()
+            LightTableOpenTrace.checkpoint("camera.stop.begin")
+            model.stop()
+            LightTableOpenTrace.checkpoint("camera.stop.done")
         }
     }
 
@@ -768,10 +860,10 @@ struct RingNavShell: View {
 // SHAPE (founder's pick, replacing the peanut): a vertical HALF-ROUNDED TAB. WIDENED ~50% (#15) to W = 3R
 // (≈60pt) by H = 4.8R (≈96pt) so it fits a THREE-DIGIT notification count AND a slightly bigger destination
 // icon. Rounded (radius `cornerRadius` = 21pt, scaled with the widen) ONLY on the VISIBLE (inner) corners; the
-// screen-edge corners stay square so the tab sits flush against the edge. A thin hairline stroke, filled with
-// translucent neutral chrome that reads over the live camera (monochrome, matching CameraStreamShell's
-// EdgeHandle: ~black 0.34 fill + white 0.28 hairline, white glyph). The legacy `PeanutShape` (below) is
-// retained for comparison but no longer mounted.
+// screen-edge corners stay square so the tab sits flush against the edge. The shared floating-tools glass
+// modifier supplies the same accessibility-aware material/wash/stroke as the toolbar, including its opaque
+// Reduce Transparency fallback and compact-control shadow. The legacy `PeanutShape` (below) is retained for
+// comparison but no longer mounted.
 //
 // CONTENTS:
 //   - TOP lobe: a DESTINATION glyph (camera = SF "camera", light table = SF "rectangle.stack"), at 18pt
@@ -864,10 +956,6 @@ struct PeanutHandle: View {
     /// corners are rounded; the screen-edge corners stay square so the tab sits flush to the edge. Scaled with
     /// the ~50% widen (#15: was 14pt) so the rounding stays proportional to the bigger tab.
     static let cornerRadius: CGFloat = 21
-    /// Fill + hairline chrome (monochrome, matched to EdgeHandle).
-    static let fillOpacity: Double = 0.34
-    static let hairlineOpacity: Double = 0.28
-    static let hairlineWidth: CGFloat = 1
 
     /// REVEAL: the fraction of the handle width that is pushed OFF the screen edge at rest. 0.45 off => 55%
     /// visible (the founder's tuned reveal). The SAME magnitude is used on both edges (mirrored sign), so the
@@ -985,13 +1073,9 @@ struct PeanutHandle: View {
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .topLeading) {
-                tabShape()
-                    .fill(Color.black.opacity(Self.fillOpacity))
-                    .overlay(
-                        tabShape()
-                            .stroke(Color.white.opacity(Self.hairlineOpacity), lineWidth: Self.hairlineWidth)
-                    )
+                Color.clear
                     .frame(width: shapeWidth, height: shapeHeight)
+                    .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
 
                 // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
                 // visible edge — so a left handle and a right handle are exact mirror images. The STREAM

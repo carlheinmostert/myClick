@@ -1,0 +1,841 @@
+import CryptoKit
+import Foundation
+
+/// PROTOCOL §11.2 / §11.2.1 Stream envelope seal/open.
+///
+/// Derives `K_payload` / `K_sidecar` / `K_stream_wrap` via HKDF, authenticates with exact
+/// `ENCODE` AAD, and emits `stream-envelope-v1` + `sidecar-envelope-v1` + `stream-key-wrap-v1`.
+///
+/// Pre-production bridges (explicit, fail-loud — see ADR-0038):
+/// - **Stream epoch bootstrap:** `K_stream_epoch` is HKDF-derived from the Click group key under
+///   a dedicated info label. PROTOCOL §6.2.2 requires an independent random epoch key + recipient
+///   wraps; this bootstrap is **not** history-excluding. Real §6.2.2 must land before production.
+/// - **Transport binding:** current deliver RPC lacks full `delivery-record-v1`, so the wrap
+///   bytes carry a cleartext binding map beside `stream-key-wrap-v1` so the recipient can
+///   reconstruct AAD. Crypto remains AAD-bound; the binding is not secret (same fields the
+///   delivery record will eventually return).
+///
+/// New still **and** video publishes share this plane (`media-kind` 0 / 1). Legacy BlobCrypto
+/// publish is closed for Stream; receive may still open pre-break BlobCrypto stills until the
+/// destructive §11.2.1 wipe.
+enum StreamEnvelopeCrypto {
+
+    /// Deployment world id (public, immutable). Pre-production constant until multi-world exists.
+    static let worldID = UUID(uuidString: "a1b2c3d4-e5f6-4789-a012-3456789abcde")!
+
+    static let wireVersion: UInt32 = 1
+    static let publicationDomain = "myclick.stream.publication.v1"
+    static let payloadKeyInfo = "myclick.stream.payload-key.v1"
+    static let sidecarKeyInfo = "myclick.stream.sidecar-key.v1"
+    static let wrapKeyInfo = "myclick.stream.wrap-key.v1"
+    static let epochBootstrapInfo = "myclick.stream.epoch.bootstrap.v1"
+
+    static let maxPayloadCiphertext = 16_778_240
+    static let maxSidecarCiphertext = 8_912_896
+
+    enum Error: Swift.Error, Equatable, CustomStringConvertible {
+        case invalidRecord
+        case unsupportedVersion
+        case capExceeded
+        case authenticationFailed
+        case contextMismatch
+        case malformedTransport
+        case videoOnlyRequired
+        case stillOnlyRequired
+        case unsupportedMediaKind
+
+        var description: String {
+            switch self {
+            case .invalidRecord: return "Stream envelope record malformed"
+            case .unsupportedVersion: return "Stream envelope unsupported version"
+            case .capExceeded: return "Stream envelope ciphertext exceeds protocol cap"
+            case .authenticationFailed: return "Stream envelope AEAD authentication failed"
+            case .contextMismatch: return "Stream envelope bound context mismatch"
+            case .malformedTransport: return "Stream envelope transport wrap malformed"
+            case .videoOnlyRequired: return "Stream envelope open expected video media-kind"
+            case .stillOnlyRequired: return "Stream envelope open expected still media-kind"
+            case .unsupportedMediaKind: return "Stream envelope unsupported media-kind"
+            }
+        }
+    }
+
+    struct PublicationContext: Equatable {
+        let worldID: UUID
+        let clickID: UUID
+        let clientPublicationID: UUID
+        let publisherAccountID: UUID
+        let publisherDeviceID: UUID
+        let rootExpiresAt: UInt64
+        let consentEpoch: UInt64
+        let subjectTags: [UUID]
+        let subjectTagDigest: Data
+
+        init(
+            worldID: UUID = StreamEnvelopeCrypto.worldID,
+            clickID: UUID,
+            clientPublicationID: UUID,
+            publisherAccountID: UUID,
+            publisherDeviceID: UUID,
+            rootExpiresAt: UInt64,
+            consentEpoch: UInt64,
+            subjectTags: [UUID]
+        ) throws {
+            self.worldID = worldID
+            self.clickID = clickID
+            self.clientPublicationID = clientPublicationID
+            self.publisherAccountID = publisherAccountID
+            self.publisherDeviceID = publisherDeviceID
+            self.rootExpiresAt = rootExpiresAt
+            self.consentEpoch = consentEpoch
+            let sorted = try Self.sortedUniqueTags(subjectTags)
+            self.subjectTags = sorted
+            self.subjectTagDigest = Self.digest(tags: sorted)
+        }
+
+        var baseAAD: Data {
+            Canonical.encode([
+                Data(publicationDomain.utf8),
+                Canonical.u32(wireVersion),
+                Canonical.uuidBytes(worldID),
+                Canonical.uuidBytes(clickID),
+                Canonical.uuidBytes(clientPublicationID),
+                Canonical.uuidBytes(publisherAccountID),
+                Canonical.uuidBytes(publisherDeviceID),
+                Canonical.u64(rootExpiresAt),
+                Canonical.u64(consentEpoch),
+                subjectTagDigest,
+            ])
+        }
+
+        var payloadAAD: Data {
+            Canonical.encode([baseAAD, Data("payload".utf8)])
+        }
+
+        func sidecarAAD(mediaDigest: Data, sidecarDigest: Data) -> Data {
+            Canonical.encode([baseAAD, Data("sidecar".utf8), mediaDigest, sidecarDigest])
+        }
+
+        func wrapAAD(streamEpochID: UUID, streamEpochGeneration: UInt32, groupKeyVersionID: UUID) -> Data {
+            Canonical.encode([
+                baseAAD,
+                Data("key-wrap".utf8),
+                Canonical.uuidBytes(streamEpochID),
+                Canonical.u32(streamEpochGeneration),
+                Canonical.uuidBytes(groupKeyVersionID),
+            ])
+        }
+
+        private static func sortedUniqueTags(_ tags: [UUID]) throws -> [UUID] {
+            guard tags.count <= 256 else { throw Error.invalidRecord }
+            let pairs = tags.map { ($0, Canonical.uuidBytes($0)) }
+                .sorted { $0.1.lexicographicallyPrecedes($1.1) }
+            for (a, b) in zip(pairs, pairs.dropFirst()) where a.1 == b.1 {
+                throw Error.invalidRecord
+            }
+            return pairs.map(\.0)
+        }
+
+        private static func digest(tags: [UUID]) -> Data {
+            var input = Canonical.u32(UInt32(tags.count))
+            for tag in tags { input.append(Canonical.uuidBytes(tag)) }
+            return Data(SHA256.hash(data: input))
+        }
+    }
+
+    struct SealedPublication: Equatable {
+        /// `stream-envelope-v1` CBOR — uploaded to the blob bucket.
+        let payloadEnvelope: Data
+        /// Transport-packaged wrap (binding + `stream-key-wrap-v1`) — RPC `wrapped_blob_key_b64`.
+        let transportWrap: Data
+        /// `sidecar-envelope-v1` CBOR — RPC `face_regions_ciphertext_b64`.
+        let sidecarEnvelope: Data
+        let groupKeyVersionID: UUID
+        let clientPublicationID: UUID
+        let streamEpochID: UUID
+        let streamEpochGeneration: UInt32
+    }
+
+    struct OpenedPublication: Equatable {
+        let context: PublicationContext
+        let mediaKind: UInt64
+        let mediaComponentCBOR: Data
+        let sidecarCBOR: Data
+        let mediaDigest: Data
+        let sidecarDigest: Data
+        /// The COMPLETE provenance stamp token the PUBLISHER sealed inside this payload (ADR-0040 §2.4) — the
+        /// accountable photographer's `ProvenanceStamp.encode()` JSON, decrypted from the payload manifest with
+        /// the Click group key. The recipient bakes it VERBATIM into their Download (never re-derives it). `nil`
+        /// for a payload sealed before this field (backward-tolerant, additive) — develops with no stamp rather
+        /// than attributing the copy to the recipient.
+        let provenanceToken: String?
+    }
+
+    // MARK: - Key derivation
+
+    static func derivePayloadKey(blobKey: SymmetricKey, context: PublicationContext) -> SymmetricKey {
+        let salt = Data(SHA256.hash(data: Canonical.encode([
+            Canonical.uuidBytes(context.worldID),
+            Canonical.uuidBytes(context.clickID),
+            Canonical.uuidBytes(context.clientPublicationID),
+        ])))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: blobKey,
+            salt: salt,
+            info: Data(payloadKeyInfo.utf8),
+            outputByteCount: 32)
+    }
+
+    static func deriveSidecarKey(blobKey: SymmetricKey, context: PublicationContext) -> SymmetricKey {
+        let salt = Data(SHA256.hash(data: Canonical.encode([
+            Canonical.uuidBytes(context.worldID),
+            Canonical.uuidBytes(context.clickID),
+            Canonical.uuidBytes(context.clientPublicationID),
+        ])))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: blobKey,
+            salt: salt,
+            info: Data(sidecarKeyInfo.utf8),
+            outputByteCount: 32)
+    }
+
+    static func deriveWrapKey(
+        streamEpochKey: SymmetricKey,
+        context: PublicationContext,
+        streamEpochID: UUID,
+        streamEpochGeneration: UInt32,
+        groupKeyVersionID: UUID
+    ) -> SymmetricKey {
+        let salt = Data(SHA256.hash(data: Canonical.encode([
+            Canonical.uuidBytes(context.worldID),
+            Canonical.uuidBytes(context.clickID),
+            Canonical.uuidBytes(streamEpochID),
+            Canonical.u32(streamEpochGeneration),
+            Canonical.uuidBytes(context.clientPublicationID),
+            Canonical.uuidBytes(groupKeyVersionID),
+        ])))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: streamEpochKey,
+            salt: salt,
+            info: Data(wrapKeyInfo.utf8),
+            outputByteCount: 32)
+    }
+
+    /// Pre-production bootstrap: derive `K_stream_epoch` from the Click group key.
+    static func bootstrapStreamEpochKey(
+        groupKey: SymmetricKey,
+        worldID: UUID = worldID,
+        clickID: UUID,
+        streamEpochID: UUID
+    ) -> SymmetricKey {
+        let salt = Data(SHA256.hash(data: Canonical.encode([
+            Canonical.uuidBytes(worldID),
+            Canonical.uuidBytes(clickID),
+            Canonical.uuidBytes(streamEpochID),
+        ])))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: groupKey,
+            salt: salt,
+            info: Data(epochBootstrapInfo.utf8),
+            outputByteCount: 32)
+    }
+
+    /// Bootstrap epoch id = Click id (one epoch per Click until real §6.2.2 rotation).
+    static func bootstrapStreamEpochID(forClick clickID: UUID) -> UUID { clickID }
+
+    /// Stable publisher-device UUID from an identity public key (RFC variant bits set).
+    static func deviceID(fromIdentityPublicKey x963: Data) -> UUID {
+        var digest = Data(SHA256.hash(data: Data("myclick.stream.device-id.v1".utf8) + x963))
+        var bytes = [UInt8](digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    // MARK: - Seal / open
+
+    /// Seal a still publication: media-manifest (kind=still) + observation-sidecar under HKDF keys.
+    ///
+    /// `provenanceToken` (ADR-0040 §2.4) is the accountable photographer's COMPLETE provenance stamp token,
+    /// assembled at PUBLISH and sealed INSIDE the payload manifest (`K_payload`, AAD-bound) alongside the media
+    /// component — never a plaintext relay field, so the blind relay never reads it. `nil` omits it (additive).
+    static func sealStill(
+        context: PublicationContext,
+        stillComponentCBOR: Data,
+        observationSidecarCBOR: Data,
+        groupKey: SymmetricKey,
+        groupKeyVersionID: UUID,
+        provenanceToken: String? = nil,
+        blobKey: SymmetricKey = SymmetricKey(size: .bits256),
+        payloadNonce: Data? = nil,
+        sidecarNonce: Data? = nil,
+        wrapNonce: Data? = nil
+    ) throws -> SealedPublication {
+        let mediaDigest = try mediaDigest(fromStillComponent: stillComponentCBOR)
+        return try sealPublication(
+            context: context,
+            mediaKind: 0,
+            mediaDigest: mediaDigest,
+            componentCBOR: stillComponentCBOR,
+            observationSidecarCBOR: observationSidecarCBOR,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: provenanceToken,
+            blobKey: blobKey,
+            payloadNonce: payloadNonce,
+            sidecarNonce: sidecarNonce,
+            wrapNonce: wrapNonce)
+    }
+
+    /// Seal a video publication: media-manifest (kind=video) + observation-sidecar-video under HKDF keys.
+    ///
+    /// `provenanceToken` (ADR-0040 §2.4): see `sealStill` — the photographer's stamp sealed inside the payload
+    /// manifest, alongside the video component, so it rides E2EE to Click members and never to the relay.
+    static func sealVideo(
+        context: PublicationContext,
+        videoComponentCBOR: Data,
+        observationSidecarCBOR: Data,
+        groupKey: SymmetricKey,
+        groupKeyVersionID: UUID,
+        provenanceToken: String? = nil,
+        blobKey: SymmetricKey = SymmetricKey(size: .bits256),
+        payloadNonce: Data? = nil,
+        sidecarNonce: Data? = nil,
+        wrapNonce: Data? = nil
+    ) throws -> SealedPublication {
+        let mediaDigest = try mediaDigest(fromVideoComponent: videoComponentCBOR)
+        return try sealPublication(
+            context: context,
+            mediaKind: 1,
+            mediaDigest: mediaDigest,
+            componentCBOR: videoComponentCBOR,
+            observationSidecarCBOR: observationSidecarCBOR,
+            groupKey: groupKey,
+            groupKeyVersionID: groupKeyVersionID,
+            provenanceToken: provenanceToken,
+            blobKey: blobKey,
+            payloadNonce: payloadNonce,
+            sidecarNonce: sidecarNonce,
+            wrapNonce: wrapNonce)
+    }
+
+    /// Open any v1 Stream envelope (still or video). Fail-loud on unknown kind.
+    static func openPublication(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let transport = try decodeTransportWrap(transportWrap)
+        let context = transport.context
+        let streamEpochKey = bootstrapStreamEpochKey(
+            groupKey: groupKey,
+            worldID: context.worldID,
+            clickID: context.clickID,
+            streamEpochID: transport.streamEpochID)
+        let kWrap = deriveWrapKey(
+            streamEpochKey: streamEpochKey,
+            context: context,
+            streamEpochID: transport.streamEpochID,
+            streamEpochGeneration: transport.streamEpochGeneration,
+            groupKeyVersionID: transport.groupKeyVersionID)
+        let blobKey = try openKeyWrap(
+            transport.keyWrap,
+            wrapKey: kWrap,
+            aad: context.wrapAAD(
+                streamEpochID: transport.streamEpochID,
+                streamEpochGeneration: transport.streamEpochGeneration,
+                groupKeyVersionID: transport.groupKeyVersionID))
+
+        let kPayload = derivePayloadKey(blobKey: blobKey, context: context)
+        let manifestPlain = try openEnvelope(
+            payloadEnvelope, key: kPayload, aad: context.payloadAAD, kind: .payload)
+        let parsed = try decodeMediaManifest(manifestPlain, expectedContext: context)
+        guard parsed.mediaKind == 0 || parsed.mediaKind == 1 else {
+            throw Error.unsupportedMediaKind
+        }
+
+        let kSidecar = deriveSidecarKey(blobKey: blobKey, context: context)
+        let sidecarPlain = try openEnvelope(
+            sidecarEnvelope,
+            key: kSidecar,
+            aad: context.sidecarAAD(mediaDigest: parsed.mediaDigest, sidecarDigest: parsed.sidecarDigest),
+            kind: .sidecar)
+        let actualSidecarDigest = Data(SHA256.hash(data: sidecarPlain))
+        guard actualSidecarDigest == parsed.sidecarDigest else { throw Error.contextMismatch }
+        guard case let .map(sideMap) = try DeterministicCBOR.decode(sidecarPlain),
+              case let .bstr(sideMediaDigest)? = sideMap[1],
+              sideMediaDigest == parsed.mediaDigest
+        else { throw Error.contextMismatch }
+
+        return OpenedPublication(
+            context: context,
+            mediaKind: parsed.mediaKind,
+            mediaComponentCBOR: parsed.componentCBOR,
+            sidecarCBOR: sidecarPlain,
+            mediaDigest: parsed.mediaDigest,
+            sidecarDigest: parsed.sidecarDigest,
+            // The photographer's stamp, decrypted from the payload manifest — baked VERBATIM by the recipient
+            // (ADR-0040 §2.4). Absent on a pre-field payload (additive/backward-tolerant), never a failure.
+            provenanceToken: parsed.provenanceToken)
+    }
+
+    static func openStill(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let opened = try openPublication(
+            payloadEnvelope: payloadEnvelope,
+            sidecarEnvelope: sidecarEnvelope,
+            transportWrap: transportWrap,
+            groupKey: groupKey)
+        guard opened.mediaKind == 0 else { throw Error.stillOnlyRequired }
+        return opened
+    }
+
+    static func openVideo(
+        payloadEnvelope: Data,
+        sidecarEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey
+    ) throws -> OpenedPublication {
+        let opened = try openPublication(
+            payloadEnvelope: payloadEnvelope,
+            sidecarEnvelope: sidecarEnvelope,
+            transportWrap: transportWrap,
+            groupKey: groupKey)
+        guard opened.mediaKind == 1 else { throw Error.videoOnlyRequired }
+        return opened
+    }
+
+    /// True when bucket bytes look like `stream-envelope-v1` (CBOR map), not legacy BlobCrypto combined.
+    static func looksLikeEnvelope(_ data: Data) -> Bool {
+        guard let first = data.first else { return false }
+        return (first >> 5) == 5
+    }
+
+    // MARK: - Shared seal
+
+    private static func sealPublication(
+        context: PublicationContext,
+        mediaKind: UInt64,
+        mediaDigest: Data,
+        componentCBOR: Data,
+        observationSidecarCBOR: Data,
+        groupKey: SymmetricKey,
+        groupKeyVersionID: UUID,
+        provenanceToken: String?,
+        blobKey: SymmetricKey,
+        payloadNonce: Data?,
+        sidecarNonce: Data?,
+        wrapNonce: Data?
+    ) throws -> SealedPublication {
+        let sidecarDigest = Data(SHA256.hash(data: observationSidecarCBOR))
+        let manifest = try encodeMediaManifest(
+            context: context,
+            mediaKind: mediaKind,
+            mediaDigest: mediaDigest,
+            sidecarDigest: sidecarDigest,
+            componentCBOR: componentCBOR,
+            provenanceToken: provenanceToken)
+
+        let streamEpochID = bootstrapStreamEpochID(forClick: context.clickID)
+        let streamEpochGeneration: UInt32 = 1
+        let streamEpochKey = bootstrapStreamEpochKey(
+            groupKey: groupKey, worldID: context.worldID, clickID: context.clickID, streamEpochID: streamEpochID)
+
+        let kPayload = derivePayloadKey(blobKey: blobKey, context: context)
+        let kSidecar = deriveSidecarKey(blobKey: blobKey, context: context)
+        let kWrap = deriveWrapKey(
+            streamEpochKey: streamEpochKey,
+            context: context,
+            streamEpochID: streamEpochID,
+            streamEpochGeneration: streamEpochGeneration,
+            groupKeyVersionID: groupKeyVersionID)
+
+        let payloadEnv = try sealEnvelope(
+            plaintext: manifest,
+            key: kPayload,
+            aad: context.payloadAAD,
+            kind: .payload,
+            nonce: payloadNonce)
+        let sidecarEnv = try sealEnvelope(
+            plaintext: observationSidecarCBOR,
+            key: kSidecar,
+            aad: context.sidecarAAD(mediaDigest: mediaDigest, sidecarDigest: sidecarDigest),
+            kind: .sidecar,
+            nonce: sidecarNonce)
+        let keyWrap = try sealKeyWrap(
+            blobKey: blobKey,
+            wrapKey: kWrap,
+            aad: context.wrapAAD(
+                streamEpochID: streamEpochID,
+                streamEpochGeneration: streamEpochGeneration,
+                groupKeyVersionID: groupKeyVersionID),
+            streamEpochID: streamEpochID,
+            streamEpochGeneration: streamEpochGeneration,
+            groupKeyVersionID: groupKeyVersionID,
+            nonce: wrapNonce)
+        let transport = try encodeTransportWrap(context: context, keyWrap: keyWrap,
+                                                streamEpochID: streamEpochID,
+                                                streamEpochGeneration: streamEpochGeneration,
+                                                groupKeyVersionID: groupKeyVersionID)
+
+        return SealedPublication(
+            payloadEnvelope: payloadEnv,
+            transportWrap: transport,
+            sidecarEnvelope: sidecarEnv,
+            groupKeyVersionID: groupKeyVersionID,
+            clientPublicationID: context.clientPublicationID,
+            streamEpochID: streamEpochID,
+            streamEpochGeneration: streamEpochGeneration)
+    }
+
+    // MARK: - Envelope AEAD
+
+    private enum EnvelopeKind {
+        case payload
+        case sidecar
+        var maxCiphertext: Int {
+            switch self {
+            case .payload: return maxPayloadCiphertext
+            case .sidecar: return maxSidecarCiphertext
+            }
+        }
+    }
+
+    private static func sealEnvelope(
+        plaintext: Data,
+        key: SymmetricKey,
+        aad: Data,
+        kind: EnvelopeKind,
+        nonce: Data?
+    ) throws -> Data {
+        let nonceData = try freshNonce(nonce)
+        let sealed = try AES.GCM.seal(
+            plaintext,
+            using: key,
+            nonce: try AES.GCM.Nonce(data: nonceData),
+            authenticating: aad)
+        guard sealed.ciphertext.count >= 1, sealed.ciphertext.count <= kind.maxCiphertext else {
+            throw Error.capExceeded
+        }
+        let map: [UInt64: DeterministicCBOR.Value] = [
+            0: .uint(1),
+            1: .bstr(nonceData),
+            2: .bstr(sealed.ciphertext),
+            3: .bstr(sealed.tag),
+        ]
+        return try DeterministicCBOR.encode(.map(map))
+    }
+
+    private static func openEnvelope(
+        _ data: Data,
+        key: SymmetricKey,
+        aad: Data,
+        kind: EnvelopeKind
+    ) throws -> Data {
+        guard case let .map(map) = try DeterministicCBOR.decode(data) else { throw Error.invalidRecord }
+        guard map.count == 4,
+              case let .uint(version)? = map[0], version == 1,
+              case let .bstr(nonce)? = map[1], nonce.count == 12,
+              case let .bstr(ciphertext)? = map[2],
+              ciphertext.count >= 1, ciphertext.count <= kind.maxCiphertext,
+              case let .bstr(tag)? = map[3], tag.count == 16
+        else { throw Error.invalidRecord }
+        do {
+            let box = try AES.GCM.SealedBox(
+                nonce: try AES.GCM.Nonce(data: nonce),
+                ciphertext: ciphertext,
+                tag: tag)
+            return try AES.GCM.open(box, using: key, authenticating: aad)
+        } catch {
+            throw Error.authenticationFailed
+        }
+    }
+
+    private static func sealKeyWrap(
+        blobKey: SymmetricKey,
+        wrapKey: SymmetricKey,
+        aad: Data,
+        streamEpochID: UUID,
+        streamEpochGeneration: UInt32,
+        groupKeyVersionID: UUID,
+        nonce: Data?
+    ) throws -> Data {
+        let nonceData = try freshNonce(nonce)
+        let keyBytes = blobKey.withUnsafeBytes { Data($0) }
+        let sealed = try AES.GCM.seal(
+            keyBytes,
+            using: wrapKey,
+            nonce: try AES.GCM.Nonce(data: nonceData),
+            authenticating: aad)
+        guard sealed.ciphertext.count == 32, sealed.tag.count == 16 else { throw Error.invalidRecord }
+        let map: [UInt64: DeterministicCBOR.Value] = [
+            0: .uint(1),
+            1: .bstr(Canonical.uuidBytes(streamEpochID)),
+            2: .uint(UInt64(streamEpochGeneration)),
+            3: .bstr(Canonical.uuidBytes(groupKeyVersionID)),
+            4: .bstr(nonceData),
+            5: .bstr(sealed.ciphertext),
+            6: .bstr(sealed.tag),
+        ]
+        return try DeterministicCBOR.encode(.map(map))
+    }
+
+    private static func openKeyWrap(_ data: Data, wrapKey: SymmetricKey, aad: Data) throws -> SymmetricKey {
+        guard case let .map(map) = try DeterministicCBOR.decode(data) else { throw Error.invalidRecord }
+        guard map.count == 7,
+              case let .uint(version)? = map[0], version == 1,
+              case let .bstr(nonce)? = map[4], nonce.count == 12,
+              case let .bstr(ciphertext)? = map[5], ciphertext.count == 32,
+              case let .bstr(tag)? = map[6], tag.count == 16
+        else { throw Error.invalidRecord }
+        do {
+            let box = try AES.GCM.SealedBox(
+                nonce: try AES.GCM.Nonce(data: nonce),
+                ciphertext: ciphertext,
+                tag: tag)
+            let keyBytes = try AES.GCM.open(box, using: wrapKey, authenticating: aad)
+            guard keyBytes.count == 32 else { throw Error.invalidRecord }
+            return SymmetricKey(data: keyBytes)
+        } catch {
+            throw Error.authenticationFailed
+        }
+    }
+
+    // MARK: - Manifest / transport
+
+    private static func encodeMediaManifest(
+        context: PublicationContext,
+        mediaKind: UInt64,
+        mediaDigest: Data,
+        sidecarDigest: Data,
+        componentCBOR: Data,
+        provenanceToken: String?
+    ) throws -> Data {
+        guard case let .map(component) = try DeterministicCBOR.decode(componentCBOR) else {
+            throw Error.invalidRecord
+        }
+        var map: [UInt64: DeterministicCBOR.Value] = [
+            0: .uint(1),
+            1: .uint(mediaKind),
+            2: .bstr(Canonical.uuidBytes(context.worldID)),
+            3: .bstr(Canonical.uuidBytes(context.clickID)),
+            4: .bstr(Canonical.uuidBytes(context.clientPublicationID)),
+            5: .bstr(Canonical.uuidBytes(context.publisherAccountID)),
+            6: .bstr(Canonical.uuidBytes(context.publisherDeviceID)),
+            7: .uint(context.rootExpiresAt),
+            8: .uint(context.consentEpoch),
+            9: .bstr(context.subjectTagDigest),
+            10: .bstr(mediaDigest),
+            11: .bstr(sidecarDigest),
+            12: .map(component),
+        ]
+        // ADR-0040 §2.4 — the photographer's provenance stamp, INSIDE the payload manifest (sealed under
+        // `K_payload`, AAD-bound). UTF-8 bytes in a `.bstr` (DeterministicCBOR has no text-string case). Key 13
+        // present ONLY when a token is supplied — additive, so a pre-field payload has exactly 13 entries and
+        // an old reader that ignores unknown keys is unaffected.
+        if let provenanceToken {
+            map[13] = .bstr(Data(provenanceToken.utf8))
+        }
+        return try DeterministicCBOR.encode(.map(map))
+    }
+
+    private struct ParsedManifest {
+        let mediaKind: UInt64
+        let mediaDigest: Data
+        let sidecarDigest: Data
+        let componentCBOR: Data
+        let provenanceToken: String?
+    }
+
+    private static func decodeMediaManifest(
+        _ data: Data,
+        expectedContext: PublicationContext
+    ) throws -> ParsedManifest {
+        guard case let .map(map) = try DeterministicCBOR.decode(data) else { throw Error.invalidRecord }
+        // 13 required fields (keys 0–12); the OPTIONAL provenance token is key 13, so accept 13 or 14 entries
+        // (additive/backward-tolerant — readers must not require the field, ADR-0040 §5).
+        guard map.count == 13 || map.count == 14,
+              case let .uint(schema)? = map[0], schema == 1,
+              case let .uint(kind)? = map[1],
+              case let .bstr(world)? = map[2], world == Canonical.uuidBytes(expectedContext.worldID),
+              case let .bstr(click)? = map[3], click == Canonical.uuidBytes(expectedContext.clickID),
+              case let .bstr(pub)? = map[4], pub == Canonical.uuidBytes(expectedContext.clientPublicationID),
+              case let .bstr(acct)? = map[5], acct == Canonical.uuidBytes(expectedContext.publisherAccountID),
+              case let .bstr(dev)? = map[6], dev == Canonical.uuidBytes(expectedContext.publisherDeviceID),
+              case let .uint(exp)? = map[7], exp == expectedContext.rootExpiresAt,
+              case let .uint(consent)? = map[8], consent == expectedContext.consentEpoch,
+              case let .bstr(tagDigest)? = map[9], tagDigest == expectedContext.subjectTagDigest,
+              case let .bstr(mediaDigest)? = map[10], mediaDigest.count == 32,
+              case let .bstr(sidecarDigest)? = map[11], sidecarDigest.count == 32,
+              case let .map(component)? = map[12]
+        else { throw Error.contextMismatch }
+        let componentCBOR = try DeterministicCBOR.encode(.map(component))
+        // Read the optional sealed provenance token (key 13). It rode inside the AEAD-authenticated manifest,
+        // so it is tamper-evident; a present-but-non-bstr / non-UTF-8 value decodes to nil rather than throwing
+        // (graceful "photographer not recorded", never "tampered" — ADR-0040 §5), and the recipient then
+        // develops without a stamp rather than attributing the copy to itself.
+        let provenanceToken: String?
+        if case let .bstr(tokenBytes)? = map[13] {
+            provenanceToken = String(data: tokenBytes, encoding: .utf8)
+        } else {
+            provenanceToken = nil
+        }
+        return ParsedManifest(
+            mediaKind: kind,
+            mediaDigest: mediaDigest,
+            sidecarDigest: sidecarDigest,
+            componentCBOR: componentCBOR,
+            provenanceToken: provenanceToken)
+    }
+
+    private static func mediaDigest(fromStillComponent componentCBOR: Data) throws -> Data {
+        let image = try StreamStillWire.decodeStillComponentJPEG(componentCBOR)
+        return Data(SHA256.hash(data: image))
+    }
+
+    private static func mediaDigest(fromVideoComponent componentCBOR: Data) throws -> Data {
+        let movie = try StreamVideoWire.decodeVideoComponentMovie(componentCBOR)
+        return Data(SHA256.hash(data: movie))
+    }
+
+    /// Transport map: `{0:1, 1:binding, 2:stream-key-wrap-v1}`.
+    private static func encodeTransportWrap(
+        context: PublicationContext,
+        keyWrap: Data,
+        streamEpochID: UUID,
+        streamEpochGeneration: UInt32,
+        groupKeyVersionID: UUID
+    ) throws -> Data {
+        let binding: DeterministicCBOR.Value = .map([
+            0: .uint(1),
+            1: .bstr(Canonical.uuidBytes(context.worldID)),
+            2: .bstr(Canonical.uuidBytes(context.clickID)),
+            3: .bstr(Canonical.uuidBytes(context.clientPublicationID)),
+            4: .bstr(Canonical.uuidBytes(context.publisherAccountID)),
+            5: .bstr(Canonical.uuidBytes(context.publisherDeviceID)),
+            6: .uint(context.rootExpiresAt),
+            7: .uint(context.consentEpoch),
+            8: .array(context.subjectTags.map { .bstr(Canonical.uuidBytes($0)) }),
+            9: .bstr(Canonical.uuidBytes(streamEpochID)),
+            10: .uint(UInt64(streamEpochGeneration)),
+            11: .bstr(Canonical.uuidBytes(groupKeyVersionID)),
+        ])
+        guard case let .map(wrapMap) = try DeterministicCBOR.decode(keyWrap) else {
+            throw Error.invalidRecord
+        }
+        return try DeterministicCBOR.encode(.map([
+            0: .uint(1),
+            1: binding,
+            2: .map(wrapMap),
+        ]))
+    }
+
+    private struct TransportWrap {
+        let context: PublicationContext
+        let keyWrap: Data
+        let streamEpochID: UUID
+        let streamEpochGeneration: UInt32
+        let groupKeyVersionID: UUID
+    }
+
+    private static func decodeTransportWrap(_ data: Data) throws -> TransportWrap {
+        guard case let .map(map) = try DeterministicCBOR.decode(data),
+              case let .uint(version)? = map[0], version == 1,
+              case let .map(binding)? = map[1],
+              case let .map(wrap)? = map[2]
+        else { throw Error.malformedTransport }
+        guard case let .uint(bVer)? = binding[0], bVer == 1,
+              case let .bstr(world)? = binding[1], let worldID = Canonical.uuid(from: world),
+              case let .bstr(click)? = binding[2], let clickID = Canonical.uuid(from: click),
+              case let .bstr(pub)? = binding[3], let publicationID = Canonical.uuid(from: pub),
+              case let .bstr(acct)? = binding[4], let accountID = Canonical.uuid(from: acct),
+              case let .bstr(dev)? = binding[5], let deviceID = Canonical.uuid(from: dev),
+              case let .uint(exp)? = binding[6],
+              case let .uint(consent)? = binding[7],
+              case let .array(tagVals)? = binding[8],
+              case let .bstr(epoch)? = binding[9], let streamEpochID = Canonical.uuid(from: epoch),
+              case let .uint(gen)? = binding[10], gen <= UInt64(UInt32.max),
+              case let .bstr(gkv)? = binding[11], let groupKeyVersionID = Canonical.uuid(from: gkv)
+        else { throw Error.malformedTransport }
+        var tags: [UUID] = []
+        for value in tagVals {
+            guard case let .bstr(bytes) = value, let tag = Canonical.uuid(from: bytes) else {
+                throw Error.malformedTransport
+            }
+            tags.append(tag)
+        }
+        let context = try PublicationContext(
+            worldID: worldID,
+            clickID: clickID,
+            clientPublicationID: publicationID,
+            publisherAccountID: accountID,
+            publisherDeviceID: deviceID,
+            rootExpiresAt: exp,
+            consentEpoch: consent,
+            subjectTags: tags)
+        let keyWrap = try DeterministicCBOR.encode(.map(wrap))
+        return TransportWrap(
+            context: context,
+            keyWrap: keyWrap,
+            streamEpochID: streamEpochID,
+            streamEpochGeneration: UInt32(gen),
+            groupKeyVersionID: groupKeyVersionID)
+    }
+
+    private static func freshNonce(_ provided: Data?) throws -> Data {
+        if let provided {
+            guard provided.count == 12 else { throw Error.invalidRecord }
+            return provided
+        }
+        var bytes = [UInt8](repeating: 0, count: 12)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else { throw Error.invalidRecord }
+        return Data(bytes)
+    }
+
+    // MARK: - Canonical ENCODE
+
+    enum Canonical {
+        static func u32(_ value: UInt32) -> Data {
+            withUnsafeBytes(of: value.bigEndian) { Data($0) }
+        }
+
+        static func u64(_ value: UInt64) -> Data {
+            withUnsafeBytes(of: value.bigEndian) { Data($0) }
+        }
+
+        static func uuidBytes(_ value: UUID) -> Data {
+            var raw = value.uuid
+            return withUnsafeBytes(of: &raw) { Data($0) }
+        }
+
+        static func uuid(from data: Data) -> UUID? {
+            guard data.count == 16 else { return nil }
+            var bytes = [UInt8](data)
+            return UUID(uuid: (
+                bytes[0], bytes[1], bytes[2], bytes[3],
+                bytes[4], bytes[5], bytes[6], bytes[7],
+                bytes[8], bytes[9], bytes[10], bytes[11],
+                bytes[12], bytes[13], bytes[14], bytes[15]
+            ))
+        }
+
+        static func encode(_ fields: [Data]) -> Data {
+            var out = Data()
+            for field in fields {
+                out.append(u32(UInt32(field.count)))
+                out.append(field)
+            }
+            return out
+        }
+    }
+}

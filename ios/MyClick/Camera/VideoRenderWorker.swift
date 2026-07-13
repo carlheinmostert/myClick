@@ -1,0 +1,552 @@
+import AVFoundation
+import CoreImage
+import CoreGraphics
+import Foundation
+import RecognitionKit
+import os
+
+/// The background render worker for video / Live Photo (PROTOCOL §8.14–8.15, issue #665).
+///
+/// Turns a `.rendering` video pocket item — whose UNOBSCURED original movie is sealed in the pocket — into an
+/// OBSCURED render movie via **two bounded streaming passes** (never a whole-clip decode in RAM):
+///
+/// 1. **Pass 1 — analyse, track, decide.** Detect faces, associate person-tracks, match against the current
+///    roster, produce one keep-or-obscure verdict per track with provisional-obscure + backtrack correction.
+///    Writes only a compact `VideoTrackTimeline`.
+/// 2. **Pass 2 — render.** Re-stream frames, blur every box the timeline says to obscure, write the obscured
+///    movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
+///
+/// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
+/// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
+///
+/// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. Full thermal / charging / memory governance (D13) is
+/// a marked TODO in `kick()`.
+///
+/// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
+/// shared `CIContext` is thread-safe and REUSED.
+final class VideoRenderWorker: @unchecked Sendable {
+    /// The render outcome the worker hands back so the caller can flip the in-memory Light Table frame from the
+    /// `.rendering` placeholder to the obscured poster. The store is already updated by the time this fires.
+    struct Rendered: Sendable {
+        let id: UUID
+        let poster: CGImage
+        let faces: [FaceRecord]
+        let timeline: VideoTrackTimeline
+    }
+
+    enum VideoRenderError: Error, CustomStringConvertible {
+        case noVideoTrack
+        case readerFailed(String)
+        case writerFailed(String)
+        case noFramesProduced
+        var description: String {
+            switch self {
+            case .noVideoTrack:        return "no video track in the sealed movie"
+            case .readerFailed(let s): return "AVAssetReader failed: \(s)"
+            case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
+            case .noFramesProduced:    return "the movie produced no frames"
+            }
+        }
+    }
+
+    private let store: EncryptedPocketStore
+    private let engine: RecognitionEngine
+    private let obscurer: ImageObscuring
+    /// Fresh roster at render time (PROTOCOL §8.16). Empty ⇒ obscure-all (fail-closed). Invoked on the
+    /// worker queue at the start of each `renderOne`. Default `{ [] }` keeps headless tests fail-closed.
+    /// Late-bound via `setRosterProvider` when the owner needs to capture `self` (same pattern as
+    /// `setOnRendered`). Guarded by `lock`.
+    private var _rosterProvider: @Sendable () -> [EnrolledPerson]
+    /// Fired on a background queue AFTER the store has the render. Late-bound via `setOnRendered`.
+    private var _onRendered: (@Sendable (Rendered) -> Void)?
+    /// Render failures must clear a visible correction transaction; otherwise the
+    /// review surface would block indefinitely with no honest recovery state.
+    private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
+    /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) as the two
+    /// streaming passes consume frames, so the Light Table tile can show an IN-PLACE progress bar driven by
+    /// ACTUAL work — never a faked timer. Reserves 1.0 for the `.rendering → .undecided` flip. Late-bound via
+    /// `setOnProgress`. When the clip's frame count can't be estimated the worker FAILS LOUD (an error log) and
+    /// emits nothing rather than fabricate a fraction (X46: do not silently fake it).
+    private var _onProgress: (@Sendable (UUID, Double) -> Void)?
+
+    private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
+    private let lock = NSLock()
+    private var pending: [UUID] = []
+    private var isRendering = false
+    private var recordingInProgress = false
+
+    private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
+
+    /// Pinned H.264 average bitrate for the obscure RE-RENDER — the bytes actually PUBLISHED to a Click. Mirrors
+    /// the capture pin (`CameraSession`'s `pinnedVideoBitrate`, 10 Mbps) so the re-encoded clip honours the SAME
+    /// 16 MiB §11.2.1 wire budget the capture was sized for (10 Mbps × 10 s = 12.5 MB, ~28% headroom for VBR
+    /// overshoot). Without an explicit pin AVFoundation re-encodes at its default 1080p bitrate, which a
+    /// motion-heavy ~10 s clip can push OVER the wire cap → `streamVideoPublicationBlocked` at publish. Keep this
+    /// in lock-step with the capture pin (a future bolt-on that lifts the cap moves both).
+    static let pinnedRenderVideoBitrate = 10_000_000
+
+    /// The Pass-2 render writer's H.264 video output settings: pinned codec + even dimensions + a bounded average
+    /// bitrate so the published re-render fits the §11.2.1 wire cap. Extracted so the bitrate pin is unit-testable.
+    static func renderVideoOutputSettings(width: Int, height: Int) -> [String: Any] {
+        [AVVideoCodecKey: AVVideoCodecType.h264,
+         AVVideoWidthKey: width,
+         AVVideoHeightKey: height,
+         AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: pinnedRenderVideoBitrate]]
+    }
+
+    init(store: EncryptedPocketStore,
+         engine: RecognitionEngine = RecognitionEngine(
+             pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+         obscurer: ImageObscuring = SegmentationObscurer(),
+         rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
+         onRendered: (@Sendable (Rendered) -> Void)? = nil) {
+        self.store = store
+        self.engine = engine
+        self.obscurer = obscurer
+        self._rosterProvider = rosterProvider
+        self._onRendered = onRendered
+    }
+
+    func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
+        lock.lock(); _onRendered = handler; lock.unlock()
+    }
+
+    func setOnRenderFailed(_ handler: @escaping @Sendable (UUID, String) -> Void) {
+        lock.lock(); _onRenderFailed = handler; lock.unlock()
+    }
+
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double) -> Void) {
+        lock.lock(); _onProgress = handler; lock.unlock()
+    }
+
+    /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
+    func setRosterProvider(_ provider: @escaping @Sendable () -> [EnrolledPerson]) {
+        lock.lock(); _rosterProvider = provider; lock.unlock()
+    }
+
+    // MARK: - Scheduling
+
+    func setRecording(_ recording: Bool) {
+        lock.lock(); recordingInProgress = recording; lock.unlock()
+        if !recording { kick() }
+    }
+
+    func enqueue(_ id: UUID) {
+        lock.lock()
+        if !pending.contains(id) { pending.append(id) }
+        lock.unlock()
+        kick()
+    }
+
+    func enqueue(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        lock.lock()
+        for id in ids where !pending.contains(id) { pending.append(id) }
+        lock.unlock()
+        kick()
+    }
+
+    /// Single-flight pump. TODO (#D13): also gate on thermal state, Low Power Mode, and available memory.
+    private func kick() {
+        lock.lock()
+        guard !isRendering, !recordingInProgress, !pending.isEmpty else { lock.unlock(); return }
+        let next = pending.removeFirst()
+        isRendering = true
+        lock.unlock()
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
+                // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
+                // editorial calls. First-time `.rendering` items have no usable override → Pass 1 as usual.
+                let timelineOverride: VideoTrackTimeline?
+                if let tracks = try? self.store.videoTracks(for: next),
+                   (try? self.store.decryptRenderVideo(next)) != nil {
+                    timelineOverride = tracks
+                } else {
+                    timelineOverride = nil
+                }
+                let rendered = try self.renderOne(id: next, timelineOverride: timelineOverride)
+                self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
+                handler?(rendered)
+            } catch {
+                Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
+                self.lock.lock(); let failureHandler = self._onRenderFailed; self.lock.unlock()
+                failureHandler?(next, String(describing: error))
+            }
+            self.lock.lock(); self.isRendering = false; self.lock.unlock()
+            self.kick()
+        }
+    }
+
+    // MARK: - The render (exposed for the simulator test — synchronous, no scheduling)
+
+    /// Render ONE `.rendering` item: Pass 1 timeline → Pass 2 obscured movie + poster → seal.
+    /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
+    @discardableResult
+    func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
+        let movie = try store.decryptOriginalVideo(id)
+        lock.lock(); let roster = _rosterProvider(); let progress = _onProgress; lock.unlock()
+        // Bind the per-frame progress fraction to THIS id so the Light Table tile's in-place bar tracks real work.
+        let onFrameProgress: ((Double) -> Void)? = progress.map { handler in { fraction in handler(id, fraction) } }
+
+        let tmpDir = FileManager.default.temporaryDirectory
+        let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
+        let outURL = tmpDir.appendingPathComponent("videorender-out-\(id).mov")
+        try FileProtection.writeProtected(movie, to: inURL)
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+
+        // Live Photo (#669): prefer the full-res obscured shutter still as the default key/poster when sealed.
+        let shutterStill = (try? store.decryptLivePhotoShutterStill(id)) ?? nil
+
+        let (poster, faces, timeline) = try Self.renderMovie(
+            at: inURL, to: outURL,
+            engine: engine, obscurer: obscurer, roster: roster,
+            timelineOverride: timelineOverride,
+            shutterStill: shutterStill,
+            onProgress: onFrameProgress)
+        let renderData = try Data(contentsOf: outURL)
+        try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
+                                 faces: faces, videoTracks: timeline)
+        return Rendered(id: id, poster: poster, faces: faces, timeline: timeline)
+    }
+
+    // MARK: - Two streaming passes
+
+    /// Pass 1 (analyse) then Pass 2 (render). Peak memory stays flat at one frame.
+    /// Audio is copied through unchanged (PROTOCOL §8.18 — faces only, not voices).
+    /// `shutterStill` (Live Photo): when present, obscured as the full-res default key/poster.
+    /// Shared by the capture worker and Stream recipient re-mask (`VideoStreamSharedCopy`). A
+    /// `timelineOverride` skips Pass 1 so publish can tighten consent without re-running recognition.
+    static func renderMovie(at inURL: URL, to outURL: URL,
+                            engine: RecognitionEngine, obscurer: ImageObscuring,
+                            roster: [EnrolledPerson],
+                            timelineOverride: VideoTrackTimeline? = nil,
+                            shutterStill: CGImage? = nil,
+                            onProgress: ((Double) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+        // TEMP diagnostic (X63) — per-pass timing accumulators; remove with appendVideoRenderDiag after measuring.
+        let _diagT0 = CFAbsoluteTimeGetCurrent()
+        var _diagP1Recognize = 0.0, _diagP1Frames = 0, _diagP1Wall = 0.0
+        var _diagP2Obscure = 0.0, _diagP2Write = 0.0, _diagP2Frames = 0, _diagP2Wall = 0.0
+        var _diagFinishWall = 0.0
+        let asset = AVURLAsset(url: inURL)
+        let track = try loadFirstVideoTrack(asset)
+        let (naturalSize, transform) = try loadTrackGeometry(track)
+
+        // X46 — REAL render progress. Estimate the clip's frame count (duration × nominal fps) so the two
+        // streaming passes can report an honest fraction complete. When Pass 1 runs the render is two full
+        // sweeps of the clip, so each pass carries HALF the bar; a `timelineOverride` skips Pass 1 so Pass 2
+        // owns the whole bar. FAIL LOUD if the count can't be estimated (a degenerate clip): log it and emit
+        // nothing rather than fabricate a fraction (X46: do not silently fake it).
+        let estimatedFrames = (try? loadEstimatedFrameCount(asset: asset, track: track)) ?? 0
+        let hasPass1 = (timelineOverride == nil)
+        if onProgress != nil, estimatedFrames <= 0 {
+            log.error("video render progress unavailable: could not estimate the clip's frame count")
+        }
+        func emitProgress(pass: Int, frameIndex: Int) {
+            guard let onProgress, estimatedFrames > 0 else { return }
+            let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
+            let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
+            onProgress(min(0.99, max(0, overall)))   // reserve 1.0 for the .rendering → .undecided flip
+        }
+
+        // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
+        let _diagAfterLoad = CFAbsoluteTimeGetCurrent()   // TEMP diagnostic (X63): async-load boundary
+        let timeline: VideoTrackTimeline
+        if let timelineOverride {
+            timeline = timelineOverride
+        } else {
+            var analyser = VideoTrackAnalyser(engine: engine)
+            let _p1s = CFAbsoluteTimeGetCurrent()
+            try streamFrames(asset: asset, track: track) { frame, _ in
+                let _r0 = CFAbsoluteTimeGetCurrent()
+                analyser.ingest(frame: frame.image, roster: roster)
+                _diagP1Recognize += CFAbsoluteTimeGetCurrent() - _r0
+                _diagP1Frames += 1
+                emitProgress(pass: 1, frameIndex: frame.frameIndex)
+            }
+            _diagP1Wall = CFAbsoluteTimeGetCurrent() - _p1s
+            timeline = analyser.finalize()
+        }
+
+        // --- Pass 2: apply verdicts, write obscured movie (+ audio passthrough) ---
+        let width = max(2, Int(naturalSize.width.rounded()) & ~1)
+        let height = max(2, Int(naturalSize.height.rounded()) & ~1)
+
+        if FileManager.default.fileExists(atPath: outURL.path) { try FileManager.default.removeItem(at: outURL) }
+        let writer = try AVAssetWriter(outputURL: outURL, fileType: .mov)
+        let writerInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: Self.renderVideoOutputSettings(width: width, height: height))
+        writerInput.expectsMediaDataInRealTime = false
+        writerInput.transform = transform
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: writerInput,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                          kCVPixelBufferWidthKey as String: width,
+                                          kCVPixelBufferHeightKey as String: height])
+        guard writer.canAdd(writerInput) else { throw VideoRenderError.writerFailed("cannot add video input") }
+        writer.add(writerInput)
+
+        // Audio pass-through (PROTOCOL §8.18): copy the source audio track unchanged when present.
+        let audioTrack = try? loadFirstAudioTrack(asset)
+        var audioReaderOut: AVAssetReaderTrackOutput?
+        var audioWriterIn: AVAssetWriterInput?
+        if let audioTrack {
+            let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+            inp.expectsMediaDataInRealTime = false
+            if writer.canAdd(inp) {
+                writer.add(inp)
+                audioWriterIn = inp
+            }
+        }
+
+        guard writer.startWriting() else {
+            throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "startWriting returned false")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let style = AppSettings.storedObscureStyle()
+        var wroteAny = false
+        let _p2s = CFAbsoluteTimeGetCurrent()
+        try streamFrames(asset: asset, track: track) { frame, pts in
+            let _o0 = CFAbsoluteTimeGetCurrent()
+            let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
+            let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
+                ?? frame.image
+            _diagP2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
+
+            let _w0 = CFAbsoluteTimeGetCurrent()
+            while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+            guard let pool = adaptor.pixelBufferPool else { return }
+            var outPB: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB) == kCVReturnSuccess,
+                  let outBuffer = outPB else { return }
+            sharedObscurerContext.render(CIImage(cgImage: obscured), to: outBuffer)
+            adaptor.append(outBuffer, withPresentationTime: pts)
+            wroteAny = true
+            sharedObscurerContext.clearCaches()
+            _diagP2Write += CFAbsoluteTimeGetCurrent() - _w0   // TEMP diagnostic (X63): CI render + writer append + clearCaches
+            _diagP2Frames += 1
+            emitProgress(pass: 2, frameIndex: frame.frameIndex)
+        }
+        _diagP2Wall = CFAbsoluteTimeGetCurrent() - _p2s
+        writerInput.markAsFinished()
+
+        // Copy audio samples after video (separate reader — Pass 2 video already consumed its reader).
+        if let audioTrack, let audioWriterIn {
+            let audioReader = try AVAssetReader(asset: asset)
+            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            out.alwaysCopiesSampleData = false
+            guard audioReader.canAdd(out) else { throw VideoRenderError.readerFailed("cannot add audio output") }
+            audioReader.add(out)
+            guard audioReader.startReading() else {
+                throw VideoRenderError.readerFailed(audioReader.error.map { String(describing: $0) } ?? "audio startReading failed")
+            }
+            while let sample = out.copyNextSampleBuffer() {
+                while !audioWriterIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                _ = audioWriterIn.append(sample)
+            }
+            audioWriterIn.markAsFinished()
+            audioReaderOut = out
+        }
+        _ = audioReaderOut
+
+        let _fs = CFAbsoluteTimeGetCurrent()
+        try finishWriting(writer)
+        _diagFinishWall = CFAbsoluteTimeGetCurrent() - _fs
+        guard wroteAny else { throw VideoRenderError.noFramesProduced }
+
+        // TEMP diagnostic (X63): one line per render to <AppSupport>/videorender-diag.txt (pull via devicectl copy).
+        Self.appendVideoRenderDiag(
+            estimatedFrames: estimatedFrames, hasPass1: hasPass1,
+            loadWall: _diagAfterLoad - _diagT0,
+            p1Wall: _diagP1Wall, p1Recognize: _diagP1Recognize, p1Frames: _diagP1Frames,
+            p2Wall: _diagP2Wall, p2Obscure: _diagP2Obscure, p2Write: _diagP2Write, p2Frames: _diagP2Frames,
+            finishWall: _diagFinishWall, totalWall: CFAbsoluteTimeGetCurrent() - _diagT0)
+
+        // Live Photo default key: full-res obscured shutter still when sealed; else movie-res upright poster.
+        let poster: CGImage
+        if let shutterStill {
+            let blur = timeline.blurBoxes(onFrame: 0)
+            if let obscured = obscurer.obscure(shutterStill, blurring: blur, style: style, quality: .develop) {
+                poster = obscured
+            } else {
+                poster = try uprightPoster(fromRenderMovieAt: outURL)
+            }
+        } else {
+            poster = try uprightPoster(fromRenderMovieAt: outURL)
+        }
+        let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
+        return (poster, faces, timeline)
+    }
+
+    // MARK: - Frame streaming
+
+    /// One decoded frame plus its Pass-1/2 frame index (0-based in decode order).
+    private struct FrameRef {
+        let image: CGImage
+        let frameIndex: Int
+    }
+
+    /// Decode every video sample as 32BGRA, convert via the shared CIContext, and invoke `body` once per
+    /// frame inside an autoreleasepool. Re-opens a fresh reader each call so Pass 1 and Pass 2 are independent.
+    private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
+                                     body: (FrameRef, CMTime) throws -> Void) throws {
+        let reader = try AVAssetReader(asset: asset)
+        let readerOutput = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        readerOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(readerOutput) else { throw VideoRenderError.readerFailed("cannot add track output") }
+        reader.add(readerOutput)
+        guard reader.startReading() else {
+            throw VideoRenderError.readerFailed(reader.error.map { String(describing: $0) } ?? "startReading returned false")
+        }
+
+        var frameIndex = 0
+        while reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() {
+            try autoreleasepoolThrowing {
+                defer { CMSampleBufferInvalidate(sample) }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return }
+                let sourceCI = CIImage(cvPixelBuffer: pixelBuffer)
+                guard let frameCG = sharedObscurerContext.createCGImage(sourceCI, from: sourceCI.extent) else { return }
+                try body(FrameRef(image: frameCG, frameIndex: frameIndex), pts)
+                frameIndex += 1
+            }
+        }
+        if reader.status == .failed {
+            throw VideoRenderError.readerFailed(reader.error.map { String(describing: $0) } ?? "reader failed mid-stream")
+        }
+    }
+
+    // MARK: - Synchronous AVFoundation helpers
+
+    private static func loadFirstVideoTrack(_ asset: AVURLAsset) throws -> AVAssetTrack {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<AVAssetTrack?, Error>!
+        Task {
+            do { outcome = .success(try await asset.loadTracks(withMediaType: .video).first) }
+            catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        guard let track = try outcome.get() else { throw VideoRenderError.noVideoTrack }
+        return track
+    }
+
+    /// Optional audio track for pass-through (PROTOCOL §8.18). Nil when the source has no audio.
+    private static func loadFirstAudioTrack(_ asset: AVURLAsset) throws -> AVAssetTrack? {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<AVAssetTrack?, Error>!
+        Task {
+            do { outcome = .success(try await asset.loadTracks(withMediaType: .audio).first) }
+            catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<CGImage, Error>!
+        generator.generateCGImageAsynchronously(for: .zero) { image, _, error in
+            if let image { outcome = .success(image) }
+            else { outcome = .failure(error ?? VideoRenderError.noFramesProduced) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    /// Estimate the clip's total frame count (duration × nominal frame rate) for the X46 render-progress bar.
+    /// An estimate is fine — the fraction is clamped per pass, and the bar reserves 1.0 for the completion flip,
+    /// so a slightly-off count never overshoots or sticks. Returns 0 when neither is available (fail-loud caller).
+    private static func loadEstimatedFrameCount(asset: AVURLAsset, track: AVAssetTrack) throws -> Int {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<Int, Error>!
+        Task {
+            do {
+                let duration = try await asset.load(.duration)
+                let fps = try await track.load(.nominalFrameRate)
+                let seconds = CMTimeGetSeconds(duration)
+                let count = (seconds.isFinite && seconds > 0 && fps > 0) ? Int((seconds * Double(fps)).rounded()) : 0
+                outcome = .success(max(0, count))
+            } catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    private static func loadTrackGeometry(_ track: AVAssetTrack) throws -> (CGSize, CGAffineTransform) {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<(CGSize, CGAffineTransform), Error>!
+        Task {
+            do {
+                let size = try await track.load(.naturalSize)
+                let transform = try await track.load(.preferredTransform)
+                outcome = .success((size, transform))
+            } catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    private static func finishWriting(_ writer: AVAssetWriter) throws {
+        let sem = DispatchSemaphore(value: 0)
+        writer.finishWriting { sem.signal() }
+        sem.wait()
+        if writer.status != .completed {
+            throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "writer did not complete")
+        }
+    }
+
+    // TEMP diagnostic (X63) — REMOVE after measuring. Appends one line per video render to
+    // <ApplicationSupport>/videorender-diag.txt so per-pass timings can be pulled off-device (no root):
+    //   xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
+    //     --domain-identifier camera.myclick.ios.dev \
+    //     --source "Library/Application Support/videorender-diag.txt" --destination <local>
+    private static func appendVideoRenderDiag(estimatedFrames: Int, hasPass1: Bool,
+                                              loadWall: Double,
+                                              p1Wall: Double, p1Recognize: Double, p1Frames: Int,
+                                              p2Wall: Double, p2Obscure: Double, p2Write: Double, p2Frames: Int,
+                                              finishWall: Double, totalWall: Double) {
+        func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
+        func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
+        let line = "estFrames=\(estimatedFrames) hasPass1=\(hasPass1) total=\(ms(totalWall))ms load=\(ms(loadWall))ms "
+            + "P1[wall=\(ms(p1Wall)) recog=\(ms(p1Recognize)) frames=\(p1Frames) recogPerFrame=\(per(p1Recognize, p1Frames))ms] "
+            + "P2[wall=\(ms(p2Wall)) obscure=\(ms(p2Obscure)) write=\(ms(p2Write)) frames=\(p2Frames) obscurePerFrame=\(per(p2Obscure, p2Frames))ms] "
+            + "finish=\(ms(finishWall))ms\n"
+        log.error("videorender-diag: \(line, privacy: .public)")
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("videorender-diag.txt")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+        } else {
+            try? line.data(using: .utf8)?.write(to: url)
+        }
+    }
+}
+
+private func autoreleasepoolThrowing(_ body: () throws -> Void) throws {
+    var thrown: Error?
+    autoreleasepool {
+        do { try body() } catch { thrown = error }
+    }
+    if let thrown { throw thrown }
+}

@@ -38,6 +38,10 @@ import UIKit
 struct LoupeTapCatcher: UIViewRepresentable {
     let onTap: (CGPoint) -> Void
     let onDoubleTap: (CGPoint) -> Void
+    /// X5 — optional Live Photo long-press. `true` while held after duration; `false` on release/cancel.
+    var onLivePressChanged: ((Bool) -> Void)? = nil
+    /// When false, the long-press recognizer is disabled (stills / plain video).
+    var livePressEnabled: Bool = false
 
     func makeUIView(context: Context) -> PassThroughView {
         let view = PassThroughView()
@@ -51,9 +55,15 @@ struct LoupeTapCatcher: UIViewRepresentable {
     func updateUIView(_ uiView: PassThroughView, context: Context) {
         context.coordinator.onTap = onTap
         context.coordinator.onDoubleTap = onDoubleTap
+        context.coordinator.onLivePressChanged = onLivePressChanged
+        context.coordinator.livePressEnabled = livePressEnabled
+        context.coordinator.longPress?.isEnabled = livePressEnabled && onLivePressChanged != nil
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap, onDoubleTap: onDoubleTap) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTap: onTap, onDoubleTap: onDoubleTap,
+                    onLivePressChanged: onLivePressChanged, livePressEnabled: livePressEnabled)
+    }
 
     /// A fully hit-transparent view: `hitTest` always returns nil, so it NEVER intercepts a touch — the SwiftUI
     /// host beneath receives every touch and drives pan/pinch/drag. It exists only to (a) define the region the
@@ -70,14 +80,22 @@ struct LoupeTapCatcher: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onTap: (CGPoint) -> Void
         var onDoubleTap: (CGPoint) -> Void
+        var onLivePressChanged: ((Bool) -> Void)?
+        var livePressEnabled: Bool
         weak var trackedView: PassThroughView?
         private weak var attachedWindow: UIWindow?
         private var singleTap: UITapGestureRecognizer?
         private var doubleTap: UITapGestureRecognizer?
+        var longPress: UILongPressGestureRecognizer?
 
-        init(onTap: @escaping (CGPoint) -> Void, onDoubleTap: @escaping (CGPoint) -> Void) {
+        init(onTap: @escaping (CGPoint) -> Void,
+             onDoubleTap: @escaping (CGPoint) -> Void,
+             onLivePressChanged: ((Bool) -> Void)?,
+             livePressEnabled: Bool) {
             self.onTap = onTap
             self.onDoubleTap = onDoubleTap
+            self.onLivePressChanged = onLivePressChanged
+            self.livePressEnabled = livePressEnabled
         }
 
         /// Attach the observer recognizers to the window once (idempotent). Detach from a previous window if the
@@ -87,9 +105,11 @@ struct LoupeTapCatcher: UIViewRepresentable {
             if let old = attachedWindow {
                 if let s = singleTap { old.removeGestureRecognizer(s) }
                 if let d = doubleTap { old.removeGestureRecognizer(d) }
+                if let lp = longPress { old.removeGestureRecognizer(lp) }
             }
             singleTap = nil
             doubleTap = nil
+            longPress = nil
             attachedWindow = window
             guard let window else { return }
 
@@ -104,8 +124,16 @@ struct LoupeTapCatcher: UIViewRepresentable {
             sgl.require(toFail: dbl)
             window.addGestureRecognizer(sgl)
 
+            let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            lp.minimumPressDuration = LivePhotoApertureChrome.minimumPressDuration
+            lp.allowableMovement = LivePhotoApertureChrome.maximumMovement
+            lp.delegate = self
+            lp.isEnabled = livePressEnabled && onLivePressChanged != nil
+            window.addGestureRecognizer(lp)
+
             singleTap = sgl
             doubleTap = dbl
+            longPress = lp
         }
 
         @objc private func handleSingle(_ gr: UITapGestureRecognizer) {
@@ -118,12 +146,28 @@ struct LoupeTapCatcher: UIViewRepresentable {
             onDoubleTap(gr.location(in: v))
         }
 
+        @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+            guard livePressEnabled, onLivePressChanged != nil else { return }
+            switch gr.state {
+            case .began:
+                onLivePressChanged?(true)
+            case .ended, .cancelled, .failed:
+                onLivePressChanged?(false)
+            default:
+                break
+            }
+        }
+
         // MARK: UIGestureRecognizerDelegate
 
         /// Only begin when the touch lands inside our tracked view's bounds — a tap on the pill / strip / chrome
         /// elsewhere in the window is ignored. This is what scopes the window-level observer to the loupe photo.
+        /// X29 — also refuse while any sheet/alert is presented over the window (Import Photos, Hub, etc.):
+        /// a window-level recognizer is not silenced by SwiftUI `.allowsHitTesting` on the strip.
         func gestureRecognizerShouldBegin(_ gr: UIGestureRecognizer) -> Bool {
-            guard let v = trackedView, v.window != nil else { return false }
+            guard let v = trackedView, let window = v.window else { return false }
+            if LightTableOverlayHitGate.windowHasPresentedModal(window) { return false }
+            if gr === longPress, !livePressEnabled { return false }
             let p = gr.location(in: v)
             return v.bounds.contains(p)
         }

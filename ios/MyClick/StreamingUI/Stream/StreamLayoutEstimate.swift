@@ -10,9 +10,11 @@ import Foundation
 //
 // The estimate mirrors `ClusterBlock`'s layout exactly: an eager grid of square thumbs whose edge is the
 // scale-driven `cellSize(forRungPosition:)` (~76pt at the finest grid position, shrinking toward ~48pt at the
-// coarsest — the small end of the size ramp), `cellSpacing` apart, wrapping ~`columns` per row, above which
-// sits a one-line header. A taller bucket is taller because it wraps into MORE ROWS — NOT linearly in photo
-// count (the bug the must-fix corrects: 14 photos at ~4 columns is 4 rows ≈ 3.5× a one-photo block, not 14×).
+// coarsest — the small end of the size ramp), `cellSpacing` apart, wrapping ~`columns` per row. The continuous
+// single-section grid draws NO per-bucket header (the header band was removed with the bucket sections), so the
+// estimate is the wrapped GRID height alone. A taller bucket is taller because it wraps into MORE ROWS — NOT
+// linearly in photo count (the bug the must-fix corrects: 14 photos at ~4 columns is 4 rows ≈ 3.5× a one-photo
+// block, not 14×).
 // As you zoom OUT the cell shrinks so more thumbs fit per page; the estimate reads the SAME cell as the
 // rendered grid so the spine marks and blocks never desync (which reintroduces the clip / mis-size bugs).
 //
@@ -80,9 +82,24 @@ enum StreamLayoutEstimate {
     static func cellSize(forRung rung: Int) -> CGFloat {
         cellSize(forRungPosition: CGFloat(rung))
     }
-    /// The bucket header's rendered height (a ~10.5pt semibold line) plus the VStack spacing to the grid.
-    static let headerHeight: CGFloat = 14
-    static let headerToGridSpacing: CGFloat = 6
+
+    /// The INVERSE of `continuousColumns` (X59 snap-to-grid, Carl 2026-07-13): the continuous `rungPosition` whose
+    /// flow-in layout lands EXACTLY `columns` whole thumbs across `feedWidth`. On pinch release the grid snaps to
+    /// the nearest whole column count; this returns the scale-position to animate to. Derived by inverting the
+    /// log-linear `cellSize` ramp: `continuousColumns == K` needs `cellSize == (feedWidth+spacing)/K - spacing`, and
+    /// `cellSize(pos) = ceiling·(minCell/ceiling)^(pos/coarsest)` inverts to `pos = coarsest·ln(target/ceiling) /
+    /// ln(minCell/ceiling)`. `columns == 1` yields `pos == 0` (the Feed floor / 1-up). Clamped to `[0, coarsest]`.
+    static func rungPosition(forColumns columns: Int, feedWidth: CGFloat) -> CGFloat {
+        let coarsest = max(1, CGFloat(BucketLadder.count - 1))
+        let k = max(1, columns)
+        let ceiling = max(cell, feedWidth)
+        guard ceiling > minCell else { return 0 }
+        let targetCell = max(minCell, min(ceiling, (feedWidth + cellSpacing) / CGFloat(k) - cellSpacing))
+        let den = log(Double(minCell / ceiling))
+        guard den != 0 else { return 0 }
+        let pos = Double(coarsest) * (log(Double(targetCell / ceiling)) / den)
+        return max(0, min(coarsest, CGFloat(pos)))
+    }
     /// The big-photo feed ROW height estimate (Feed level): a ~full-width 4:3 photo. Only the RELATIVE weight
     /// matters at the Feed level (every row is one member, so all weights are equal) — the absolute value is
     /// immaterial, but a sane default keeps the math non-degenerate before measurement.
@@ -131,11 +148,13 @@ enum StreamLayoutEstimate {
     }
 
     /// Estimate one block's rendered height in points for a CONTINUOUS `rungPosition` (Item 3). A FEED-level
-    /// block is one big photo row. A ZOOMED-OUT block is a header above a wrapped grid: `ceil(memberCount /
-    /// columns)` rows of continuously-scaled `cellSize`-tall thumbs, `cellSpacing` between rows. Reads the SAME
-    /// continuous `cellSize(forRungPosition:feedWidth:)` and `columns(feedWidth:rungPosition:)` the rendered
-    /// `ClusterBlock` uses, so the spine's pre-measurement fallback matches the rendered block at every point on
-    /// the pinch ramp (must-fix 3 — spine ⇄ block lock-step; desyncing them reintroduces the clip bugs).
+    /// block is one big photo row. A ZOOMED-OUT block is a wrapped grid — `ceil(memberCount / columns)` rows of
+    /// continuously-scaled `cellSize`-tall thumbs, `cellSpacing` between rows, with NO header band (the
+    /// continuous single-section grid draws no per-bucket header, so the estimate is the grid height alone;
+    /// adding the retired 20pt header term over-estimated every mark and broke the layout⇄spine 1:1 invariant).
+    /// Reads the SAME continuous `cellSize(forRungPosition:feedWidth:)` and `columns(feedWidth:rungPosition:)` the
+    /// rendered `ClusterBlock` uses, so the spine's pre-measurement fallback matches the rendered block at every
+    /// point on the pinch ramp (must-fix 3 — spine ⇄ block lock-step; desyncing them reintroduces the clip bugs).
     static func blockHeight(memberCount: Int, feedWidth: CGFloat, isFeedLevel: Bool,
                             rungPosition pos: CGFloat) -> CGFloat {
         if isFeedLevel { return feedRowHeight }
@@ -145,7 +164,7 @@ enum StreamLayoutEstimate {
         let rows = Int((Double(count) / Double(cols)).rounded(.up))
         let safeRows = max(1, rows)
         let gridHeight = CGFloat(safeRows) * cellEdge + CGFloat(safeRows - 1) * cellSpacing
-        return headerHeight + headerToGridSpacing + gridHeight
+        return gridHeight
     }
 
     /// The DISCRETE block-height wrapper — evaluated at an integer rung position. Kept so the discrete callers +
@@ -180,15 +199,21 @@ enum StreamLayoutEstimate {
             return blockHeight(memberCount: memberCount, feedWidth: feedWidth, isFeedLevel: isFeedLevel,
                                rungPosition: pos)
         }
-        // <=2 columns — the MASONRY estimate. Column width mirrors `prepareMasonryGridZone` exactly.
+        // <=2 columns — the MASONRY estimate. Column width mirrors `prepareMasonryGridZone` exactly, INCLUDING the
+        // cols==1 continuous-shrink ramp (X59 — the pinch dead-zone fix): the lone-photo column rides
+        // `cellSize(forRungPosition:feedWidth:)`, so the spine's pre-measurement height tracks the shrinking 1-up
+        // instead of a full-width block (keeps the spine <-> block 1:1 invariant across the whole 1-up shrink).
         let safeCols = max(1, cols)
-        let colWidth = (feedWidth - CGFloat(safeCols - 1) * cellSpacing) / CGFloat(safeCols)
+        let colWidth = safeCols == 1
+            ? min(feedWidth, cellSize(forRungPosition: pos, feedWidth: feedWidth))
+            : (feedWidth - CGFloat(safeCols - 1) * cellSpacing) / CGFloat(safeCols)
         let count = max(1, memberCount)
         let rows = Int((Double(count) / Double(safeCols)).rounded(.up))
         let safeRows = max(1, rows)
         // Each masonry cell falls back to a 1:1 square of `colWidth` (unknown aspect), so the tallest column is
-        // `safeRows` cells of `colWidth` with `cellSpacing` between them — plus the header band (same as square).
+        // `safeRows` cells of `colWidth` with `cellSpacing` between them — the wrapped grid height alone (no
+        // header band; the continuous single-section grid draws none, same as the square estimate).
         let gridHeight = CGFloat(safeRows) * colWidth + CGFloat(safeRows - 1) * cellSpacing
-        return headerHeight + headerToGridSpacing + gridHeight
+        return gridHeight
     }
 }

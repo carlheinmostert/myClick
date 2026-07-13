@@ -1,7 +1,10 @@
 import XCTest
+import SwiftUI
+import UIKit
 @testable import MyClick
 
-/// Pure composition helpers for the redesigned Floating Tool Pill (model v11+).
+/// Pure composition helpers for the redesigned Floating Tool Pill (model v11+),
+/// plus a rendered host seam for shared floating-tools glass chrome (X18/X19).
 final class PillCompositionTests: XCTestCase {
 
     func test_exclusiveToggle_opensAndCloses() {
@@ -49,9 +52,9 @@ final class PillCompositionTests: XCTestCase {
             stylesSelected: { .mosaic(.square) },
             appDefaultStyle: { .mosaic(.square) },
             applyStyle: { _ in },
-            dofOn: { false }, toggleDoF: {},
+            dofOn: { false }, applyFocus: {},
             dofBrushOn: { false }, toggleDoFBrush: {},
-            removeOn: { false }, toggleRemove: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {},
             removeBrushOn: { false }, toggleRemoveBrush: {},
             undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
             micEnabled: { true }, onMicToggle: {},
@@ -60,7 +63,7 @@ final class PillCompositionTests: XCTestCase {
         ))
         XCTAssertTrue(PillComposition.miscDuplicatesL1(chrome: chrome).isEmpty)
         let ids = chrome.nodes.map(\.id)
-        // Misc is slot 0 (far left); myClick + Settings live under Misc (not L1 durable).
+        // Misc is the first surface tool; Hub is a direct trailing L1 anchor and Settings remains under Misc.
         XCTAssertEqual(ids.first, "pill.surface.lightTable.shared.l1.misc")
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.faces"))
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.styles"))
@@ -68,24 +71,19 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.remove"))
     }
 
-    func test_miscContainsMyClickAndSettings_onEverySurface() {
-        var myClickTaps = 0
+    func test_miscKeepsSettingsButMovesMyClickToDirectL1_onEverySurface() {
         var settingsTaps = 0
-        let nav = PillChromeBuilders.NavInputs(
-            isOffline: { false },
-            owedCount: { 2 },
-            onMyClick: { myClickTaps += 1 },
-            onSettings: { settingsTaps += 1 }
-        )
+        let nav = PillChromeBuilders.NavInputs(onSettings: { settingsTaps += 1 })
 
         var mode = CaptureMode.photo
         let vf = PillChromeBuilders.viewfinder(
             captureMode: mode, micEnabled: { true }, onMicToggle: {}, onSelectMode: { mode = $0 }, nav: nav)
         let vfMisc = vf.nodes.first { $0.id.hasSuffix(".misc") }
         let vfChildIDs = vfMisc?.children.map(\.id) ?? []
-        XCTAssertTrue(vfChildIDs.contains("pill.surface.viewfinder.l1.misc.myClick"))
         XCTAssertTrue(vfChildIDs.contains("pill.surface.viewfinder.l1.misc.settings"))
-        XCTAssertEqual(vfMisc?.children.first?.kind, .navigate)
+        XCTAssertFalse(vfChildIDs.contains { $0.hasSuffix(".myClick") })
+        XCTAssertEqual(vfMisc?.children.first?.id, "pill.surface.viewfinder.l1.misc.settings")
+        XCTAssertFalse(vf.nodes.map(\.id).contains { $0.hasSuffix(".myClick") })
 
         let lt = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { false }, toggleManualObscure: {},
@@ -93,9 +91,9 @@ final class PillCompositionTests: XCTestCase {
             stylesSelected: { .mosaic(.square) },
             appDefaultStyle: { .mosaic(.square) },
             applyStyle: { _ in },
-            dofOn: { false }, toggleDoF: {},
+            dofOn: { false }, applyFocus: {},
             dofBrushOn: { false }, toggleDoFBrush: {},
-            removeOn: { false }, toggleRemove: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {},
             removeBrushOn: { false }, toggleRemoveBrush: {},
             undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
             micEnabled: { true }, onMicToggle: {},
@@ -104,15 +102,16 @@ final class PillCompositionTests: XCTestCase {
             nav: nav
         ))
         let ltMiscKids = lt.nodes.first { $0.id.hasSuffix(".misc") }?.children.map(\.id) ?? []
-        XCTAssertTrue(ltMiscKids.contains("pill.surface.lightTable.shared.l1.misc.myClick"))
         XCTAssertTrue(ltMiscKids.contains("pill.surface.lightTable.shared.l1.misc.settings"))
+        XCTAssertTrue(ltMiscKids.contains("pill.surface.lightTable.shared.l1.misc.provenance"))
+        XCTAssertFalse(ltMiscKids.contains { $0.hasSuffix(".myClick") })
 
         let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
             selectOn: { false }, setSelect: { _ in },
-            heartOn: { false }, setHeart: { _ in },
-            showHiddenOn: { false }, setShowHidden: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { [] },
             toggleClick: { _ in },
@@ -122,13 +121,136 @@ final class PillCompositionTests: XCTestCase {
             nav: nav
         ))
         let streamMiscKids = stream.nodes.first { $0.id.hasSuffix(".misc") }?.children.map(\.id) ?? []
-        XCTAssertTrue(streamMiscKids.contains("pill.surface.stream.l1.misc.myClick"))
         XCTAssertTrue(streamMiscKids.contains("pill.surface.stream.l1.misc.settings"))
+        XCTAssertFalse(streamMiscKids.contains { $0.hasSuffix(".myClick") })
 
-        vfMisc?.children.first { $0.id.hasSuffix(".myClick") }?.activate()
         vfMisc?.children.first { $0.id.hasSuffix(".settings") }?.activate()
-        XCTAssertEqual(myClickTaps, 1)
         XCTAssertEqual(settingsTaps, 1)
+    }
+
+    func test_loupeWithUndo_reflowsAndFitsSupportedPortraitWidths() {
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) }, appDefaultStyle: { .mosaic(.square) }, applyStyle: { _ in },
+            dofOn: { false }, applyFocus: {}, dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {}, removeBrushOn: { false }, toggleRemoveBrush: {},
+            undoAvailable: { true }, undoDepth: { 2 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {}, shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+        let toolIDs = PillComposition.composeL1(
+            chrome: chrome,
+            env: PillComposeEnv(surface: .loupeAtFit, context: "loupeAtFit", undoStackNonEmpty: true)
+        ).map(\.id)
+        XCTAssertEqual(toolIDs.count, 6)
+        XCTAssertTrue(toolIDs.contains("pill.surface.lightTable.shared.l1.undo"))
+        let loupeNavigationWidth = PillChromeL1Layout.navigationWidth(
+            showsOutHandle: true,
+            showsDepthBreadcrumb: true
+        )
+
+        for width in [375.0, 390.0, 402.0] {
+            let layout = PillChromeL1Layout.resolve(
+                toolIDs: toolIDs,
+                availableWidth: width,
+                navigationWidth: loupeNavigationWidth,
+                showsHub: true,
+                showsCollapse: true
+            )
+            XCTAssertTrue(layout.fitsAvailableWidth, "Expected \(width)pt portrait width to fit")
+            XCTAssertLessThanOrEqual(layout.totalWidth, width - 8)
+            XCTAssertGreaterThan(layout.rowCount, 1, "Constrained loupe should reflow instead of clipping")
+            XCTAssertEqual(layout.anchors.suffix(2), [.myClicksHub, .collapse])
+        }
+    }
+
+    func test_hubIsDirectL1AnchorImmediatelyBeforeCollapse_andRoutesActivation() {
+        var hubTaps = 0
+        let controls = PillSystemControls(
+            clicksCount: 3,
+            clicksIsEmpty: false,
+            isOffline: false,
+            owedCount: 2,
+            owedIsStale: false,
+            myClickAccessibilityLabel: "My Clicks, 3 contributing, 2 waiting",
+            onMyClick: { hubTaps += 1 },
+            onSettings: {}
+        )
+        let layout = PillChromeL1Layout.resolve(
+            toolIDs: ["misc", "captureMode"],
+            availableWidth: 375,
+            navigationWidth: 0,
+            showsHub: true,
+            showsCollapse: true
+        )
+
+        XCTAssertEqual(layout.anchors, [.myClicksHub, .collapse])
+        PillChromeL1Routing.openMyClicks(using: controls)
+        XCTAssertEqual(hubTaps, 1)
+    }
+
+    func test_sharedGlassHelper_selectsOpaqueReadableFallbackForEveryCallerRole() {
+        let expected: [FloatingToolsGlassSurface: FloatingToolsGlassRole] = [
+            .expandedToolbar: .panel,
+            .toolsCapsule: .panel,
+            .collapseChevron: .compactControl,
+            .ringBean: .compactControl,
+        ]
+        XCTAssertEqual(Set(FloatingToolsGlassSurface.allCases), Set(expected.keys))
+
+        for surface in FloatingToolsGlassSurface.allCases {
+            XCTAssertEqual(FloatingToolsGlassWiring.role(for: surface), expected[surface])
+            let normal = FloatingToolsGlassAppearance.resolve(surface: surface, reduceTransparency: false)
+            let reduced = FloatingToolsGlassAppearance.resolve(surface: surface, reduceTransparency: true)
+            XCTAssertEqual(normal.style, .frosted, "\(surface) must use the shared material recipe")
+            XCTAssertEqual(reduced.style, .opaque, "\(surface) must honor Reduce Transparency")
+            XCTAssertTrue(reduced.hasOpaqueBase)
+            XCTAssertGreaterThan(reduced.strokeOpacity, normal.strokeOpacity)
+            XCTAssertGreaterThan(reduced.shadowRadius, 0)
+        }
+    }
+
+    /// Host/integration seam: mounts the real production views that own glass call sites
+    /// (`FloatingToolPill` collapsed + expanded, `PeanutHandle`) with a recording applicator.
+    /// Removing `.floatingToolsGlassChrome` at those sites leaves this test red.
+    @MainActor
+    func test_productionGlassCallSites_applySharedChromeThroughInjectableApplicator() {
+        final class Recorder: @unchecked Sendable {
+            private(set) var surfaces: Set<FloatingToolsGlassSurface> = []
+            func record(_ surface: FloatingToolsGlassSurface) { surfaces.insert(surface) }
+        }
+        let recorder = Recorder()
+        let applicator = FloatingToolsGlassChromeApplicator.recording(recorder.record)
+
+        // Collapsed Tools capsule → `.toolsCapsule`
+        layoutGlassHost(
+            makeChromePill(collapsed: true)
+                .environment(\.floatingToolsGlassChromeApplicator, applicator)
+        )
+        // Expanded chrome bar → `.expandedToolbar` + `.collapseChevron`
+        layoutGlassHost(
+            makeChromePill(collapsed: false)
+                .environment(\.floatingToolsGlassChromeApplicator, applicator)
+        )
+        // Ring bean handle → `.ringBean`
+        layoutGlassHost(
+            PeanutHandle(
+                edge: .trailing,
+                destination: .lightTable,
+                count: 0,
+                label: "Light Table",
+                identifier: "test.glass.peanut",
+                onTap: {}
+            )
+            .environment(\.floatingToolsGlassChromeApplicator, applicator)
+        )
+
+        XCTAssertEqual(
+            recorder.surfaces,
+            Set(FloatingToolsGlassSurface.allCases),
+            "Production glass call sites must each apply shared chrome via the injectable applicator. Missing: \(Set(FloatingToolsGlassSurface.allCases).subtracting(recorder.surfaces))"
+        )
     }
 
     func test_collapseGroup_mapsSurfacesToThreeFamilies() {
@@ -149,8 +271,8 @@ final class PillCompositionTests: XCTestCase {
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
             selectOn: { false }, setSelect: { _ in },
-            heartOn: { false }, setHeart: { _ in },
-            showHiddenOn: { false }, setShowHidden: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { [("a", "Alpha", true), ("b", "Beta", false)] },
             toggleClick: { _ in },
@@ -169,8 +291,8 @@ final class PillCompositionTests: XCTestCase {
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
             selectOn: { false }, setSelect: { _ in },
-            heartOn: { false }, setHeart: { _ in },
-            showHiddenOn: { false }, setShowHidden: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { chips },
             toggleClick: { id in
@@ -201,9 +323,9 @@ final class PillCompositionTests: XCTestCase {
             stylesSelected: { .mosaic(.square) },
             appDefaultStyle: { .painterly(.watercolor) },
             applyStyle: { _ in },
-            dofOn: { false }, toggleDoF: {},
+            dofOn: { false }, applyFocus: {},
             dofBrushOn: { false }, toggleDoFBrush: {},
-            removeOn: { false }, toggleRemove: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {},
             removeBrushOn: { false }, toggleRemoveBrush: {},
             undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
             micEnabled: { true }, onMicToggle: {},
@@ -250,9 +372,9 @@ final class PillCompositionTests: XCTestCase {
             stylesSelected: { .mosaic(.square) },
             appDefaultStyle: { .mosaic(.square) },
             applyStyle: { _ in },
-            dofOn: { false }, toggleDoF: {},
+            dofOn: { false }, applyFocus: {},
             dofBrushOn: { false }, toggleDoFBrush: {},
-            removeOn: { false }, toggleRemove: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {},
             removeBrushOn: { false }, toggleRemoveBrush: {},
             undoAvailable: { true }, undoDepth: { 2 }, onUndo: {},
             micEnabled: { true }, onMicToggle: {},
@@ -274,9 +396,9 @@ final class PillCompositionTests: XCTestCase {
             stylesSelected: { .mosaic(.square) },
             appDefaultStyle: { .mosaic(.square) },
             applyStyle: { _ in },
-            dofOn: { false }, toggleDoF: {},
+            dofOn: { false }, applyFocus: {},
             dofBrushOn: { false }, toggleDoFBrush: {},
-            removeOn: { false }, toggleRemove: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {},
             removeBrushOn: { false }, toggleRemoveBrush: {},
             undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
             micEnabled: { true }, onMicToggle: {},
@@ -307,8 +429,8 @@ final class PillCompositionTests: XCTestCase {
             setDirection: { _ in },
             currentDirection: { "both" },
             selectOn: { false }, setSelect: { _ in },
-            heartOn: { false }, setHeart: { _ in },
-            showHiddenOn: { false }, setShowHidden: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { [] },
             toggleClick: { _ in },
@@ -335,5 +457,53 @@ final class PillCompositionTests: XCTestCase {
         let b = CaptureModeSelection.resolveTap(current: .live, tapped: .live)
         XCTAssertEqual(b.mode, .live)
         XCTAssertFalse(b.keepExpanded)
+    }
+
+    // MARK: - Glass chrome host helpers (X18/X19)
+
+    @MainActor
+    private func makeChromePill(collapsed: Bool) -> FloatingToolPill {
+        var mode = CaptureMode.photo
+        let chrome = PillChromeBuilders.viewfinder(
+            captureMode: mode,
+            micEnabled: { true },
+            onMicToggle: {},
+            onSelectMode: { mode = $0 }
+        )
+        return FloatingToolPill(
+            surface: .viewfinder,
+            tools: [],
+            safeFrame: CGRect(x: 0, y: 0, width: 390, height: 844),
+            coordinateSpaceName: "pill.glass.host",
+            restFor: { _, _ in PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.82), edge: .top) },
+            onRestChanged: { _, _, _ in },
+            systemControls: PillSystemControls(
+                clicksCount: 0,
+                clicksIsEmpty: true,
+                isOffline: false,
+                owedCount: 0,
+                owedIsStale: false,
+                myClickAccessibilityLabel: "My Clicks",
+                onMyClick: {},
+                onSettings: {}
+            ),
+            collapsedFor: { _ in collapsed },
+            onCollapsedChanged: { _, _ in },
+            chrome: chrome,
+            composeEnv: PillComposeEnv(surface: .viewfinder, mode: "photo")
+        )
+    }
+
+    @MainActor
+    private func layoutGlassHost<V: View>(_ root: V) {
+        let host = UIHostingController(rootView: root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        // Keep the window alive through body evaluation of glass modifiers.
+        XCTAssertNotNil(window.rootViewController)
+        _ = window
     }
 }

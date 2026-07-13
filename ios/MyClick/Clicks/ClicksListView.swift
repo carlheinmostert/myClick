@@ -177,7 +177,8 @@ struct ClicksListView: View {
     /// "No one of yours here yet" when none.
     @ViewBuilder private func clickRow(_ row: MyClickRow) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
-                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID),
+                                  motion: .frozen(at: 0)) {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {

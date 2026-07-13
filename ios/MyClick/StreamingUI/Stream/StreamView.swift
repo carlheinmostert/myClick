@@ -1,4 +1,87 @@
 import SwiftUI
+import AVFoundation
+
+/// Receives exactly one already-opened Stream payload. Images keep the existing path; movies get an
+/// in-place AVPlayerLayer with audio. A video is never shown as its poster or decoded through `UIImage`.
+struct StreamProtectedMediaContent: View {
+    @ObservedObject var model: StreamViewModel
+    let id: BlobID
+    let big: Bool
+    /// When true, the card chrome (outside the play control) may open 1-Up; the play button always
+    /// swallows its own tap (X13).
+    var opensOneUpOnBackgroundTap: Bool = false
+    var onOpenOneUp: (() -> Void)? = nil
+
+    var body: some View {
+        Group {
+            if let image = model.decryptedImage(id) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let movieURL = model.decryptedVideoURL(id) {
+                StreamProtectedVideoSurface(url: movieURL, big: big,
+                                            opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
+                                            onOpenOneUp: onOpenOneUp)
+            } else if model.bytesEncrypted {
+                EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
+                                          failed: model.displayDecryptDidFail(id),
+                                          onRetry: { model.retryDisplayDecrypt(id) })
+            }
+        }
+    }
+}
+
+/// Local-only video playback for an already recipient-masked, protected temporary movie.
+private struct StreamProtectedVideoSurface: View {
+    let url: URL
+    let big: Bool
+    var opensOneUpOnBackgroundTap: Bool = false
+    var onOpenOneUp: (() -> Void)? = nil
+    @State private var player: AVPlayer?
+    @State private var playing = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    // X13: tap on card around play opens 1-Up; play button swallows its own tap below.
+                    guard opensOneUpOnBackgroundTap else { return }
+                    onOpenOneUp?()
+                }
+            if let player {
+                EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspectFill)
+                    .allowsHitTesting(false)
+            }
+            Button {
+                guard let player else { return }
+                if playing {
+                    player.pause()
+                } else {
+                    player.play()
+                }
+                playing.toggle()
+            } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: big ? 22 : 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(big ? 12 : 7)
+                    .background(.black.opacity(0.55), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "Pause video" : "Play video")
+        }
+        .onAppear {
+            guard player == nil else { return }
+            let item = AVPlayerItem(url: url)
+            let player = AVPlayer(playerItem: item)
+            player.allowsExternalPlayback = false
+            self.player = player
+        }
+        .onDisappear {
+            player?.pause()
+            playing = false
+        }
+    }
+}
 
 // MARK: - StreamView — the STREAM (receive) production surface
 //
@@ -218,11 +301,16 @@ struct StreamView: View {
             // subtraction is the single feed-width source update the full-width feed needs — keep the two reads
             // identical or the marks mis-size / the zoomed clip fix breaks.)
             let gridContentWidth = max(0, root.size.width - Self.contentHPadding * 2)
+            // X21 — strip Island clearance. Prefer the root reader's safeTop; floor via
+            // `StreamScrubBucketStripLayout` when a nested/ignored-safe-area surface under-reports (same
+            // provenance / laser-beam discipline).
+            let scrubStripTopInset = StreamScrubBucketStripLayout.topInset(
+                safeTop: root.safeAreaInsets.top, screenHeight: root.size.height)
             // The Stream content ZStack and the floating-pill overlay are factored into sub-views so this `body`
             // stays a SHORT modifier chain — the prior single mega-expression here tripped SourceKit's "unable
             // to type-check this expression in reasonable time" (the Item-4 overlays + onAppear growth pushed it
             // over). Smaller, separately-typed sub-views keep the build fast and robust.
-            streamContent(gridContentWidth: gridContentWidth)
+            streamContent(gridContentWidth: gridContentWidth, scrubStripTopInset: scrubStripTopInset)
             // K37b (device retest #2) — COLD-START LOADING INDICATOR, hoisted to a BODY-LEVEL overlay so it is
             // GUARANTEED above the `UICollectionView` grid (a sibling inside `streamContent`'s ZStack, which the
             // grid's own opaque-ish tiles could otherwise sit over) and is in the tree from the first frame the
@@ -235,7 +323,7 @@ struct StreamView: View {
             }
             // UNIFIED 1-UP overlay (item 4 + 2026-07-05) — feed-scale photo over a frosted grid with continuous
             // pinch zoom, browse-at-fit, pan-when-zoomed, and tap-out dismiss. Below the pill so it stays reachable.
-            .overlay { peekOverlay }
+            .overlay { peekOverlay(topInset: scrubStripTopInset) }
             .overlay { pillOverlay }
             .overlay(alignment: .topTrailing) {
                 if settings.showStreamBeansDiagnostic {
@@ -389,8 +477,12 @@ struct StreamView: View {
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
+                model.discardAllDecryptedVideos()
                 backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
+                feedScrollIdleWork?.cancel()
+                feedScrollIdleWork = nil
+                model.setFeedScrolling(false)
                 model.publishTimelineSpineRingNavState(shows: false, expanded: false)
                 // Same discipline for the PAINT auto-scroll timer: a programmatic surface switch (the hoisted model
                 // survives without a re-mount, see header) can drop this view mid-sweep — with the finger parked in
@@ -472,7 +564,7 @@ struct StreamView: View {
     /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
     /// so the eager feed's gates still show via the flag-OFF path.
     private var useGridFeed: Bool {
-        !model.entitlementGated && !model.heartFilterEmpty
+        !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty
     }
 
     /// Spine is hidden only during the unified 1-up overlay — NOT at the Feed floor.
@@ -624,15 +716,18 @@ struct StreamView: View {
     }
 
     /// The unified 1-up overlay — present while a photo is peeked. Continuous pinch zoom, browse-at-fit, pan-when-
-    /// zoomed, tap-out dismiss. The model owns `peekedID`; this mirrors it for animation.
+    /// zoomed, tap-out dismiss. The model owns `peekedID`; this mirrors it for animation. `topInset` is the
+    /// Dynamic-Island-clearing inset (the SAME `StreamScrubBucketStripLayout` measure the scrub strip uses),
+    /// threaded down so the provenance info pill rides just below the Island rather than under it.
     @ViewBuilder
-    private var peekOverlay: some View {
+    private func peekOverlay(topInset: CGFloat) -> some View {
         if let id = peekedID {
             StreamPeekOverlay(
                 model: model,
                 peekedID: id,
                 onDismiss: { model.endPeek(); withAnimation(.easeOut(duration: 0.16)) { peekedID = nil } },
-                active: backdropActive
+                active: backdropActive,
+                provenanceTopInset: topInset
             )
             .transition(.opacity)
             .ignoresSafeArea()
@@ -645,7 +740,7 @@ struct StreamView: View {
     /// status banner, and the DEBUG auto-track HUD. Factored out of `body` so each is its own (smaller) typed
     /// expression — the combined mega-chain tripped SourceKit's type-check timeout once the Item-4 overlays
     /// landed.
-    private func streamContent(gridContentWidth: CGFloat) -> some View {
+    private func streamContent(gridContentWidth: CGFloat, scrubStripTopInset: CGFloat) -> some View {
         ZStack(alignment: .top) {
             StreamingTheme.Palette.bg.ignoresSafeArea()
 
@@ -657,7 +752,8 @@ struct StreamView: View {
             // cheap (a single Canvas, a fixed small column count) and PAUSES when `backdropActive` is false —
             // tied below to the same on-screen / scene-active gates the feed uses, so it never animates
             // off-screen.
-            MatrixBackdrop(active: backdropActive)
+            MatrixBackdrop(active: StreamScrollDecorationPolicy.matrixBackdropAnimates(
+                sceneActive: backdropActive, feedIsScrolling: model.feedIsScrolling))
 
             // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full width),
             // the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading edge), and the
@@ -699,6 +795,33 @@ struct StreamView: View {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                     .transition(.opacity)
             }
+
+            // X21 Option C — sticky top-of-feed glass strip while scrubbing (spine thumb OR normal feed
+            // scroll). Localized overlay so empty-state work elsewhere in this ZStack merges cleanly.
+            scrubBucketStripOverlay(topInset: scrubStripTopInset)
+        }
+    }
+
+    /// X21 — Option C scrub bucket strip. Active during spine-thumb scrub OR normal feed scroll
+    /// (`feedIsScrolling`). Grid path observes `spineScroll` so fraction ticks stay cheap; eager path
+    /// reads the local `@State` fraction. `topInset` clears the Dynamic Island (provenance discipline).
+    @ViewBuilder
+    private func scrubBucketStripOverlay(topInset: CGFloat) -> some View {
+        let active = StreamScrubBucketStripLayout.isActive(
+            isDraggingThumb: isDraggingThumb, feedIsScrolling: model.feedIsScrolling)
+        if useGridFeed {
+            StreamScrubBucketStripHost(
+                model: model,
+                scroll: model.spineScroll,
+                isActive: active,
+                topInset: topInset
+            )
+        } else {
+            StreamScrubBucketStrip(
+                label: model.scrubBucketLabel(forFraction: scrollFraction),
+                isActive: active,
+                topInset: topInset
+            )
         }
     }
 
@@ -747,15 +870,18 @@ struct StreamView: View {
                         composeEnv: PillComposeEnv(
                             surface: .stream,
                             selectionCount: model.batchDownloadCount
-                        )
+                        ),
+                        streamViewConstrained: { model.streamViewConstrained }
                     )
+                    .id(model.toolbarChromeEpoch)
                     .coordinateSpace(name: Self.streamPillSpace)
                 }
                 .ignoresSafeArea()
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
+        .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22),
+                   value: model.streamBeansHidden)
     }
 
     // MARK: The one floating pill — chrome consolidation (§15.2 / #494)
@@ -791,11 +917,13 @@ struct StreamView: View {
             selectOn: { model.selectMode },
             setSelect: { on in withAnimation { model.setSelectMode(on) } },
             heartOn: { model.heartFilterOn },
+            heartCount: { model.heartFilterPreviewCount },
             setHeart: { on in withAnimation { model.heartFilterOn = on } },
             showHiddenOn: { model.showHiddenPhotos },
+            showHiddenCount: { model.showHiddenFilterPreviewCount },
             setShowHidden: { on in withAnimation { model.showHiddenPhotos = on } },
             unseenOn: { model.unseenFilterOn },
-            unseenCount: { model.inboundUnseenCount },
+            unseenCount: { model.unseenFilterPreviewCount },
             setUnseen: { on in withAnimation { model.unseenFilterOn = on } },
             clickChips: {
                 clicks.map { c in (id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id)) }
@@ -879,7 +1007,10 @@ struct StreamView: View {
                       // TAP-TO-JUMP (Item 6): a tap on the expanded spine's cold track jumps the feed there. Only
                       // wired when expanded — the collapsed sliver's tap EXPANDS instead (reveal-then-jump), and
                       // the edge affordance below owns that.
-                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil)
+                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil,
+                      // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5): the gap-cluster seams for the expanded spine
+                      // to hairline over its heatmap. Empty at the Feed level (no bucketing) ⇒ no ticks.
+                      bucketBoundaryFractions: model.bucketBoundaryFractions)
             // The frosted layer: a translucent material backdrop so the photo shows through, with the marks +
             // thumb (or the compressed sliver) on top. Width ANIMATES between the sliver and the full spine.
             .background(.ultraThinMaterial)
@@ -891,62 +1022,34 @@ struct StreamView: View {
             .onChange(of: isDraggingThumb) { _, dragging in
                 if dragging { cancelHideTimer() } else { expandSpine() }
             }
-            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
+            .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22), value: spineExpanded)
             .accessibilityIdentifier("stream-spine-overlay")
     }
 
     /// The spine overlay RE-HOSTED onto the `UICollectionView` grid (Stream grid rebuild — spine re-host). It is
     /// the SAME `TimelineSpine` view + the same frosted leading-edge styling + the same sliver⇄expand lifecycle as
     /// `spineOverlay`, with TWO wires re-routed onto the grid bridge instead of the eager `@State`:
-    ///   - FEED → THUMB: the thumb position + height read `model.gridScrollFraction` / `model.gridThumbHeightFraction`,
-    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `gridScrollFraction` lets the thumb's
+    ///   - FEED → THUMB: the thumb position + height read `model.spineScroll` (X31 spine-only bridge),
+    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `fraction` lets the thumb's
     ///     drag write a target fraction the model forwards to the grid (below). `isDragging` writes the model's
     ///     drag guard so the grid stands its auto-track down during a scrub.
     ///   - DRAG → FEED / TAP-TO-JUMP: a `scrollFraction` change WHILE dragging, or a track tap, calls
     ///     `model.gridRequestScroll(toFraction:)` → the Coordinator scrolls the collection view (the grid analogue
     ///     of the eager `scrollFeed`). The reveal / idle-collapse share the SAME `spineExpanded` state + helpers.
     private func gridSpineOverlay(gridContentWidth: CGFloat) -> some View {
-        // Bind the spine's `scrollFraction` to the model bridge, but intercept WRITES (a thumb drag) to forward
-        // them to the grid: the model publishes the live fraction on scroll; the drag writes a target the grid
-        // honours. `isDragging` drives both the model's auto-track guard and the spine reveal / idle-pin.
-        let fractionBinding = Binding<CGFloat>(
-            get: { model.gridScrollFraction },
-            set: { newValue in
-                model.gridScrollFraction = newValue
-                // Only a live thumb drag should SCROLL the grid; a published auto-track write must not echo back.
-                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
-            })
-        let draggingBinding = Binding<Bool>(
-            get: { isDraggingThumb },
-            set: { dragging in
-                isDraggingThumb = dragging
-                model.gridSpineIsDragging = dragging
-            })
-        return TimelineSpine(model: model,
-                             scrollFraction: fractionBinding,
-                             thumbHeightFraction: Binding(get: { model.gridThumbHeightFraction },
-                                                          set: { model.gridThumbHeightFraction = $0 }),
-                             isDragging: draggingBinding,
-                             onSecretReset: secretViewTimeReset,
-                             feedWidth: gridContentWidth,
-                             collapsed: !spineExpanded,
-                             sliverWidth: Self.sliverWidth,
-                             // TAP-TO-JUMP: a tap on the expanded spine's cold track scrolls the grid there.
-                             onTrackJump: spineExpanded ? { frac in gridJump(to: frac) } : nil)
-            .background(.ultraThinMaterial)
-            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
-            .opacity(spineExpanded ? 1 : 0.85)
-            .padding(.top, 8)
-            .onChange(of: isDraggingThumb) { _, dragging in
-                if dragging { cancelHideTimer() } else { expandSpine() }
-            }
-            // The grid publishes its scroll fraction on every scroll tick; reveal the spine on a genuine move
-            // (mirrors the eager `applyAutoTrack` reveal) so it surfaces while the user scrolls the grid.
-            .onChange(of: model.gridScrollFraction) { _, _ in
-                if !isDraggingThumb { expandSpine() }
-            }
-            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
-            .accessibilityIdentifier("stream-spine-overlay")
+        StreamGridSpineChrome(
+            model: model,
+            scroll: model.spineScroll,
+            isDraggingThumb: $isDraggingThumb,
+            spineExpanded: spineExpanded,
+            feedWidth: gridContentWidth,
+            sliverWidth: Self.sliverWidth,
+            secretReset: secretViewTimeReset,
+            onExpand: { expandSpine() },
+            onCancelHide: { cancelHideTimer() },
+            onJump: { frac in gridJump(to: frac) },
+            lastRevealOffset: $lastGridRevealOffset
+        )
     }
 
     /// TAP-TO-JUMP on the re-hosted grid spine — scroll the grid to the tapped fraction + re-arm the idle collapse.
@@ -1016,7 +1119,13 @@ struct StreamView: View {
         guard showsTimelineSpine else { return }
         guard TimelineSpineGeometry.revealOnSignal() else { return }
         if !spineExpanded {
-            withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+            // X31 — mid-scroll width animation + bean-hide ease fights UICollectionView (recording: toolbar
+            // vanishes while the finger is still dragging). Snap chrome while the feed is scrolling.
+            if model.feedIsScrolling {
+                spineExpanded = true
+            } else {
+                withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+            }
         }
         // Publish immediately — do not rely on `.onChange(of: spineExpanded)` alone; bean hide must land in the
         // same runloop as the expand animation (E2, build 1173).
@@ -1121,6 +1230,14 @@ struct StreamView: View {
                 } action: { _, p in
                     applyAutoTrack(offsetMinY: -p.offsetY, viewport: p.container,
                                    content: p.content)
+                }
+                .onScrollPhaseChange { _, phase in
+                    // X31 — freeze Matrix rain while the eager ScrollView scrolls.
+                    if phase == .idle {
+                        model.setFeedScrolling(false)
+                    } else {
+                        model.setFeedScrolling(true)
+                    }
                 },
                 outer: outer, proxy: proxy)
         } else {
@@ -1193,8 +1310,10 @@ struct StreamView: View {
                 entitlementGate
             } else if model.heartFilterEmpty {
                 // HONEST EMPTY STATE (Heart Slice A) — the heart filter is on but nothing is hearted yet. Never
-                // a blank feed.
+                // a blank feed. Kept distinct from X20 Option D constraint empty.
                 heartFilterEmptyState
+            } else if model.constraintFilterEmpty {
+                constraintFilterEmptyState
             } else if model.isFeedLevel {
                 feedLevel
             } else {
@@ -1228,6 +1347,7 @@ struct StreamView: View {
         if abs(offsetMinY - lastRevealOffset) > 0.5 {
             lastRevealOffset = offsetMinY
             if !isDraggingThumb && !isPaintScrolling { expandSpine() }
+            noteEagerFeedScrolling()
         }
         // Stand the auto-track DOWN during a thumb drag OR a paint sweep — both drive `scrollFraction`
         // programmatically, so the resulting offset echo must not write it back and fight them.
@@ -1239,6 +1359,14 @@ struct StreamView: View {
     /// scroll callback with an UNCHANGED offset) does not spuriously reveal the spine. Seeded to a value the
     /// first real offset (near 0) always differs from, so the first genuine scroll still reveals.
     @State private var lastRevealOffset: CGFloat = .greatestFiniteMagnitude
+
+    /// Grid-path E1 seed for `scrollRevealDecision` — mirrors `lastRevealOffset` on the eager path. Nil until the
+    /// first `gridScrollOffsetMinY` sample after mount so Stream entry does not auto-expand the spine.
+    @State private var lastGridRevealOffset: CGFloat?
+
+    /// Eager-path scroll-idle arm — clears `feedIsScrolling` shortly after the last offset delta (iOS < 18 has no
+    /// `onScrollPhaseChange`).
+    @State private var feedScrollIdleWork: DispatchWorkItem?
 
     /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
     /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the
@@ -1259,6 +1387,16 @@ struct StreamView: View {
         #else
         return nil
         #endif
+    }
+
+    /// Eager-path scroll phase — arms `feedIsScrolling` on genuine offset movement; clears after a short idle
+    /// window (iOS < 18 has no `onScrollPhaseChange`). Grid path uses `UIScrollView` delegate instead.
+    private func noteEagerFeedScrolling() {
+        model.setFeedScrolling(true)
+        feedScrollIdleWork?.cancel()
+        let work = DispatchWorkItem { model.setFeedScrolling(false) }
+        feedScrollIdleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     /// The viewport-proportional thumb height (ADR-0022 §2.5): `viewport / content`, clamped. 1.0 when
@@ -1338,6 +1476,49 @@ struct StreamView: View {
         }
         .frame(maxWidth: .infinity).padding(.vertical, 60)
         .accessibilityIdentifier("stream-heart-filter-empty")
+    }
+
+    /// X20 Option D — filters and/or hidden Clicks hide every photo. Names the cause; Show everything resets.
+    private var constraintFilterEmptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text(model.constraintEmptySummary)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text("Nothing matches the filters you have on.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 10) {
+                Button {
+                    withAnimation { model.clearAllStreamConstraints() }
+                } label: {
+                    Text("Show everything")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: 260)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stream-constraint-empty.show-everything")
+                Button {
+                    AppSettings.storedSetPillCollapsed(false, for: .stream)
+                    model.toolbarChromeEpoch &+= 1
+                } label: {
+                    Text("Change filters")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("stream-constraint-empty.change-filters")
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-constraint-filter-empty")
     }
 
     @ViewBuilder private var feedLevel: some View {
@@ -1443,6 +1624,70 @@ struct StreamView: View {
                 .id(clusterScrollID(cluster))
                 .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
         }
+    }
+}
+
+// MARK: - StreamGridSpineChrome (X31)
+//
+// Observes `StreamSpineScrollBridge` so FEED→THUMB publishes invalidate ONLY this chrome — not Matrix,
+// the floating pill, or the UICollectionView representable host. Parent `StreamView` still owns expand /
+// hide / jump state via closures.
+
+private struct StreamGridSpineChrome: View {
+    @ObservedObject var model: StreamViewModel
+    @ObservedObject var scroll: StreamSpineScrollBridge
+    @Binding var isDraggingThumb: Bool
+    var spineExpanded: Bool
+    var feedWidth: CGFloat
+    var sliverWidth: CGFloat
+    var secretReset: (() -> Void)?
+    var onExpand: () -> Void
+    var onCancelHide: () -> Void
+    var onJump: (CGFloat) -> Void
+    @Binding var lastRevealOffset: CGFloat?
+
+    var body: some View {
+        let fractionBinding = Binding<CGFloat>(
+            get: { scroll.fraction },
+            set: { newValue in
+                scroll.fraction = newValue
+                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
+            })
+        let draggingBinding = Binding<Bool>(
+            get: { isDraggingThumb },
+            set: { dragging in
+                isDraggingThumb = dragging
+                model.gridSpineIsDragging = dragging
+            })
+        TimelineSpine(model: model,
+                      scrollFraction: fractionBinding,
+                      thumbHeightFraction: Binding(get: { scroll.thumbHeightFraction },
+                                                   set: { scroll.thumbHeightFraction = $0 }),
+                      isDragging: draggingBinding,
+                      onSecretReset: secretReset,
+                      feedWidth: feedWidth,
+                      collapsed: !spineExpanded,
+                      sliverWidth: sliverWidth,
+                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil,
+                      // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5) — same gap-cluster seams on the grid-hosted spine.
+                      bucketBoundaryFractions: model.bucketBoundaryFractions)
+            .background(.ultraThinMaterial)
+            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : sliverWidth)
+            .opacity(spineExpanded ? 1 : 0.85)
+            .padding(.top, 8)
+            .onChange(of: isDraggingThumb) { _, dragging in
+                if dragging { onCancelHide() } else { onExpand() }
+            }
+            // X31 — reveal from scroll-OFFSET deltas (E1), observed on the spine-only bridge.
+            .onChange(of: scroll.offsetMinY) { _, offset in
+                guard !isDraggingThumb, StreamScrollDecorationPolicy.gridSpineRevealUsesScrollOffset() else { return }
+                let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: offset,
+                                                                   lastOffset: lastRevealOffset)
+                lastRevealOffset = d.lastOffset
+                if d.reveal { onExpand() }
+            }
+            .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22), value: spineExpanded)
+            .accessibilityIdentifier("stream-spine-overlay")
     }
 }
 
@@ -1677,11 +1922,8 @@ private struct BigPhotoRow: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Group {
-                if let img = model.decryptedImage(entry.id) {
-                    // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id), failed: model.displayDecryptDidFail(entry.id), onRetry: { model.retryDisplayDecrypt(entry.id) })
+                if model.bytesEncrypted {
+                    StreamProtectedMediaContent(model: model, id: entry.id, big: true)
                 } else {
                     ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
                 }
@@ -1711,35 +1953,12 @@ private struct BigPhotoRow: View {
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
-            // HEART (Heart Slice A) — TOP-RIGHT corner (founder-explicit), clear of the bottom labels + the
-            // bottom-right timestamp. A light/white outline with a subtle shadow so it reads on any photo, and a
-            // DARK-RED ViewTime fill rising bottom-to-top, brimming at the keep threshold. Its OWN Button +
-            // stop-propagation, so a tap toggles the heart WITHOUT selecting/opening the photo (the row's
-            // tap-gesture does not also fire — a Button consumes its own tap).
-            HeartButton(filled: model.effectiveHearted(entry.id),
-                        fillFraction: model.heartFillFraction(entry.id)) {
-                model.toggleFavourite(entry.id)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
-            .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
-
-            if model.showHiddenPhotos && model.isPhotoHidden(entry.id) {
-                StreamHideHUD(hidden: true, placement: .photoTopLeading) {
-                    model.unhidePhoto(entry.id)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
-            }
-
-            // The unseen dot is an INBOUND cue. Seen = ViewTime > 0 OR hidden OR loved (notification accumulation).
-            if model.isUnseen(entry.id) {
-                Circle().fill(Color.white).frame(width: 8, height: 8)
-                    .shadow(color: .white.opacity(0.7), radius: 4)
-                    .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
-                    .frame(maxWidth: .infinity, alignment: .topTrailing)
-            }
+            // PER-PHOTO STATE MNEMONIC (top-right) — the SHARED cue: an inbound photo shows the white "new" dot
+            // until it is seen, then the SAME filling heart (Heart Slice A: white outline + dark-red ViewTime
+            // fill, its own Button so a tap loves it without selecting/opening the photo); a hidden photo shows
+            // the heart PLUS a crossed-out eye that unhides. Dot and heart share the slot (dot before seen, heart
+            // after) so a photo never wears both. Identical to the grid + the cluster thumb.
+            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: true)
 
             photoMetadataBean
         }
@@ -1800,28 +2019,13 @@ struct HeartButton: View {
 
     var body: some View {
         Button(action: onTap) {
-            ZStack {
-                // The DARK-RED fill, clipped to the heart shape, rising bottom-to-top. When effectively hearted
-                // the heart is FULL solid dark-red; otherwise it fills to the ViewTime gauge fraction.
-                GeometryReader { g in
-                    let frac = filled ? 1.0 : max(0, min(1, fillFraction))
-                    StreamHeart.fillColour
-                        .frame(height: g.size.height * frac)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                .mask(Image(systemName: "heart.fill").resizable().scaledToFit().frame(width: size, height: size))
-                .frame(width: size, height: size)
-
-                // The light/white OUTLINE on top, with a subtle shadow for legibility on any photo.
-                Image(systemName: "heart")
-                    .resizable().scaledToFit()
-                    .frame(width: size, height: size)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
-            }
-            .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
-            .contentShape(Rectangle())
-            .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
+            // The heart VISUAL is `HeartGlyph` (fill mask + white outline) — the single source of truth shared
+            // with the compact, non-interactive thumb heart in the state-corner cue. This Button adds the tap +
+            // the 100% pump around it.
+            HeartGlyph(filled: filled, fillFraction: fillFraction, size: size)
+                .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
+                .contentShape(Rectangle())
+                .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
         }
         .buttonStyle(.plain)
         .accessibilityLabel(filled ? "Hearted" : "Heart")
@@ -1935,10 +2139,8 @@ private struct ClusterBlock: View {
     private func clusterThumb(_ p: StreamEntry) -> some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if let img = model.decryptedImage(p.id) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id), failed: model.displayDecryptDidFail(p.id), onRetry: { model.retryDisplayDecrypt(p.id) })
+                if model.bytesEncrypted {
+                    StreamProtectedMediaContent(model: model, id: p.id, big: false)
                 } else {
                     ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
                 }
@@ -1951,18 +2153,19 @@ private struct ClusterBlock: View {
                     // border, unchanged. Monochrome (a white-fill checkmark + lit stroke, no colour-code).
                     .strokeBorder(thumbLit(p.id) ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: thumbLit(p.id) ? 2 : 1))
-            // Per-entry unseen (ViewTime / hide / love) — inbound only via isUnseen.
-            if model.isUnseen(p.id) {
-                Circle().fill(Color.white).frame(width: 5, height: 5)
-                    .shadow(color: .white.opacity(0.7), radius: 3).padding(3)
-            }
-            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc in the corner while select mode is on and
-            // this photo is picked. Monochrome (white fill, dark glyph).
+            // PER-PHOTO STATE MNEMONIC (top-right) — the SAME cue as the grid + feed, in its compact
+            // non-interactive form on a thumb: the inbound "new" dot until seen, then the filling heart, plus a
+            // crossed-out eye when hidden. Dot and heart share the slot (dot before seen, heart after).
+            StreamPhotoStateCorner(model: model, id: p.id, isFeed: false)
+            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc while select mode is on and this photo is
+            // picked. Monochrome (white fill, dark glyph). Pinned TOP-LEADING (matching the grid + feed cells) so
+            // it never collides with the top-right state cue. This ZStack is `.topTrailing`, so pin explicitly.
             if model.selectMode && model.isSelected(p.id) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Color.black, Color.white)
                     .padding(4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .accessibilityIdentifier("stream-thumb-checked-\(p.id.uuidString.prefix(4))")
             }
         }
@@ -2026,6 +2229,10 @@ private struct StreamPeekOverlay: View {
     let peekedID: BlobID
     let onDismiss: () -> Void
     var active: Bool = false
+    /// Dynamic-Island-clearing top inset for the provenance info pill (threaded from the Stream body's root
+    /// safe-area reader, since this overlay `.ignoresSafeArea()`). Floors to the same Island fraction the scrub
+    /// strip uses, so the pill never tucks under the Island when a nested reader under-reports the inset.
+    var provenanceTopInset: CGFloat = 0
 
     private var liveID: BlobID { model.peekedID ?? peekedID }
 
@@ -2151,6 +2358,7 @@ private struct StreamPeekOverlay: View {
             .simultaneousGesture(pinch(aperture: aperture))
             .simultaneousGesture(drag(aperture: aperture))
             .highPriorityGesture(doubleTap(aperture: aperture))
+            .overlay(alignment: .topLeading) { provenanceInfoOverlay(aperture: aperture) }
         }
         .accessibilityIdentifier("stream-peek")
         .onChange(of: model.peekedID) { _, newValue in
@@ -2208,10 +2416,8 @@ private struct StreamPeekOverlay: View {
             topTrailingRadius: topAbove ? corner : 0,
             style: .continuous)
         return Group {
-            if let img = model.decryptedImage(id) {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else if model.bytesEncrypted {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
+            if model.bytesEncrypted {
+                StreamProtectedMediaContent(model: model, id: id, big: true)
             } else if let entry = model.visible.first(where: { $0.id == id }) {
                 ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
             } else {
@@ -2245,11 +2451,8 @@ private struct StreamPeekOverlay: View {
     @ViewBuilder
     private func photoLayer(aperture: CGSize) -> some View {
         let frame = feedFrame(for: liveID, in: aperture)
-        if let img = model.decryptedImage(liveID) {
-            Image(uiImage: img)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
+        if model.decryptedImage(liveID) != nil || model.decryptedVideoURL(liveID) != nil {
+            StreamProtectedMediaContent(model: model, id: liveID, big: true)
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -2261,6 +2464,23 @@ private struct StreamPeekOverlay: View {
             EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    /// The provenance info pill — CHROME over the 1-up media (never baked into the image). Shown only when the
+    /// peeked media carries a stamp we could read back locally (`model.provenanceStamp`); otherwise gracefully
+    /// absent. Top-leading and Island-cleared, clear of the trailing heart / leading hide HUDs (both centred).
+    /// Especially meaningful on a RECEIVED video: the parent sees who took it (the "Taken by …" headline).
+    @ViewBuilder
+    private func provenanceInfoOverlay(aperture: CGSize) -> some View {
+        if let stamp = model.provenanceStamp(liveID) {
+            ProvenanceInfoPill(
+                content: ProvenanceInfoContent(stamp: stamp, clickName: { model.clickName($0) }),
+                maxWidth: min(max(0, aperture.width - 24), 340)
+            )
+            .padding(.leading, 12)
+            .padding(.top, provenanceTopInset + 8)
+            .accessibilityIdentifier("stream-peek-provenance")
         }
     }
 

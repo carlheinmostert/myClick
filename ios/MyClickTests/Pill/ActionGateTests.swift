@@ -114,4 +114,24 @@ final class ActionGateTests: XCTestCase {
         XCTAssertEqual(delete.confirmCue, "Tap again to delete all 5")
         XCTAssertEqual(ActionGate.tap(isArmed: false, isEnabled: delete.isEnabled()), .arm)
     }
+
+    func test_countFreeCue_hasNoTrailingNumber_forNonCountedActions() {
+        // X54 — an action whose stakes are NOT a number (person-removal's "Tap again to remove Alex") passes a
+        // prefix with NO `confirmCueCount`; the cue must be exactly the prefix (+ optional suffix), never a stray
+        // "0". The counted develop / shred paths are unaffected (covered above).
+        let remove = PillTool(id: "loupe.removePerson", glyph: "person.slash.fill", label: "Remove", kind: .action,
+                              isEnabled: { true },
+                              confirmCuePrefix: "Tap again to remove Alex", activate: {})
+        XCTAssertEqual(remove.confirmCue, "Tap again to remove Alex")
+
+        // A count-free prefix WITH a suffix still assembles cleanly (prefix + suffix, no number between).
+        let suffixed = PillTool(id: "x", glyph: "x", label: "X", kind: .action, isEnabled: { true },
+                                confirmCuePrefix: "Tap again", confirmCueSuffix: " to finish", activate: {})
+        XCTAssertEqual(suffixed.confirmCue, "Tap again to finish")
+
+        // A disabled count-free action still shows no cue (mirrors the counted-action rule).
+        let disabled = PillTool(id: "y", glyph: "y", label: "Y", kind: .action, isEnabled: { false },
+                                confirmCuePrefix: "Tap again to remove Alex", activate: {})
+        XCTAssertNil(disabled.confirmCue)
+    }
 }

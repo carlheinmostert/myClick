@@ -6,7 +6,7 @@
 
 import SwiftUI
 
-/// L1 icon-only chip — glyph in a circular well; filled when on / branch open.
+/// L1 icon-only chip — glyph in a circular well; filled when on / branch open / constrained (X20).
 struct PillL1Chip: View {
     let node: PillNode
     let size: CGFloat
@@ -15,7 +15,10 @@ struct PillL1Chip: View {
     let onTap: () -> Void
 
     var body: some View {
-        let on = node.kind == .branch ? branchOpen : node.isOn()
+        // Branches: open = accent disc; constrained (isOn or badge while closed) = filled white.
+        let constrained = node.kind == .branch && !branchOpen
+            && (node.isOn() || (node.badge?() ?? 0) > 0)
+        let on = node.kind == .branch ? (branchOpen || constrained) : node.isOn()
         let accent = node.kind == .branch && branchOpen
         Button(action: onTap) {
             ZStack(alignment: .topTrailing) {
@@ -27,19 +30,23 @@ struct PillL1Chip: View {
                 }
                 .frame(width: size, height: size)
                 if let badge = node.badge?(), badge > 0 {
+                    let constrainedBadge = node.kind == .branch && !branchOpen
                     Text("\(min(badge, 99))")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.black)
+                        .font(.system(
+                            size: 10, weight: .bold,
+                            design: constrainedBadge ? .monospaced : .default))
+                        .foregroundStyle(constrainedBadge ? Color.white : Color.black)
                         .padding(.horizontal, badge > 9 ? 4 : 5)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(.white))
+                        .background(Capsule().fill(constrainedBadge ? Color.black : Color.white))
                         .offset(x: 4, y: -4)
+                        .opacity(node.kind == .branch && branchOpen ? 0 : 1)
                 }
             }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.l1.\(node.id)")
-        .accessibilityLabel(a11yLabel(on: on))
+        .accessibilityLabel(a11yLabel(on: on, constrained: constrained))
     }
 
     @ViewBuilder
@@ -57,10 +64,16 @@ struct PillL1Chip: View {
         }
     }
 
-    private func a11yLabel(on: Bool) -> String {
+    private func a11yLabel(on: Bool, constrained: Bool) -> String {
         switch node.kind {
         case .toggle: return "\(node.label), \(on ? "on" : "off")"
-        case .branch: return "\(node.label), \(branchOpen ? "open" : "closed")"
+        case .branch:
+            if branchOpen { return "\(node.label), open" }
+            if constrained, let badge = node.badge?(), badge > 0 {
+                return "\(node.label), constrained, \(badge)"
+            }
+            if constrained { return "\(node.label), applied" }
+            return "\(node.label), closed"
         case .action: return node.label
         case .navigate: return node.label
         }
@@ -288,20 +301,30 @@ struct PillL2Row: View {
     }
 
     private var cloudBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if canGoBack { backButton.padding(.leading, 10).padding(.top, 8) }
-            PillL2MultiSelectCloud(nodes: nodes, maxWidth: maxWidth, onTap: onTap)
+        // X47 — back chevron inline at the leading edge of the chip cloud (shares the row band), not a
+        // lonely row above it. The cloud's width budget shrinks by the chevron column (10 lead + 34 chip
+        // + 6 spacing) so it never widens past L1 (l2-no-widen).
+        HStack(alignment: .top, spacing: 6) {
+            if canGoBack { backButton }
+            PillL2MultiSelectCloud(
+                nodes: nodes,
+                maxWidth: canGoBack ? max(0, maxWidth - 50) : maxWidth,
+                onTap: onTap
+            )
         }
+        .padding(.leading, canGoBack ? 10 : 0)
     }
 
     private var captionBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if canGoBack {
-                backButton
-                    .padding(.leading, 10)
-                    .padding(.top, 8)
-            }
-            PillFlowLayout(spacing: 6, lineSpacing: 10) {
+        // X47 — the back chevron sits INLINE at the leading edge of the options row (top-aligned), not
+        // alone on its own row above them. It shares the tile band's height, so a drilled submenu no
+        // longer wastes a whole row of vertical space on a lonely chevron.
+        HStack(alignment: .top, spacing: 6) {
+            if canGoBack { backButton }
+            // Centre tiles inside the remaining width (l2-no-widen — the inline chevron only ever narrows
+            // the tile flow, never widens the panel). Leading pack left a strip of empty glass on the
+            // right when 3 caption tiles are narrower than L1 — the 1616 Fail look.
+            PillFlowLayout(spacing: 6, lineSpacing: 10, rowAlignment: .center) {
                 ForEach(nodes) { node in
                     PillL2Tile(
                         node: node,
@@ -312,9 +335,10 @@ struct PillL2Row: View {
                     )
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
     }
 
     private var backButton: some View {
@@ -333,9 +357,12 @@ struct PillL2Row: View {
 
 /// Wrapping flow layout — children left-to-right, wrap when exceeding proposed width.
 /// Used by multiSelectCloud and captionStatus L2 so the pill grows vertically, never sideways.
+/// `rowAlignment: .center` centres each wrapped row inside the proposed width (X26 — L2 tiles
+/// share L1 capsule width under l2-no-widen; centering avoids a left-biased tile strip on spare glass).
 struct PillFlowLayout: Layout {
     var spacing: CGFloat = 8
     var lineSpacing: CGFloat = 8
+    var rowAlignment: HorizontalAlignment = .leading
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -357,17 +384,33 @@ struct PillFlowLayout: Layout {
             height += rowHeight
             isFirstRow = false
         }
-        return CGSize(width: min(width, maxWidth.isFinite ? maxWidth : width), height: height)
+        // When centering inside a wider L1 capsule, report the full proposed width so the row
+        // can actually centre (otherwise the parent hugs content and centering is a no-op).
+        let cappedContent = min(width, maxWidth.isFinite ? maxWidth : width)
+        let reportedWidth: CGFloat
+        if rowAlignment == .center, maxWidth.isFinite {
+            reportedWidth = max(cappedContent, maxWidth)
+        } else {
+            reportedWidth = cappedContent
+        }
+        return CGSize(width: reportedWidth, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let rows = rowsThatFit(maxWidth: bounds.width, subviews: subviews)
         var y = bounds.minY
         for row in rows {
-            let rowHeight = row.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+            let sizes = row.map { $0.sizeThatFits(.unspecified) }
+            let rowHeight = sizes.map(\.height).max() ?? 0
+            let rowWidth = sizes.reduce(0) { $0 + $1.width }
+                + spacing * CGFloat(max(row.count - 1, 0))
             var x = bounds.minX
-            for subview in row {
-                let size = subview.sizeThatFits(.unspecified)
+            if rowAlignment == .center {
+                x = bounds.minX + max(0, (bounds.width - rowWidth) / 2)
+            } else if rowAlignment == .trailing {
+                x = bounds.minX + max(0, bounds.width - rowWidth)
+            }
+            for (subview, size) in zip(row, sizes) {
                 subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }

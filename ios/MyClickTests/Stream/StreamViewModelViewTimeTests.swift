@@ -16,6 +16,12 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamZoom(.feed)
         AppSettings.storeStreamHeartFilter(false)
+        // Hermetic baseline: the VM seeds EVERY persisted display filter from AppSettings in `init`, so a prior
+        // test that left `unseenFilterOn` / `showHiddenPhotos` persisted `true` (e.g. StreamWave3Tests) would leak
+        // into `visible` here and silently drop every *seen* photo from `spineMarks` / the heart filter. Reset the
+        // remaining two filters too so this class is independent of run order and cross-run UserDefaults pollution.
+        AppSettings.storeStreamUnseenFilter(false)
+        AppSettings.storeStreamShowHiddenPhotos(false)
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
@@ -346,21 +352,22 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
     // MARK: Item 6/7a — spineMarks recompute against the CURRENT continuous granularity, not 4 fixed levels
 
-    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsGapClusters() async throws {
-        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the GAP CLUSTERS (decoupled from the
-        // zoom rung — the clustering is the same at any zoomed size). A tight pair (a,b) close in time clusters
-        // together; a far-apart photo (c, hours later) is its own cluster.
+    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsPeriodBuckets() async throws {
+        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the DAY-PERIOD BUCKETS (decoupled from
+        // the zoom rung — the bucketing is the same at any zoomed size). Two Morning photos (a,b) share a bucket;
+        // an Afternoon photo (c) is its own bucket.
         let click = UUID()
         let a = UUID(), b = UUID(), c = UUID()
         let cache = try makeCache()
-        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        // Built in the LOCAL calendar so the period math is deterministic regardless of timezone.
+        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!   // Morning
         for id in [a, b, c] {
             try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: base.addingTimeInterval(90 * 24 * 3600), version: 0)
         }
         let api = CountingFakeRelay(entries: [
-            entry(a, click: click, at: base),                            // run start
-            entry(b, click: click, at: base.addingTimeInterval(20)),     // +20s — same tight run as a
-            entry(c, click: click, at: base.addingTimeInterval(3 * 3600)) // +3h — a clear break from a/b
+            entry(a, click: click, at: base),                              // Morning
+            entry(b, click: click, at: base.addingTimeInterval(20)),       // +20s — same Morning bucket as a
+            entry(c, click: click, at: base.addingTimeInterval(6 * 3600))  // 14:00 — a separate Afternoon bucket
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
@@ -371,14 +378,14 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(vm.spineMarks.count, 3, "Feed floor ⇒ one mark per photo")
         XCTAssertTrue(vm.spineMarks.allSatisfy { $0.memberCount == 1 })
 
-        // Pinch out to ANY zoomed rung — the gap clusters are the same regardless of which rung (decoupled). a+b
-        // collapse into one cluster, c is its own.
-        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — clustering must NOT vary across them
+        // Pinch out to ANY zoomed rung — the period buckets are the same regardless of which rung (decoupled).
+        // a+b collapse into one Morning bucket, c is its own Afternoon bucket.
+        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — bucketing must NOT vary across them
             vm.setRung(rung)
             XCTAssertFalse(vm.isFeedLevel)
             let zoomed = vm.spineMarks
-            XCTAssertEqual(zoomed.count, 2, "two gap-clusters at rung \(rung) (a+b together, c apart)")
-            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b cluster carries 2 members")
+            XCTAssertEqual(zoomed.count, 2, "two period buckets at rung \(rung) (a+b together, c apart)")
+            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b bucket carries 2 members")
         }
     }
 
@@ -442,8 +449,8 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     // MARK: Build 1023 — every photo renders at every coarse rung (the drop bug) — clusters() keeps them ALL
 
     func test_clusters_atCoarsestRung_includeEveryPhoto_noDrops() async throws {
-        // NO-DROP invariant (was the build-1023 drop bug): the gap-clusters are a PARTITION of the visible set,
-        // so summing every cluster's entries is always the full feed — at any zoomed rung, no photo is dropped.
+        // NO-DROP invariant (was the build-1023 drop bug): the day-period buckets are a PARTITION of the visible
+        // set, so summing every bucket's entries is always the full feed — at any zoomed rung, no photo is dropped.
         // Replicates the mock's exact spread (20 photos, 33min … 1840min ago).
         let click = UUID()
         let now = Date()
@@ -472,9 +479,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     }
 
     func test_clusters_atEveryCoarseRung_keepEveryPhoto_andAreZoomIndependent() async throws {
-        // GAP CLUSTERING IS DECOUPLED FROM ZOOM: across the WHOLE ladder the clustering is IDENTICAL (same number
-        // of clusters, same membership) AND the union is always the full visible set — no rung drops photos and
-        // no rung re-grains the grouping. Photos spread over ~30 hours.
+        // DAY-PERIOD BUCKETING IS DECOUPLED FROM ZOOM: across the WHOLE ladder the bucketing is IDENTICAL (same
+        // number of buckets, same membership) AND the union is always the full visible set — no rung drops photos
+        // and no rung re-grains the grouping. Photos spread over ~30 hours.
         let click = UUID()
         let now = Date()
         let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
@@ -529,5 +536,83 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let secs = ViewTimeAccrual.perPhotoSeconds(elapsed: 1.0, shares: expected)
         XCTAssertEqual(secs[lone] ?? 0, 0.4, accuracy: 1e-9)
         for b in bucket { XCTAssertEqual(secs[b] ?? 0, 0.15, accuracy: 1e-9, "0.6/4 == 0.15 each") }
+    }
+
+    // MARK: The ZOOMED grid accrues ViewTime area-weighted (revert of the 1-up-only cap, per ADR-0022 §2.6 spec)
+
+    func test_zoomedGrid_accruesViewTime_areaWeighted_notCappedToFeed() async throws {
+        // ADR-0022 §2.6: accrual is area-weighted across ALL on-screen photos at EVERY zoom level ("one of seven
+        // tiled earns ~1/7"). Before the revert `effectiveAreaShares` gated accrual to the Feed floor
+        // (`guard isFeedLevel`), so dwelling on the zoomed grid earned nothing. Now the per-bucket per-photo
+        // shares `setVisibleBlocks` computes into `currentAreaShares` at a zoomed rung are what the sampler
+        // accrues. `effectiveAreaShares` is private, so drive the PUBLIC ViewTime path (the same observable
+        // sampler seam the peek test uses) and assert a zoomed bucket member ACTUALLY accrues.
+        let click = UUID()
+        let cache = try makeCache()
+        let bucket = (0..<4).map { _ in UUID() }
+        for id in bucket {
+            try cache.store(blobID: id, displayJPEG: bytes(0x91), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let api = CountingFakeRelay(entries: bucket.map { entry($0, click: click, at: Date()) })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // ZOOM OUT to a non-Feed rung — the exact configuration the old `isFeedLevel` guard blocked.
+        vm.setRung(3)
+        XCTAssertFalse(vm.isFeedLevel, "precondition: we are on the ZOOMED grid, not the Feed floor")
+
+        // What the Stream view publishes each layout at zoom: one bucket block covering the viewport, whose share
+        // the model splits evenly across the four members (0.25 each) into `currentAreaShares`.
+        vm.setVisibleBlocks([ViewTimeBlockShare(members: bucket, share: 1.0, height: 200)])
+
+        // Open all gates so the sampler is eligible, then let the ~1 Hz timer tick.
+        vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
+        try await waitFor(timeout: 5) { vm.viewTimeSeconds(bucket[0]) > 0 }
+        for id in bucket {
+            XCTAssertGreaterThan(vm.viewTimeSeconds(id), 0,
+                                 "every on-screen bucket photo accrues ViewTime at zoom — NOT capped to the Feed floor")
+        }
+    }
+
+    func test_selectMode_accruesNothing_evenZoomedWithVisibleBlocks() async throws {
+        // The one exclusion the revert KEEPS: SELECT mode (a deliberate multi-pick, not looking) accrues nothing,
+        // even zoomed with visible blocks set. Proven on ONE live timeline: select ON earns 0 across several
+        // ticks, then select OFF earns immediately — showing the sampler timer was ticking the whole time, so the
+        // select-ON zero was the exclusion (`guard !selectMode`), not a dead timer.
+        let click = UUID()
+        let cache = try makeCache()
+        let bucket = (0..<3).map { _ in UUID() }
+        for id in bucket {
+            try cache.store(blobID: id, displayJPEG: bytes(0x92), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let api = CountingFakeRelay(entries: bucket.map { entry($0, click: click, at: Date()) })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setRung(3)
+        vm.setVisibleBlocks([ViewTimeBlockShare(members: bucket, share: 1.0, height: 200)])
+        vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
+
+        // SELECT ON — accrual must be suppressed. Give the ~1 Hz timer a couple of ticks' worth of wall-clock.
+        vm.setSelectMode(true)
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        for id in bucket {
+            XCTAssertEqual(vm.viewTimeSeconds(id), 0, "SELECT mode accrues nothing — even zoomed with blocks set")
+        }
+
+        // SELECT OFF — accrual resumes at once, proving the sampler timer was alive during the select-ON window.
+        vm.setSelectMode(false)
+        try await waitFor(timeout: 5) { vm.viewTimeSeconds(bucket[0]) > 0 }
+        XCTAssertGreaterThan(vm.viewTimeSeconds(bucket[0]), 0,
+                             "clearing SELECT resumes accrual immediately — the exclusion, not a dead timer, held it at 0")
+    }
+
+    /// Poll `cond` until true or `timeout`, so a test can await the real ~1 Hz sampler timer (mirrors the helper
+    /// the wave-2 sampler tests use).
+    private func waitFor(timeout: TimeInterval = 2, _ cond: @escaping () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !cond() {
+            if Date() > deadline { XCTFail("waitFor timed out"); return }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
     }
 }

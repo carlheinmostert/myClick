@@ -409,6 +409,7 @@ final class AppSettings: ObservableObject {
 
     private static let manualObscureKey = "lt.manualObscureMode"
     private static let showMarkersKey = "lt.showMarkers"
+    private static let showProvenanceKey = "lt.showProvenance"
 
     /// The Light Table's Blur (manual-obscure) toggle, persisted so it survives a kill (AH11). Absent key ->
     /// OFF (never start in placement mode — the browse-safe default).
@@ -427,6 +428,15 @@ final class AppSettings: ObservableObject {
     }
     static func storeShowMarkers(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: showMarkersKey)
+    }
+
+    /// The Light Table's provenance pill is an opt-in review presentation (As Taken–style chrome). It never
+    /// affects developed pixels, so an absent key deliberately reads as OFF.
+    static func storedShowProvenance(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: showProvenanceKey)
+    }
+    static func storeShowProvenance(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: showProvenanceKey)
     }
 
     // MARK: - Floating tool pill rest (per-surface position persistence)
