@@ -1126,6 +1126,12 @@
               "text": "",
               "status": "Pass",
               "notes": "Station 4 strip removal ring — two-tap ring, no modal. build 1688"
+            },
+            {
+              "id": "X44",
+              "text": "",
+              "status": "Pass",
+              "notes": "Station 5 — face markers OFF inert, ON returns Who-is-this. build 1688"
             }
           ],
           "stack": {
@@ -1328,7 +1334,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2e25fa57",
+      "tip": "734af187",
       "deviceBuild": null
     }
   ],
