@@ -1374,7 +1374,7 @@
             "count": 55,
             "building": 1
           },
-          "notes": "X69 ROOT-CAUSED + SERVER FIX LIVE (staging): envelope open needs the observation sidecar, but deliver never carried it (only reblur did). Fixed server-only — migration 0073 (fetch_stream_blob_ciphertext returns face_regions_ciphertext_b64) + stream-blob-url edge fn v7 (forward sidecar on deliver). Mirrored to branch (afe5b81d); coordination brief on main docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md. NO app rebuild — build 1689 parses the field already; AWAITING Carl re-open Stream to confirm stills decrypt (pinpoint diag left in as verifier). X70 (video publish block) SEPARATE, untouched. Prior: COMBINED BUILD 1687 (4eba0568) overnight stack + FULL PROVENANCE; suite 2796 tests, 2 pre-existing base failures.",
+          "notes": "X69 FIXED both halves. (b) SERVER: sidecar now delivered — migration 0073 (fetch_stream_blob_ciphertext returns face_regions_ciphertext_b64) + stream-blob-url edge fn v7 (forward on deliver), LIVE on staging; new envelope stills+videos decrypt, Carl-CONFIRMED. (a) CLIENT: try-envelope-then-legacy fallback in SupabaseStreamRelayApiClient for the ~1/8 legacy blobs the 1-byte looksLikeEnvelope guess misroutes (CBOR truncated/unsupported) — BUILD 1691 on iPhone CHM (5401879c), AWAITING Carl test (old Jul5-6 stills should decrypt). Server coordination brief on main: docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md. Pinpoint diag still in 1691 as verifier. NEXT: Live Photo->Stream FULL-support feature (design-first, protocol-first; lift §8.21.8 Stream exclusion, new media-kind=live atomic aggregate) — awaiting Carl's 2 confirmations. X70 'video won't publish' = likely the Live Photo block's misleading error; real videos publish+open fine.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
           "build": "1687"
@@ -1570,7 +1570,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "de7c155f",
+      "tip": "6166c9d8",
       "deviceBuild": null
     }
   ],
