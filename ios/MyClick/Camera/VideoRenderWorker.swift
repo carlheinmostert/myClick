@@ -254,13 +254,19 @@ final class VideoRenderWorker: @unchecked Sendable {
             onProgress(min(0.99, max(0, overall)))   // reserve 1.0 for the .rendering → .undecided flip
         }
 
+        // Sampled recognition (spec video-develop-sampled-recognition): Pass 1 deep-audits at least every ~1 s
+        // (the timer floor). Derive the frame floor from the clip's fps; fall back to the frame-count default
+        // when fps is unavailable. A smaller-than-real interval only ADDS audits (safe, fail-closed).
+        let fps = (try? loadNominalFrameRate(track: track)) ?? 0
+        let auditIntervalFrames = fps > 0 ? max(1, Int(fps.rounded())) : VideoTrackAnalyser.defaultAuditIntervalFrames
+
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
         let _diagAfterLoad = CFAbsoluteTimeGetCurrent()   // TEMP diagnostic (X63): async-load boundary
         let timeline: VideoTrackTimeline
         if let timelineOverride {
             timeline = timelineOverride
         } else {
-            var analyser = VideoTrackAnalyser(engine: engine)
+            var analyser = VideoTrackAnalyser(engine: engine, auditIntervalFrames: auditIntervalFrames)
             let _p1s = CFAbsoluteTimeGetCurrent()
             try streamFrames(asset: asset, track: track) { frame, _ in
                 let _r0 = CFAbsoluteTimeGetCurrent()
@@ -483,6 +489,21 @@ final class VideoRenderWorker: @unchecked Sendable {
                 let count = (seconds.isFinite && seconds > 0 && fps > 0) ? Int((seconds * Double(fps)).rounded()) : 0
                 outcome = .success(max(0, count))
             } catch { outcome = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    /// Nominal frame rate of the clip's video track, for deriving the sampled-recognition deep-audit interval
+    /// (the ~1 s timer floor in `VideoTrackAnalyser`). Returns 0 when unavailable (the caller then falls back to
+    /// `VideoTrackAnalyser.defaultAuditIntervalFrames`).
+    private static func loadNominalFrameRate(track: AVAssetTrack) throws -> Double {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<Double, Error>!
+        Task {
+            do { outcome = .success(Double(try await track.load(.nominalFrameRate))) }
+            catch { outcome = .failure(error) }
             sem.signal()
         }
         sem.wait()
