@@ -799,6 +799,11 @@
           "file": "docs/business/flow-cost-model.html",
           "title": "Flow cost model — interactive",
           "desc": "An interactive model of what a photographer costs us per month — storage plus egress — under low/medium/high shooting and fan-out assumptions. Shows why egress (photo size × recipients) dominates storage, the swing between paying for egress (Supabase) and free egress (Cloudflare R2), and low resolution as the relief valve. Informs the Flow-allowance pricing pivot (metered usage plus top-up, replacing the resolution gate)."
+        },
+        {
+          "file": "docs/engineering/2026-07-13-r2-blob-storage-migration-plan.md",
+          "title": "R2 blob-storage migration plan",
+          "desc": "The phased plan to move encrypted stream-blob bytes from Supabase Storage to Cloudflare R2 (ADR-0041) and wire in the ADR-0042 Flow delivery meter, built on X69's live v7 edge function. Supabase stays the control plane (gates, metadata, meter); R2 is the blind data plane; bytes flow device-to-R2 directly, never proxied. Covers the edge-fn S3 pre-signing swap, the crypto-shred re-route (discard the wrapped key immediately, queue the R2 object delete), the Flow meter placed in fetch_stream_blob_ciphertext once per recipient, and the Swift upload change — phased with per-phase device round-trip verification."
         }
       ]
     },
