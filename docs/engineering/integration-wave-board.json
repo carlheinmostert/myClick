@@ -1174,6 +1174,12 @@
               "text": "",
               "status": "Pass",
               "notes": "Station 7 — filter counts correct incl. Unseen. build 1688"
+            },
+            {
+              "id": "X59",
+              "text": "",
+              "status": "Fail",
+              "notes": "Station 7 — grid pinch-zoom still not Apple-Photos-smooth, feels same as before. CV-grid flag REMOVED 2026-07-03 so the fix IS active; gridPinchActive gate insufficient. Needs a dedicated perf pass (recurring: cf F10 overhaul, feed-vs-grid pinch dispatch). build 1688"
             }
           ],
           "stack": {
@@ -1376,7 +1382,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fc63893c",
+      "tip": "4d586e74",
       "deviceBuild": null
     }
   ],
