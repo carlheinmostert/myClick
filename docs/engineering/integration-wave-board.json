@@ -1178,8 +1178,8 @@
             {
               "id": "X59",
               "text": "",
-              "status": "To test",
-              "notes": "build 1698 — 1-up photo now shrinks continuously into 2-up (pinch dead-zone fix); feel-verify on glass"
+              "status": "In progress",
+              "notes": "build 1698 — Carl: 1-COLUMN continuous shrink is VERY GOOD. OWED: (1) the 2/3/4/5-column transitions must interpolate the SAME continuous way (no stepping); (2) as the 1-up shrinks, neighbouring cells must grow IN to fill the space continuously — currently black margins collect instead. Whole-grid continuous zoom like Apple Photos."
             }
           ],
           "stack": {
@@ -1383,7 +1383,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "55980eaf",
+      "tip": "0eb9fd3e",
       "deviceBuild": null
     }
   ],
