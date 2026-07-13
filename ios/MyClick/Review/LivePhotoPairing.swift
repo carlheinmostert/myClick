@@ -34,7 +34,14 @@ enum LivePhotoPairing {
 
     /// Write an HEIC still carrying the shared content id in `{MakerApple}[17]`.
     /// HEIC (not JPEG) so iOS 15.1+ preserves MakerApple on write (JPEG drops it).
-    static func writePairedStill(_ image: CGImage, contentIdentifier: String, to url: URL) throws {
+    ///
+    /// `provenance` (ADR-0014): when present, the Live Photo STILL half also carries the identity-free provenance
+    /// stamp — the SAME token the paired movie and the regular stills carry — so BOTH halves of the developed Live
+    /// Photo are stamped. It goes in via `CGImageDestinationAddImageAndMetadata` so the shared EXIF+XMP metadata
+    /// (`ProvenanceWriter.imageMetadata`) and the MakerApple content id are written in ONE pass, never risking the
+    /// pairing note with a second rewrite. Throws (fail loud) if the stamp metadata can't be built.
+    static func writePairedStill(_ image: CGImage, contentIdentifier: String,
+                                 provenance: ProvenanceStamp? = nil, to url: URL) throws {
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
@@ -43,15 +50,28 @@ enum LivePhotoPairing {
         else { throw PairingError.stillEncodeFailed }
         let maker: [String: Any] = [makerAppleAssetIdentifierKey: contentIdentifier]
         let props: [CFString: Any] = [kCGImagePropertyMakerAppleDictionary: maker]
-        CGImageDestinationAddImage(dest, image, props as CFDictionary)
+        if let provenance {
+            // Stamp + MakerApple content id in ONE write: metadata carries the provenance token (EXIF UserComment
+            // + custom XMP), options carry the pairing note. Fail loud if the metadata can't be built.
+            let meta = try ProvenanceWriter.imageMetadata(for: provenance)
+            CGImageDestinationAddImageAndMetadata(dest, image, meta, props as CFDictionary)
+        } else {
+            CGImageDestinationAddImage(dest, image, props as CFDictionary)
+        }
         guard CGImageDestinationFinalize(dest) else { throw PairingError.stillEncodeFailed }
     }
 
     /// Remux `sourceMovie` into `destination`, stamping the shared content id and a still-image-time
     /// metadata track at `keyPhotoTime` (the key-photo presentation time on the movie timeline).
     /// Video samples are copied; audio is passed through unchanged (PROTOCOL §8.18 — faces only).
+    ///
+    /// `extraMetadata` (ADR-0014): additional QuickTime metadata items written ALONGSIDE the content id in the
+    /// same `AVAssetWriter.metadata` — the provenance stamp items (`ProvenanceVideoWriter.metadataItems`) ride in
+    /// here so the Live Photo MOVIE half is stamped in the SAME single pass that writes the pairing metadata,
+    /// never a second remux over the fragile content-id / still-image-time track.
     static func writePairedMovie(from sourceMovie: URL, contentIdentifier: String,
-                                 keyPhotoTime: CMTime, to destination: URL) throws {
+                                 keyPhotoTime: CMTime, to destination: URL,
+                                 extraMetadata: [AVMetadataItem] = []) throws {
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
@@ -79,7 +99,7 @@ enum LivePhotoPairing {
         }
 
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
-        writer.metadata = [contentIdentifierItem(contentIdentifier)]
+        writer.metadata = [contentIdentifierItem(contentIdentifier)] + extraMetadata
 
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: nil)
         videoIn.expectsMediaDataInRealTime = false

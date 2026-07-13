@@ -552,9 +552,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
     }
 
     /// Develop a video item's OBSCURED render movie to Apple Photos: decrypt it to a temp `.mov`, hand the URL to
-    /// the `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant). Video
-    /// provenance is deferred (see the `stamp: nil` TODO) — the JPEG EXIF/XMP path does not apply to QuickTime.
-    private func developRenderVideo(_ record: PocketRecord, using videoSaver: VideoSaving?) async throws {
+    /// the `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant). The
+    /// identity-free provenance stamp (ADR-0014) is assembled here — the SAME token the stills carry, RECOMPUTED
+    /// from the final face set plus the accountable `photographerEmail` — and the saver bakes it into the movie's
+    /// QuickTime `mdta` + XMP metadata before Apple Photos sees it.
+    private func developRenderVideo(_ record: PocketRecord, using videoSaver: VideoSaving?,
+                                    photographerEmail: String?) async throws {
         guard let name = record.renderVideoBlob else { throw StoreError.blobMissing("\(record.id).rendervid.enc") }
         guard let videoSaver else { throw StoreError.videoSaverUnavailable(record.id) }   // fail loud, no fallback
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
@@ -563,9 +566,10 @@ final class EncryptedPocketStore: @unchecked Sendable {
             .appendingPathComponent("\(record.id).mov")
         try movie.write(to: tmp, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tmp) }
-        // TODO: video provenance stamp (ADR-0014 follow-up) — QuickTime metadata differs from the JPEG EXIF/XMP
-        // path, so the identity-free stamp is not yet baked into developed movies. Pass nil until that lands.
-        try await videoSaver.save(videoAt: tmp, stamp: nil)
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                         photographerEmail: photographerEmail)
+        try await videoSaver.save(videoAt: tmp, stamp: stamp)
     }
 
     /// Develop a Live Photo (#669 / PROTOCOL §8.18): re-pair the OBSCURED key still + OBSCURED render movie
@@ -577,7 +581,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     ///   (the render worker wrote the obscured shutter there when sealed; else movie-res poster).
     /// - Loupe scrub pick: movie-res frame extracted from the OBSCURED render movie at that time.
     ///   The full-res `renderBlob` is preserved so restoring the shutter default does not need a re-render.
-    private func developLivePhoto(_ record: PocketRecord, using liveSaver: LivePhotoSaving?) async throws {
+    private func developLivePhoto(_ record: PocketRecord, using liveSaver: LivePhotoSaving?,
+                                  photographerEmail: String?) async throws {
         guard record.isLivePhoto == true else { throw StoreError.itemNotFound(record.id) }
         guard let renderVideoName = record.renderVideoBlob else {
             throw StoreError.blobMissing("\(record.id).rendervid.enc")
@@ -612,10 +617,22 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
         }
 
-        try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId, to: pairedStill)
+        // Provenance (ADR-0014): assemble the stamp ONCE — the SAME identity-free token the stills and plain
+        // videos carry (counts recomputed from the final face set) plus the accountable `photographerEmail` —
+        // and stamp BOTH halves during pairing, in the same single AVFoundation pass that writes the pairing
+        // metadata, so the developed Live Photo carries provenance on the still (EXIF+XMP) AND the movie
+        // (QuickTime mdta + XMP). Fail loud: the stamp build throws rather than develop an unstamped Live Photo.
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
+                                         photographerEmail: photographerEmail)
+        let movieStampItems = try ProvenanceVideoWriter.metadataItems(for: stamp)
+
+        try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId,
+                                              provenance: stamp, to: pairedStill)
         try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
-                                              keyPhotoTime: keyTime, to: pairedMovie)
-        try await liveSaver.saveLivePhoto(stillAt: pairedStill, pairedVideoAt: pairedMovie, stamp: nil)
+                                              keyPhotoTime: keyTime, to: pairedMovie,
+                                              extraMetadata: movieStampItems)
+        try await liveSaver.saveLivePhoto(stillAt: pairedStill, pairedVideoAt: pairedMovie, stamp: stamp)
     }
 
     /// Extract an upright still from an OBSCURED movie at `time` (Live Photo key-photo scrub / develop).
@@ -653,10 +670,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
         for record in try journal.load() where record.state == .stamped {
             if !record.savedToPhotos {
                 if record.isLivePhoto == true {
-                    try await developLivePhoto(record, using: livePhotoSaver)
+                    try await developLivePhoto(record, using: livePhotoSaver,
+                                               photographerEmail: photographerEmail)
                 } else if record.renderVideoBlob != nil {
                     // VIDEO: develop the obscured render movie (never the sealed original movie).
-                    try await developRenderVideo(record, using: videoSaver)
+                    try await developRenderVideo(record, using: videoSaver,
+                                                 photographerEmail: photographerEmail)
                 } else {
                     let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
                     let render = try ImageCodec.decode(
@@ -688,10 +707,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         guard !record.savedToPhotos else { return }
         if record.isLivePhoto == true {
-            try await developLivePhoto(record, using: livePhotoSaver)
+            try await developLivePhoto(record, using: livePhotoSaver,
+                                       photographerEmail: photographerEmail)
         } else if record.renderVideoBlob != nil {
             // VIDEO: develop the obscured render MOVIE (never the sealed original) via the video saver.
-            try await developRenderVideo(record, using: videoSaver)
+            try await developRenderVideo(record, using: videoSaver,
+                                         photographerEmail: photographerEmail)
         } else {
             let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
             let render = try ImageCodec.decode(

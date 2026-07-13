@@ -3,6 +3,7 @@ import Photos
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import Foundation
 
 protocol PhotoSaving {
     /// Write the obscured image to Photos, baking the identity-free provenance `stamp` into the JPEG
@@ -13,16 +14,19 @@ protocol PhotoSaving {
 
 /// Writes an obscured RENDER MOVIE to Apple Photos (video/Live-Photo spine, Stage A). The caller (the pocket
 /// store) hands over a temp `.mov` file URL holding the decrypted OBSCURED render — never the sealed original.
-/// Video provenance stamping is a known follow-up: QuickTime metadata differs from the JPEG EXIF/XMP path, so
-/// `stamp` is currently always nil (see the store's develop path). Kept in the signature so the ADR-0014 video
-/// stamp can land without a protocol change.
+/// When `stamp` is non-nil the saver bakes the identity-free provenance stamp (ADR-0014) into the movie's
+/// QuickTime `mdta` + XMP metadata BEFORE Apple Photos sees it — the video analogue of the stills' EXIF+XMP
+/// embed — and FAILS LOUD if that write fails (never silently develops an unstamped movie).
 protocol VideoSaving {
     func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws
 }
 
 /// Writes a genuine Live Photo — obscured still + obscured paired movie, already re-paired with a shared
 /// content identifier (#669 / PROTOCOL §8.18). The pocket store hands temp file URLs for BOTH halves of the
-/// OBSCURED render; never the sealed original. `stamp` is reserved for ADR-0014 video/Live provenance.
+/// OBSCURED render; never the sealed original. Provenance (ADR-0014): the store has ALREADY stamped both halves
+/// during pairing (the still's EXIF+XMP, the movie's QuickTime `mdta` + XMP), in the same single AVFoundation
+/// pass that writes the pairing metadata — so the saver only adds the pre-stamped files. `stamp` is passed for
+/// symmetry / assertion; the saver does not re-embed it (a second remux would risk the fragile pairing metadata).
 protocol LivePhotoSaving {
     func saveLivePhoto(stillAt stillURL: URL, pairedVideoAt videoURL: URL,
                        stamp: ProvenanceStamp?) async throws
@@ -42,10 +46,15 @@ protocol PhotoLibraryWriting {
     /// assert what was written (e.g. that the provenance stamp is baked in) without a real
     /// `PHAssetCreationRequest`. The production library ignores it (default no-op below).
     func recordResource(_ data: Data)
+    /// Test seam for the VIDEO path: the saver reports the file URL of the (stamped) movie it is about to add,
+    /// so a fake can read it back and assert the provenance stamp is baked into the QuickTime metadata without a
+    /// real `PHAssetCreationRequest`. The production library ignores it (default no-op below).
+    func recordVideoResource(_ url: URL)
 }
 
 extension PhotoLibraryWriting {
-    func recordResource(_ data: Data) {}   // default no-op; only the recording fake overrides it
+    func recordResource(_ data: Data) {}      // default no-op; only the recording fake overrides it
+    func recordVideoResource(_ url: URL) {}   // default no-op; only the recording fake overrides it
 }
 
 /// The production conformer: the real shared Photos library, scoped to add-only access.
@@ -109,12 +118,26 @@ extension PhotoLibrarySaver: VideoSaving {
     func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws {
         let status = library.addAuthorizationStatus()
         guard status != .denied, status != .restricted else { throw SaveError() }
-        // TODO: video provenance stamp (ADR-0014 follow-up) — QuickTime metadata differs from the JPEG EXIF/XMP
-        // path, so the identity-free stamp is not yet baked into developed movies. `stamp` is nil for now.
-        _ = stamp
+
+        // Bake the identity-free provenance stamp into the movie's QuickTime `mdta` + XMP metadata BEFORE Apple
+        // Photos sees it (ADR-0014) — the video analogue of the stills' EXIF/XMP embed. Unlike the still path,
+        // this FAILS LOUD: a stamp that cannot be written throws, so an unstamped video is never silently
+        // developed. A nil stamp (a degraded edge that could not assemble one) adds the movie unchanged.
+        let finalURL: URL
+        let isTempStamped: Bool
+        if let stamp {
+            finalURL = try await ProvenanceVideoWriter.embed(stamp, intoVideoAt: url)
+            isTempStamped = true
+        } else {
+            finalURL = url
+            isTempStamped = false
+        }
+        defer { if isTempStamped { try? FileManager.default.removeItem(at: finalURL) } }
+
+        library.recordVideoResource(finalURL)   // test seam (production: no-op)
         try await library.performChanges {
             let req = PHAssetCreationRequest.forAsset()
-            req.addResource(with: .video, fileURL: url, options: nil)
+            req.addResource(with: .video, fileURL: finalURL, options: nil)
         }
     }
 }
@@ -127,7 +150,10 @@ extension PhotoLibrarySaver: LivePhotoSaving {
                        stamp: ProvenanceStamp?) async throws {
         let status = library.addAuthorizationStatus()
         guard status != .denied, status != .restricted else { throw SaveError() }
-        _ = stamp   // TODO: Live Photo provenance (ADR-0014 follow-up)
+        // Provenance (ADR-0014): the store already stamped BOTH halves during pairing (the still's EXIF+XMP, the
+        // movie's QuickTime mdta + XMP) in the same pass that wrote the content id — re-embedding here would risk
+        // a second remux over the fragile pairing metadata. So the saver adds the pre-stamped files as-is.
+        _ = stamp
         try await library.performChanges {
             let req = PHAssetCreationRequest.forAsset()
             req.addResource(with: .photo, fileURL: stillURL, options: nil)
