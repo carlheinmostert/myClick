@@ -1290,7 +1290,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
+          "notes": "Pivoted to R2 blob storage (control plane = Supabase, data plane = Cloudflare R2). Landed on main: Flow cost model (cdfbf376) + ADR-0041 (da2f8bb5, amends ADR-0016 s2.1). Egress on Supabase was a market-limiter (~62x vs R2). Pricing/metering PARKED (ADR-0012 s6). Next: R2 integration build (post-v1.0, this branch->integ) + un-park pricing pass.",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -1310,7 +1310,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9c923e80",
+      "tip": "da2f8bb5",
       "deviceBuild": null
     }
   ],
