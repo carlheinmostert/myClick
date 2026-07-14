@@ -1396,8 +1396,8 @@
             {
               "id": "X34",
               "text": "",
-              "status": "To test",
-              "notes": "build 1708 — loupe Live scrubber wins drag (DEVICE-EMPIRICAL)"
+              "status": "Fail",
+              "notes": "build 1708 — device FAIL; root cause = loupe used non-interactive slider + SwiftUI gesture that cannot beat the pan, and the Live long-press cancelled the touch. Fix = interactive ExclusiveScrubSlider in loupe like the strip + LoupeTapCatcher.cancelsTouchesInView=false + scrub-safe mount guard. Rebuilding."
             },
             {
               "id": "X67",
@@ -1649,7 +1649,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e6a36e25",
+      "tip": "35b0cc0b",
       "deviceBuild": null
     }
   ],
