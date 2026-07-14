@@ -56,11 +56,24 @@ enum StreamScrubBucketStripLayout {
     }
 }
 
+/// AF12 — one ACTIVE display filter, as a compact MONOCHROME glyph for the scrub cue. `symbol` is an SF Symbol
+/// name (mirroring the toolbar filter chips 1:1 so the same filter reads the same everywhere); `label` is the
+/// spoken accessibility word. `id == symbol` (each active filter contributes a distinct symbol). A pure display
+/// descriptor — no colour (the house monochrome rule), no state.
+struct StreamScrubFilterGlyph: Identifiable, Equatable {
+    let symbol: String
+    let label: String
+    var id: String { symbol }
+}
+
 /// The glass strip chrome. Parent supplies the live `label` + `isActive` (grid path observes the spine
 /// scroll bridge so fraction ticks don't invalidate the whole Stream).
 struct StreamScrubBucketStrip: View {
     let label: String
     let isActive: Bool
+    /// AF12 — the ACTIVE display filters as compact monochrome glyphs, shown after the bucket label so the cue
+    /// reads "you're viewing [bucket], filtered by [these]". Empty ⇒ just the bucket, exactly as before.
+    var filterGlyphs: [StreamScrubFilterGlyph] = []
     /// Glass-top → strip-top clearance (Island). Parent computes via `StreamScrubBucketStripLayout.topInset`.
     var topInset: CGFloat = 0
 
@@ -107,27 +120,49 @@ struct StreamScrubBucketStrip: View {
         // long label still fits via `lineLimit(1)` + `minimumScaleFactor`. `fixedSize(vertical:)` keeps the pill
         // its intrinsic height so the surrounding row never grows.
         HStack(spacing: 0) {
-            Text(label)
-                .font(.system(size: 12.5, weight: .semibold))
-                .tracking(0.2)
-                .foregroundStyle(StreamingTheme.Palette.lit)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 12)
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(Capsule(style: .continuous).fill(StreamingTheme.Palette.panel.opacity(0.55)))
-                        .overlay(Capsule(style: .continuous)
-                            .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .tracking(0.2)
+                    .foregroundStyle(StreamingTheme.Palette.lit)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                // AF12 — the active display filters as compact MONOCHROME glyphs after a thin divider, so the cue
+                // reads "you're viewing [bucket], filtered by [these]". No colour (house monochrome rule); the
+                // symbols mirror the toolbar filter chips 1:1. Empty ⇒ nothing extra (just the bucket, as before).
+                if !filterGlyphs.isEmpty {
+                    Rectangle()
+                        .fill(StreamingTheme.Palette.hairline2)
+                        .frame(width: 1, height: 12)
+                    ForEach(filterGlyphs) { g in
+                        Image(systemName: g.symbol)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(StreamingTheme.Palette.lit)
+                    }
                 }
-                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 6)
+            .padding(.horizontal, 12)
+            .background {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule(style: .continuous).fill(StreamingTheme.Palette.panel.opacity(0.55)))
+                    .overlay(Capsule(style: .continuous)
+                        .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
+        .accessibilityLabel(accessibilityText)
         .accessibilityIdentifier("stream-scrub-bucket-strip")
+    }
+
+    /// The spoken cue: the bucket label plus, when filters are active, "filtered by [words]" (AF12), so a
+    /// VoiceOver scrub reads the same context the glyphs convey.
+    private var accessibilityText: String {
+        guard !filterGlyphs.isEmpty else { return label }
+        return "\(label), filtered by \(filterGlyphs.map { $0.label }.joined(separator: ", "))"
     }
 }
 
@@ -144,6 +179,7 @@ struct StreamScrubBucketStripHost: View {
     var body: some View {
         let frac = fractionOverride ?? scroll.fraction
         let label = model.scrubBucketLabel(forFraction: frac)
-        StreamScrubBucketStrip(label: label, isActive: isActive, topInset: topInset)
+        StreamScrubBucketStrip(label: label, isActive: isActive,
+                               filterGlyphs: model.scrubActiveFilterGlyphs, topInset: topInset)
     }
 }

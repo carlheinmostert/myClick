@@ -820,6 +820,7 @@ struct StreamView: View {
             StreamScrubBucketStrip(
                 label: model.scrubBucketLabel(forFraction: scrollFraction),
                 isActive: active,
+                filterGlyphs: model.scrubActiveFilterGlyphs,
                 topInset: topInset
             )
         }

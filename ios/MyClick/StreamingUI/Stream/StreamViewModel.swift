@@ -2240,6 +2240,24 @@ final class StreamViewModel: ObservableObject {
         return bucketLabel(groups[bucket].entries)
     }
 
+    /// AF12 — the ACTIVE display filters as compact MONOCHROME glyphs, for the scrub bucket cue. Empty when no
+    /// filter is engaged (the cue then shows only the bucket, as before). Reuses the existing filter-state
+    /// accessors — `heartFilterOn` / `unseenFilterOn` / `showHiddenPhotos` / `excludedClickCount` / `side` — so
+    /// the cue can never disagree with the toolbar, and the SF Symbols mirror the toolbar filter chips 1:1
+    /// (`heart.fill`, `circle.dotted`, `eye`, the Clicks funnel, the direction arrow) so one filter reads the
+    /// same everywhere. Direction contributes only when NOT the default `.both`. ON-DEVICE display state only.
+    var scrubActiveFilterGlyphs: [StreamScrubFilterGlyph] {
+        var out: [StreamScrubFilterGlyph] = []
+        if heartFilterOn { out.append(.init(symbol: "heart.fill", label: "Hearts")) }
+        if unseenFilterOn { out.append(.init(symbol: "circle.dotted", label: "Unseen")) }
+        if showHiddenPhotos { out.append(.init(symbol: "eye", label: "Hidden shown")) }
+        if excludedClickCount > 0 {
+            out.append(.init(symbol: "line.3.horizontal.decrease.circle", label: "Clicks filtered"))
+        }
+        if side != .both { out.append(.init(symbol: side.directionGlyph, label: side.directionWord)) }
+        return out
+    }
+
     /// The gap-cluster boundary positions as fractions (0…1) of the total item count, for the Timeline Spine's
     /// faint bucket-boundary ticks (Stream Task 5). A pure projection of `clusters()` through
     /// `StreamBucketBoundaries.bucketFractions` — the SAME single-home item→boundary mapping `scrubBucketLabel`

@@ -206,4 +206,65 @@ final class StreamScrubBucketStripTests: XCTestCase {
         await vm.load()
         XCTAssertEqual(vm.scrubBucketLabel(forFraction: 0.5), "")
     }
+
+    // MARK: AF12 — the scrub cue reflects ACTIVE FILTERS (compact monochrome glyphs)
+
+    /// Reset every persisted display filter back to its default, so these tests neither read nor leak
+    /// cross-test UserDefaults pollution (this class has no shared setUp).
+    private func resetPersistedFilters() {
+        AppSettings.storeStreamHeartFilter(false)
+        AppSettings.storeStreamUnseenFilter(false)
+        AppSettings.storeStreamShowHiddenPhotos(false)
+        AppSettings.storeStreamSide(.both)
+        AppSettings.storeStreamHiddenClicks([])
+    }
+
+    func test_scrubActiveFilterGlyphs_noFilters_isEmpty() async throws {
+        defer { resetPersistedFilters() }
+        let click = UUID()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())]),
+                                 readState: ReadStateStore())
+        await vm.load()
+        vm.heartFilterOn = false; vm.unseenFilterOn = false; vm.showHiddenPhotos = false; vm.side = .both
+        XCTAssertTrue(vm.scrubActiveFilterGlyphs.isEmpty,
+                      "no active filter ⇒ the cue shows nothing extra beyond the bucket")
+    }
+
+    func test_scrubActiveFilterGlyphs_reflectActiveFilters_symbolsMirrorToolbar() async throws {
+        defer { resetPersistedFilters() }
+        let click = UUID()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())]),
+                                 readState: ReadStateStore())
+        await vm.load()
+        vm.side = .both
+        vm.heartFilterOn = true
+        vm.unseenFilterOn = true
+        vm.showHiddenPhotos = true
+        XCTAssertEqual(vm.scrubActiveFilterGlyphs.map { $0.symbol }, ["heart.fill", "circle.dotted", "eye"],
+                       "each active filter contributes its toolbar-matching monochrome glyph, in order")
+
+        // Direction contributes ONLY when not the default .both, and uses the shared StreamSide glyph.
+        vm.side = .inbound
+        XCTAssertEqual(vm.scrubActiveFilterGlyphs.map { $0.symbol },
+                       ["heart.fill", "circle.dotted", "eye", StreamSide.inbound.directionGlyph],
+                       "a non-default direction adds its arrow glyph")
+        vm.side = .both
+        XCTAssertFalse(vm.scrubActiveFilterGlyphs.contains { $0.symbol == StreamSide.both.directionGlyph },
+                       "the default Both direction adds no glyph")
+    }
+
+    func test_scrubActiveFilterGlyphs_hiddenClickAddsFilterGlyph() async throws {
+        defer { resetPersistedFilters() }
+        let click = UUID()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())]),
+                                 readState: ReadStateStore())
+        await vm.load()
+        vm.heartFilterOn = false; vm.unseenFilterOn = false; vm.showHiddenPhotos = false; vm.side = .both
+        XCTAssertTrue(vm.scrubActiveFilterGlyphs.isEmpty, "precondition: no filters")
+
+        vm.toggleHidden(click)   // hide the only subscribed Click ⇒ excludedClickCount > 0
+        XCTAssertGreaterThan(vm.excludedClickCount, 0)
+        XCTAssertEqual(vm.scrubActiveFilterGlyphs.map { $0.symbol }, ["line.3.horizontal.decrease.circle"],
+                       "a hidden Click surfaces the Clicks-filtered glyph")
+    }
 }
