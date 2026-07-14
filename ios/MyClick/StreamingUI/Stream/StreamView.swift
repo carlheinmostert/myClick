@@ -114,6 +114,12 @@ struct StreamView: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Whether the peek/focus popup's "Matrix" backdrop should animate. Driven by the Stream's on-screen +
+    /// scene-active lifecycle (`setStreamOnScreen` / `scenePhase`) so the rain pauses the instant the Stream
+    /// leaves the screen or the app backgrounds, and threaded into `StreamPeekOverlay.active`. (The always-on
+    /// grid-feed backdrop was removed; only the peek popup keeps the rain — AF3.)
+    @State private var backdropActive = false
+
     /// The scrubber position (0 = Now/top, 1 = oldest/bottom). The Spine's drag WRITES it; the feed's
     /// `ScrollViewReader` READS it to `scrollTo` (the dead-wire fix, ADR-0022 §2.5). The feed-driven
     /// auto-track also writes it — but ONLY while not dragging (the guard below).
@@ -454,6 +460,9 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
+                // The peek backdrop animates only while the Stream is on-screen AND the app is active, so the
+                // rain never runs off-screen or in the background.
+                backdropActive = scenePhase == .active
                 syncRingNavSpineState()
 #if DEBUG
                 // Sim-only E2 visual verify: `-StreamingUIStream -StreamE2SimVerify` auto-expands the spine after
@@ -469,6 +478,7 @@ struct StreamView: View {
             .onDisappear {
                 model.setStreamOnScreen(false)
                 model.discardAllDecryptedVideos()
+                backdropActive = false   // pause the peek backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
                 feedScrollIdleWork?.cancel()
                 feedScrollIdleWork = nil
@@ -483,6 +493,8 @@ struct StreamView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 model.setAppActive(phase == .active)
+                // Pause/resume the peek backdrop with the app's active state (it only animates while foregrounded).
+                backdropActive = phase == .active
             }
             // PEEK SINGLE-SOURCE-OF-TRUTH — the model owns the authoritative `peekedID` (the value the overlay
             // displays + the ViewTime sampler accrues to). The local `@State peekedID` mirror only gates the
@@ -714,6 +726,7 @@ struct StreamView: View {
                 model: model,
                 peekedID: id,
                 onDismiss: { model.endPeek(); withAnimation(.easeOut(duration: 0.16)) { peekedID = nil } },
+                active: backdropActive,
                 provenanceTopInset: topInset
             )
             .transition(.opacity)
@@ -2204,6 +2217,9 @@ private struct StreamPeekOverlay: View {
     /// The id the overlay was raised on (presence anchor). The LIVE id is `model.peekedID`.
     let peekedID: BlobID
     let onDismiss: () -> Void
+    /// Whether the peek backdrop's Matrix rain animates (paused off-screen / backgrounded). Fed from the
+    /// Stream's `backdropActive` lifecycle.
+    var active: Bool = false
     /// Dynamic-Island-clearing top inset for the provenance info pill (threaded from the Stream body's root
     /// safe-area reader, since this overlay `.ignoresSafeArea()`). Floors to the same Island fraction the scrub
     /// strip uses, so the pill never tucks under the Island when a nested reader under-reports the inset.
@@ -2277,6 +2293,9 @@ private struct StreamPeekOverlay: View {
                     .contentShape(Rectangle())
                     .onTapGesture { onDismiss() }
                     .accessibilityIdentifier("stream-peek-backdrop")
+
+                MatrixBackdrop(active: active, ink: .dark, maxOpacity: 0.5)
+                    .allowsHitTesting(false)
 
                 if zoomState.isSnapped {
                     fivePhotoWheel(aperture: aperture)
