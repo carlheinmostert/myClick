@@ -1630,7 +1630,8 @@
           },
           "notes": "CUTOVER EXECUTED 2026-07-14 (rebased onto integ 83c3b61c, pushed 0dd37d21). Server-side R2 migration LIVE on staging + VERIFIED. Applied: 0074/0075/0076/0077. Deployed: stream-blob-url v8 (verify_jwt=true, 401-gated confirmed) + stream-blob-shred (verify_jwt=false). Verified: Phase0 R2 creds (PUT/GET/DEL round-trip), Phase2 shred drain END-TO-END (both secret stores MATCH -> shred 200/r2 204 -> reconcile deleted_at=true), Phase3 meter (2 rows/2 debits/2000B). PENDING: device round-trip (publish->R2->deliver->decrypt->retract->meter) on Carl's return, THEN merge to integ on his go. HEADS-UP: v8 upload contract changed (upload_url not token) -> the OLD dev client's UPLOAD breaks until the feat/flow-allowance build installs; old staging stream_blob rows (Supabase-Storage objects) are un-deliverable via v8, so publish a FRESH photo for the test. Device method (dev TestFlight vs plugged-in install) = Carl's pick. Full review: scratchpad/MORNING_REVIEW.md.",
           "onDeviceBuild": "Not merged",
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md",
+          "build": "1754"
         },
         {
           "label": "AF",
@@ -1680,7 +1681,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c7bdbaea",
+      "tip": "3274d97e",
       "deviceBuild": null
     }
   ],
