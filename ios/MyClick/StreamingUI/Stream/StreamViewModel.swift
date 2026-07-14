@@ -714,6 +714,12 @@ final class StreamViewModel: ObservableObject {
                             content: content,
                             isDraggingThumb: gridSpineIsDragging,
                             feedIsScrolling: feedIsScrolling)
+        // CURRENT-GROUP SPOTLIGHT: recompute the top bucket from the SAME offset the spine uses (independent of the
+        // bridge's deadband, so the spotlight tracks precisely). The guarded assignment inside means this
+        // invalidates the grid ONLY when the top bucket actually changes — a pure scroll between boundaries is
+        // model-only work with no SwiftUI fan-out (respects the X31 no-per-tick-invalidation contract).
+        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.autoTrackFraction(
+            offsetMinY: offsetMinY, viewport: viewport, content: content))
     }
 
     /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
@@ -722,6 +728,12 @@ final class StreamViewModel: ObservableObject {
                           viewport: viewport,
                           content: content,
                           isDraggingThumb: gridSpineIsDragging)
+        // Settle the spotlight on the final resting bucket (drag / deceleration end). The FEED-CHANGE + initial
+        // seed comes through `gridPublishScroll` instead: the grid's post-apply `publishSpineState` runs
+        // `publishAutoTrack` → `gridPublishScroll`, so a new arrival (or first layout) re-lights the correct top
+        // bucket without waiting for a scroll.
+        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.autoTrackFraction(
+            offsetMinY: offsetMinY, viewport: viewport, content: content))
     }
 
     /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
@@ -1924,13 +1936,29 @@ final class StreamViewModel: ObservableObject {
     /// key: any arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or
     /// zoom tick hits the cache. (Zoom is already decoupled from grouping — day-period bucketing, 2026-07-12.)
     private func dayPeriodGroups() -> [(key: Int, entries: [StreamEntry])] {
+        dayPeriodGrouping().groups
+    }
+
+    /// The day-period grouping AND its flat id → bucket-key map, computed together and memoized as ONE unit so the
+    /// current-group spotlight's per-cell membership lookup can never disagree with the spine's bucketing. Same
+    /// cache key as the old `dayPeriodGroups()` (the visible id ORDER, #608): any arrival / retract / filter flip
+    /// changes the ids and recomputes; a pure scroll or zoom tick hits the cache. Building the id→key map here (one
+    /// pass over the buckets) is what lets `spotlightBucketKey(of:)` stay O(1) per cell — it reads the memoized map
+    /// off `dayPeriodGroupsCache`, never re-buckets and never re-derives `visible`.
+    private func dayPeriodGrouping()
+        -> (groups: [(key: Int, entries: [StreamEntry])], keyByID: [BlobID: Int]) {
         let vis = visible
         let ids = vis.map { $0.id }
-        if let cached = dayPeriodGroupsCache, cached.ids == ids { return cached.groups }
-        let result = StreamDayPeriodBucket.bucket(vis, time: { $0.uploadedAt })
-            .map { (key: $0.key, entries: $0.elements) }
-        dayPeriodGroupsCache = (ids, result)
-        return result
+        if let cached = dayPeriodGroupsCache, cached.ids == ids { return (cached.groups, cached.keyByID) }
+        let clustered = StreamDayPeriodBucket.bucket(vis, time: { $0.uploadedAt })
+        let groups = clustered.map { (key: $0.key, entries: $0.elements) }
+        var keyByID: [BlobID: Int] = [:]
+        keyByID.reserveCapacity(vis.count)
+        for cluster in clustered {
+            for entry in cluster.elements { keyByID[entry.id] = cluster.key }
+        }
+        dayPeriodGroupsCache = (ids, groups, keyByID)
+        return (groups, keyByID)
     }
 
     /// The item's 1-based position within its day-period bucket and the bucket's size — the "3 / 8" the grid
@@ -1945,9 +1973,88 @@ final class StreamViewModel: ObservableObject {
         return StreamBucketPosition.resolve(itemIndex: itemIndex, clusterCounts: counts)
     }
 
-    /// The `dayPeriodGroups()` memo (#608) — the last computed grouping keyed by the exact visible id order it
-    /// was computed from. Pure cache; never read directly.
-    private var dayPeriodGroupsCache: (ids: [BlobID], groups: [(key: Int, entries: [StreamEntry])])?
+    /// The `dayPeriodGrouping()` memo (#608) — the last computed grouping AND its flat id→bucket-key map, keyed by
+    /// the exact visible id order it was computed from. Pure cache; never read directly except by
+    /// `spotlightBucketKey(of:)`, which reads the map for an O(1) per-cell membership lookup.
+    private var dayPeriodGroupsCache: (ids: [BlobID],
+                                       groups: [(key: Int, entries: [StreamEntry])],
+                                       keyByID: [BlobID: Int])?
+
+    // MARK: - Current-group spotlight (the seamless grid's in-grid group cue — replaces the "# / total" badge)
+    //
+    // The grid spotlights the bucket that owns the TOP-OF-VIEWPORT item: its cells stay fully lit while every other
+    // cell RECEDES (dim + desaturate + rest scale — never colour, never blur; the numbers live in
+    // `StreamGroupSpotlight`). `currentTopGroupKey` is the STABLE head-index key of that bucket, recomputed from the
+    // live scroll fraction on each scroll tick (`refreshCurrentTopGroup(forFraction:)` off the grid's FEED→THUMB
+    // publish) and re-seeded on feed change (the grid's post-apply `publishSpineState` routes through the same
+    // publish). It changes ONLY when the top bucket changes (guarded assignment), so a pure scroll BETWEEN
+    // boundaries does not invalidate the grid — the spotlight glides only when it actually moves.
+    //
+    // FAIL-CLOSED: nil = the top bucket is indeterminate (empty feed / not yet measured). Every cell then reads as
+    // in-group (full), so an unknown top bucket lights EVERYTHING rather than dimming everything.
+
+    /// Fail-loud channel for the current-group spotlight (an indeterminate top bucket must be VISIBLE in the log,
+    /// not silently swallowed).
+    private static let spotlightLog = Logger(subsystem: "camera.myclick", category: "stream-spotlight")
+
+    /// The stable bucket key of the current top-of-viewport group, or nil when indeterminate (fail-closed ⇒ every
+    /// cell renders FULL). `@Published`, but assigned only on a REAL change (`setCurrentTopGroupKey`), so it
+    /// invalidates the grid on a boundary crossing rather than on every coalesced scroll tick.
+    @Published private(set) var currentTopGroupKey: Int?
+
+    /// Recompute `currentTopGroupKey` from a scroll `fraction` (0 = newest/top, 1 = oldest/bottom). Uses the SAME
+    /// fraction → top-item (`TimelineSpineGeometry.index`) → bucket (`StreamBucketBoundaries.bucketIndex`) mapping
+    /// the scrub label reads, so the spotlight can't drift from the spine ticks / soft breaks. Refreshes the
+    /// memoized id→key map as a shared side effect (one `dayPeriodGrouping()` call) so cell membership stays
+    /// coherent with the key it computes. FAIL-CLOSED + LOUD: an empty feed or empty grouping resolves to nil (all
+    /// cells full) and, when there ARE items but no grouping, logs rather than dimming silently.
+    func refreshCurrentTopGroup(forFraction fraction: CGFloat) {
+        let grouping = dayPeriodGrouping()
+        let itemCount = grouping.keyByID.count
+        guard let topItem = TimelineSpineGeometry.index(forFraction: fraction, count: itemCount),
+              !grouping.groups.isEmpty else {
+            if itemCount > 0 {
+                Self.spotlightLog.error(
+                    "current top group indeterminate over \(itemCount, privacy: .public) items — spotlight fails open (all cells lit)")
+            }
+            setCurrentTopGroupKey(nil)
+            return
+        }
+        let counts = grouping.groups.map { $0.entries.count }
+        let bucketIndex = StreamBucketBoundaries.bucketIndex(forItem: topItem, clusterCounts: counts)
+        setCurrentTopGroupKey(grouping.groups[bucketIndex].key)
+    }
+
+    /// Assign `currentTopGroupKey` only on a real change so `objectWillChange` — and the whole-grid re-render it
+    /// drives — fires on a boundary crossing, not on every scroll tick between boundaries.
+    private func setCurrentTopGroupKey(_ key: Int?) {
+        guard currentTopGroupKey != key else { return }
+        currentTopGroupKey = key
+    }
+
+    /// The stable bucket key owning `id` in the current grouping, or nil if `id` isn't grouped yet. O(1): reads the
+    /// memoized id→key map on `dayPeriodGroupsCache` — no per-cell `visible` recompute, no re-bucketing. The cache
+    /// is kept warm by the spine's per-render `clusters()` read and the scroll/seed `refreshCurrentTopGroup` calls.
+    func spotlightBucketKey(of id: BlobID) -> Int? {
+        dayPeriodGroupsCache?.keyByID[id]
+    }
+
+    /// Whether `id` belongs to the current top-of-viewport group. FAIL-CLOSED: an indeterminate current group
+    /// (`currentTopGroupKey == nil`) or an ungrouped id resolves to TRUE (in-group ⇒ full), so the spotlight never
+    /// dims everything and never dims a cell it can't place.
+    func isInCurrentSpotlightGroup(_ id: BlobID) -> Bool {
+        guard let current = currentTopGroupKey else { return true }
+        guard let key = spotlightBucketKey(of: id) else { return true }
+        return key == current
+    }
+
+    /// The per-cell spotlight treatment (opacity MULTIPLIER + saturation + scale) each Stream grid cell applies.
+    /// `StreamGroupSpotlight` is the single home for the constants + the pure lit/recede decision; this binds it to
+    /// live top-group membership. The caller MULTIPLIES `opacity` onto its existing per-cell opacity so the two
+    /// never fight, and keys its transition animation on `currentTopGroupKey`.
+    func spotlightTreatment(for id: BlobID) -> (opacity: Double, saturation: Double, scale: Double) {
+        StreamGroupSpotlight.treatment(isInCurrentGroup: isInCurrentSpotlightGroup(id))
+    }
 
     /// The header label for a day-period bucket — its relative day + period + count, e.g. "Today · Morning ·
     /// 3 photos", "Yesterday · Evening · 12 photos", or an older "Mon 6 · Afternoon · 3 photos" (with the year

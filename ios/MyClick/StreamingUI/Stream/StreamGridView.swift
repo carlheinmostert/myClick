@@ -1684,6 +1684,9 @@ struct StreamGridCellCore: View {
     private var cornerRadius: CGFloat { isFeed ? 14 : 6 }
 
     var body: some View {
+        // CURRENT-GROUP SPOTLIGHT: this cell's lit/recede treatment (single home: `StreamGroupSpotlight`). Read
+        // ONCE; `opacity` is a MULTIPLIER folded onto `photoTimelineOpacity` below so the two never fight.
+        let spotlight = model.spotlightTreatment(for: entry.id)
         ZStack(alignment: .topLeading) {
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1726,7 +1729,13 @@ struct StreamGridCellCore: View {
             // compact non-interactive cue (see `StreamCellInfoBar` / `StreamPhotoStateCorner`).
             StreamCellInfoBar(model: model, entry: entry, isFeed: isFeed)
         }
-        .opacity(model.photoTimelineOpacity(entry.id))
+        // COMBINED spotlight: dim (× existing opacity, never clobbering the show-hidden dim) + desaturate + a
+        // subtle lit swell. Animated by KEYING on `currentTopGroupKey`, so it GLIDES only when the top bucket
+        // changes — not on every scroll tick. Monochrome + blur-free by construction (see `StreamGroupSpotlight`).
+        .opacity(model.photoTimelineOpacity(entry.id) * spotlight.opacity)
+        .saturation(spotlight.saturation)
+        .scaleEffect(spotlight.scale)
+        .animation(.easeInOut(duration: StreamGroupSpotlight.animationDuration), value: model.currentTopGroupKey)
         .contentShape(Rectangle())
         .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
     }
