@@ -2591,6 +2591,16 @@ var body: some View {
             && !frame.isRendering
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
+        // X34 — the centred Live plate tracks the band key-photo scrubber's real player while it is PLAYING or
+        // being DRAGGED, so the picture animates with the bar (play) and shows the frame at the scrub position
+        // (drag = WYSIWYG key pick). Idle → the static poster shows and X5 long-press owns motion.
+        let showStripLiveScrub = index == session.currentIndex
+            && inspecting == nil
+            && frame.isLivePhoto
+            && !frame.isRendering
+            && stripLiveScrubSurface.loadedFrameID == frame.id
+            && stripLiveScrubSurface.isReady
+            && (stripLiveScrubSurface.isPlaying || stripLiveScrubSurface.isScrubbing)
         // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
         // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
         // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
@@ -2627,17 +2637,22 @@ var body: some View {
                 }
                 if frame.isLivePhoto, !frame.isRendering,
                    index == session.currentIndex, localMotionPlaybackAllowed {
-                    // X37 — static poster only (no idle muted auto-peek / auto-loop).
-                    // X5 long-press overlays PHLivePhotoView in-aperture (press driven by
-                    // StripLivePressCatcher) — never a sheet.
+                    // X37 — static poster by default (no idle muted auto-peek / auto-loop).
+                    // X34 — while the band scrubber plays / is dragged, `StripPicture` swaps its still for the
+                    // scrub surface's render-movie layer, so the picture tracks the bar (WYSIWYG key pick).
+                    // X5 long-press overlays PHLivePhotoView in-aperture (press driven by StripLivePressCatcher) —
+                    // never a sheet; gated OFF while the scrub surface is playing so motion layers don't collide.
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
                                          faces: frame.faces,
-                                         showMarkers: session.showMarkers)
-                            LivePhotoAperturePressHost(controller: stripLiveAperture,
-                                                       surface: .strip,
-                                                       videoGravityFill: true)
+                                         showMarkers: session.showMarkers,
+                                         embeddedPlayer: showStripLiveScrub ? stripLiveScrubSurface.player : nil)
+                            if !stripLiveScrubSurface.isPlaying {
+                                LivePhotoAperturePressHost(controller: stripLiveAperture,
+                                                           surface: .strip,
+                                                           videoGravityFill: true)
+                            }
                         }
                     )
                 }

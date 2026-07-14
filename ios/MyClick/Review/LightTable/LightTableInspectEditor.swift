@@ -461,6 +461,13 @@ struct LightTableInspectEditor: View {
     private var isEmbeddedVideo: Bool {
         frame.isVideo && !frame.isLivePhoto && !frame.isRendering
     }
+    /// X34 — the Live key-photo scrub surface is actively driving the aperture picture: PLAYING (press play →
+    /// picture animates in sync with the bar) or being DRAGGED (the scrubbed frame is WYSIWYG). While true the
+    /// loupe shows the `liveScrubSurface` render-movie layer over the static re-obscured `display`; when it goes
+    /// idle the picture reverts to `display`. Separate from the X5 press-and-hold PHLivePhotoView preview.
+    private var liveScrubActive: Bool {
+        liveScrubSurface.isReady && (liveScrubSurface.isPlaying || liveScrubSurface.isScrubbing)
+    }
 
     /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
     private var dismissing: Bool { frameScale < frameFitScale - 0.001 }
@@ -1002,17 +1009,31 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
-                        .opacity((isEmbeddedVideo && videoSurface.isReady) || liveAperture.isPlaying ? 0 : 1)
+                        .opacity((isEmbeddedVideo && videoSurface.isReady)
+                                 || liveAperture.isPlaying || liveScrubActive ? 0 : 1)
                     if isEmbeddedVideo, let player = videoSurface.player {
                         EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
                             .frame(width: fit.width, height: fit.height)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
+                    // X34 — the Live key-photo SCRUBBER's render-movie layer, over the SAME `EmbeddedRenderMovieLayer`
+                    // the video loupe uses. Shown only while the scrub surface is PLAYING or being DRAGGED, so
+                    // pressing play animates the picture in sync with the bar and dragging shows the frame at the
+                    // scrub position (WYSIWYG key-photo pick). Idle → this is gone and the static `display` shows.
+                    if liveScrubActive, let player = liveScrubSurface.player {
+                        EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     // X5 — long-press Live playback in loupe aperture (PHLivePhotoView); release stops.
-                    // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only.
+                    // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only. Gated OFF while the
+                    // scrub surface is playing so the two motion layers never draw at once (X34) — the
+                    // press-and-hold PHLivePhotoView preview and the scrubber-play AVPlayer stay mutually exclusive.
                     if LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
-                                                                isRendering: frame.isRendering) {
+                                                                isRendering: frame.isRendering),
+                       !liveScrubSurface.isPlaying {
                         LivePhotoAperturePressHost(controller: liveAperture,
                                                    surface: .loupe,
                                                    videoGravityFill: false)
