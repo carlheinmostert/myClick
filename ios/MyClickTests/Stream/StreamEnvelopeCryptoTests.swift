@@ -489,6 +489,44 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
         }
     }
 
+    // The PRODUCTION seal-caller path: the ONE whole-pair sidecar is built by `StreamLiveWire` (composing the
+    // still + video observation components), not the test's hand-built `makeLiveSidecar`. A successful
+    // `openLive` PROVES that composed sidecar's `media_digest` (field 1) equals the manifest aggregate
+    // `SHA-256(still_digest || movie_digest)` — `openPublication` binds them in `AAD_sidecar` and fails closed
+    // (contextMismatch) otherwise. This is the app-level guard that the publish plumbing's sidecar is correct.
+    func test_streamLiveWire_composedSidecar_bindsAggregate_throughSealLiveOpenLive() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 40, height: 30)
+        let stillCaps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let stillComponent = try StreamStillWire.encodeStillComponent(image: jpeg, caps: stillCaps)
+        let movie = Data("ftyp".utf8) + Data(repeating: 0x5A, count: 96)
+        let movieCaps = StreamVideoWire.MeasuredCaps(
+            width: 1440, height: 1080, codec: .hvc1, timescale: 600,
+            durationTicks: 900, presentedFrames: 45, hasAudio: true)
+        let movieComponent = try StreamVideoWire.encodeVideoComponent(movie: movie, caps: movieCaps)
+
+        // Build the sidecar the way `SupabaseStreamRelayApiClient.sealAndUpload` does — over the SAME obscured
+        // bytes the components carry.
+        let sidecar = try StreamLiveWire.encodeObservationSidecar(
+            stillImage: jpeg, stillCaps: stillCaps, movie: movie, movieCaps: movieCaps,
+            faces: [], blurredPersonIDs: [], timeline: VideoTrackTimeline(tracks: []))
+
+        let sealed = try StreamEnvelopeCrypto.sealLive(
+            context: context, stillComponentCBOR: stillComponent, movieComponentCBOR: movieComponent,
+            observationSidecarCBOR: sidecar, contentIdentifier: UUID(),
+            stillImageTimescale: 600, stillImageTimeValue: 450,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+
+        let opened = try StreamEnvelopeCrypto.openLive(
+            payloadEnvelope: sealed.payloadEnvelope, sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap, groupKey: groupKey)
+        XCTAssertEqual(opened.mediaKind, 2)
+        XCTAssertEqual(opened.sidecarCBOR, sidecar, "the composed live sidecar round-trips verbatim")
+        XCTAssertEqual(try StreamStillWire.decodeStillComponentJPEG(XCTUnwrap(opened.liveStillComponentCBOR)), jpeg)
+        XCTAssertEqual(try StreamVideoWire.decodeVideoComponentMovie(XCTUnwrap(opened.liveMovieComponentCBOR)), movie)
+    }
+
     // MARK: - Live test fixtures
 
     private enum LiveFixtureError: Error { case malformed }

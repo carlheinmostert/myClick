@@ -61,6 +61,15 @@ import os
 // the photo + wrapping the per-blob key under the Click group key on publish, and unwrapping +
 // decrypting on receive. That is protocol-gated (PROTOCOL.md §11) and explicitly NOT built here.
 
+/// The opened media the off-main receive decrypt yields — either a FLAT still/video (JPEG or video-component
+/// bytes in one slot, unchanged from the pre-Live path) or a §11.2.3 LIVE pair (both obscured halves + the
+/// pairing facts). Sendable so it crosses the `Task.detached` boundary back to the `@MainActor` client.
+private enum OpenedStreamMedia: Sendable {
+    case flat(jpeg: Data, provenanceToken: String?)
+    case live(stillJPEG: Data, movie: Data, contentIdentifier: UUID,
+              stillImageTimescale: UInt32, stillImageTimeValue: UInt64, provenanceToken: String?)
+}
+
 @MainActor
 final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
@@ -419,6 +428,79 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 } catch is StreamEnvelopeCrypto.Error {
                     throw StoreError.streamVideoPublicationBlocked(pocketID)
                 }
+            case let .live(still, movie, reviewedFaces, timeline, contentIdentifier,
+                           stillImageTimescale, stillImageTimeValue, styleToken, dof):
+                // §11.2.3 Live aggregate: BOTH halves get the per-Click consent re-blur (sharing-off subjects
+                // blurred, fail-closed) — the still via `StreamSharedCopy` (so its texture matches the reviewed
+                // render's style/DoF), the movie via `VideoStreamSharedCopy` (per-track re-mask). Then ONE
+                // `sealLive` welds both bounded components + ONE whole-pair sidecar + the pairing under ONE
+                // `K_blob`, sealing the SAME provenance token inside. Both-or-nothing; never a still-only /
+                // movie-only path; over-budget rejected fail-closed (never downgraded).
+                let style = styleToken.flatMap(ObscureStyle.init(token:)) ?? AppSettings.storedObscureStyle()
+                let sharedStill = try StreamSharedCopy().build(reviewedJPEG: still, faces: reviewedFaces,
+                                                               distributeByPerson: distribute, style: style,
+                                                               dofApplied: dof)
+                let sharedMovie = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
+                                                                    distributeByPerson: distribute)
+                do {
+                    // Each half bounded under §11.2.1 caps (still edge/byte; video duration/frame/res/codec/byte)
+                    // before the aggregate seal.
+                    let stillCaps = try StreamStillWire.measureAndValidate(image: sharedStill.jpeg)
+                    let stillComponent = try StreamStillWire.encodeStillComponent(image: sharedStill.jpeg, caps: stillCaps)
+                    let movieCaps = try StreamVideoWire.measureAndValidate(movie: sharedMovie.movie)
+                    let movieComponent = try StreamVideoWire.encodeVideoComponent(movie: sharedMovie.movie, caps: movieCaps)
+                    // ONE whole-pair observation-sidecar-live-v1 (one verdict set spanning still + movie), built
+                    // over the SAME obscured bytes the components carry so its aggregate digest matches sealLive's.
+                    let liveSidecar = try StreamLiveWire.encodeObservationSidecar(
+                        stillImage: sharedStill.jpeg, stillCaps: stillCaps,
+                        movie: sharedMovie.movie, movieCaps: movieCaps,
+                        faces: reviewedFaces,
+                        blurredPersonIDs: sharedStill.blurredPersonIDs.union(sharedMovie.blurredPersonIDs),
+                        timeline: timeline)
+                    // Subject tags: the union of BOTH halves' distributable person ids (video tracks + faces).
+                    var tags: [UUID] = []
+                    var seen = Set<UUID>()
+                    for track in timeline.tracks {
+                        if let id = track.personID, !seen.contains(id) { seen.insert(id); tags.append(id) }
+                    }
+                    for face in reviewedFaces {
+                        if let id = face.personID, !seen.contains(id) { seen.insert(id); tags.append(id) }
+                    }
+                    let context = try StreamEnvelopeCrypto.PublicationContext(
+                        clickID: click,
+                        clientPublicationID: UUID(),
+                        publisherAccountID: publisherAccountID,
+                        publisherDeviceID: publisherDeviceID,
+                        rootExpiresAt: rootExpiresAt,
+                        consentEpoch: 0,
+                        subjectTags: tags)
+                    let env = try StreamEnvelopeCrypto.sealLive(
+                        context: context,
+                        stillComponentCBOR: stillComponent,
+                        movieComponentCBOR: movieComponent,
+                        observationSidecarCBOR: liveSidecar,
+                        contentIdentifier: contentIdentifier,
+                        stillImageTimescale: stillImageTimescale,
+                        stillImageTimeValue: stillImageTimeValue,
+                        groupKey: groupKey,
+                        groupKeyVersionID: groupKeyVersionID,
+                        provenanceToken: provenanceToken)
+                    return StreamCrypto.SealedBlob(
+                        wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
+                        faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
+                        ciphertext: env.payloadEnvelope,
+                        groupKeyVersionID: env.groupKeyVersionID)
+                } catch is StreamStillWire.WireError {
+                    // A Live pair is NEVER downgraded to fit — a half over cap / malformed fails closed as an
+                    // aggregate over-budget block (honest, Live-specific copy), never the video block.
+                    throw StoreError.streamLiveAggregateOverBudget(pocketID)
+                } catch is StreamVideoWire.WireError {
+                    throw StoreError.streamLiveAggregateOverBudget(pocketID)
+                } catch is StreamLiveWire.WireError {
+                    throw StoreError.streamLiveAggregateIncomplete(pocketID)
+                } catch is StreamEnvelopeCrypto.Error {
+                    throw StoreError.streamLiveAggregateOverBudget(pocketID)
+                }
             }
         }.value
 
@@ -606,22 +688,23 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 // Carry BOTH the plaintext media AND the sealed provenance token out of the off-main decrypt.
                 // The token was sealed INSIDE the payload manifest at publish (ADR-0040 §2.4) — it is decrypted
                 // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
-                let opened: (jpeg: Data, provenanceToken: String?) = try await Task.detached(priority: .userInitiated) {
+                let opened: OpenedStreamMedia = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
                     // Legacy pre-break BlobCrypto open (still or video): the SAME pure-symmetric unwrap+open as
                     // `StreamCrypto.open` (#549) — one home for the wrap-decode + `BlobCrypto` steps so this
                     // off-main path and `open` cannot drift. Pre-envelope publications stay openable until the
                     // destructive §11.2.1 wipe (ADR-0038) and carry no sealed stamp — nil, never the recipient's.
-                    func openLegacy() throws -> (jpeg: Data, provenanceToken: String?) {
-                        (try StreamCrypto.decryptWithGroupKey(
-                            ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey), nil)
+                    func openLegacy() throws -> OpenedStreamMedia {
+                        .flat(jpeg: try StreamCrypto.decryptWithGroupKey(
+                            ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey),
+                              provenanceToken: nil)
                     }
-                    // §11.2.1 stream-envelope-v1 path (still + video). `looksLikeEnvelope` is a 1-byte CBOR-major
-                    // HINT, not a hard gate (X69 candidate a): a legacy BlobCrypto blob whose first byte collides
-                    // with the CBOR map major type used to dead-end in the envelope opener (CBOR `truncated`/
-                    // `unsupported` on its 60-byte wrap). So TRY the envelope open, and on ANY failure FALL BACK
-                    // to the legacy open. A genuine envelope that ALSO fails legacy surfaces its original envelope
-                    // error. AES-GCM is authenticated, so a wrong-path open can only fail, never mis-decode.
+                    // §11.2.1/§11.2.3 stream-envelope-v1 path (still + video + Live). `looksLikeEnvelope` is a
+                    // 1-byte CBOR-major HINT, not a hard gate (X69 candidate a): a legacy BlobCrypto blob whose
+                    // first byte collides with the CBOR map major type used to dead-end in the envelope opener
+                    // (CBOR `truncated`/`unsupported` on its 60-byte wrap). So TRY the envelope open, and on ANY
+                    // failure FALL BACK to the legacy open. A genuine envelope that ALSO fails legacy surfaces its
+                    // original envelope error. AES-GCM is authenticated, so a wrong-path open can only fail.
                     if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext),
                        let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
                        let sidecarB64,
@@ -635,10 +718,27 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                             // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
                             switch publication.mediaKind {
                             case 0:
-                                return (try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
-                                        publication.provenanceToken)
+                                return .flat(jpeg: try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
+                                             provenanceToken: publication.provenanceToken)
                             case 1:
-                                return (publication.mediaComponentCBOR, publication.provenanceToken)
+                                return .flat(jpeg: publication.mediaComponentCBOR,
+                                             provenanceToken: publication.provenanceToken)
+                            case 2:
+                                // §11.2.3 Live aggregate: `openPublication` already digest-checked BOTH halves
+                                // both-or-nothing, so the components + pairing are present. Decode each half to its
+                                // media bytes and carry the pairing out — never a still-only / movie-only render.
+                                guard let stillCBOR = publication.liveStillComponentCBOR,
+                                      let movieCBOR = publication.liveMovieComponentCBOR,
+                                      let pairing = publication.livePairing else {
+                                    throw StreamEnvelopeCrypto.Error.liveOnlyRequired
+                                }
+                                return .live(
+                                    stillJPEG: try StreamStillWire.decodeStillComponentJPEG(stillCBOR),
+                                    movie: try StreamVideoWire.decodeVideoComponentMovie(movieCBOR),
+                                    contentIdentifier: pairing.contentIdentifier,
+                                    stillImageTimescale: pairing.stillImageTimescale,
+                                    stillImageTimeValue: pairing.stillImageTimeValue,
+                                    provenanceToken: publication.provenanceToken)
                             default:
                                 throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
                             }
@@ -651,8 +751,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     }
                     return try openLegacy()
                 }.value
-                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
-                                               decryptedJPEG: opened.jpeg, provenanceToken: opened.provenanceToken)
+                switch opened {
+                case let .flat(jpeg, token):
+                    return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
+                                                   decryptedJPEG: jpeg, provenanceToken: token)
+                case let .live(stillJPEG, movie, contentIdentifier, stillImageTimescale, stillImageTimeValue, token):
+                    let live = StreamBlobCiphertextRef.LivePayload(
+                        stillJPEG: stillJPEG, movie: movie, contentIdentifier: contentIdentifier,
+                        stillImageTimescale: stillImageTimescale, stillImageTimeValue: stillImageTimeValue)
+                    return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
+                                                   provenanceToken: token, live: live)
+                }
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
                 Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")

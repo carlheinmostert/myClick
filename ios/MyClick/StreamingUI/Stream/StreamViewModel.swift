@@ -70,6 +70,10 @@ protocol StreamGridScrolling: AnyObject {
 private enum StreamDisplayMediaResult {
     case image(display: UIImage, jpeg: Data, stamp: ProvenanceStamp?, expiresAt: Date?, version: Int)
     case video(url: URL, version: Int)
+    /// §11.2.3 Live aggregate: the obscured key STILL (the grid poster) + the obscured paired MOVIE URL
+    /// (surfaced through `decryptedVideoURLs` for press-and-hold playback, exactly as `.video` does) — plus
+    /// `livePhotoBlobIDs.insert` on apply, so `cellCaptureMode == .live` lights the dormant glyph + hold-ring.
+    case live(still: UIImage, movieURL: URL, version: Int)
 }
 
 @MainActor
@@ -80,6 +84,10 @@ final class StreamViewModel: ObservableObject {
     /// Writes a developed copy to Apple Photos on Download (the receive-side verb). Injectable for tests;
     /// the real path goes through `PHPhotoLibrary` add-only authorization + `performChanges`.
     private let photoSaver: PhotoSaving
+    /// Writes a received §11.2.3 Live Photo to Apple Photos on Download — the obscured still + paired movie as
+    /// one genuine Live asset (`.photo` + `.pairedVideo`), reconstituted via `LivePhotoPairing`. Injectable for
+    /// tests; the real path is the same `PhotoLibrarySaver` conformer as `photoSaver`.
+    private let livePhotoSaver: LivePhotoSaving
 
     /// Writes a developed VIDEO to Apple Photos on Download (X61) — the video analogue of `photoSaver`. A
     /// received video cannot go through `UIImage(data:)`, so `download` classifies the opened bytes and, for a
@@ -196,10 +204,9 @@ final class StreamViewModel: ObservableObject {
 
     /// Blobs the feed knows to be LIVE PHOTOS — the media-kind seam the grid cell's info-bar glyph + centre
     /// hold-ring read. Kept parallel to `decryptedVideoURLs` so the cell's media type resolves off ONE model
-    /// surface. NOTE: no Stream delivery path marks a received blob as a Live Photo yet (the stream envelope
-    /// carries only still / video — PROTOCOL §8), so this is empty in production today; it is the honest,
-    /// ready seam for when a Live media-kind lands on the envelope/wire (a protocol change owned by that
-    /// feature, per "protocol spec first"). The UI's Live branch is dormant until then, not fabricated.
+    /// surface. Populated when a §11.2.3 Live aggregate (mediaKind == 2) is opened on the display decrypt: the
+    /// key still lands in `decryptedImages`, the paired movie in `decryptedVideoURLs`, and the blob id here — so
+    /// `cellCaptureMode` reads `.live` (Live wins over plain video) and the glyph + `StreamLiveHoldRing` light.
     @Published private(set) var livePhotoBlobIDs: Set<BlobID> = []
 
     /// Whether the feed knows this blob to be a Live Photo (drives the `.live` glyph + the hold-ring).
@@ -329,6 +336,18 @@ final class StreamViewModel: ObservableObject {
                 result = try await decryptLimiter.withPermit { [weak self] () -> StreamDisplayMediaResult? in
                     guard let self else { return nil }
                     let ref = try await self.api.fetchStreamBlobCiphertext(blobID: id, knownClickID: knownClickID)
+                    // §11.2.3 Live aggregate: BOTH halves arrive in `ref.live` (never the single JPEG slot). The
+                    // key still is the grid poster; the paired movie is materialized as a protected temp MOV and
+                    // surfaced through `decryptedVideoURLs` on apply (press-and-hold playback), with the blob
+                    // marked in `livePhotoBlobIDs` so the cell reads `.live`. Both-or-nothing — never a flat still.
+                    if let live = ref.live {
+                        let liveEntry = await self.entries.first(where: { $0.id == id })
+                        let movieURL = try await Self.materializeValidatedMovie(live.movie, blobID: id)
+                        guard let still = await Self.downsampledImage(jpeg: live.stillJPEG, maxPixel: Self.displayMaxPixel) else {
+                            throw StreamDisplayDecryptError.downsampleFailed
+                        }
+                        return .live(still: still, movieURL: movieURL, version: liveEntry?.version ?? 0)
+                    }
                     guard let plaintext = ref.decryptedJPEG else {
                         throw StreamDisplayDecryptError.noPlaintext
                     }
@@ -399,6 +418,17 @@ final class StreamViewModel: ObservableObject {
                     videoCache?.pruneOtherVersions(id, keeping: blobVersion)
                     videoCache?.enforceSizeCap()
                 }
+                markFirstPhotoRenderedIfNeeded()
+            case let .live(still, movieURL, version):
+                // Live cell: the still is the grid poster (`StreamProtectedMediaContent` shows it first), the
+                // movie rides `decryptedVideoURLs` for press-and-hold playback, and `livePhotoBlobIDs` flips
+                // `cellCaptureMode` to `.live` so the dormant glyph + `StreamLiveHoldRing` light up. Not
+                // display-cached (parallel to `.video`) — re-decrypted on relaunch so the Live-ness never
+                // degrades to a flat still.
+                decryptedImages[id] = still
+                decryptedVideoURLs[id] = movieURL
+                decryptedVideoVersions[id] = version
+                livePhotoBlobIDs.insert(id)
                 markFirstPhotoRenderedIfNeeded()
             }
         }
@@ -1136,11 +1166,13 @@ final class StreamViewModel: ObservableObject {
     init(api: StreamRelayApiClient, readState: ReadStateStore,
          photoSaver: PhotoSaving = PhotoLibrarySaver(),
          videoSaver: VideoSaving = PhotoLibrarySaver(),
+         livePhotoSaver: LivePhotoSaving = PhotoLibrarySaver(),
          displayCache: StreamDisplayCacheStore? = nil) {
         self.api = api
         self.readState = readState
         self.photoSaver = photoSaver
         self.videoSaver = videoSaver
+        self.livePhotoSaver = livePhotoSaver
         self.displayCache = displayCache
         // X71 — the protected on-disk video cache runs on the SAME live-encrypted path as the stills display
         // cache: created only when a display cache is present (the mock / preview VM passes none), so tests and
@@ -2137,7 +2169,28 @@ final class StreamViewModel: ObservableObject {
             do {
                 let ref = try await api.fetchStreamBlobCiphertext(
                     blobID: id, knownClickID: entries.first(where: { $0.id == id })?.clickID)
+                // §11.2.3 LIVE aggregate — reconstitute BOTH delivered obscured halves into a genuine Apple Live
+                // Photo (one `.photo` + one `.pairedVideo`, shared content id, still-image-time marker) and save
+                // it, baking the ONE sealed provenance token into BOTH halves. Both-or-nothing: any missing half
+                // / pairing / stamp failure aborts with nothing written — never a flattened still or a plain
+                // video. The photographer's stamp travelled sealed inside the payload (ADR-0040 §2.4) and is
+                // baked VERBATIM; a legacy/stub blob with no token develops WITHOUT a stamp (never re-attributed
+                // to the recipient).
+                if let live = ref.live {
+                    let sealedStamp = ref.provenanceToken.flatMap { ProvenanceStamp(token: $0) }
+                    try await Self.saveReceivedLivePhoto(live: live, stamp: sealedStamp,
+                                                         saver: livePhotoSaver, blobID: id)
+                    if let img = UIImage(data: live.stillJPEG) { decryptedImages[id] = img }
+                    readState.markDownloaded(id)
+                    if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
+                    flash("Saved Live Photo to your Photos")
+                    Haptics.keepLanded()
+                    onComplete?(true)
+                    return
+                }
                 // REAL decrypt (PROTOCOL.md §11.3): the client unsealed the ciphertext on-device → plaintext.
+                // X61 CLASSIFIES `plaintext` downstream (video-component CBOR / still JPEG / legacy MOV), so a
+                // received VIDEO develops via the VideoSaving spine instead of failing `UIImage(data:)`.
                 guard let plaintext = ref.decryptedJPEG else {
                     // No plaintext returned: the Mock path, or the live byte plane had no object to sign.
                     // Nothing to SAVE — never claim a Photos write, and do NOT mark downloaded (no copy persisted).
@@ -2202,6 +2255,47 @@ final class StreamViewModel: ObservableObject {
         let url = try await Self.materializeValidatedMovie(movie, blobID: id)
         defer { try? FileManager.default.removeItem(at: url) }
         try await videoSaver.save(videoAt: url, stamp: stamp)
+    }
+
+    /// Reconstitute a received §11.2.3 Live aggregate into a genuine Apple Live Photo and save it (both-or-
+    /// nothing). Reuses the SAME local develop pairing (`LivePhotoPairing`) — never a second bespoke writer:
+    /// writes the obscured still as an HEIC carrying `{MakerApple}[17]` + the provenance stamp, remuxes the
+    /// obscured movie with the shared `quickTimeMetadataContentIdentifier` + the ONE still-image-time marker +
+    /// the provenance stamp items, then the saver adds both as `.photo` + `.pairedVideo` in one atomic Photos
+    /// change. The heavy semaphore-blocking pairing runs OFF the main actor (LivePhotoPairing must never run on
+    /// a UI path). A missing half, a pairing failure, or a stamp-build failure throws before anything reaches
+    /// Photos, and the temp files are always cleaned up.
+    private static func saveReceivedLivePhoto(live: StreamBlobCiphertextRef.LivePayload,
+                                              stamp: ProvenanceStamp?,
+                                              saver: LivePhotoSaving,
+                                              blobID: BlobID) async throws {
+        let contentID = live.contentIdentifier.uuidString.lowercased()   // lowercase UUIDv4 (§11.2.3)
+        let keyTime = CMTime(value: CMTimeValue(live.stillImageTimeValue),
+                             timescale: CMTimeScale(live.stillImageTimescale == 0 ? 600 : live.stillImageTimescale))
+        // Off-main: decode the still, write both temp files with pairing + provenance baked into BOTH halves.
+        let (stillURL, movieURL) = try await Task.detached(priority: .userInitiated) { () -> (URL, URL) in
+            let stillImage = try ImageCodec.decode(live.stillJPEG)
+            let tmp = FileManager.default.temporaryDirectory
+            let uniq = UUID().uuidString
+            let stillURL = tmp.appendingPathComponent("stream-live-\(blobID.uuidString)-\(uniq).heic")
+            let rawMovieURL = tmp.appendingPathComponent("stream-live-\(blobID.uuidString)-\(uniq)-raw.mov")
+            let pairedMovieURL = tmp.appendingPathComponent("stream-live-\(blobID.uuidString)-\(uniq).mov")
+            try live.movie.write(to: rawMovieURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: rawMovieURL) }
+            // The ONE provenance token, baked into BOTH halves — a stamp-build failure in EITHER aborts the save.
+            let movieStampItems = try stamp.map { try ProvenanceVideoWriter.metadataItems(for: $0) } ?? []
+            try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentID,
+                                                  provenance: stamp, to: stillURL)
+            try LivePhotoPairing.writePairedMovie(from: rawMovieURL, contentIdentifier: contentID,
+                                                  keyPhotoTime: keyTime, to: pairedMovieURL,
+                                                  extraMetadata: movieStampItems)
+            return (stillURL, pairedMovieURL)
+        }.value
+        defer {
+            try? FileManager.default.removeItem(at: stillURL)
+            try? FileManager.default.removeItem(at: movieURL)
+        }
+        try await saver.saveLivePhoto(stillAt: stillURL, pairedVideoAt: movieURL, stamp: stamp)
     }
 
     private func describeDownloadError(_ error: Error) -> String {
