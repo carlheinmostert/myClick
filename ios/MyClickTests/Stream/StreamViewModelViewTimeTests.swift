@@ -293,6 +293,115 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(vm.status, "Couldn't save hide")
     }
 
+    // MARK: AF5 — Unseen filter: sticky membership + new arrivals surface
+
+    func test_unseenFilter_stickyMembership_keepsSeenPhotoVisible_thenDropsOnRefresh() async throws {
+        // AF5 #2: a photo becoming SEEN while the Unseen filter is active must NOT vanish under your finger. The
+        // sticky set captured at filter ENTRY holds it visible; a pull-to-refresh (or filter re-entry) re-evaluates
+        // and drops the now-seen photo.
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        for id in [a, b] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xC1), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: now),
+                                              entry(b, click: click, at: now.addingTimeInterval(-1))])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.unseenFilterOn = true   // ENTRY ⇒ didSet captures the sticky set
+        XCTAssertEqual(vm.unseenStickySet, [a, b], "entering the filter captures the currently-unseen ids")
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [a, b])
+
+        // SEE `a` — accrue ViewTime, then refresh the published map (as the ~1 Hz sampler would).
+        try cache.addViewTime(a, delta: 5)
+        vm.refreshViewTimes()
+        XCTAssertFalse(vm.isUnseen(a), "a is now seen (ViewTime > 0)")
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [a, b],
+                       "STICKY: the just-seen photo stays put — it does not vanish under your finger")
+
+        // PULL-TO-REFRESH re-evaluates the sticky set; the now-seen `a` drops, `b` (still unseen) remains.
+        await vm.refresh()
+        XCTAssertEqual(vm.unseenStickySet, [b], "a deliberate refresh recomputes the sticky set — the seen photo drops")
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [b], "only the still-unseen photo remains after refresh")
+
+        // Turning the filter OFF releases the capture.
+        vm.unseenFilterOn = false
+        XCTAssertNil(vm.unseenStickySet, "leaving the filter releases the sticky capture")
+    }
+
+    func test_unseenFilter_photoBecomingUnseenAfterCapture_surfacesViaUnion() async throws {
+        // AF5 #1: a photo that becomes unseen AFTER the sticky capture must still surface — the display unions the
+        // sticky set with CURRENTLY-unseen photos. This is the exact mechanism that makes a newly-ARRIVED unseen
+        // photo appear under the still-active filter (an arrival lands in `entries` via reload with ViewTime 0 ⇒
+        // isUnseen true). Here `fresh` is hearted at capture (⇒ excluded from the sticky set), then un-hearted so
+        // it becomes unseen — standing in for a photo not present in the captured snapshot.
+        let click = UUID()
+        let pinned = UUID(), fresh = UUID()
+        let cache = try makeCache()
+        for id in [pinned, fresh] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xC2), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try cache.setFavourite(fresh, true)   // hearted ⇒ NOT unseen at capture time
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(pinned, click: click, at: now),
+                                              entry(fresh, click: click, at: now.addingTimeInterval(-1))])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [pinned], "the hearted photo is excluded from the sticky capture")
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [pinned])
+
+        // `fresh` becomes unseen (un-heart, 0 dwell) — it is NOT in the sticky set.
+        vm.toggleFavourite(fresh)
+        XCTAssertTrue(vm.isUnseen(fresh), "un-hearted + 0 dwell ⇒ now unseen")
+        XCTAssertTrue(vm.visible.contains { $0.id == fresh },
+                      "a now-unseen photo surfaces via the isUnseen arm of the union, not the frozen sticky set")
+    }
+
+    func test_unseenFilter_failClosed_whenNoStickySetCaptured_behavesAsBefore() async throws {
+        // FAIL-CLOSED: seeded persisted-ON in `init` (via the backing property, so the didSet capture never fires),
+        // the sticky set is nil and the display is exactly the prior pure-`isUnseen` behaviour.
+        AppSettings.storeStreamUnseenFilter(true)
+        defer { AppSettings.storeStreamUnseenFilter(false) }
+        let click = UUID()
+        let seen = UUID(), unseen = UUID()
+        let cache = try makeCache()
+        for id in [seen, unseen] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xC3), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try cache.addViewTime(seen, delta: 4)   // already seen
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(seen, click: click, at: now),
+                                              entry(unseen, click: click, at: now.addingTimeInterval(-1))])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        XCTAssertTrue(vm.unseenFilterOn, "the persisted filter is on")
+        XCTAssertNil(vm.unseenStickySet, "seeded via the backing property ⇒ no capture ⇒ fail-closed")
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [unseen],
+                       "fail-closed: only currently-unseen photos show, exactly as before the sticky feature")
+    }
+
+    func test_unseenFilter_outboundOwnPhotosNeverUnseen_inboundOnly() async throws {
+        // AF5 finding (kept): a photographer's OWN OUTBOUND photos are never "unseen" for them — the inbox is for
+        // what OTHERS sent. `isUnseen` is inbound-only.
+        let click = UUID()
+        let mine = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: mine, displayJPEG: bytes(0xC4), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let outbound = StreamEntry(id: mine, clickID: click, side: .outbound, uploadedAt: Date(),
+                                   expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
+        AppSettings.storeStreamSide(.outbound)
+        let api = CountingFakeRelay(entries: [outbound])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertFalse(vm.isUnseen(mine), "an own outbound photo is never counted unseen (inbound-only)")
+    }
+
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {

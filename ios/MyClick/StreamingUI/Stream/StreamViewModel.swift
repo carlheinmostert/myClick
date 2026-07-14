@@ -613,8 +613,36 @@ final class StreamViewModel: ObservableObject {
 
     /// UNSEEN FILTER (notification accumulation #51): when true, the feed shows only inbound photos that are
     /// still unseen. Seen = ViewTime > 0 OR hidden OR loved — no separate mark-seen tap.
+    ///
+    /// AF5 — STICKY MEMBERSHIP: entering the filter CAPTURES the currently-unseen id-set; while the filter is on,
+    /// `displayFiltered` unions that set in so a photo you SEE or DOWNLOAD while working the inbox does NOT vanish
+    /// under your finger — it drops out only on the next filter re-entry or an explicit pull-to-refresh. Turning
+    /// the filter off releases the capture.
     @Published var unseenFilterOn = false {
-        didSet { AppSettings.storeStreamUnseenFilter(unseenFilterOn) }
+        didSet {
+            AppSettings.storeStreamUnseenFilter(unseenFilterOn)
+            // Re-evaluate the sticky set only on ENTRY (this is a filter re-entry). Release it on exit so the
+            // next entry recomputes from scratch.
+            if unseenFilterOn { captureUnseenStickySet() } else { unseenStickySet = nil }
+        }
+    }
+
+    /// AF5 — the STICKY unseen membership: the ids that were unseen when the Unseen filter was ENTERED or last
+    /// pull-to-refreshed. While the filter is on, `displayFiltered` shows a photo if it is CURRENTLY unseen OR in
+    /// this set — so newly-arrived unseen photos still surface (they are currently unseen) while photos you have
+    /// just worked through (now seen/downloaded) stay put until the next re-evaluation. `nil` = not captured yet
+    /// ⇒ FAIL-CLOSED: the display behaves exactly as before (pure `isUnseen`). Re-evaluated ONLY on filter
+    /// re-entry (the `unseenFilterOn` didSet) or an explicit pull-to-refresh (`refresh()`) — never on an
+    /// automatic reload/live-poke, so an arrival never re-shuffles the inbox out from under the user. ON-DEVICE
+    /// ONLY — derived from `viewTimes` / `favourites` / hide state, never a server seam.
+    @Published private(set) var unseenStickySet: Set<BlobID>?
+
+    /// Snapshot the currently-unseen ids as the AF5 sticky membership. Called on filter entry and on an explicit
+    /// pull-to-refresh only — deliberately NOT from `reload()` / `handleLivePoke`, so working the inbox is never
+    /// re-shuffled by a background arrival. Captures over the FULL loaded feed (scope filters still apply on top
+    /// in `displayFiltered`, so a sticky id whose Click is later hidden still drops correctly).
+    func captureUnseenStickySet() {
+        unseenStickySet = Set(entries.filter { isUnseen($0.id) }.map { $0.id })
     }
 
     /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).
@@ -1321,6 +1349,11 @@ final class StreamViewModel: ObservableObject {
             // Reuse the full reconcile / entitlement / heatmap-refresh path so a manual pull behaves exactly
             // like an automatic reload once the fetch succeeded.
             await reload()
+            // AF5 — a DELIBERATE pull-to-refresh is one of the two re-evaluation points for the sticky unseen
+            // set (the other is filter re-entry). Recompute over the freshly-loaded feed so photos worked through
+            // since entry drop out and any new arrivals become the fresh sticky baseline. Runs AFTER `reload()`
+            // so it snapshots the just-updated `entries`. Only while the filter is on.
+            if unseenFilterOn { captureUnseenStickySet() }
             Haptics.tap()
         } catch {
             // FAIL-LOUD (no silent fallbacks): a deliberate pull that could not fetch tells the user.
@@ -1589,14 +1622,24 @@ final class StreamViewModel: ObservableObject {
             .filter { showHidden || !isPhotoHidden($0.id) }
             // HEART FILTER (Heart Slice A)
             .filter { !heart || effectiveHearted($0.id) }
-            // UNSEEN FILTER (notification accumulation #51)
-            .filter { !unseen || isUnseen($0.id) }
+            // UNSEEN FILTER (notification accumulation #51) + AF5 STICKY MEMBERSHIP. A photo shows if it is
+            // CURRENTLY unseen (so newly-arrived unseen photos always surface) OR it was in the sticky set
+            // captured at filter entry / last refresh (so a photo you just saw or downloaded stays put instead
+            // of vanishing under your finger). FAIL-CLOSED: a nil sticky set contributes `false`, collapsing this
+            // to the prior `isUnseen`-only behaviour.
+            .filter { !unseen || isUnseen($0.id) || (unseenStickySet?.contains($0.id) ?? false) }
             // TRANSIENT ARRIVALS FILTER (Live Activity Tap-to-View) — only the announced arrivals.
             .filter { arrivalsFilter?.contains($0.id) ?? true }
     }
 
     /// Whether an inbound photo is still unseen. Seen when ANY of: ViewTime > 0, hidden, or loved.
-    /// Outbound photos are never "unseen" for the receive-side accumulation family.
+    ///
+    /// INBOUND-ONLY (AF5 finding, kept): the Unseen filter is an INBOX for what OTHERS sent you. A photographer's
+    /// OWN OUTBOUND photos are never "unseen" for them — you have already seen a photo by capturing and
+    /// publishing it, so it must not clutter the unseen inbox. This is why publishing your own photo does not
+    /// make it appear under the Unseen filter; that is correct behaviour, not the bug. The genuine new-arrivals
+    /// requirement is about INBOUND photos arriving from others, which DO surface here (a live poke / pull lands
+    /// them in `entries`, and a fresh inbound photo has ViewTime 0, is unhidden and unloved ⇒ unseen).
     func isUnseen(_ id: BlobID) -> Bool {
         guard let entry = entries.first(where: { $0.id == id }), entry.side == .inbound else { return false }
         return viewTimeSeconds(id) == 0 && !isPhotoHidden(id) && !effectiveHearted(id)
