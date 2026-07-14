@@ -1227,7 +1227,7 @@
               "id": "X71",
               "text": "",
               "status": "To test",
-              "notes": "build 1708 — video decrypt cached on disk"
+              "notes": "build 1708 — parked, needs 2-phone receive rig"
             },
             {
               "id": "X64",
@@ -1461,7 +1461,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "292351fa",
+      "tip": "6776ec1c",
       "deviceBuild": null
     }
   ],
