@@ -1747,7 +1747,16 @@ struct StreamGridCellCore: View {
     }
 }
 
-/// Per-photo metadata capsules (click name, ViewTime, timestamp). NEVER hosted when beans are hidden.
+/// Per-photo metadata capsules (click name, ViewTime, timestamp). NEVER hosted when beans are hidden (the
+/// Core-vs-Body cell swap unmounts the whole tree during peek / Focus / spine — the device-ghost-safe hide).
+///
+/// TRANSIENT AT REST (2026-07-14): even when hosted (Body cell, beans not hidden), the bean is a BROWSING aid,
+/// not a permanent fixture — it fades in while the feed is actively SCROLLING and fades back out when the feed
+/// comes to rest, so returning to the one-column feed (e.g. after a zoom round-trip into 1-up / Focus) leaves a
+/// clean cell instead of a stuck metadata capsule. Driven by OPACITY (the view stays MOUNTED) rather than an
+/// `if` branch, so it can never leave a stale `UIHostingConfiguration` capsule layer painted on device (the
+/// #591 / build-1186 class of bug). `feedIsScrolling` flips only on drag/decel begin+end (not per frame), so
+/// this is a cheap reactive read.
 private struct StreamGridCellMetadataBean: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
@@ -1779,6 +1788,11 @@ private struct StreamGridCellMetadataBean: View {
             .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
                                        startPoint: .bottom, endPoint: .top))
         }
+        // TRANSIENT: visible only while the feed is actively scrolling; fades out at rest so the resting
+        // one-column feed (and the return from a 1-up / Focus round-trip) is clean, not a stuck capsule.
+        .opacity(model.feedIsScrolling ? 1 : 0)
+        .animation(.easeInOut(duration: 0.22), value: model.feedIsScrolling)
+        .allowsHitTesting(false)
         .accessibilityIdentifier("stream-metadata-bean-\(entry.id.uuidString.prefix(4))")
     }
 }
