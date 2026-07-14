@@ -1019,13 +1019,28 @@ final class StreamViewModel: ObservableObject {
         let memberCount: Int
     }
 
+    /// The EFFECTIVE heat seconds the Spine heatmap should render for a photo (AF13). The spine is a LOVE map,
+    /// not a raw-dwell map: an effectively-LOVED photo — an explicit heart TAP (`favourites[id] == true`) OR a
+    /// dwell past the keep threshold — projects FULLY HOT, pinned to `StreamSettings.keepThresholdSeconds` (the
+    /// heatmap's saturation point, where `ViewTimeHeatmap.intensity ≈ 0.9`). Without this a photo loved by an
+    /// explicit tap has ~zero dwell and read DIM on the spine despite the full red heart. Everything NOT loved
+    /// scales by its raw dwell exactly as before (and a not-loved photo is always below the threshold, so the
+    /// else branch never exceeds it). The cap means extra dwell above "loved" is irrelevant — one hotness for
+    /// loved, matching the founder's model. DISPLAY-COLOUR only: reads `favourites` / `viewTimes`, mutates
+    /// nothing; the stored ViewTime, the accrual split, and the EXIF/XMP are UNCHANGED (ON-DEVICE, ADR-0022 §3).
+    func effectiveHeat(_ id: BlobID) -> Double {
+        effectiveHearted(id) ? StreamSettings.keepThresholdSeconds : (viewTimes[id] ?? 0)
+    }
+
     /// The marks the Timeline Spine projects (ADR-0022 §2.4). At the feed level, one mark per visible photo
     /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the MAX (hottest
     /// member's) ViewTime of the photos in that bucket (build 1023 — the hottest photo drives the bucket's
     /// heat, so attention is never hidden by dilution). Newest first (top of the Spine = Now, §2.1).
     var spineMarks: [SpineMark] {
         if isFeedLevel {
-            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0,
+            // AF13 — a mark's heat is the EFFECTIVE heat (love ⇒ fully hot), not raw dwell, so a photo loved by
+            // an explicit heart tap glows hot despite ~zero dwell.
+            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: effectiveHeat($0.id),
                                            memberCount: 1) }
         }
         // Zoomed out: one mark per bucket = the first (earliest) entry of that bucket, coloured by the
@@ -1035,7 +1050,9 @@ final class StreamViewModel: ObservableObject {
         // wrapped block's vertical extent (Item 8). DISPLAY-COLOUR only — per-photo accrual is unchanged.
         return clusters().compactMap { cluster in
             guard let head = cluster.entries.first else { return nil }
-            let hottest = ViewTimeHeatmap.bucketMax(cluster.entries.map { viewTimes[$0.id] ?? 0 })
+            // AF13 — the bucket's heat is the MAX of its members' EFFECTIVE heat (love ⇒ fully hot), so one
+            // loved-but-unviewed member lights the whole bucket, not just a heavily-dwelt one.
+            let hottest = ViewTimeHeatmap.bucketMax(cluster.entries.map { effectiveHeat($0.id) })
             return SpineMark(id: head.id, entry: head, viewTime: hottest, memberCount: cluster.entries.count)
         }
     }

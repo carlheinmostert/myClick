@@ -350,6 +350,72 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(marks.first?.memberCount, 2, "the bucket mark carries its photo count (Item 8 sizing)")
     }
 
+    // MARK: AF13 — the spine heatmap reflects LOVE, not just raw dwell (a heart tap glows fully hot)
+
+    func test_spineMarks_effectivelyLovedPhotoProjectsFullyHot_evenWithZeroViewTime() async throws {
+        // AF13 root cause: a photo loved by an explicit HEART TAP (favourites[id] == true) but with ~zero dwell
+        // used to project DIM (viewTimes[id] == 0). It must instead project FULLY HOT — its heat pinned to the
+        // keep threshold (the heatmap's saturation point). A plain unviewed/unloved photo stays cold (0); a
+        // dwell-only photo below the threshold still scales by its raw seconds.
+        let click = UUID()
+        let lovedZeroDwell = UUID(), plain = UUID(), someDwell = UUID()
+        let cache = try makeCache()
+        for id in [lovedZeroDwell, plain, someDwell] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xA7), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try cache.setFavourite(lovedZeroDwell, true)   // explicit heart, but NO ViewTime accrued
+        try cache.addViewTime(someDwell, delta: 3)     // below the keep threshold ⇒ scales by raw dwell
+        let now = Date()
+        let api = CountingFakeRelay(entries: [
+            entry(lovedZeroDwell, click: click, at: now),
+            entry(plain, click: click, at: now.addingTimeInterval(-1)),
+            entry(someDwell, click: click, at: now.addingTimeInterval(-2))
+        ])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setZoom(.feed)
+
+        XCTAssertEqual(vm.effectiveHeat(lovedZeroDwell), StreamSettings.keepThresholdSeconds, accuracy: 1e-9,
+                       "an explicit heart with 0 dwell yields the fully-hot heat value (the keep threshold)")
+        let marks = vm.spineMarks
+        XCTAssertEqual(marks.first(where: { $0.id == lovedZeroDwell })?.viewTime, StreamSettings.keepThresholdSeconds,
+                       "the spine mark for a loved-but-unviewed photo carries the fully-hot heat, not 0 (was DIM)")
+        XCTAssertEqual(marks.first(where: { $0.id == plain })?.viewTime, 0,
+                       "a plain unviewed, unloved photo stays cold (0)")
+        XCTAssertEqual(marks.first(where: { $0.id == someDwell })?.viewTime, 3,
+                       "a dwell-only photo below the threshold still scales by its raw seconds")
+        // DISPLAY-ONLY: the projection never mutates the stored ViewTime (privacy / no accrual side effect).
+        XCTAssertEqual(vm.viewTimeSeconds(lovedZeroDwell), 0,
+                       "AF13 is a display projection — the loved photo's stored ViewTime is untouched (still 0)")
+    }
+
+    func test_spineMarks_zoomedOut_bucketHeatUsesEffectiveLove_notRawDwell() async throws {
+        // AF13 at the bucket level: a Day bucket whose only "hot" member is loved by an explicit heart (0 dwell)
+        // must glow FULLY HOT — bucketMax now maxes EFFECTIVE heat (love ⇒ keep threshold), not raw 0s dwell.
+        let click = UUID()
+        let lovedZeroDwell = UUID(), cold = UUID()
+        let cache = try makeCache()
+        for id in [lovedZeroDwell, cold] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xB7), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
+        }
+        try cache.setFavourite(lovedZeroDwell, true)   // explicit heart, 0 dwell
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let api = CountingFakeRelay(entries: [
+            StreamEntry(id: lovedZeroDwell, clickID: click, side: .inbound, uploadedAt: base,
+                        expiresAt: base.addingTimeInterval(90 * 24 * 3600), faceCount: 1, renderSeed: 1, version: 0),
+            StreamEntry(id: cold, clickID: click, side: .inbound, uploadedAt: base.addingTimeInterval(60),
+                        expiresAt: base.addingTimeInterval(90 * 24 * 3600), faceCount: 1, renderSeed: 1, version: 0)
+        ])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setZoom(.day)
+
+        let marks = vm.spineMarks
+        XCTAssertEqual(marks.count, 1, "both same-day photos collapse to one Day bucket")
+        XCTAssertEqual(marks.first?.viewTime ?? -1, StreamSettings.keepThresholdSeconds, accuracy: 1e-9,
+                       "the bucket's heat is the loved member's fully-hot value, not the raw 0s dwell")
+    }
+
     // MARK: Item 6/7a — spineMarks recompute against the CURRENT continuous granularity, not 4 fixed levels
 
     func test_spineMarks_feedFloorIsPerPhoto_zoomedIsPeriodBuckets() async throws {
