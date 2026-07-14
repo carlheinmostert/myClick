@@ -187,6 +187,12 @@ struct StreamGridView: UIViewRepresentable {
         // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
         // fingerprint and animates in WITHOUT a teardown.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
+        // X67 — keep the model's last-measured feed CONTENT width current (collection width minus the same
+        // gutters the layout uses) so the per-cell overlay density gate (`model.streamCellBadgesVisible`) reads
+        // the SAME width the grid lays out from. A cheap plain store; width only moves on a bounds change
+        // (rotation), never on a zoom tick, so this never triggers a publish. Set BEFORE the live-pinch early
+        // return below so it stays fresh even across a gesture (the width is constant through a pinch anyway).
+        model.lastMeasuredFeedWidth = max(0, uiView.bounds.width - StreamView.contentHPadding * 2)
         // X59 — while a grid pinch is LIVE the pinch path (`applyZoom`) OWNS the layout scalar, the zone flip, and
         // the reflow, driven off the Coordinator-local live scale. Any unrelated `@Published` churn (a decrypt
         // landing, the ~1 Hz `viewTimes` tick) still re-runs `updateUIView`, but it MUST NOT stomp the live gesture:

@@ -120,6 +120,16 @@ column CHECK. They are documented at the relevant table and enforced in the RPCs
 STAGING NOTE in that file. Do not run destructive `schema_migrations` reconciliation;
 fresh projects apply the committed file in order.
 
+**Streaming control-plane homed (2026-07-13):** the Slice-C/D streaming relay
+(`0039`–`0051`) was applied out-of-band to staging and is now homed into this replay
+folder verbatim, in the reserved gap, in deployed apply order — so a fresh
+`supabase db reset` reproduces the deployed streaming backend. **Pure-integer versions
+only:** the Supabase CLI derives a migration's version from the leading digits of the
+filename, so a letter-suffixed version (`0045a`) would be silently skipped; the three
+immediate follow-on companions are merged into their parents and `list_my_published_stream`
+is folded into `0044`. Non-destructive: nothing was re-applied and `schema_migrations`
+was not touched. See [ADR-0043](../docs/adr/0043-home-out-of-band-migrations-into-git-replay-folder.md).
+
 | File | Implements | Tables / types |
 |------|-----------|----------------|
 | [`0001_enums_and_core_entities.sql`](migrations/0001_enums_and_core_entities.sql) | data-model.md §3 | enums (`auth_provider`, `age_band`, `guardianship_role`, `click_category`, `membership_state`, `optin_state`); `account`, `person`, `guardianship`, `click`, `membership`, `optin` |

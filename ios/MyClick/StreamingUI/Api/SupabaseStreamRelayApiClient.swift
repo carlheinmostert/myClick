@@ -61,6 +61,15 @@ import os
 // the photo + wrapping the per-blob key under the Click group key on publish, and unwrapping +
 // decrypting on receive. That is protocol-gated (PROTOCOL.md §11) and explicitly NOT built here.
 
+/// The opened media the off-main receive decrypt yields — either a FLAT still/video (JPEG or video-component
+/// bytes in one slot, unchanged from the pre-Live path) or a §11.2.3 LIVE pair (both obscured halves + the
+/// pairing facts). Sendable so it crosses the `Task.detached` boundary back to the `@MainActor` client.
+private enum OpenedStreamMedia: Sendable {
+    case flat(jpeg: Data, provenanceToken: String?)
+    case live(stillJPEG: Data, movie: Data, contentIdentifier: UUID,
+              stillImageTimescale: UInt32, stillImageTimeValue: UInt64, provenanceToken: String?)
+}
+
 @MainActor
 final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
@@ -210,7 +219,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         // The byte-carrying args: a REAL seal+upload when crypto deps are present, else the metadata-only
         // stub (logged) so the control-plane gate can still run. Either way the gate's `expected_*` arg is
         // the group-key version the wrap was made under.
-        let bytes: (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID)
+        let bytes: (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID, sizeBytes: Int)
 
         if let ready = realCryptoReady(for: capture.id) {
             // REAL byte plane: the upload reports genuine bytes-on-the-wire to `onProgress` via a URLSession
@@ -234,7 +243,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             bytes = (storagePath: "stub/\(click.uuidString)/\(capture.id.uuidString).enc",
                      wrappedBlobKeyB64: Self.kStubWrappedBlobKeyB64,
                      faceRegionsCiphertextB64: Self.kStubFaceRegionsB64,
-                     groupKeyVersionID: gkv)
+                     groupKeyVersionID: gkv,
+                     sizeBytes: 0)
         }
 
         let params = PublishStreamBlobParams(
@@ -244,7 +254,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             wrappedBlobKeyB64: bytes.wrappedBlobKeyB64,
             faceRegionsCiphertextB64: bytes.faceRegionsCiphertextB64,
             subjectPersonIDs: subjects,
-            publishBatchID: publishBatchID
+            publishBatchID: publishBatchID,
+            sizeBytes: bytes.sizeBytes
         )
         let newID: UUID = try await rpcReturning("publish_stream_blob", params, mapping: publishErrorMap)
         let now = Date()
@@ -263,7 +274,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                                crypto: CryptoCore, pocket: EncryptedPocketStore,
                                trimVideoToDistributionCap: Bool = false,
                                onProgress: (@Sendable (Double) -> Void)? = nil)
-        async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
+        async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID, sizeBytes: Int) {
         // THREADING (build 897). The seal path used to run ALL of its CPU work INLINE on the @MainActor
         // (this client is @MainActor): decrypt the reviewed pocket copy, blur sharing-off subjects + RE-ENCODE
         // the multi-MB JPEG, and AES-GCM encrypt that JPEG. On a real publish that froze the UI (the Matrix
@@ -417,6 +428,79 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 } catch is StreamEnvelopeCrypto.Error {
                     throw StoreError.streamVideoPublicationBlocked(pocketID)
                 }
+            case let .live(still, movie, reviewedFaces, timeline, contentIdentifier,
+                           stillImageTimescale, stillImageTimeValue, styleToken, dof):
+                // §11.2.3 Live aggregate: BOTH halves get the per-Click consent re-blur (sharing-off subjects
+                // blurred, fail-closed) — the still via `StreamSharedCopy` (so its texture matches the reviewed
+                // render's style/DoF), the movie via `VideoStreamSharedCopy` (per-track re-mask). Then ONE
+                // `sealLive` welds both bounded components + ONE whole-pair sidecar + the pairing under ONE
+                // `K_blob`, sealing the SAME provenance token inside. Both-or-nothing; never a still-only /
+                // movie-only path; over-budget rejected fail-closed (never downgraded).
+                let style = styleToken.flatMap(ObscureStyle.init(token:)) ?? AppSettings.storedObscureStyle()
+                let sharedStill = try StreamSharedCopy().build(reviewedJPEG: still, faces: reviewedFaces,
+                                                               distributeByPerson: distribute, style: style,
+                                                               dofApplied: dof)
+                let sharedMovie = try VideoStreamSharedCopy().build(reviewedMovie: movie, timeline: timeline,
+                                                                    distributeByPerson: distribute)
+                do {
+                    // Each half bounded under §11.2.1 caps (still edge/byte; video duration/frame/res/codec/byte)
+                    // before the aggregate seal.
+                    let stillCaps = try StreamStillWire.measureAndValidate(image: sharedStill.jpeg)
+                    let stillComponent = try StreamStillWire.encodeStillComponent(image: sharedStill.jpeg, caps: stillCaps)
+                    let movieCaps = try StreamVideoWire.measureAndValidate(movie: sharedMovie.movie)
+                    let movieComponent = try StreamVideoWire.encodeVideoComponent(movie: sharedMovie.movie, caps: movieCaps)
+                    // ONE whole-pair observation-sidecar-live-v1 (one verdict set spanning still + movie), built
+                    // over the SAME obscured bytes the components carry so its aggregate digest matches sealLive's.
+                    let liveSidecar = try StreamLiveWire.encodeObservationSidecar(
+                        stillImage: sharedStill.jpeg, stillCaps: stillCaps,
+                        movie: sharedMovie.movie, movieCaps: movieCaps,
+                        faces: reviewedFaces,
+                        blurredPersonIDs: sharedStill.blurredPersonIDs.union(sharedMovie.blurredPersonIDs),
+                        timeline: timeline)
+                    // Subject tags: the union of BOTH halves' distributable person ids (video tracks + faces).
+                    var tags: [UUID] = []
+                    var seen = Set<UUID>()
+                    for track in timeline.tracks {
+                        if let id = track.personID, !seen.contains(id) { seen.insert(id); tags.append(id) }
+                    }
+                    for face in reviewedFaces {
+                        if let id = face.personID, !seen.contains(id) { seen.insert(id); tags.append(id) }
+                    }
+                    let context = try StreamEnvelopeCrypto.PublicationContext(
+                        clickID: click,
+                        clientPublicationID: UUID(),
+                        publisherAccountID: publisherAccountID,
+                        publisherDeviceID: publisherDeviceID,
+                        rootExpiresAt: rootExpiresAt,
+                        consentEpoch: 0,
+                        subjectTags: tags)
+                    let env = try StreamEnvelopeCrypto.sealLive(
+                        context: context,
+                        stillComponentCBOR: stillComponent,
+                        movieComponentCBOR: movieComponent,
+                        observationSidecarCBOR: liveSidecar,
+                        contentIdentifier: contentIdentifier,
+                        stillImageTimescale: stillImageTimescale,
+                        stillImageTimeValue: stillImageTimeValue,
+                        groupKey: groupKey,
+                        groupKeyVersionID: groupKeyVersionID,
+                        provenanceToken: provenanceToken)
+                    return StreamCrypto.SealedBlob(
+                        wrappedBlobKeyB64: env.transportWrap.base64EncodedString(),
+                        faceRegionsCiphertextB64: env.sidecarEnvelope.base64EncodedString(),
+                        ciphertext: env.payloadEnvelope,
+                        groupKeyVersionID: env.groupKeyVersionID)
+                } catch is StreamStillWire.WireError {
+                    // A Live pair is NEVER downgraded to fit — a half over cap / malformed fails closed as an
+                    // aggregate over-budget block (honest, Live-specific copy), never the video block.
+                    throw StoreError.streamLiveAggregateOverBudget(pocketID)
+                } catch is StreamVideoWire.WireError {
+                    throw StoreError.streamLiveAggregateOverBudget(pocketID)
+                } catch is StreamLiveWire.WireError {
+                    throw StoreError.streamLiveAggregateIncomplete(pocketID)
+                } catch is StreamEnvelopeCrypto.Error {
+                    throw StoreError.streamLiveAggregateOverBudget(pocketID)
+                }
             }
         }.value
 
@@ -428,7 +512,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         return (storagePath: slot.storagePath,
                 wrappedBlobKeyB64: sealed.wrappedBlobKeyB64,
                 faceRegionsCiphertextB64: sealed.faceRegionsCiphertextB64,
-                groupKeyVersionID: sealed.groupKeyVersionID)
+                groupKeyVersionID: sealed.groupKeyVersionID,
+                sizeBytes: sealed.ciphertext.count)
     }
 
     // MARK: Retract / admin-retract / republish
@@ -603,22 +688,23 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 // Carry BOTH the plaintext media AND the sealed provenance token out of the off-main decrypt.
                 // The token was sealed INSIDE the payload manifest at publish (ADR-0040 §2.4) — it is decrypted
                 // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
-                let opened: (jpeg: Data, provenanceToken: String?) = try await Task.detached(priority: .userInitiated) {
+                let opened: OpenedStreamMedia = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
                     // Legacy pre-break BlobCrypto open (still or video): the SAME pure-symmetric unwrap+open as
                     // `StreamCrypto.open` (#549) — one home for the wrap-decode + `BlobCrypto` steps so this
                     // off-main path and `open` cannot drift. Pre-envelope publications stay openable until the
                     // destructive §11.2.1 wipe (ADR-0038) and carry no sealed stamp — nil, never the recipient's.
-                    func openLegacy() throws -> (jpeg: Data, provenanceToken: String?) {
-                        (try StreamCrypto.decryptWithGroupKey(
-                            ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey), nil)
+                    func openLegacy() throws -> OpenedStreamMedia {
+                        .flat(jpeg: try StreamCrypto.decryptWithGroupKey(
+                            ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey),
+                              provenanceToken: nil)
                     }
-                    // §11.2.1 stream-envelope-v1 path (still + video). `looksLikeEnvelope` is a 1-byte CBOR-major
-                    // HINT, not a hard gate (X69 candidate a): a legacy BlobCrypto blob whose first byte collides
-                    // with the CBOR map major type used to dead-end in the envelope opener (CBOR `truncated`/
-                    // `unsupported` on its 60-byte wrap). So TRY the envelope open, and on ANY failure FALL BACK
-                    // to the legacy open. A genuine envelope that ALSO fails legacy surfaces its original envelope
-                    // error. AES-GCM is authenticated, so a wrong-path open can only fail, never mis-decode.
+                    // §11.2.1/§11.2.3 stream-envelope-v1 path (still + video + Live). `looksLikeEnvelope` is a
+                    // 1-byte CBOR-major HINT, not a hard gate (X69 candidate a): a legacy BlobCrypto blob whose
+                    // first byte collides with the CBOR map major type used to dead-end in the envelope opener
+                    // (CBOR `truncated`/`unsupported` on its 60-byte wrap). So TRY the envelope open, and on ANY
+                    // failure FALL BACK to the legacy open. A genuine envelope that ALSO fails legacy surfaces its
+                    // original envelope error. AES-GCM is authenticated, so a wrong-path open can only fail.
                     if StreamEnvelopeCrypto.looksLikeEnvelope(ciphertext),
                        let wrap = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters),
                        let sidecarB64,
@@ -632,10 +718,27 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                             // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
                             switch publication.mediaKind {
                             case 0:
-                                return (try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
-                                        publication.provenanceToken)
+                                return .flat(jpeg: try StreamStillWire.decodeStillComponentJPEG(publication.mediaComponentCBOR),
+                                             provenanceToken: publication.provenanceToken)
                             case 1:
-                                return (publication.mediaComponentCBOR, publication.provenanceToken)
+                                return .flat(jpeg: publication.mediaComponentCBOR,
+                                             provenanceToken: publication.provenanceToken)
+                            case 2:
+                                // §11.2.3 Live aggregate: `openPublication` already digest-checked BOTH halves
+                                // both-or-nothing, so the components + pairing are present. Decode each half to its
+                                // media bytes and carry the pairing out — never a still-only / movie-only render.
+                                guard let stillCBOR = publication.liveStillComponentCBOR,
+                                      let movieCBOR = publication.liveMovieComponentCBOR,
+                                      let pairing = publication.livePairing else {
+                                    throw StreamEnvelopeCrypto.Error.liveOnlyRequired
+                                }
+                                return .live(
+                                    stillJPEG: try StreamStillWire.decodeStillComponentJPEG(stillCBOR),
+                                    movie: try StreamVideoWire.decodeVideoComponentMovie(movieCBOR),
+                                    contentIdentifier: pairing.contentIdentifier,
+                                    stillImageTimescale: pairing.stillImageTimescale,
+                                    stillImageTimeValue: pairing.stillImageTimeValue,
+                                    provenanceToken: publication.provenanceToken)
                             default:
                                 throw StreamEnvelopeCrypto.Error.unsupportedMediaKind
                             }
@@ -648,8 +751,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     }
                     return try openLegacy()
                 }.value
-                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
-                                               decryptedJPEG: opened.jpeg, provenanceToken: opened.provenanceToken)
+                switch opened {
+                case let .flat(jpeg, token):
+                    return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
+                                                   decryptedJPEG: jpeg, provenanceToken: token)
+                case let .live(stillJPEG, movie, contentIdentifier, stillImageTimescale, stillImageTimeValue, token):
+                    let live = StreamBlobCiphertextRef.LivePayload(
+                        stillJPEG: stillJPEG, movie: movie, contentIdentifier: contentIdentifier,
+                        stillImageTimescale: stillImageTimescale, stillImageTimeValue: stillImageTimeValue)
+                    return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL,
+                                                   provenanceToken: token, live: live)
+                }
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
                 Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
@@ -754,21 +866,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let click_id: String
     }
 
-    /// The `path:"upload"` response — the opaque object key + the signed-upload token.
+    /// The `path:"upload"` response (v8, R2) — the opaque object key + a short-lived pre-signed R2 PUT URL.
     private struct StreamUploadResponse: Decodable {
         let storagePath: String
-        let token: String
+        let uploadURL: String
         enum CodingKeys: String, CodingKey {
             case storagePath = "storage_path"
-            case token
+            case uploadURL = "upload_url"
         }
     }
 
-    private struct UploadSlot { let storagePath: String; let token: String }
+    private struct UploadSlot { let storagePath: String; let uploadURL: String }
 
-    /// Request a signed upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
-    /// The bucket is private; the device uploads the ciphertext directly via `uploadToSignedURL`. The edge
-    /// fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
+    /// Request a pre-signed R2 upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
+    /// The device PUTs the ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
+    /// Supabase). The edge fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
     /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so this transport layer
     /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.describe`) resolves
     /// the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an
@@ -780,7 +892,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 options: FunctionInvokeOptions(
                     method: .post,
                     body: StreamUploadRequest(path: "upload", click_id: clickID.uuidString)))
-            return UploadSlot(storagePath: resp.storagePath, token: resp.token)
+            return UploadSlot(storagePath: resp.storagePath, uploadURL: resp.uploadURL)
         } catch let FunctionsError.httpError(code, _) {
             switch code {
             case 401: throw StreamRelayError.notAMember
@@ -790,57 +902,33 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
     }
 
-    /// Upload the AES-256-GCM ciphertext to the private `stream-blobs` bucket via the signed slot, reporting
-    /// REAL bytes-on-the-wire to `onProgress` (0...1, monotone) as the body uploads.
+    /// PUT the AES-256-GCM ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
+    /// Supabase), reporting REAL bytes-on-the-wire to `onProgress` (0...1, monotone) as the body uploads.
     ///
-    /// supabase-swift's `uploadToSignedURL` gives no byte-progress hook, so this drives the SAME signed
-    /// endpoint (`PUT {storageURL}/object/upload/sign/{bucket}/{path}?token={token}`, multipart/form-data,
-    /// the exact body `StorageFileApi` builds) directly with a `URLSession` upload task whose delegate's
-    /// `urlSession(_:task:didSendBodyData:…)` yields genuine `totalBytesSent / totalBytesExpectedToSend`.
-    /// That value — NOT a timer — paces the Light Table glyph + ring (INV-4). Cooperative cancellation:
+    /// The pre-signed R2 URL (SigV4, SignedHeaders=host, UNSIGNED-PAYLOAD) authorises the write in its query
+    /// string, so this is a plain `URLSession` PUT of the RAW ciphertext body — no multipart, no apikey, no
+    /// Authorization header. A `URLSession` upload task is used so its delegate's
+    /// `urlSession(_:task:didSendBodyData:…)` yields genuine `totalBytesSent / totalBytesExpectedToSend` —
+    /// that value, NOT a timer, paces the Light Table glyph + ring (INV-4). Cooperative cancellation:
     /// cancelling the awaiting task (a grabbed-back glyph) cancels the URLSession task, aborting the
-    /// in-flight upload so a caught glyph never reaches the server.
+    /// in-flight upload so a caught glyph never reaches R2.
     private func uploadCiphertext(slot: UploadSlot, ciphertext: Data,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws {
-        let base = client.storage.configuration.url   // .../storage/v1
-        let fileName = (slot.storagePath as NSString).lastPathComponent
-        guard var components = URLComponents(
-            url: base.appendingPathComponent("object/upload/sign/stream-blobs/\(slot.storagePath)"),
-            resolvingAgainstBaseURL: false) else { throw StreamRelayError.notLive }
-        components.queryItems = [URLQueryItem(name: "token", value: slot.token)]
-        guard let url = components.url else { throw StreamRelayError.notLive }
-
-        // The multipart body StorageFileApi.encode builds for `.data`: a `cacheControl` text field, then the
-        // file part under name "" with the storage object's filename + the ciphertext's content type.
-        let boundary = "myclick.\(UUID().uuidString)"
-        var body = Data()
-        func append(_ s: String) { body.append(Data(s.utf8)) }
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"cacheControl\"\r\n\r\n3600\r\n")
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"\"; filename=\"\(fileName)\"\r\n")
-        append("Content-Type: application/octet-stream\r\n\r\n")
-        body.append(ciphertext)
-        append("\r\n--\(boundary)--\r\n")
+        guard let url = URL(string: slot.uploadURL) else { throw StreamRelayError.notLive }
 
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.setValue(SupabaseConfig.publishableKey, forHTTPHeaderField: "apikey")
-        request.setValue("true", forHTTPHeaderField: "x-upsert")
-        // The signing token in the query authorises the write; attach the caller's JWT too (the storage
-        // gateway accepts it) so an apikey-only deployment still authenticates.
-        if let token = try? await client.auth.session.accessToken {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        // Octet-stream is honest for opaque ciphertext and is NOT a signed header, so it does not affect the
+        // pre-signed signature. The RAW ciphertext IS the body (no multipart wrapper).
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
 
         let delegate = StreamUploadProgressDelegate(onProgress: onProgress)
         let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
-            let (_, response) = try await session.upload(for: request, from: body, delegate: delegate)
+            let (_, response) = try await session.upload(for: request, from: ciphertext, delegate: delegate)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                Self.log.error("uploadCiphertext: signed upload returned HTTP \(http.statusCode, privacy: .public)")
+                Self.log.error("uploadCiphertext: R2 PUT returned HTTP \(http.statusCode, privacy: .public)")
                 throw StreamRelayError.notLive
             }
             // All bytes are on the server (the response came back). The last didSendBodyData may have stopped
@@ -1023,6 +1111,7 @@ private struct PublishStreamBlobParams: Encodable, Sendable {
     let faceRegionsCiphertextB64: String
     let subjectPersonIDs: [UUID]
     let publishBatchID: UUID
+    let sizeBytes: Int
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
         case expectedGroupKeyVersionID = "p_expected_group_key_version_id"
@@ -1031,6 +1120,7 @@ private struct PublishStreamBlobParams: Encodable, Sendable {
         case faceRegionsCiphertextB64 = "p_face_regions_ciphertext_b64"
         case subjectPersonIDs = "p_subject_person_ids"
         case publishBatchID = "p_publish_batch_id"
+        case sizeBytes = "p_size_bytes"
     }
 }
 

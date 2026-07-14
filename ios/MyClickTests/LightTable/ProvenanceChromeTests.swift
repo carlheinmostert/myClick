@@ -66,6 +66,26 @@ final class ProvenanceChromeTests: XCTestCase {
         XCTAssertEqual(content.lines.count, 3, "timestamp only after counts when no Click names")
     }
 
+    /// X57 — the LIVE Light Table summary prepends a "Taken by <account email>" accountability headline (verbatim
+    /// email, matching the Stream 1-up pill's `ProvenanceInfoContent.takenByPrefix` treatment) when the signed-in
+    /// email resolves; a nil email omits it (graceful absence, never a placeholder).
+    func test_pillContent_prependsTakenByLine_whenPhotographerEmailPresent() {
+        let frame = LightTableFrame(id: UUID(), thumbnail: img(), contributingClickIDs: [],
+                                    mode: "c", styleToken: "mosaic.hex", faces: [],
+                                    createdAt: Date(timeIntervalSince1970: 0))
+        let withEmail = ProvenanceOverlaySummary(frame: frame, clickName: { _ in nil },
+                                                 photographerEmail: "marketing@greenfield.edu")
+        let content = ProvenancePillContent(summary: withEmail)
+        XCTAssertEqual(content.lines[0], "Taken by marketing@greenfield.edu")
+        XCTAssertEqual(content.lines[1], "Capture · Mosaic (hex)")
+        XCTAssertTrue(content.accessibilityLabel.contains("Taken by marketing@greenfield.edu"))
+
+        let bare = ProvenancePillContent(summary: ProvenanceOverlaySummary(frame: frame, clickName: { _ in nil }))
+        XCTAssertFalse(bare.lines.contains { $0.hasPrefix(ProvenanceInfoContent.takenByPrefix) },
+                       "no email → no headline (graceful absence)")
+        XCTAssertEqual(bare.lines[0], "Capture · Mosaic (hex)")
+    }
+
     func test_stripCentrePlate_mountsProvenanceIndependentlyOfBrush() {
         XCTAssertTrue(StripCentrePlateProvenance.mountsOverlay(isCentre: true, hasSummary: true))
         XCTAssertFalse(StripCentrePlateProvenance.mountsOverlay(isCentre: false, hasSummary: true))

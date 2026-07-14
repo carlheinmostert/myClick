@@ -937,9 +937,17 @@ struct FloatingToolPill: View {
             Haptics.tap()
             node.activate()
             showBarTransientText(node.statusLine())
-            // X32 — Erase brush / Refine focus: retract L2 so the plate can paint, but skip
-            // `onBranchClose` (that would tear down Remove/DoF and disarm the brush just armed).
-            if FloatingToolbarBrushChromePolicy.shouldRetractBranchKeepingMode(
+            // X32 — Refine focus (DoF): arming the brush retracts L2 so the whole plate can paint,
+            // skipping `onBranchClose` (which would tear down the mode + disarm the brush just armed).
+            // X64 — the Erase brush is the EXCEPTION: arming it must KEEP its L2 open, because the
+            // "Apply brush" action lives inside that same L2 (it appears once a stroke is painted) and
+            // has to stay visible + tappable. The dismiss scrim is already suppressed while a plate brush
+            // is armed (`showsDismissScrim`), so the plate still paints with L2 open — only the small
+            // panel footprint hugging the toolbar is non-paintable. Id defined in PillChromeBuilders'
+            // Remove branch (`…l1.remove.eraseBrush`). Focus / Faces / Styles keep the X32 retract.
+            let armsEraseBrush = node.id.contains(".remove.eraseBrush")
+            if !armsEraseBrush,
+               FloatingToolbarBrushChromePolicy.shouldRetractBranchKeepingMode(
                 plateBrushArmedAfterToggle: plateBrushArmed()) {
                 openBranchID = nil
                 drillPath = []

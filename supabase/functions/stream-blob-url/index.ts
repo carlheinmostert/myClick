@@ -1,5 +1,17 @@
 // stream-blob-url — the BYTE-PLANE for the myClick streaming relay (upload + delivery).
 //
+// v8 (2026-07-13, ADR-0041): the object store is Cloudflare R2, not Supabase Storage. The GATE
+// logic is UNCHANGED — run the gating RPC as the caller, fail-closed — only the signing step moves:
+// instead of a Supabase Storage signed URL we mint a short-lived S3 pre-signed R2 URL (aws4fetch
+// SigV4). The device transfers ciphertext DIRECTLY to/from R2 and is NEVER proxied through this
+// function — proxying re-bills the very egress R2 exists to escape (ADR-0041 §2.2, a standing
+// landmine). This function only (a) runs the gating RPC as the caller and (b) signs an R2 URL; it
+// never reads or forwards a blob body, never holds a key, never decrypts.
+//
+// Crypto-shred's R2 object DELETE is NOT here — it lives in the separate machine-authenticated
+// `stream-blob-shred` function (verify_jwt=false + x-shred-secret), because THIS function is
+// verify_jwt=true (it forwards the caller's JWT to the gate) and the shred drain sends no user JWT.
+//
 // Contract (PROTOCOL.md §11.2 publish / §11.4 delivery gate / §11.7 re-blur; data-model §7.10):
 //   POST { path: "deliver" | "reblur" | "upload" }   (path defaults to "deliver")
 //   Authorization: Bearer <the CALLER's Supabase JWT>   (required; verify_jwt = true)
@@ -9,7 +21,7 @@
 //   reblur   body { path: "reblur", blob_id: uuid }
 //     -> 200 { signed_url, wrapped_blob_key_b64, expires_at, face_regions_ciphertext_b64? }
 //   upload   body { path: "upload", click_id: uuid }
-//     -> 200 { storage_path, token }   // device uploads ciphertext via uploadToSignedURL(path,token,data)
+//     -> 200 { storage_path, upload_url }   // device PUTs ciphertext DIRECTLY to upload_url (R2 pre-signed PUT)
 //
 //   ->  401 if no/invalid JWT
 //   ->  403 if the gating RPC denies the caller (membership / entitlement / scope /
@@ -17,33 +29,50 @@
 //          live — for reblur; member ∧ can_capture ∧ streaming_enabled — for upload).
 //   ->  400 on a malformed request; 404 if the blob row is gone; 500 on a signing failure.
 //
-// The relay stays BLIND. This function never holds a key, never decrypts:
-//   - deliver/reblur: run the gating RPC *as the caller* (forward the caller's JWT, so
-//     auth.uid() inside the SECURITY DEFINER RPC resolves to the caller and the gate runs
-//     under the caller's identity — never service-role authz); ONLY if authorized, mint a
-//     short-lived Storage SIGNED DOWNLOAD url for the returned storage_path against the
-//     PRIVATE stream-blobs bucket using the service-role key for the signing step ALONE.
-//     The group-key-wrapped per-blob key is returned as opaque base64 for the device to
-//     unwrap locally.
-//   - upload: authorize_stream_upload(click_id) *as the caller* (boolean gate); ONLY if
-//     authorized, mint a service-role signed UPLOAD url for a fresh opaque object key and
-//     return { storage_path, token }. The device uploads ciphertext directly; we never see
-//     cleartext, never a key.
+// The relay stays BLIND. R2 holds ONLY AES-256-GCM ciphertext under an opaque object key; the
+// per-blob content key stays wrapped under the Click's current GroupKeyVersion in Postgres
+// (stream_blob.wrapped_blob_key); Cloudflare never holds a key or plaintext. The group-key-wrapped
+// per-blob key is returned as opaque base64 for the device to unwrap locally.
 //
-// deliver  -> fetch_stream_blob_ciphertext(p_blob_id)   (also performs the latent-trial
-//             bootstrap, server-side, inside that RPC's own transaction)
-// reblur   -> fetch_for_reblur(p_blob_id)                (entitlement-exempt, withdrawal-
-//             denial-exempt; never stamps the trial — a privacy op starts no paid clock)
+// deliver  -> fetch_stream_blob_ciphertext(p_blob_id)   (also performs the latent-trial bootstrap
+//             and, ADR-0042, the once-per-recipient Flow delivery meter — server-side, in that RPC)
+// reblur   -> fetch_for_reblur(p_blob_id)                (entitlement-exempt, withdrawal-denial-
+//             exempt; never stamps the trial, never meters — a privacy op starts no paid clock)
 // upload   -> authorize_stream_upload(p_click_id)        (member ∧ can_capture ∧ streaming)
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { AwsClient } from "npm:aws4fetch";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
-const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-const BUCKET = "stream-blobs";
-const SIGNED_URL_TTL_SECONDS = 120; // short-lived: just long enough for one download
+// R2 data plane (ADR-0041). Credentials are edge-function secrets, NEVER in git. The S3 endpoint is
+// the account-level `https://<account-id>.r2.cloudflarestorage.com`; the bucket is appended per key.
+const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID")!;
+const R2_BUCKET = Deno.env.get("R2_BUCKET")!;
+const R2_BASE = `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${R2_BUCKET}`;
+const R2 = new AwsClient({
+  accessKeyId: Deno.env.get("R2_ACCESS_KEY_ID")!,
+  secretAccessKey: Deno.env.get("R2_SECRET_ACCESS_KEY")!,
+  service: "s3",
+  region: "auto",
+});
+
+// PROTOCOL.md §11.3 pins the pre-signed URL TTL at roughly 30-60s — long enough to fetch, too short
+// to hoard. Authorization is checked at MINT time, so the window is also the withdrawal-freshness
+// bound (acceptable: the payload is E2EE ciphertext, forward-only per ADR-0016). v7 used 120s against
+// Supabase Storage; R2 tightens to 60s.
+const URL_TTL_SECONDS = 60;
+
+// Sign a short-lived S3 pre-signed R2 URL for one opaque object key. `signQuery` puts the SigV4 auth
+// in the query string (SignedHeaders=host, UNSIGNED-PAYLOAD), so the device transfers with a plain
+// PUT/GET and no extra signed headers. The function never touches the object body.
+async function presignR2(objectKey: string, method: "GET" | "PUT"): Promise<string> {
+  const u = new URL(`${R2_BASE}/${objectKey}`);
+  u.searchParams.set("X-Amz-Expires", String(URL_TTL_SECONDS));
+  const signed = await R2.sign(new Request(u, { method }), { aws: { signQuery: true } });
+  return signed.url;
+}
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -60,8 +89,8 @@ Deno.serve(async (req: Request) => {
     return json({ error: "method_not_allowed" }, 405);
   }
 
-  // The caller's JWT must be present (verify_jwt = true already enforces a valid JWT,
-  // but we read it explicitly to forward it to the gating RPC as the caller's identity).
+  // The caller's JWT must be present (verify_jwt = true already enforces a valid JWT, but we read it
+  // explicitly to forward it to the gating RPC as the caller's identity).
   const authHeader = req.headers.get("Authorization") ?? "";
   if (!authHeader.toLowerCase().startsWith("bearer ")) {
     return json({ error: "missing_bearer_token" }, 401);
@@ -78,24 +107,18 @@ Deno.serve(async (req: Request) => {
     return json({ error: "path_must_be_deliver_reblur_or_upload" }, 400);
   }
 
-  // A client bound to the caller's JWT, so every gating SECURITY DEFINER RPC sees
-  // auth.uid() = the caller and runs its full gate under the caller's identity.
+  // A client bound to the caller's JWT, so every gating SECURITY DEFINER RPC sees auth.uid() = the
+  // caller and runs its full gate under the caller's identity. (No service-role client: R2 signing
+  // needs no Supabase privilege — the whole point of the direct-fetch move.)
   const asCaller = createClient(SUPABASE_URL, ANON_KEY, {
     global: { headers: { Authorization: authHeader } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // The service-role client is used ONLY for the Storage signing step (download or upload
-  // url minting) on an already-authorized path. The bucket stays private; no listing, no
-  // broad grant; the function never decrypts.
-  const asService = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
   // =====================================================================
-  // UPLOAD — authorize the caller to publish under this Click, then hand back a
-  // signed UPLOAD slot for a fresh opaque object key. The device uploads the
-  // AES-256-GCM ciphertext directly; the relay never sees cleartext or a key.
+  // UPLOAD — authorize the caller to publish under this Click, then hand back a pre-signed R2 PUT
+  // URL for a fresh opaque object key. The device PUTs the AES-256-GCM ciphertext DIRECTLY to R2;
+  // the relay never sees cleartext, a key, or the body.
   // =====================================================================
   if (which === "upload") {
     const clickId = body.click_id;
@@ -114,26 +137,24 @@ Deno.serve(async (req: Request) => {
       return json({ error: "not authorized to upload to this click" }, 403);
     }
 
-    // Opaque object key: <click_id>/<random>.enc. Click-scoped prefix only — no
-    // identity, no ordering signal. The bucket is private; this key is never listable.
+    // Opaque object key: <click_id>/<random>.enc. Click-scoped prefix only — no identity, no ordering
+    // signal. The bucket is private; this key is never listable. (Unchanged from v7 — ADR-0041 §3.1.)
     const objectKey = `${clickId}/${crypto.randomUUID()}.enc`;
 
-    const { data: signed, error: signErr } = await asService.storage
-      .from(BUCKET)
-      .createSignedUploadUrl(objectKey);
-
-    if (signErr || !signed?.token) {
-      return json({ error: "sign_failed", detail: signErr?.message ?? "no_token" }, 500);
+    let uploadUrl: string;
+    try {
+      uploadUrl = await presignR2(objectKey, "PUT");
+    } catch (e) {
+      return json({ error: "sign_failed", detail: String(e) }, 500);
     }
 
-    // The device uploads via supabase.storage.from(BUCKET)
-    //   .uploadToSignedURL(path: storage_path, token: token, data: ciphertext).
-    return json({ storage_path: objectKey, token: signed.token }, 200);
+    // The device PUTs the ciphertext body directly to `upload_url` (a plain URLSession PUT).
+    return json({ storage_path: objectKey, upload_url: uploadUrl }, 200);
   }
 
   // =====================================================================
-  // DELIVER / REBLUR — the byte-DOWNLOAD plane. Authorize via the gating RPC as the
-  // caller, then mint a short-lived signed DOWNLOAD url for the authorized blob.
+  // DELIVER / REBLUR — the byte-DOWNLOAD plane. Authorize via the gating RPC as the caller, then mint
+  // a short-lived pre-signed R2 GET URL for the authorized blob's object key.
   // =====================================================================
   const blobId = body.blob_id;
   if (!isUuid(blobId)) {
@@ -152,24 +173,23 @@ Deno.serve(async (req: Request) => {
     return json({ error: "rpc_error", detail: error.message }, 400);
   }
 
-  // The RPC returns a one-row set: { storage_path, wrapped_blob_key_b64,
-  // group_key_version_id, face_regions_ciphertext_b64, expires_at, ... }.
+  // The RPC returns a one-row set: { storage_path, wrapped_blob_key_b64, group_key_version_id,
+  // face_regions_ciphertext_b64, expires_at, ... }.
   const row = Array.isArray(data) ? data[0] : data;
   if (!row || !row.storage_path) {
     // Gate passed but produced no row — treat as not-deliverable (fail closed).
     return json({ error: "not_authorized" }, 403);
   }
 
-  const { data: signed, error: signErr } = await asService.storage
-    .from(BUCKET)
-    .createSignedUrl(row.storage_path, SIGNED_URL_TTL_SECONDS);
-
-  if (signErr || !signed?.signedUrl) {
-    return json({ error: "sign_failed", detail: signErr?.message ?? "no_url" }, 500);
+  let signedUrl: string;
+  try {
+    signedUrl = await presignR2(row.storage_path, "GET");
+  } catch (e) {
+    return json({ error: "sign_failed", detail: String(e) }, 500);
   }
 
   const out: Record<string, unknown> = {
-    signed_url: signed.signedUrl,
+    signed_url: signedUrl,
     wrapped_blob_key_b64: row.wrapped_blob_key_b64,
     expires_at: row.expires_at,
   };

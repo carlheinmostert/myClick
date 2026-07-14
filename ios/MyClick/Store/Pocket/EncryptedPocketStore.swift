@@ -328,11 +328,17 @@ final class EncryptedPocketStore: @unchecked Sendable {
 
     /// Reviewed obscured rendition selected for a Stream publish. Stills carry style/DoF so seal-time
     /// consent re-blur matches the reviewed texture. Videos carry the rendered MOVIE (never the poster) plus
-    /// the track timeline needed for recipient consent re-mask. PROTOCOL §11.2.1 admits capped whole-file
-    /// video; Live aggregates remain blocked.
+    /// the track timeline needed for recipient consent re-mask. Live Photos (§11.2.3) carry BOTH halves — the
+    /// obscured key still AND the obscured paired movie — plus the pairing facts (`output_content_identifier`
+    /// + `still_image_time`) the seal builds one atomic `live` aggregate from. The still additionally carries
+    /// its style/DoF for the same seal-time consent re-blur the `.image` case gets. PROTOCOL §11.2.1 admits
+    /// capped whole-file video; §11.2.3 admits the Live pair, both-or-nothing (no still-only / movie-only).
     enum SealableReviewedCopy {
         case image(jpeg: Data, faces: [FaceRecord], styleToken: String?, dof: Bool)
         case video(movie: Data, faces: [FaceRecord], timeline: VideoTrackTimeline)
+        case live(still: Data, movie: Data, faces: [FaceRecord], timeline: VideoTrackTimeline,
+                  contentIdentifier: UUID, stillImageTimescale: UInt32, stillImageTimeValue: UInt64,
+                  styleToken: String?, dof: Bool)
     }
 
     /// PROTOCOL §11.2.1 pinned provisional video encoded-byte ceiling (founder-approved 2026-07-11).
@@ -343,11 +349,53 @@ final class EncryptedPocketStore: @unchecked Sendable {
         guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
             throw StoreError.itemNotFound(id)
         }
-        // Live aggregates are still protocol-blocked for Stream publication (§11.2.1 / §8.21).
-        if record.isLivePhoto == true {
-            throw StoreError.streamVideoPublicationBlocked(id)
-        }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        // LIVE PHOTO (§11.2.3): one atomic aggregate carrying BOTH obscured halves + the pairing facts — never
+        // a still-only / movie-only downgrade. Checked BEFORE the plain-video branch (a Live also has a render
+        // movie). An incomplete pair (render movie not yet produced, no timeline, or the obscured key still
+        // missing) fails CLOSED with the Live-specific error — honest, not the video block. Both halves ride ONE
+        // pinned envelope budget; over-budget is rejected fail-closed (never downgraded).
+        if record.isLivePhoto == true {
+            guard let videoBlob = record.renderVideoBlob else {
+                throw StoreError.streamLiveAggregateIncomplete(id)      // render movie not produced yet
+            }
+            guard let timeline = record.videoTracks else {
+                throw StoreError.streamLiveAggregateIncomplete(id)      // no per-track consent map to re-mask
+            }
+            guard blobs.exists(name: record.renderBlob) else {
+                throw StoreError.streamLiveAggregateIncomplete(id)      // obscured key still missing
+            }
+            let movie = try BlobCrypto.open(try blobs.read(name: videoBlob), with: key)
+            // The obscured KEY STILL — the SAME resolution develop's default uses: the full-res obscured shutter
+            // poster the render worker sealed into `renderBlob` (never the sealed original shutter). The user's
+            // key-photo scrub pick is honoured as the `still_image_time` marker below (Apple parity), while the
+            // still bytes stay the full-res poster so the recipient's Live Photo shows the crisp key still.
+            let stillImage = try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
+            let stillJPEG = try ImageCodec.encodeJPEG(stillImage)
+            // ONE pinned envelope budget for the pair (§11.2.3). Fail-closed, never a downgrade to fit.
+            guard stillJPEG.count + movie.count <= StreamEnvelopeCrypto.maxPayloadCiphertext else {
+                throw StoreError.streamLiveAggregateOverBudget(id)
+            }
+            // `output_content_identifier`: reuse the item's minted-at-capture id (lowercase UUIDv4); a fresh one
+            // if somehow absent. `still_image_time`: the loupe key-photo pick on the obscured render movie (nil =
+            // the default full-res shutter at t=0). Non-negative CMTime, positive timescale (the wire requires >=1).
+            let contentIdentifier = record.livePhotoContentIdentifier
+                .flatMap(UUID.init(uuidString:)) ?? UUID()
+            let stillImageTimescale: UInt32
+            let stillImageTimeValue: UInt64
+            if let seconds = record.keyPhotoTimeSeconds {
+                let t = CMTime(seconds: seconds, preferredTimescale: 600)
+                stillImageTimescale = UInt32(t.timescale > 0 ? t.timescale : 600)
+                stillImageTimeValue = UInt64(max(t.value, 0))
+            } else {
+                stillImageTimescale = 600
+                stillImageTimeValue = 0
+            }
+            return .live(still: stillJPEG, movie: movie, faces: record.faces, timeline: timeline,
+                         contentIdentifier: contentIdentifier,
+                         stillImageTimescale: stillImageTimescale, stillImageTimeValue: stillImageTimeValue,
+                         styleToken: record.styleToken, dof: record.dof ?? false)
+        }
         if let videoBlob = record.renderVideoBlob {
             guard let timeline = record.videoTracks else {
                 throw StoreError.blobMissing("\(id).video-timeline")

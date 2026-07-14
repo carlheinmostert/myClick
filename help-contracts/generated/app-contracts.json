@@ -781,6 +781,20 @@
       "build": "current",
       "facts": [
         {
+          "hash": "a49f9840b7fb9d893d2bd5268a85bf878d00438555e4d78e638fde817d2345f4",
+          "id": "live-photo-aggregate",
+          "load_bearing": true,
+          "roles": [
+            "photographer",
+            "receiver"
+          ],
+          "screens": [
+            "capture-review",
+            "home"
+          ],
+          "statement": "A Live Photo shares as one atomic pair, so its still frame and its motion travel together, arrive as a real press-and-hold Live Photo in the Stream, and save to Apple Photos as a genuine Live Photo; if either half is missing the whole item is refused rather than sharing a flattened still."
+        },
+        {
           "hash": "f93bd25cc53e14c5de805f7d3f5c40407ce2c3eab90559db44d504687ab41545",
           "id": "publish-destination-bands",
           "load_bearing": true,
@@ -822,6 +836,7 @@
       "failures": [],
       "help": {
         "atoms": [
+          "live-photos-in-streams",
           "receive-scope-dial",
           "what-streaming-is",
           "what-you-see-when-receiving",
@@ -831,7 +846,8 @@
         "icons": []
       },
       "honest_limits": [
-        "A publisher cannot retract a copy after a receiver exports it."
+        "A publisher cannot retract a copy after a receiver exports it.",
+        "A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render."
       ],
       "id": "stream-publish-receive",
       "mental_model": "The Light Table destination bands send per-Click encrypted copies; the Stream decrypts and caches authorized inbound copies.",

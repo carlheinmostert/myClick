@@ -304,6 +304,10 @@ struct LightTableInspectEditor: View {
     @StateObject private var videoSurface = EmbeddedRenderMovieController()
     /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the loupe.
     @StateObject private var liveAperture = LivePhotoApertureController()
+    /// X34 — the Live key-photo SCRUBBER's real player (an `AVPlayer` over the decrypted obscured render movie),
+    /// mirroring `videoSurface`. Backs the scrubber bar's true duration + play-head + seek + play button. Separate
+    /// from `liveAperture` (which stays the X5 press-and-hold motion preview).
+    @StateObject private var liveScrubSurface = EmbeddedRenderMovieController()
 
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
 
@@ -457,6 +461,13 @@ struct LightTableInspectEditor: View {
     private var isEmbeddedVideo: Bool {
         frame.isVideo && !frame.isLivePhoto && !frame.isRendering
     }
+    /// X34 — the Live key-photo scrub surface is actively driving the aperture picture: PLAYING (press play →
+    /// picture animates in sync with the bar) or being DRAGGED (the scrubbed frame is WYSIWYG). While true the
+    /// loupe shows the `liveScrubSurface` render-movie layer over the static re-obscured `display`; when it goes
+    /// idle the picture reverts to `display`. Separate from the X5 press-and-hold PHLivePhotoView preview.
+    private var liveScrubActive: Bool {
+        liveScrubSurface.isReady && (liveScrubSurface.isPlaying || liveScrubSurface.isScrubbing)
+    }
 
     /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
     private var dismissing: Bool { frameScale < frameFitScale - 0.001 }
@@ -561,21 +572,26 @@ struct LightTableInspectEditor: View {
 
                 // X34 / #669 — Live key-photo scrub. Same sibling mount as video scrub above: inside
                 // `trueGlass` the loupe highPriorityGesture stole the drag and panned the photo (1616).
-                // Hidden while X5 long-press is playing so the aperture stays clean.
-                if frame.isLivePhoto && !frame.isRendering && !liveAperture.isPlaying {
+                // STAYS MOUNTED during playback (the `&& !liveAperture.isPlaying` gate is gone) so its bar can
+                // sweep the real play-head — the scrubber's own play button drives its AVPlayer, and the X5
+                // long-press motion preview coexists as a separate bottom-of-aperture overlay.
+                if frame.isLivePhoto && !frame.isRendering {
                     VStack {
                         Spacer()
                         LivePhotoKeyPhotoScrub(
                             frameID: frame.id,
                             session: session,
+                            controller: liveScrubSurface,
                             currentTimeSeconds: frame.keyPhotoTimeSeconds,
                             isFullResShutter: frame.keyPhotoIsFullResShutter)
                         .padding(.horizontal, 22)
                         .padding(.bottom, max(safeArea.bottom, 12) + 64)
                     }
+                    // X34 — mount EXACTLY like the working video controls VStack: sibling of `trueGlass`, zIndex
+                    // 19. The bar + its play button ride the real `EmbeddedRenderMovieController` (`liveScrubSurface`),
+                    // and the interactive `ExclusiveScrubSlider` wins its own touch via UIKit control-tracking.
                     .frame(width: screen.width, height: screen.height)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .allowsHitTesting(true)
                     .zIndex(19)
                 }
 
@@ -636,6 +652,7 @@ struct LightTableInspectEditor: View {
         .onDisappear {
             videoSurface.tearDown()
             liveAperture.tearDown()
+            liveScrubSurface.tearDown()
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -992,17 +1009,31 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
-                        .opacity((isEmbeddedVideo && videoSurface.isReady) || liveAperture.isPlaying ? 0 : 1)
+                        .opacity((isEmbeddedVideo && videoSurface.isReady)
+                                 || liveAperture.isPlaying || liveScrubActive ? 0 : 1)
                     if isEmbeddedVideo, let player = videoSurface.player {
                         EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
                             .frame(width: fit.width, height: fit.height)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
+                    // X34 — the Live key-photo SCRUBBER's render-movie layer, over the SAME `EmbeddedRenderMovieLayer`
+                    // the video loupe uses. Shown only while the scrub surface is PLAYING or being DRAGGED, so
+                    // pressing play animates the picture in sync with the bar and dragging shows the frame at the
+                    // scrub position (WYSIWYG key-photo pick). Idle → this is gone and the static `display` shows.
+                    if liveScrubActive, let player = liveScrubSurface.player {
+                        EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     // X5 — long-press Live playback in loupe aperture (PHLivePhotoView); release stops.
-                    // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only.
+                    // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only. Gated OFF while the
+                    // scrub surface is playing so the two motion layers never draw at once (X34) — the
+                    // press-and-hold PHLivePhotoView preview and the scrubber-play AVPlayer stay mutually exclusive.
                     if LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
-                                                                isRendering: frame.isRendering) {
+                                                                isRendering: frame.isRendering),
+                       !liveScrubSurface.isPlaying {
                         LivePhotoAperturePressHost(controller: liveAperture,
                                                    surface: .loupe,
                                                    videoGravityFill: false)
@@ -1084,7 +1115,11 @@ struct LightTableInspectEditor: View {
     private let neighbourGap: CGFloat = 16
 
     private func neighbour(at index: Int) -> LightTableFrame? {
-        let f = session.negativeFrames
+        // X62 — the PAGEABLE set (undecided + still-rendering), so a loupe-slide can PEEK the newest rendering
+        // tile as a static neighbour. The slide is prevented from COMMITTING onto a rendering tile (see the
+        // `onEnded` guard) and `clampIndex(_:)` bounds the index to editable negatives, so the loupe's ACTIVE
+        // frame is always a reviewable negative — fail-closed, a rendering placeholder is never edited here.
+        let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
     }
@@ -1734,9 +1769,13 @@ struct LightTableInspectEditor: View {
                         return
                     }
                     let commit = region.size.width * slideCommitFraction
-                    if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
+                    // X62 fail-closed — a still-rendering neighbour may PEEK during the slide but the loupe never
+                    // COMMITS onto it (there is no reviewable render to edit): rubber-band back instead.
+                    if value.translation.width <= -commit,
+                       let next = neighbour(at: session.currentIndex + 1), !next.isRendering {
                         commitSlide(direction: 1, in: region.size)
-                    } else if value.translation.width >= commit, neighbour(at: session.currentIndex - 1) != nil {
+                    } else if value.translation.width >= commit,
+                              let prev = neighbour(at: session.currentIndex - 1), !prev.isRendering {
                         commitSlide(direction: -1, in: region.size)
                     } else {
                         snapSlideBack()
@@ -2790,12 +2829,41 @@ struct LightTableInspectEditor: View {
                              placeholderImage: displayedImage)
     }
 
+    /// X34 — back the loupe Live key-photo SCRUBBER with a real player over the obscured render movie, decrypted
+    /// on the SAME off-main path the loupe video surface uses (`renderMovieTempFileURLOffMain`). Restored at the
+    /// frame's current key time so the bar opens on the pick, then follows the real play-head as it sweeps. Loud
+    /// on failure (no silent 1.0s fallback). The X5 press-and-hold preview loads separately in `loadLiveAperture`.
+    private func loadLiveScrubSurface() {
+        guard LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                        isRendering: frame.isRendering) else {
+            liveScrubSurface.tearDown()
+            return
+        }
+        let id = frame.id
+        let restore = frame.keyPhotoTimeSeconds ?? 0
+        // X38 — decrypt off MainActor (same hang class as the loupe video surface / Live pairing).
+        Task { @MainActor in
+            do {
+                let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                guard frame.id == id, frame.isLivePhoto, !frame.isRendering else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                liveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+            } catch {
+                liveScrubSurface.tearDown()
+                print("[LightTable] loupe live scrub: could not decrypt render movie for \(id): \(error)")
+            }
+        }
+    }
+
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
         videoSurface.tearDown()
         liveAperture.tearDown()
+        liveScrubSurface.tearDown()
         handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
         feedHaptics.prepare()     // AH26/#277 — warm the sustained feed-buzz engine so the up-feed shred is felt with no spin-up
         display = nil
@@ -2826,6 +2894,7 @@ struct LightTableInspectEditor: View {
             dofBrush = PersonBrushMask()
             loadEmbeddedVideoSurface()
             liveAperture.tearDown()
+            liveScrubSurface.tearDown()
             return
         }
         do {
@@ -2847,6 +2916,7 @@ struct LightTableInspectEditor: View {
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
         loadLiveAperture()
+        loadLiveScrubSurface()
     }
 
     /// Rebuild the cached re-obscured render from the original + the current hidden-face rects, but only

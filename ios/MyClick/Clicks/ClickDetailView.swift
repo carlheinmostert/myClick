@@ -174,8 +174,8 @@ struct ClickDetailView: View {
     /// width so the dash never collapses before the first measurement lands; tracks the live text after.
     @State private var nameUnderlineWidth: CGFloat = 80
 
-    @State private var confirmLeave = false
-    @State private var confirmArchive = false
+    // X45 — Leave / Archive arm-then-confirm inline in the danger-zone rows (no modal dialog), so the old
+    // `confirmLeave` / `confirmArchive` dialog flags are gone. A failed action still fails loud below.
     @State private var dangerFailure: String?
 
     // STREAMING (migration 0052). The toggle + retention are local @State seeded from the Click row.
@@ -291,22 +291,8 @@ struct ClickDetailView: View {
         } message: {
             Text(renameFailure ?? "")
         }
-        // LEAVE — self-scoped, for a non-family Click. Honest about the one-way consequence.
-        .confirmationDialog("Leave this Click?",
-                            isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button("Leave", role: .destructive) { runLeave() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("You'll stop sharing and seeing this Click's roster. Photos already taken stay where they are — leaving can't reach into anyone's library.")
-        }
-        // ARCHIVE — admin-only, reversible. Plain about what it does.
-        .confirmationDialog("Archive this Click?",
-                            isPresented: $confirmArchive, titleVisibility: .visible) {
-            Button("Archive", role: .destructive) { runArchive() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Archiving hides the Click and stops new captures under it. It's reversible — nothing is deleted.")
-        }
+        // LEAVE / ARCHIVE confirm INLINE now (X45) — the danger-zone rows arm-then-confirm in place (see
+        // `dangerZone`), so there is no longer a modal confirmation dialog here.
         // A failed leave / archive fails loud (no silent fallback): the Click is unchanged and we say so.
         .alert("Couldn't do that",
                isPresented: Binding(get: { dangerFailure != nil },
@@ -375,11 +361,23 @@ struct ClickDetailView: View {
         let showsArchive = isAdmin
         if showsLeave || showsArchive {
             Section {
+                // X45 — arm-then-confirm INLINE (no modal popup): first tap arms the row (it morphs to
+                // "Tap again to leave/archive" with the honest consequence copy beneath), a second tap fires.
                 if showsLeave {
-                    Button("Leave this Click", role: .destructive) { confirmLeave = true }
+                    InlineConfirmButton(
+                        title: "Leave this Click",
+                        confirmVerb: "leave",
+                        message: "You'll stop sharing and seeing this Click's roster. Photos already taken stay where they are — leaving can't reach into anyone's library.",
+                        accessibilityID: "leave-click",
+                        action: { runLeave() })
                 }
                 if showsArchive {
-                    Button("Archive this Click", role: .destructive) { confirmArchive = true }
+                    InlineConfirmButton(
+                        title: "Archive this Click",
+                        confirmVerb: "archive",
+                        message: "Archiving hides the Click and stops new captures under it. It's reversible — nothing is deleted.",
+                        accessibilityID: "archive-click",
+                        action: { runArchive() })
                 }
             } header: {
                 Text("Danger zone")

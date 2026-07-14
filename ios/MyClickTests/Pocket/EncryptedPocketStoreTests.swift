@@ -286,4 +286,41 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(outTimeline, timeline)
     }
 
+    // MARK: - §11.2.3 Live aggregate sealable copy (both-or-nothing)
+
+    func test_sealableReviewedCopy_returnsLiveAggregate_forRenderedLivePhoto() throws {
+        let store = try makeStore()
+        // A rendered LIVE item: original movie + render movie + obscured poster all present.
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 3, count: 32),
+                                             placeholderThumbnail: solid(8, 1), isLivePhoto: true)
+        let movie = Data(repeating: 8, count: 128)
+        let timeline = VideoTrackTimeline(tracks: [])
+        try store.setVideoRender(id: id, renderMovie: movie, posterRender: solid(16, 220),
+                                 faces: [], videoTracks: timeline)
+
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .live(still, outMovie, faces, outTimeline, contentID, ts, tv, _, _) = reviewed else {
+            return XCTFail("expected live sealable copy")
+        }
+        XCTAssertEqual(outMovie, movie, "the obscured render movie rides verbatim (never the poster)")
+        XCTAssertFalse(still.isEmpty, "the obscured key still JPEG is produced from the render poster")
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(outTimeline, timeline)
+        // A real minted-at-capture content id (not the nil UUID), and the default key-photo => t=0 @ 600.
+        XCTAssertNotEqual(contentID, UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)))
+        XCTAssertEqual(ts, 600)
+        XCTAssertEqual(tv, 0)
+    }
+
+    func test_sealableReviewedCopy_blocksIncompleteLivePair_withLiveError_notVideoError() throws {
+        let store = try makeStore()
+        // A LIVE item whose render movie was never produced (.rendering) — an incomplete pair. It must fail
+        // CLOSED with the Live-specific error, NEVER the video block and NEVER a still-only fallback.
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 3, count: 16),
+                                             placeholderThumbnail: solid(8, 1), isLivePhoto: true)
+        XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
+            XCTAssertEqual(error as? StoreError, .streamLiveAggregateIncomplete(id))
+        }
+    }
+
 }

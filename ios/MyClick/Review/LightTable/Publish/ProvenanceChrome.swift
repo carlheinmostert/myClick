@@ -14,6 +14,10 @@ struct ProvenancePillContent: Equatable {
 
     init(summary: ProvenanceOverlaySummary) {
         var built: [String] = []
+        // X57 — the "Taken by <account email>" accountability headline first (when resolved), matching the
+        // Stream 1-up pill's headline-first order. Absent when the summary carries no email (signed-out /
+        // offline), and always absent on the stamp-based Stream summary, which renders its own headline.
+        if let takenBy = summary.takenBy { built.append(takenBy) }
         let primary = [summary.mode, summary.style].compactMap { $0 }.joined(separator: " · ")
         if !primary.isEmpty { built.append(primary) }
         built.append("Kept \(summary.kept)  Obscured \(summary.obscured)  Removed \(summary.removed)")
