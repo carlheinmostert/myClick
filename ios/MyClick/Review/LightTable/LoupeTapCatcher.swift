@@ -128,6 +128,10 @@ struct LoupeTapCatcher: UIViewRepresentable {
             lp.minimumPressDuration = LivePhotoApertureChrome.minimumPressDuration
             lp.allowableMovement = LivePhotoApertureChrome.maximumMovement
             lp.delegate = self
+            // X34 (Carl 2026-07-14) — do NOT cancel touches when the Live motion-preview long-press recognises, so a
+            // key-photo scrub that starts with a brief dwell isn't stolen from the loupe scrubber's UISlider (matches
+            // the strip's `StripLivePressCatcher`, which sets this false for exactly this reason).
+            lp.cancelsTouchesInView = false
             lp.isEnabled = livePressEnabled && onLivePressChanged != nil
             window.addGestureRecognizer(lp)
 

@@ -160,6 +160,26 @@ struct PlacesSubpageView: View {
             addAction: isAdmin ? { mint() } : nil,
             addDisabled: isMinting
         ) {
+            // X45 — REMOVE-LAST-PLACE confirms INLINE (no modal popup): the swipe-to-delete on the last
+            // place is the ARM; this in-place banner is the deliberate second confirm (deleting it leaves
+            // the Click recognising everywhere). Confirm / Cancel (or the window expiring) clears it.
+            if let row = pendingDelete {
+                Section {
+                    InlineConfirmBanner(
+                        message: PremisesSectionModel.deleteLastConfirmMessage,
+                        confirmTitle: "Remove the last place",
+                        confirmSystemImage: "trash",
+                        cancelTitle: "Keep it",
+                        accessibilityID: "remove-last-place",
+                        onConfirm: {
+                            pendingDelete = nil
+                            Task { await model.delete(premisesID: row.premisesID) }
+                        },
+                        onCancel: { pendingDelete = nil })
+                }
+                .cardSurface()
+            }
+
             Section {
                 if case .loading = model.state {
                     HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
@@ -223,19 +243,8 @@ struct PlacesSubpageView: View {
                 .popToFlowRootAction(popToFlowRoot)
                 .id(selection.id)
         }
-        // The unrestricted-scope confirmation: only fires when deleting the LAST place.
-        .confirmationDialog(PremisesSectionModel.deleteLastConfirmTitle,
-                            isPresented: Binding(get: { pendingDelete != nil },
-                                                 set: { if !$0 { pendingDelete = nil } }),
-                            titleVisibility: .visible) {
-            Button("Remove the last place", role: .destructive) {
-                if let row = pendingDelete { Task { await model.delete(premisesID: row.premisesID) } }
-                pendingDelete = nil
-            }
-            Button("Keep it", role: .cancel) { pendingDelete = nil }
-        } message: {
-            Text(PremisesSectionModel.deleteLastConfirmMessage)
-        }
+        // X45 — the unrestricted-scope (last-place) delete confirms INLINE now (the arm-then-confirm banner
+        // at the top of the list), so there is no modal confirmation dialog here.
         // A failed add / edit / delete fails loud; the list is unchanged so the admin can retry.
         .alert("Couldn't do that",
                isPresented: Binding(get: { model.mutationFailure != nil },

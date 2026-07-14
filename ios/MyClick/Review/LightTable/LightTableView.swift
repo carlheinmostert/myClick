@@ -268,6 +268,10 @@ struct LightTableView: View {
     @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
     /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the centred Live plate.
     @StateObject private var stripLiveAperture = LivePhotoApertureController()
+    /// X34 — the band Live key-photo SCRUBBER's real player (an `AVPlayer` over the decrypted obscured render
+    /// movie), mirroring `stripVideoSurface`. Backs the band scrubber's true duration + play-head + play button.
+    /// Separate from `stripLiveAperture` (which stays the X5 press-and-hold motion preview).
+    @StateObject private var stripLiveScrubSurface = EmbeddedRenderMovieController()
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -286,6 +290,11 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
+
+    /// X57 — the signed-in account email, resolved LIVE from the session (the SAME source develop stamps into the
+    /// file). Threaded into the band + loupe provenance popups as the "Taken by <email>" line. nil until resolved
+    /// / when signed-out (graceful absence).
+    @State private var accountEmail: String?
     // K33 — `loupeZoomToFitTick` (the bar's zoom-back-to-fit command) is RETIRED: double-tap toggles
     // fit <-> zoom (K32) and pinch handles finer zoom, so the bar carries no zoom-out control any more.
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
@@ -831,11 +840,17 @@ struct LightTableView: View {
 
     private var current: LightTableFrame? { frame(at: session.currentIndex) }
 
-    /// A frame at an absolute index in the NEGATIVES strip, or nil when out of range (so the filmstrip can
-    /// ask for prev/next and get nothing past the ends — no neighbour peeks there). The strip pages
-    /// undecided negatives only; kept prints have left for the drying line.
+    /// X62 — the centred tile is a still-rendering video / Live placeholder. It is reachable by paging and shows
+    /// its X46 progress, but the vertical keep/cut/publish verdict and the strip brush are fail-closed BLOCKED
+    /// until it flips to a reviewable negative. Keyed on `.isRendering`, so it covers Live exactly like video.
+    private var isCurrentRendering: Bool { current?.isRendering == true }
+
+    /// A frame at an absolute index in the PAGEABLE strip (undecided negatives + still-rendering tiles, X62), or
+    /// nil when out of range (so the filmstrip can ask for prev/next and get nothing past the ends — no neighbour
+    /// peeks there). Kept prints have left for the drying line; a still-rendering video/Live tile rides the
+    /// newest end and is reachable here (shown with its X46 progress, verdict/brush fail-closed blocked).
     private func frame(at index: Int) -> LightTableFrame? {
-        let f = session.negativeFrames
+        let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
     }
@@ -852,29 +867,16 @@ struct LightTableView: View {
     /// successor — a different identity at its own computed x — can inherit NOTHING from the dead negative.
     private var windowedFrames: [(index: Int, frame: LightTableFrame)] {
         let centre = session.currentIndex
-        let frames = session.negativeFrames
+        // X46 / X62 — the PAGEABLE set is undecided negatives followed by still-rendering video / Live tiles
+        // (which ride the reel's newest end with their in-place X46 progress bar). Windowing the unified set
+        // (rather than special-casing rendering at `base + k`) keeps ONE index→frame map so a rendering tile can
+        // now be the centred `current` — reachable + shown, but fail-closed blocked from keep/cut/develop/brush
+        // until it flips to `.undecided`. Only `|index - centre| <= radius` mount; the rest stay unmounted.
+        let frames = session.pageableFrames
         let lo = max(0, centre - windowRadius)
         let hi = min(frames.count - 1, centre + windowRadius)
-        var entries: [(index: Int, frame: LightTableFrame)] = (lo <= hi)
-            ? (lo...hi).map { (index: $0, frame: frames[$0]) }
-            : []
-        // X46 — a just-captured video / Live Photo that is still rendering rides the reel at its NEWEST end
-        // (indices PAST the last negative) as a NON-INTERACTIVE tile with an in-place render-progress bar,
-        // instead of the retired "finishing video" banner. `negativeFrames` (undecided-only) is UNTOUCHED, so
-        // paging / keep / cut / publish / the loupe never see these — they can never be the current frame
-        // (`frameView` forces `isCurrent` false for a rendering tile). Only mount those inside the same ±radius
-        // window as the negatives, so paged far away they unmount exactly like distant negatives.
-        let rendering = session.renderingVideoFrames
-        if !rendering.isEmpty {
-            let base = frames.count
-            for (k, frame) in rendering.enumerated() {
-                let index = base + k
-                if abs(index - centre) <= windowRadius {
-                    entries.append((index: index, frame: frame))
-                }
-            }
-        }
-        return entries
+        guard lo <= hi else { return [] }
+        return (lo...hi).map { (index: $0, frame: frames[$0]) }
     }
 
     /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times
@@ -1035,7 +1037,8 @@ struct LightTableView: View {
 
     private func loupeProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
         ProvenanceOverlayPresentation.loupe(isVisible: session.showProvenance, currentFrame: frame,
-                                            clickName: provenanceClickName)
+                                            clickName: provenanceClickName,
+                                            photographerEmail: accountEmail)   // X57 — "Taken by <email>"
     }
 
 var body: some View {
@@ -1415,6 +1418,9 @@ var body: some View {
                     importBannerView(banner)
                 }
             }
+            // X57 — resolve the signed-in account email once the surface appears (same source as develop's
+            // stamp), so the band + loupe provenance popups can show the "Taken by <email>" accountability line.
+            .task { accountEmail = await session.currentPhotographerEmail() }
             .onAppear {
                 LightTableOpenTrace.complete("LightTableView.onAppear")
                 // X38 — capture geometry + configure + warm-up ALL off this appear turn.
@@ -1526,6 +1532,7 @@ var body: some View {
                 session.setSurfaceActive(false)
                 stripVideoSurface.tearDown()
                 stripLiveAperture.tearDown()
+                stripLiveScrubSurface.tearDown()
             }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
@@ -2433,7 +2440,8 @@ var body: some View {
     /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
     /// always present; the old toggle-gated on-photo pill is retired). nil only when the frame carries no stamp.
     private func bandProvenance(for frame: LightTableFrame) -> ProvenanceOverlaySummary? {
-        ProvenanceOverlayPresentation.strip(isVisible: true, frame: frame, clickName: provenanceClickName)
+        ProvenanceOverlayPresentation.strip(isVisible: true, frame: frame, clickName: provenanceClickName,
+                                            photographerEmail: accountEmail)   // X57 — "Taken by <email>"
     }
 
     /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
@@ -2460,7 +2468,7 @@ var body: some View {
             case .video:
                 BandVideoPlaybackRow(controller: stripVideoSurface)
             case .live:
-                BandLivePlaybackRow(frameID: frame.id, session: session, aperture: stripLiveAperture,
+                BandLivePlaybackRow(frameID: frame.id, session: session, controller: stripLiveScrubSurface,
                                     currentTimeSeconds: frame.keyPhotoTimeSeconds,
                                     isFullResShutter: frame.keyPhotoIsFullResShutter)
             }
@@ -2492,14 +2500,36 @@ var body: some View {
         }
     }
 
-    /// Prefetch paired Live resources for the centred Live plate (X5). Torn down when paging / loupe / leave.
+    /// Prefetch paired Live resources for the centred Live plate (X5) AND load the band key-photo scrubber's real
+    /// player (X34). Both torn down when paging / loupe / leave.
     private func syncStripLiveAperture() {
         guard inspecting == nil, let frame = centredLivePhotoFrame else {
             stripLiveAperture.tearDown()
+            stripLiveScrubSurface.tearDown()
             return
         }
         stripLiveAperture.prepare(frameID: frame.id, session: session,
                                   placeholderImage: frame.displayRender)
+        // X34 — back the band Live scrubber with a real `EmbeddedRenderMovieController` over the obscured render
+        // movie (same off-main decrypt as `syncStripEmbeddedVideo`), so the bar spans the movie's true duration
+        // and the play button sweeps a real play-head. Restored at the frame's current key time. Loud on failure.
+        if stripLiveScrubSurface.loadedFrameID != frame.id || !stripLiveScrubSurface.isReady {
+            let id = frame.id
+            let restore = frame.keyPhotoTimeSeconds ?? 0
+            Task { @MainActor in
+                do {
+                    let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                    guard inspecting == nil, centredLivePhotoFrame?.id == id else {
+                        try? FileManager.default.removeItem(at: url)
+                        return
+                    }
+                    stripLiveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+                } catch {
+                    stripLiveScrubSurface.tearDown()
+                    print("[LightTable] band live scrub: could not decrypt render movie for \(id): \(error)")
+                }
+            }
+        }
     }
 
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
@@ -2512,22 +2542,43 @@ var body: some View {
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
         if frame.isRendering {
             let progress = session.renderProgress[frame.id] ?? 0
+            let clamped = min(max(progress, 0), 1)
+            let counts = session.renderFrameCounts[frame.id]
             let barWidth = plateSize.width * 0.55
+            // Enrich the a11y label with the frame count when the worker could estimate a total.
+            let a11yLabel: String = {
+                let base = "Finishing video, \(Int(clamped * 100)) percent"
+                if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
+                return base
+            }()
             ZStack {
                 // Dim the content-free placeholder so the tile reads "not ready yet", with the bar floating over it.
                 Color.black.opacity(0.38)
-                Capsule()
-                    .fill(.white.opacity(0.22))
-                    .frame(width: barWidth, height: 4)
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(.white)
-                            .frame(width: barWidth * CGFloat(min(max(progress, 0), 1)), height: 4)
+                VStack(spacing: 6) {
+                    Capsule()
+                        .fill(.white.opacity(0.22))
+                        .frame(width: barWidth, height: 4)
+                        .overlay(alignment: .leading) {
+                            Capsule()
+                                .fill(.white)
+                                .frame(width: barWidth * CGFloat(clamped), height: 4)
+                        }
+                    // "Processing N / M frames" — only once the worker has reported an estimated total; the tile
+                    // stays bar-only (no fabricated numbers) until then. Sentence case, shrinks to fit the tile.
+                    if let counts, counts.total > 0 {
+                        Text("Processing \(counts.current) / \(counts.total) frames")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .allowsTightening(true)
+                            .frame(maxWidth: plateSize.width * 0.9)
                     }
+                }
             }
             .allowsHitTesting(false)
             .accessibilityIdentifier("lighttable.tile.renderProgress")
-            .accessibilityLabel("Finishing video, \(Int((min(max(progress, 0), 1)) * 100)) percent")
+            .accessibilityLabel(a11yLabel)
         }
     }
 
@@ -2540,11 +2591,21 @@ var body: some View {
             && !frame.isRendering
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
-        // The on-photo media+counter chip is SUPPRESSED on the centred plate (band-visible) — it is relocated
-        // into the control band's merged Status chip. Neighbours keep their own on-photo chip (they are not the
-        // editing canvas). "" draws no chip (see NegativeTrimFrame).
-        NegativeTrimFrame(frameNumber: (index == session.currentIndex && centreBandVisible)
-                            ? "" : positionTop(at: index),
+        // X34 — the centred Live plate tracks the band key-photo scrubber's real player while it is PLAYING or
+        // being DRAGGED, so the picture animates with the bar (play) and shows the frame at the scrub position
+        // (drag = WYSIWYG key pick). Idle → the static poster shows and X5 long-press owns motion.
+        let showStripLiveScrub = index == session.currentIndex
+            && inspecting == nil
+            && frame.isLivePhoto
+            && !frame.isRendering
+            && stripLiveScrubSurface.loadedFrameID == frame.id
+            && stripLiveScrubSurface.isReady
+            && (stripLiveScrubSurface.isPlaying || stripLiveScrubSurface.isScrubbing)
+        // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
+        // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
+        // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
+        // chip (see NegativeTrimFrame). When the band is not up (loupe / import / dark strip) the chip returns.
+        NegativeTrimFrame(frameNumber: centreBandVisible ? "" : positionTop(at: index),
                           positionLabel: positionBottom(at: index),
                           captureMode: CaptureMode.forLightTableMedia(
                             isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto)) {
@@ -2576,17 +2637,22 @@ var body: some View {
                 }
                 if frame.isLivePhoto, !frame.isRendering,
                    index == session.currentIndex, localMotionPlaybackAllowed {
-                    // X37 — static poster only (no idle muted auto-peek / auto-loop).
-                    // X5 long-press overlays PHLivePhotoView in-aperture (press driven by
-                    // StripLivePressCatcher) — never a sheet.
+                    // X37 — static poster by default (no idle muted auto-peek / auto-loop).
+                    // X34 — while the band scrubber plays / is dragged, `StripPicture` swaps its still for the
+                    // scrub surface's render-movie layer, so the picture tracks the bar (WYSIWYG key pick).
+                    // X5 long-press overlays PHLivePhotoView in-aperture (press driven by StripLivePressCatcher) —
+                    // never a sheet; gated OFF while the scrub surface is playing so motion layers don't collide.
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
                                          faces: frame.faces,
-                                         showMarkers: session.showMarkers)
-                            LivePhotoAperturePressHost(controller: stripLiveAperture,
-                                                       surface: .strip,
-                                                       videoGravityFill: true)
+                                         showMarkers: session.showMarkers,
+                                         embeddedPlayer: showStripLiveScrub ? stripLiveScrubSurface.player : nil)
+                            if !stripLiveScrubSurface.isPlaying {
+                                LivePhotoAperturePressHost(controller: stripLiveAperture,
+                                                           surface: .strip,
+                                                           videoGravityFill: true)
+                            }
                         }
                     )
                 }
@@ -2630,7 +2696,9 @@ var body: some View {
             let brushIdle = session.stripPendingRemoval == nil
                 && !session.removalFlow.isRemoving
             let centreCanvas = Group {
-                if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
+                // X62 fail-closed — never mount the DoF / removal brush on a still-rendering centred tile (it has
+                // only a placeholder, no reviewable render); the brush arms again once it flips to a negative.
+                if index == session.currentIndex, !frame.isRendering, brushOn, brushIdle, inspecting == nil {
                     let img = frame.render ?? frame.displayRender
                     let imageSize = CGSize(width: img.width, height: img.height)
                     // ZStack (not `.overlay`) so the brush is a real sibling in the picture aperture and
@@ -3078,6 +3146,7 @@ var body: some View {
     /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
     /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
     private func keepCurrentFromLoupe() {
+        guard !isCurrentRendering else { return }   // X62 fail-closed — never decide a still-rendering tile
         let n = session.negativeFrames.count
         let next = session.currentIndex + 1
         if next < n {
@@ -3091,7 +3160,7 @@ var body: some View {
     /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
     /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
     private func cutCurrentFromLoupe() {
-        guard let f = current else { return }
+        guard let f = current, !f.isRendering else { return }   // X62 fail-closed — never cut a still-rendering tile
         commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
         let id = f.id
         session.requestShred(id)          // leaves the strip; not yet destroyed
@@ -3126,6 +3195,7 @@ var body: some View {
         commitPendingShred()
         stripVideoSurface.tearDown()
         stripLiveAperture.tearDown()
+        stripLiveScrubSurface.tearDown()
         inspecting = frame
     }
 
@@ -3646,6 +3716,11 @@ var body: some View {
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
                     dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
+                    // X62 fail-closed — a still-rendering centred tile is reachable + shows its X46 progress, but
+                    // the vertical keep/cut/publish verdict is BLOCKED until it flips to a reviewable negative.
+                    // Coerce a vertical lock back to none so ONLY horizontal paging survives (you can still page
+                    // to and away from it). Re-evaluated each tick, so a sustained vertical drag stays inert.
+                    if dragAxis == .vertical, isCurrentRendering { dragAxis = .none }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -3841,7 +3916,7 @@ var body: some View {
     /// then swap the centred index and reset `pageOffset` to 0 — because the strip re-renders centred on the
     /// new frame, the reset is invisible (the new centre frame is exactly where the neighbour just settled).
     private func page(_ d: Int) {
-        let n = session.negativeFrames.count
+        let n = session.pageableFrames.count   // X62 — horizontal paging can reach the newest rendering tile
         guard n > 0 else { return }
         let next = min(max(0, session.currentIndex + d), n - 1)
         guard next != session.currentIndex else { snapBack(); return }   // at an end: rubber-band back

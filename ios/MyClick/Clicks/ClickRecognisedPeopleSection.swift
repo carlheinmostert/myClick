@@ -597,10 +597,10 @@ struct ClickDependentDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    /// A pending switch-1-OFF (own dependent) awaiting confirmation.
+    /// A pending switch-1-OFF (own dependent) awaiting the INLINE confirm (X45): true once the guardian
+    /// flips Recognise off, which reveals the in-place "Stop recognising" banner; the banner's confirm /
+    /// cancel (or its window expiring) clears it. Replaces the old modal confirmation dialog.
     @State private var pendingRevoke = false
-    /// A pending admin removal (a non-own dependent) awaiting confirmation.
-    @State private var pendingAdminRemove = false
     /// ITEM 3: the inline RECOGNISE consent checkboxes (no timers). The recognise toggle arms only once all
     /// are `true`. One bool per statement in `recogniseConfirmations`.
     @State private var recogniseConsent = [false, false, false, false]
@@ -652,6 +652,26 @@ struct ClickDependentDetailView: View {
             }
             .cardSurface()
 
+            // SWITCH-1-OFF confirm, INLINE (X45 — no modal popup): flipping Recognise OFF is the ARM; this
+            // in-place banner is the deliberate second confirm. Tapping it stops recognising; Cancel / the
+            // window keeps them (the toggle stays on until confirmed, since its `get` reads server-truth).
+            if pendingRevoke {
+                Section {
+                    InlineConfirmBanner(
+                        message: "They'll be blurred like a stranger in \(clickName) from now on. It doesn't reach photos already taken, and it leaves your other Clicks alone.",
+                        confirmTitle: "Stop recognising \(name)",
+                        confirmSystemImage: "eye.slash",
+                        cancelTitle: "Keep recognising",
+                        accessibilityID: "stop-recognising",
+                        onConfirm: {
+                            pendingRevoke = false
+                            Task { await model.revoke(personID); onChanged() }
+                        },
+                        onCancel: { pendingRevoke = false })
+                }
+                .cardSurface()
+            }
+
             // SWITCH 2 — Appear in the streamed photos. The SAME shared gated opt-in card: turning it ON the
             // first time is gated behind an honest confirmation checklist (shared with everyone in this Click,
             // forward-only revocation), with the switch moved to the BOTTOM. Once it's on, the checklist
@@ -694,11 +714,21 @@ struct ClickDependentDetailView: View {
             // IS the non-own dependent's sub-page.
             if !isOwn {
                 Section {
-                    Button(role: .destructive) {
-                        pendingAdminRemove = true
-                    } label: {
-                        Label("Remove from \(clickName)", systemImage: "person.crop.circle.badge.minus")
-                    }
+                    // X45 — arm-then-confirm INLINE (no modal popup): first tap arms, second tap removes.
+                    InlineConfirmButton(
+                        title: "Remove from \(clickName)",
+                        systemImage: "person.crop.circle.badge.minus",
+                        confirmVerb: "remove",
+                        message: "They'll stop being recognised here. It's forward-only — it doesn't reach photos already taken.",
+                        accessibilityID: "admin-remove-person",
+                        action: {
+                            Task {
+                                await model.adminRemove(personID)
+                                onChanged()
+                                // The dependent is gone from the roster — close the sub-page back to the list.
+                                if model.removeFailure == nil { dismiss() }
+                            }
+                        })
                     .disabled(working)
                 } footer: {
                     Text("Another guardian brought \(name) into \(clickName). Removing them stops this Click recognising them — it's forward-only and doesn't reach photos already taken.")
@@ -767,32 +797,8 @@ struct ClickDependentDetailView: View {
         } message: {
             Text("Someone else in \(clickName) seems to have already brought this child in. Join their record as a co-guardian to keep a single record, or say it's a different child to add a new one.")
         }
-        // SWITCH-1-OFF confirm (the guardian opts their OWN dependent back out) — honest about the one-Click,
-        // forward-only scope.
-        .confirmationDialog("Stop recognising \(name)?",
-                            isPresented: $pendingRevoke, titleVisibility: .visible) {
-            Button("Stop recognising", role: .destructive) {
-                Task { await model.revoke(personID); onChanged() }
-            }
-            Button("Keep recognising", role: .cancel) {}
-        } message: {
-            Text("They'll be blurred like a stranger in \(clickName) from now on. It doesn't reach photos already taken, and it leaves your other Clicks alone.")
-        }
-        // ADMIN-REMOVE confirm (curate a dependent you don't guard out of the roster).
-        .confirmationDialog("Remove \(name) from \(clickName)?",
-                            isPresented: $pendingAdminRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                Task {
-                    await model.adminRemove(personID)
-                    onChanged()
-                    // The dependent is gone from the roster — close the sub-page back to the list.
-                    if model.removeFailure == nil { dismiss() }
-                }
-            }
-            Button("Keep them", role: .cancel) {}
-        } message: {
-            Text("They'll stop being recognised here. It's forward-only — it doesn't reach photos already taken.")
-        }
+        // X45 — SWITCH-1-OFF ("Stop recognising") and ADMIN-REMOVE both confirm INLINE now (the in-place
+        // banner above / the arm-then-confirm row below), so there are no modal confirmation dialogs here.
     }
 
     // MARK: - ITEM 3 — switch-1 gating + inline consent

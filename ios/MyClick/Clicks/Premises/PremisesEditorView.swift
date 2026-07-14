@@ -120,10 +120,9 @@ struct PremisesEditorView: View {
     private let fixPoll = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     @State private var pollTicks = 0
 
-    /// A pending delete awaiting confirmation. The LAST premises confirmation is starker (it leaves the
-    /// Click recognising everywhere); a non-last delete still confirms (a destructive, navigation-ending
-    /// action deserves a tap of friction).
-    @State private var confirmDelete = false
+    // X45 — the place DELETE arm-then-confirms inline in the danger-zone row (no modal dialog), so its old
+    // `confirmDelete` flag is gone; `performDelete()` is called directly from the inline confirm row. The
+    // LAST-place case is still starker via `deleteConfirmButton` / `deleteConfirmMessage`.
 
     /// #7 — a pending "Place boundary here" awaiting confirmation. Dropping a FRESH default boundary at the
     /// current map centre throws away whatever shape is there, so when the admin has already CUSTOMISED the
@@ -256,14 +255,9 @@ struct PremisesEditorView: View {
         // is time-limited are committed; the end picker already clamps to `startAt...`, this is the net.
         .onChange(of: startAt) { _, _ in scheduleWindowCommit() }
         .onChange(of: endAt) { _, _ in scheduleWindowCommit() }
-        // The last-premises / general delete confirmation.
-        .confirmationDialog(deleteConfirmTitle,
-                            isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button(deleteConfirmButton, role: .destructive) { performDelete() }
-            Button("Keep it", role: .cancel) {}
-        } message: {
-            Text(deleteConfirmMessage)
-        }
+        // X45 — the place DELETE confirms INLINE now (the arm-then-confirm danger-zone row), so there is no
+        // modal delete dialog. The "Replace the boundary?" confirm below is left as a dialog for now: it is
+        // armed from a compact map-overlay pill with no inline room for a banner (see report).
         // #7 — PLACE-BOUNDARY-HERE replace confirmation: only when the admin has already customised the
         // shape (dropping a fresh default would throw that work away). An untouched starter skips this.
         .confirmationDialog("Replace the boundary?",
@@ -620,9 +614,14 @@ struct PremisesEditorView: View {
 
     @ViewBuilder private var dangerZone: some View {
         Section {
-            Button("Delete this place", role: .destructive) {
-                confirmDelete = true
-            }
+            // X45 — arm-then-confirm INLINE (no modal popup): first tap arms the row (naming the consequence
+            // beneath — including the stark "last place" wording), a second tap deletes.
+            InlineConfirmButton(
+                title: "Delete this place",
+                confirmVerb: deleteConfirmButton,
+                message: deleteConfirmMessage,
+                accessibilityID: "delete-place",
+                action: { performDelete() })
         } header: {
             Text("Danger zone")
                 .onFrostedBackdrop(.header)
@@ -635,11 +634,6 @@ struct PremisesEditorView: View {
         .cardSurface()
     }
 
-    private var deleteConfirmTitle: String {
-        model.deleteNeedsUnrestrictedConfirmation(premisesID)
-            ? PremisesSectionModel.deleteLastConfirmTitle
-            : "Delete this place?"
-    }
     private var deleteConfirmButton: String {
         model.deleteNeedsUnrestrictedConfirmation(premisesID)
             ? "Remove the last place"

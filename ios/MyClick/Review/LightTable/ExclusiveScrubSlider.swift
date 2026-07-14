@@ -15,9 +15,15 @@ struct ExclusiveScrubSlider: UIViewRepresentable {
     var onEditingChanged: (Bool) -> Void
     /// Live value from the UISlider (authoritative during drag). Prefer this for seek.
     var onValueChanged: (Double) -> Void = { _ in }
+    /// X34 — when false the UISlider is a VISUAL track only (no touch handling), driven by an ancestor
+    /// `.highPriorityGesture`. The loupe Live key-photo scrub uses this: its bare UIKit touch lost the arbitration
+    /// to the loupe container's SwiftUI high-priority pan (the photo panned instead of the scrubber, X34/1616), so
+    /// a SwiftUI high-priority drag on the frontmost track drives the value and this slider only shows it.
+    var isInteractive: Bool = true
 
     func makeUIView(context: Context) -> UISlider {
         let slider = Self.makeConfiguredSlider(value: value, range: range)
+        slider.isUserInteractionEnabled = isInteractive
         slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
         slider.addTarget(context.coordinator, action: #selector(Coordinator.touchDown(_:)), for: .touchDown)
         slider.addTarget(context.coordinator, action: #selector(Coordinator.touchUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
@@ -39,6 +45,7 @@ struct ExclusiveScrubSlider: UIViewRepresentable {
 
     func updateUIView(_ uiView: UISlider, context: Context) {
         context.coordinator.parent = self
+        uiView.isUserInteractionEnabled = isInteractive
         uiView.minimumValue = Float(range.lowerBound)
         uiView.maximumValue = Float(range.upperBound)
         // Avoid fighting an in-flight drag with binding echoes from the parent.

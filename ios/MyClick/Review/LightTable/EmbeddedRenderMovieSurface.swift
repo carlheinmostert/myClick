@@ -44,8 +44,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var isSeeking = false
-    /// Suppress time-observer echoes while the loupe scrubber owns the playhead.
-    private var scrubbing = false
+    /// Suppress time-observer echoes while the loupe scrubber owns the playhead. Published so a host aperture
+    /// (X34 Live scrub) can show the render-movie layer WHILE the user drags — the scrubbed frame is WYSIWYG.
+    @Published private(set) var isScrubbing = false
     private var durationLoadTask: Task<Void, Never>?
     /// The requested position survives asset replacement. It is applied only after the
     /// new item's real duration is known, avoiding a 1-second placeholder clamp.
@@ -103,7 +104,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
         timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard !self.scrubbing, !self.isSeeking else { return }
+                guard !self.isScrubbing, !self.isSeeking else { return }
                 let s = CMTimeGetSeconds(time)
                 guard s.isFinite else { return }
                 self.currentSeconds = max(0, s)
@@ -128,7 +129,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
     }
 
     func setScrubbing(_ active: Bool) {
-        scrubbing = active
+        isScrubbing = active
         if active, isPlaying {
             player?.pause()
             isPlaying = false
@@ -189,6 +190,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
         player = nil
         isReady = false
         isPlaying = false
+        isScrubbing = false
+        isSeeking = false
         currentSeconds = 0
         durationSeconds = 1
         nativeVideoSize = .zero

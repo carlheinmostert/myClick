@@ -35,15 +35,25 @@ struct StreamCellInfoBar: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack(spacing: isFeed ? 6 : 3) {
-                ShutterModeIcon(mode: model.cellCaptureMode(entry.id), size: glyphSize)
-                    .shadow(color: .black.opacity(0.55), radius: 2, x: 0, y: 1)
-                if let pos = model.bucketPosition(of: entry.id) {
-                    Text("\(pos.index) / \(pos.total)")
-                        .font(typeFont).monospacedDigit()
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
-                        .accessibilityIdentifier("stream-bucketpos-\(entry.id.uuidString.prefix(4))")
+                // X67 — the media-type glyph + "# / total" bucket badge DROP once the grid packs 5+ columns
+                // (`model.streamCellBadgesVisible`), so the shrunken thumbs read clean; at 4 columns and wider
+                // they stay. Driven by opacity + a short fade (the info bar re-renders on the `@Published`
+                // `zoomScale` publish, so the crossing fades at zoom-settle). The trailing state mnemonic is NOT
+                // gated — it is the review affordance, not a density badge — and the floating toolbar is untouched
+                // (it is not a per-cell overlay and never fades).
+                HStack(spacing: isFeed ? 6 : 3) {
+                    ShutterModeIcon(mode: model.cellCaptureMode(entry.id), size: glyphSize)
+                        .shadow(color: .black.opacity(0.55), radius: 2, x: 0, y: 1)
+                    if let pos = model.bucketPosition(of: entry.id) {
+                        Text("\(pos.index) / \(pos.total)")
+                            .font(typeFont).monospacedDigit()
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
+                            .accessibilityIdentifier("stream-bucketpos-\(entry.id.uuidString.prefix(4))")
+                    }
                 }
+                .opacity(model.streamCellBadgesVisible ? 1 : 0)
+                .animation(.easeInOut(duration: 0.2), value: model.streamCellBadgesVisible)
                 Spacer(minLength: 0)
                 // The relocated state mnemonic — inline (no top-right corner framing), right-aligned in the bar.
                 StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed, inline: true)

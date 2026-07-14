@@ -62,12 +62,15 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Render failures must clear a visible correction transaction; otherwise the
     /// review surface would block indefinitely with no honest recovery state.
     private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
-    /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) as the two
-    /// streaming passes consume frames, so the Light Table tile can show an IN-PLACE progress bar driven by
-    /// ACTUAL work — never a faked timer. Reserves 1.0 for the `.rendering → .undecided` flip. Late-bound via
+    /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) AND the
+    /// current / estimated-total frame counts as the two streaming passes consume frames, so the Light Table
+    /// tile can show an IN-PLACE progress bar plus a "Processing N / M frames" label driven by ACTUAL work —
+    /// never a faked timer. Reserves 1.0 for the `.rendering → .undecided` flip. The frame counts count
+    /// monotonically once from 1 to the estimated clip length across BOTH passes (they never reset between the
+    /// analyse and render sweeps); `total == 0` when the clip's frame count can't be estimated. Late-bound via
     /// `setOnProgress`. When the clip's frame count can't be estimated the worker FAILS LOUD (an error log) and
     /// emits nothing rather than fabricate a fraction (X46: do not silently fake it).
-    private var _onProgress: (@Sendable (UUID, Double) -> Void)?
+    private var _onProgress: (@Sendable (UUID, Double, Int, Int) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -84,6 +87,18 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// motion-heavy ~10 s clip can push OVER the wire cap → `streamVideoPublicationBlocked` at publish. Keep this
     /// in lock-step with the capture pin (a future bolt-on that lifts the cap moves both).
     static let pinnedRenderVideoBitrate = 10_000_000
+
+    /// X63 fail-loud escape: the longest a Pass-2 writer spin waits for
+    /// `AVAssetWriterInput.isReadyForMoreMediaData` to flip true for a SINGLE buffer before it treats
+    /// the writer as wedged and throws `VideoRenderError.writerFailed`. A healthy
+    /// `expectsMediaDataInRealTime = false` writer flips ready in milliseconds per frame even under
+    /// thermal load, so this many seconds of a NON-ready writer means a stalled / failed
+    /// `AVAssetWriter` — the X63 symptom where the render progress bar fills partway then sticks
+    /// forever with nothing thrown. Bounding the spin turns that silent hang into a loud, retryable
+    /// failure (the `kick()` catch runs `_onRenderFailed` and clears the tile). Deliberately generous
+    /// (fail-closed): err toward waiting a little so a genuinely slow-but-healthy encode is never
+    /// killed mid-render — the win is bounded-vs-infinite, not a tight bound.
+    static let writerReadyStallTimeout: TimeInterval = 10
 
     /// The Pass-2 render writer's H.264 video output settings: pinned codec + even dimensions + a bounded average
     /// bitrate so the published re-render fits the §11.2.1 wire cap. Extracted so the bitrate pin is unit-testable.
@@ -115,7 +130,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         lock.lock(); _onRenderFailed = handler; lock.unlock()
     }
 
-    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double) -> Void) {
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double, Int, Int) -> Void) {
         lock.lock(); _onProgress = handler; lock.unlock()
     }
 
@@ -188,8 +203,11 @@ final class VideoRenderWorker: @unchecked Sendable {
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
         lock.lock(); let roster = _rosterProvider(); let progress = _onProgress; lock.unlock()
-        // Bind the per-frame progress fraction to THIS id so the Light Table tile's in-place bar tracks real work.
-        let onFrameProgress: ((Double) -> Void)? = progress.map { handler in { fraction in handler(id, fraction) } }
+        // Bind the per-frame progress (fraction + current/total frame counts) to THIS id so the Light Table
+        // tile's in-place bar and "Processing N / M frames" label track real work.
+        let onFrameProgress: ((Double, Int, Int) -> Void)? = progress.map { handler in
+            { fraction, current, total in handler(id, fraction, current, total) }
+        }
 
         let tmpDir = FileManager.default.temporaryDirectory
         let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
@@ -227,7 +245,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             roster: [EnrolledPerson],
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
-                            onProgress: ((Double) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                            onProgress: ((Double, Int, Int) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // TEMP diagnostic (X63) — per-pass timing accumulators; remove with appendVideoRenderDiag after measuring.
         let _diagT0 = CFAbsoluteTimeGetCurrent()
         var _diagP1Recognize = 0.0, _diagP1Frames = 0, _diagP1Wall = 0.0
@@ -251,7 +269,11 @@ final class VideoRenderWorker: @unchecked Sendable {
             guard let onProgress, estimatedFrames > 0 else { return }
             let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
             let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
-            onProgress(min(0.99, max(0, overall)))   // reserve 1.0 for the .rendering → .undecided flip
+            // Frame counts for the tile's "Processing N / M frames" label. Total is the estimated clip length;
+            // current maps the OVERALL (both-pass) progress onto it, so the number tracks the bar exactly and
+            // counts monotonically once from 1 to M across analyse+render — it never resets between the passes.
+            let currentFrame = min(estimatedFrames, max(0, Int((overall * Double(estimatedFrames)).rounded())))
+            onProgress(min(0.99, max(0, overall)), currentFrame, estimatedFrames)   // reserve 1.0 for the .rendering → .undecided flip
         }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
@@ -321,7 +343,23 @@ final class VideoRenderWorker: @unchecked Sendable {
             _diagP2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             let _w0 = CFAbsoluteTimeGetCurrent()
-            while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+            // X63 fail-loud escape — a stalled/failed AVAssetWriter leaves isReadyForMoreMediaData
+            // false forever, sticking the progress bar with nothing thrown. Bound the wait: throw on
+            // an explicit writer failure, or after writerReadyStallTimeout of a NON-ready writer, so
+            // the kick() catch runs _onRenderFailed and clears the tile (loud Retry, not silent hang).
+            let _readyWaitStart = CFAbsoluteTimeGetCurrent()
+            while !writerInput.isReadyForMoreMediaData {
+                if writer.status == .failed {
+                    throw VideoRenderError.writerFailed(
+                        writer.error.map { String(describing: $0) } ?? "video writer failed while awaiting readiness")
+                }
+                if CFAbsoluteTimeGetCurrent() - _readyWaitStart > Self.writerReadyStallTimeout {
+                    let underlying = writer.error.map { " error=\(String(describing: $0))" } ?? ""
+                    throw VideoRenderError.writerFailed(
+                        "video writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s (status=\(writer.status.rawValue))\(underlying)")
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
             guard let pool = adaptor.pixelBufferPool else { return }
             var outPB: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB) == kCVReturnSuccess,
@@ -348,7 +386,21 @@ final class VideoRenderWorker: @unchecked Sendable {
                 throw VideoRenderError.readerFailed(audioReader.error.map { String(describing: $0) } ?? "audio startReading failed")
             }
             while let sample = out.copyNextSampleBuffer() {
-                while !audioWriterIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                // X63 fail-loud escape (audio twin of the video spin above): same bounded wait so a
+                // wedged writer during audio pass-through fails loud instead of spinning forever.
+                let _audioReadyWaitStart = CFAbsoluteTimeGetCurrent()
+                while !audioWriterIn.isReadyForMoreMediaData {
+                    if writer.status == .failed {
+                        throw VideoRenderError.writerFailed(
+                            writer.error.map { String(describing: $0) } ?? "audio writer failed while awaiting readiness")
+                    }
+                    if CFAbsoluteTimeGetCurrent() - _audioReadyWaitStart > Self.writerReadyStallTimeout {
+                        let underlying = writer.error.map { " error=\(String(describing: $0))" } ?? ""
+                        throw VideoRenderError.writerFailed(
+                            "audio writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s (status=\(writer.status.rawValue))\(underlying)")
+                    }
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
                 _ = audioWriterIn.append(sample)
             }
             audioWriterIn.markAsFinished()
