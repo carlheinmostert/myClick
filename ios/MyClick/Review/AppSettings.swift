@@ -254,8 +254,10 @@ final class AppSettings: ObservableObject {
     /// The Stream ZOOM-FEEL GAIN (#606) — the one dial left on the log-linear pinch ramp: how many ladder rungs
     /// a finger-distance doubling advances. Higher = snappier, lower = calmer/wider column stops. Surfaced as a
     /// Settings > Developer slider so Carl tunes the feel on glass; writes through to the live
-    /// `StreamZoomScale.cumulativeGain` immediately (no Stream re-open needed) and persists across relaunch.
-    /// A pure on-device feel dial — never a server seam, never a protocol value.
+    /// `StreamZoomScale.cumulativeGain` immediately (no Stream re-open needed) and persists across relaunch. It
+    /// drives the LIVE grid pinch (the incremental `tunedPinchFactor` the Coordinator runs every tick), so moving
+    /// the slider moves the actual on-glass feel. A pure on-device feel dial — never a server seam, never a
+    /// protocol value.
     @Published var streamZoomGain: Double {
         didSet {
             defaults.set(streamZoomGain, forKey: Self.streamZoomGainKey)

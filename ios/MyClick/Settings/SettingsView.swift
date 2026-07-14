@@ -367,7 +367,9 @@ struct SettingsView: View {
                 devCaption("Appends the capture time to the build readout.")
 
                 // Stream zoom-feel gain (#606). The ONE dial on the log-linear pinch ramp: rungs advanced per
-                // finger-distance doubling. Applies LIVE (the next pinch reads it — no Stream re-open).
+                // finger-distance doubling. Drives the LIVE grid pinch (the incremental `tunedPinchFactor` the
+                // Coordinator runs every tick) — applies LIVE, the next pinch reads it with no Stream re-open or
+                // rebuild.
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Stream zoom gain: \(settings.streamZoomGain, format: .number.precision(.fractionLength(1)))")
                     Slider(value: $settings.streamZoomGain, in: 1.5...5.0, step: 0.1)
@@ -376,7 +378,7 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
-                devCaption("How fast the Stream pinch zooms: higher = snappier (less finger travel per column change), lower = calmer (wider, easier-to-hold column stops). Applies to the very next pinch.")
+                devCaption("How responsive the Stream grid pinch is: higher = snappier (less finger travel per column change), lower = calmer (wider, easier-to-hold column stops). Tunes the live grid pinch directly — applies to the very next pinch, no rebuild.")
 
                 Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
                 devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
