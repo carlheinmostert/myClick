@@ -552,11 +552,23 @@ final class LightTableSession: ObservableObject {
     /// tile shows an empty bar then, honestly "nothing done yet"); cleared when the frame flips to `.undecided`.
     @Published private(set) var renderProgress: [UUID: Double] = [:]
 
+    /// X46 — the current / estimated-total frame counts behind the render-progress bar, fed by the SAME
+    /// `VideoRenderWorker` tick that drives `renderProgress`. Lets the rendering tile print an honest
+    /// "Processing N / M frames" caption under the bar. Absent until the first real tick lands (the tile shows
+    /// just the bar until then); a `total` of 0 means the clip's frame count couldn't be estimated (bar only,
+    /// no caption). Cleared when the frame flips to `.undecided`.
+    @Published private(set) var renderFrameCounts: [UUID: (current: Int, total: Int)] = [:]
+
     /// Record a real render-progress tick for a still-rendering frame (X46). Ignores ticks for frames that are
-    /// no longer rendering (flipped or shredded) so a late worker callback can't resurrect a stale bar.
-    func updateRenderProgress(id: UUID, fraction: Double) {
+    /// no longer rendering (flipped or shredded) so a late worker callback can't resurrect a stale bar. The
+    /// frame counts are stored only when the worker could estimate a total (`totalFrames > 0`); otherwise the
+    /// tile keeps the bar with no frame caption.
+    func updateRenderProgress(id: UUID, fraction: Double, currentFrame: Int = 0, totalFrames: Int = 0) {
         guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
         renderProgress[id] = min(1, max(0, fraction))
+        if totalFrames > 0 {
+            renderFrameCounts[id] = (current: min(max(currentFrame, 0), totalFrames), total: totalFrames)
+        }
     }
 
     /// Whether a frame is a playable video (a video whose render is already produced — `.rendering` items are not
@@ -598,6 +610,7 @@ final class LightTableSession: ObservableObject {
         frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
         if let timeline { frames[i].videoTracks = timeline }
         renderProgress[id] = nil   // X46 — the in-place render bar is done; drop its progress entry
+        renderFrameCounts[id] = nil   // X46 — and its frame-count caption
         clampIndex()
     }
 

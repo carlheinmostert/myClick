@@ -62,12 +62,15 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Render failures must clear a visible correction transaction; otherwise the
     /// review surface would block indefinitely with no honest recovery state.
     private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
-    /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) as the two
-    /// streaming passes consume frames, so the Light Table tile can show an IN-PLACE progress bar driven by
-    /// ACTUAL work — never a faked timer. Reserves 1.0 for the `.rendering → .undecided` flip. Late-bound via
+    /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) AND the
+    /// current / estimated-total frame counts as the two streaming passes consume frames, so the Light Table
+    /// tile can show an IN-PLACE progress bar plus a "Processing N / M frames" label driven by ACTUAL work —
+    /// never a faked timer. Reserves 1.0 for the `.rendering → .undecided` flip. The frame counts count
+    /// monotonically once from 1 to the estimated clip length across BOTH passes (they never reset between the
+    /// analyse and render sweeps); `total == 0` when the clip's frame count can't be estimated. Late-bound via
     /// `setOnProgress`. When the clip's frame count can't be estimated the worker FAILS LOUD (an error log) and
     /// emits nothing rather than fabricate a fraction (X46: do not silently fake it).
-    private var _onProgress: (@Sendable (UUID, Double) -> Void)?
+    private var _onProgress: (@Sendable (UUID, Double, Int, Int) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -127,7 +130,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         lock.lock(); _onRenderFailed = handler; lock.unlock()
     }
 
-    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double) -> Void) {
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double, Int, Int) -> Void) {
         lock.lock(); _onProgress = handler; lock.unlock()
     }
 
@@ -200,8 +203,11 @@ final class VideoRenderWorker: @unchecked Sendable {
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
         lock.lock(); let roster = _rosterProvider(); let progress = _onProgress; lock.unlock()
-        // Bind the per-frame progress fraction to THIS id so the Light Table tile's in-place bar tracks real work.
-        let onFrameProgress: ((Double) -> Void)? = progress.map { handler in { fraction in handler(id, fraction) } }
+        // Bind the per-frame progress (fraction + current/total frame counts) to THIS id so the Light Table
+        // tile's in-place bar and "Processing N / M frames" label track real work.
+        let onFrameProgress: ((Double, Int, Int) -> Void)? = progress.map { handler in
+            { fraction, current, total in handler(id, fraction, current, total) }
+        }
 
         let tmpDir = FileManager.default.temporaryDirectory
         let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
@@ -239,7 +245,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             roster: [EnrolledPerson],
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
-                            onProgress: ((Double) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                            onProgress: ((Double, Int, Int) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // TEMP diagnostic (X63) — per-pass timing accumulators; remove with appendVideoRenderDiag after measuring.
         let _diagT0 = CFAbsoluteTimeGetCurrent()
         var _diagP1Recognize = 0.0, _diagP1Frames = 0, _diagP1Wall = 0.0
@@ -263,7 +269,11 @@ final class VideoRenderWorker: @unchecked Sendable {
             guard let onProgress, estimatedFrames > 0 else { return }
             let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
             let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
-            onProgress(min(0.99, max(0, overall)))   // reserve 1.0 for the .rendering → .undecided flip
+            // Frame counts for the tile's "Processing N / M frames" label. Total is the estimated clip length;
+            // current maps the OVERALL (both-pass) progress onto it, so the number tracks the bar exactly and
+            // counts monotonically once from 1 to M across analyse+render — it never resets between the passes.
+            let currentFrame = min(estimatedFrames, max(0, Int((overall * Double(estimatedFrames)).rounded())))
+            onProgress(min(0.99, max(0, overall)), currentFrame, estimatedFrames)   // reserve 1.0 for the .rendering → .undecided flip
         }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---

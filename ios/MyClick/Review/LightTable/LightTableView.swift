@@ -2515,22 +2515,43 @@ var body: some View {
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
         if frame.isRendering {
             let progress = session.renderProgress[frame.id] ?? 0
+            let clamped = min(max(progress, 0), 1)
+            let counts = session.renderFrameCounts[frame.id]
             let barWidth = plateSize.width * 0.55
+            // Enrich the a11y label with the frame count when the worker could estimate a total.
+            let a11yLabel: String = {
+                let base = "Finishing video, \(Int(clamped * 100)) percent"
+                if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
+                return base
+            }()
             ZStack {
                 // Dim the content-free placeholder so the tile reads "not ready yet", with the bar floating over it.
                 Color.black.opacity(0.38)
-                Capsule()
-                    .fill(.white.opacity(0.22))
-                    .frame(width: barWidth, height: 4)
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(.white)
-                            .frame(width: barWidth * CGFloat(min(max(progress, 0), 1)), height: 4)
+                VStack(spacing: 6) {
+                    Capsule()
+                        .fill(.white.opacity(0.22))
+                        .frame(width: barWidth, height: 4)
+                        .overlay(alignment: .leading) {
+                            Capsule()
+                                .fill(.white)
+                                .frame(width: barWidth * CGFloat(clamped), height: 4)
+                        }
+                    // "Processing N / M frames" — only once the worker has reported an estimated total; the tile
+                    // stays bar-only (no fabricated numbers) until then. Sentence case, shrinks to fit the tile.
+                    if let counts, counts.total > 0 {
+                        Text("Processing \(counts.current) / \(counts.total) frames")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .allowsTightening(true)
+                            .frame(maxWidth: plateSize.width * 0.9)
                     }
+                }
             }
             .allowsHitTesting(false)
             .accessibilityIdentifier("lighttable.tile.renderProgress")
-            .accessibilityLabel("Finishing video, \(Int((min(max(progress, 0), 1)) * 100)) percent")
+            .accessibilityLabel(a11yLabel)
         }
     }
 

@@ -616,8 +616,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
         // the main actor to touch the @Published session state.
-        videoRenderWorker?.setOnProgress { [weak self] id, fraction in
-            Task { @MainActor in self?.lightTable?.updateRenderProgress(id: id, fraction: fraction) }
+        videoRenderWorker?.setOnProgress { [weak self] id, fraction, currentFrame, totalFrames in
+            Task { @MainActor in
+                self?.lightTable?.updateRenderProgress(id: id, fraction: fraction,
+                                                       currentFrame: currentFrame, totalFrames: totalFrames)
+            }
         }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
