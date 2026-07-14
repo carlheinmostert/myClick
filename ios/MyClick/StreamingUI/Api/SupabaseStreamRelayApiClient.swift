@@ -210,7 +210,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         // The byte-carrying args: a REAL seal+upload when crypto deps are present, else the metadata-only
         // stub (logged) so the control-plane gate can still run. Either way the gate's `expected_*` arg is
         // the group-key version the wrap was made under.
-        let bytes: (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID)
+        let bytes: (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID, sizeBytes: Int)
 
         if let ready = realCryptoReady(for: capture.id) {
             // REAL byte plane: the upload reports genuine bytes-on-the-wire to `onProgress` via a URLSession
@@ -234,7 +234,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             bytes = (storagePath: "stub/\(click.uuidString)/\(capture.id.uuidString).enc",
                      wrappedBlobKeyB64: Self.kStubWrappedBlobKeyB64,
                      faceRegionsCiphertextB64: Self.kStubFaceRegionsB64,
-                     groupKeyVersionID: gkv)
+                     groupKeyVersionID: gkv,
+                     sizeBytes: 0)
         }
 
         let params = PublishStreamBlobParams(
@@ -244,7 +245,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             wrappedBlobKeyB64: bytes.wrappedBlobKeyB64,
             faceRegionsCiphertextB64: bytes.faceRegionsCiphertextB64,
             subjectPersonIDs: subjects,
-            publishBatchID: publishBatchID
+            publishBatchID: publishBatchID,
+            sizeBytes: bytes.sizeBytes
         )
         let newID: UUID = try await rpcReturning("publish_stream_blob", params, mapping: publishErrorMap)
         let now = Date()
@@ -263,7 +265,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                                crypto: CryptoCore, pocket: EncryptedPocketStore,
                                trimVideoToDistributionCap: Bool = false,
                                onProgress: (@Sendable (Double) -> Void)? = nil)
-        async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
+        async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID, sizeBytes: Int) {
         // THREADING (build 897). The seal path used to run ALL of its CPU work INLINE on the @MainActor
         // (this client is @MainActor): decrypt the reviewed pocket copy, blur sharing-off subjects + RE-ENCODE
         // the multi-MB JPEG, and AES-GCM encrypt that JPEG. On a real publish that froze the UI (the Matrix
@@ -428,7 +430,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         return (storagePath: slot.storagePath,
                 wrappedBlobKeyB64: sealed.wrappedBlobKeyB64,
                 faceRegionsCiphertextB64: sealed.faceRegionsCiphertextB64,
-                groupKeyVersionID: sealed.groupKeyVersionID)
+                groupKeyVersionID: sealed.groupKeyVersionID,
+                sizeBytes: sealed.ciphertext.count)
     }
 
     // MARK: Retract / admin-retract / republish
@@ -754,21 +757,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let click_id: String
     }
 
-    /// The `path:"upload"` response — the opaque object key + the signed-upload token.
+    /// The `path:"upload"` response (v8, R2) — the opaque object key + a short-lived pre-signed R2 PUT URL.
     private struct StreamUploadResponse: Decodable {
         let storagePath: String
-        let token: String
+        let uploadURL: String
         enum CodingKeys: String, CodingKey {
             case storagePath = "storage_path"
-            case token
+            case uploadURL = "upload_url"
         }
     }
 
-    private struct UploadSlot { let storagePath: String; let token: String }
+    private struct UploadSlot { let storagePath: String; let uploadURL: String }
 
-    /// Request a signed upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
-    /// The bucket is private; the device uploads the ciphertext directly via `uploadToSignedURL`. The edge
-    /// fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
+    /// Request a pre-signed R2 upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
+    /// The device PUTs the ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
+    /// Supabase). The edge fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
     /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so this transport layer
     /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.describe`) resolves
     /// the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an
@@ -780,7 +783,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 options: FunctionInvokeOptions(
                     method: .post,
                     body: StreamUploadRequest(path: "upload", click_id: clickID.uuidString)))
-            return UploadSlot(storagePath: resp.storagePath, token: resp.token)
+            return UploadSlot(storagePath: resp.storagePath, uploadURL: resp.uploadURL)
         } catch let FunctionsError.httpError(code, _) {
             switch code {
             case 401: throw StreamRelayError.notAMember
@@ -790,57 +793,33 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
     }
 
-    /// Upload the AES-256-GCM ciphertext to the private `stream-blobs` bucket via the signed slot, reporting
-    /// REAL bytes-on-the-wire to `onProgress` (0...1, monotone) as the body uploads.
+    /// PUT the AES-256-GCM ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
+    /// Supabase), reporting REAL bytes-on-the-wire to `onProgress` (0...1, monotone) as the body uploads.
     ///
-    /// supabase-swift's `uploadToSignedURL` gives no byte-progress hook, so this drives the SAME signed
-    /// endpoint (`PUT {storageURL}/object/upload/sign/{bucket}/{path}?token={token}`, multipart/form-data,
-    /// the exact body `StorageFileApi` builds) directly with a `URLSession` upload task whose delegate's
-    /// `urlSession(_:task:didSendBodyData:…)` yields genuine `totalBytesSent / totalBytesExpectedToSend`.
-    /// That value — NOT a timer — paces the Light Table glyph + ring (INV-4). Cooperative cancellation:
+    /// The pre-signed R2 URL (SigV4, SignedHeaders=host, UNSIGNED-PAYLOAD) authorises the write in its query
+    /// string, so this is a plain `URLSession` PUT of the RAW ciphertext body — no multipart, no apikey, no
+    /// Authorization header. A `URLSession` upload task is used so its delegate's
+    /// `urlSession(_:task:didSendBodyData:…)` yields genuine `totalBytesSent / totalBytesExpectedToSend` —
+    /// that value, NOT a timer, paces the Light Table glyph + ring (INV-4). Cooperative cancellation:
     /// cancelling the awaiting task (a grabbed-back glyph) cancels the URLSession task, aborting the
-    /// in-flight upload so a caught glyph never reaches the server.
+    /// in-flight upload so a caught glyph never reaches R2.
     private func uploadCiphertext(slot: UploadSlot, ciphertext: Data,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws {
-        let base = client.storage.configuration.url   // .../storage/v1
-        let fileName = (slot.storagePath as NSString).lastPathComponent
-        guard var components = URLComponents(
-            url: base.appendingPathComponent("object/upload/sign/stream-blobs/\(slot.storagePath)"),
-            resolvingAgainstBaseURL: false) else { throw StreamRelayError.notLive }
-        components.queryItems = [URLQueryItem(name: "token", value: slot.token)]
-        guard let url = components.url else { throw StreamRelayError.notLive }
-
-        // The multipart body StorageFileApi.encode builds for `.data`: a `cacheControl` text field, then the
-        // file part under name "" with the storage object's filename + the ciphertext's content type.
-        let boundary = "myclick.\(UUID().uuidString)"
-        var body = Data()
-        func append(_ s: String) { body.append(Data(s.utf8)) }
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"cacheControl\"\r\n\r\n3600\r\n")
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"\"; filename=\"\(fileName)\"\r\n")
-        append("Content-Type: application/octet-stream\r\n\r\n")
-        body.append(ciphertext)
-        append("\r\n--\(boundary)--\r\n")
+        guard let url = URL(string: slot.uploadURL) else { throw StreamRelayError.notLive }
 
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.setValue(SupabaseConfig.publishableKey, forHTTPHeaderField: "apikey")
-        request.setValue("true", forHTTPHeaderField: "x-upsert")
-        // The signing token in the query authorises the write; attach the caller's JWT too (the storage
-        // gateway accepts it) so an apikey-only deployment still authenticates.
-        if let token = try? await client.auth.session.accessToken {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        // Octet-stream is honest for opaque ciphertext and is NOT a signed header, so it does not affect the
+        // pre-signed signature. The RAW ciphertext IS the body (no multipart wrapper).
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
 
         let delegate = StreamUploadProgressDelegate(onProgress: onProgress)
         let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
-            let (_, response) = try await session.upload(for: request, from: body, delegate: delegate)
+            let (_, response) = try await session.upload(for: request, from: ciphertext, delegate: delegate)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                Self.log.error("uploadCiphertext: signed upload returned HTTP \(http.statusCode, privacy: .public)")
+                Self.log.error("uploadCiphertext: R2 PUT returned HTTP \(http.statusCode, privacy: .public)")
                 throw StreamRelayError.notLive
             }
             // All bytes are on the server (the response came back). The last didSendBodyData may have stopped
@@ -1023,6 +1002,7 @@ private struct PublishStreamBlobParams: Encodable, Sendable {
     let faceRegionsCiphertextB64: String
     let subjectPersonIDs: [UUID]
     let publishBatchID: UUID
+    let sizeBytes: Int
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
         case expectedGroupKeyVersionID = "p_expected_group_key_version_id"
@@ -1031,6 +1011,7 @@ private struct PublishStreamBlobParams: Encodable, Sendable {
         case faceRegionsCiphertextB64 = "p_face_regions_ciphertext_b64"
         case subjectPersonIDs = "p_subject_person_ids"
         case publishBatchID = "p_publish_batch_id"
+        case sizeBytes = "p_size_bytes"
     }
 }
 

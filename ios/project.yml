@@ -48,6 +48,11 @@ targets:
           - "PendingChanges.swift.template"
           # Local-only for X21 test verification — two README.md paths flatten into the app bundle.
           - "**/README.md"
+          # 17 per-feature help-contract.yaml files all flatten to the SAME app-bundle path and collide
+          # ("Multiple commands produce .../help-contract.yaml"), breaking every clean build. Same class as
+          # **/README.md above — keep them out of the resource copy. (Not part of the R2 migration; this
+          # fixes a pre-existing clean-build blocker on the branch. Worth landing on integ directly too.)
+          - "**/help-contract.yaml"
       - path: Shared
         name: SharedLiveActivity
     # configFiles points at Version.xcconfig (the committed MARKETING_VERSION single-source),
