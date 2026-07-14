@@ -1433,14 +1433,14 @@
           "featureBranch": "feat/flow-allowance",
           "base": "staging",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "On device test",
           "worktree": "/Users/chm/dev/myclick-flow-allowance",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "OVERNIGHT BUILD 2026-07-13 (rebased onto integ b7fc1c2e via rebase --onto, dropped 21 stale CI commits). R2 migration Phases 1-3 BUILT+VERIFIED on feat/flow-allowance (pushed 5cca8608, UNMERGED). Phase0: R2 creds proven (PUT/GET/DELETE round-trip on myclick-staging). Phase1: edge fn v8 (S3 pre-signed R2, TTL60, upload_url) + Swift direct URLSession PUT — app compiles GREEN. Phase2: shred reroute + drain + stream-blob-shred fn (verify_jwt=false, x-shred-secret) — HELD for cutover. Phase3: Flow meter tested (2 rows/2 debits/2000B, once-per-recipient+accumulate). APPLIED to staging: 0074 queue table, 0076 meter+fetch hook. HELD for cutover: 0075 shred reroute, 0077 publish size_bytes param, v8+shred deploys. Also fixed pre-existing help-contract.yaml clean-build blocker (project.yml, separate commit). CUTOVER needs: STREAM_SHRED_SECRET (Vault+edge-env), R2 CORS+lifecycle, apply 0075/0077, deploy v8+shred, then device test. Full review doc: scratchpad/MORNING_REVIEW.md. Awaiting Carl's cutover go.",
+          "notes": "CUTOVER EXECUTED 2026-07-14 (rebased onto integ 83c3b61c, pushed 0dd37d21). Server-side R2 migration LIVE on staging + VERIFIED. Applied: 0074/0075/0076/0077. Deployed: stream-blob-url v8 (verify_jwt=true, 401-gated confirmed) + stream-blob-shred (verify_jwt=false). Verified: Phase0 R2 creds (PUT/GET/DEL round-trip), Phase2 shred drain END-TO-END (both secret stores MATCH -> shred 200/r2 204 -> reconcile deleted_at=true), Phase3 meter (2 rows/2 debits/2000B). PENDING: device round-trip (publish->R2->deliver->decrypt->retract->meter) on Carl's return, THEN merge to integ on his go. HEADS-UP: v8 upload contract changed (upload_url not token) -> the OLD dev client's UPLOAD breaks until the feat/flow-allowance build installs; old staging stream_blob rows (Supabase-Storage objects) are un-deliverable via v8, so publish a FRESH photo for the test. Device method (dev TestFlight vs plugged-in install) = Carl's pick. Full review: scratchpad/MORNING_REVIEW.md.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md"
         },
@@ -1491,7 +1491,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ea9c54f9",
+      "tip": "0d45f1ef",
       "deviceBuild": null
     }
   ],
