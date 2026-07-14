@@ -1232,8 +1232,8 @@
             {
               "id": "X64",
               "text": "",
-              "status": "To test",
-              "notes": "build 1708 — Erase-Brush keeps L2 open"
+              "status": "Pass",
+              "notes": "build 1708 — Carl device-confirmed"
             },
             {
               "id": "X45",
@@ -1461,7 +1461,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b2a84678",
+      "tip": "8cf322aa",
       "deviceBuild": null
     }
   ],
