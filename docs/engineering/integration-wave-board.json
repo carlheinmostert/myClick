@@ -1455,14 +1455,14 @@
           "featureBranch": "feat/polish-light-table",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "To test (build 1781 on iPhone CHM)",
           "worktree": "/Users/chm/dev/myclick-polish-light-table",
           "tests": [],
           "stack": {
             "count": 1,
             "building": 1
           },
-          "notes": "Combined Wave 1+2 device build 1781 signed. W1: AF1 spotlight, AF9 bean, AF10 grid chrome+hide-eye, AF11 pinch+slider, AF3 Matrix grid-remove+peek-restore, AF8 Painterly, AF4 loop bar. W2: AF7 autoplay (rolling-2), AF2 Select-menu, AF6 Direction-in-Filter, AF5 unseen-sticky, AF12 scroll-cue filters, AF13 slider-love. Synced to wave fcab17e1. Install held for Carl. #543 still OPEN (unmerged).",
+          "notes": "Build 1781 (Wave 1+2 polish) INSTALLED on iPhone CHM for Carl's stack test. Notif being rebased onto wave tip on new branch feat/live-notifications-on-wave (NOT merged). #543 original untouched.",
           "onDeviceBuild": "Not merged",
           "build": "1781"
         },
@@ -1503,7 +1503,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4b24846a",
+      "tip": "e91656db",
       "deviceBuild": null
     }
   ],
