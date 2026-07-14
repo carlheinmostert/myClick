@@ -316,6 +316,45 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(chips.allSatisfy(\.on))
     }
 
+    /// AF6 — Direction is no longer a standalone L1 branch; it lives under Filters and drills to an L3
+    /// In / Out / Both picker (Filters L1 → Direction L2 → options L3), reusing the nested-branch drill.
+    func test_stream_directionDrillsUnderFilters_toThreeOptions() {
+        var picked = "both"
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { picked.capitalized },
+            setDirection: { picked = $0 }, currentDirection: { picked },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] }, toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {}
+        ))
+        // No standalone Direction control at L1 any more.
+        XCTAssertFalse(chrome.nodes.contains { $0.id == "pill.surface.stream.l1.direction" })
+        XCTAssertFalse(chrome.nodes.contains { $0.id == "pill.surface.stream.l1.filters.direction" })
+        // It sits under Filters as a drillable branch.
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let dir = filters?.children.first { $0.id == "pill.surface.stream.l1.filters.direction" }
+        XCTAssertEqual(dir?.kind, .branch)
+        XCTAssertEqual(filters?.children.first?.id, "pill.surface.stream.l1.filters.direction",
+                       "Direction should lead the Filters scope")
+        // Drilling Filters → Direction yields the three options at L3.
+        let env = PillComposeEnv(surface: .stream)
+        let l3 = PillComposition.drilledChildren(
+            chrome: chrome,
+            openBranchID: "pill.surface.stream.l1.filters",
+            drillPath: ["pill.surface.stream.l1.filters.direction"],
+            env: env)
+        XCTAssertEqual(l3?.nodes.map(\.label), ["Both", "In", "Out"])
+        XCTAssertEqual(l3?.canGoBack, true)
+        // Picking an option drives setDirection (same operation as the old standalone control).
+        l3?.nodes.first { $0.label == "Out" }?.activate()
+        XCTAssertEqual(picked, "outbound")
+    }
+
     func test_stylesUseEffectPreviews_notEllipsis() {
         let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { false }, toggleManualObscure: {},
@@ -440,14 +479,53 @@ final class PillCompositionTests: XCTestCase {
         ))
         let none = PillComposeEnv(surface: .stream, selectionCount: 0)
         let some = PillComposeEnv(surface: .stream, selectionCount: 2)
-        let miscOpen = "pill.surface.stream.l1.misc"
-        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: none)?
+        // AF2 — Download / Retract now live under the Select menu, not Misc.
+        let selectOpen = "pill.surface.stream.l1.select"
+        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
             .map(\.id) ?? []
-        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: some)?
+        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: some)?
             .map(\.id) ?? []
         XCTAssertFalse(noneL2.contains { $0.contains("download") })
         XCTAssertTrue(someL2.contains { $0.contains("download") })
         XCTAssertTrue(someL2.contains { $0.contains("retract") })
+    }
+
+    /// AF2 — Select is a menu (branch), not a direct toggle. It holds the actual on/off toggle plus every
+    /// selection-sensitive action (Download + Retract); none of those live under Misc any more.
+    func test_stream_selectIsMenu_holdingToggleAndSelectionActions() {
+        var selectOn = false
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
+            setDirection: { _ in }, currentDirection: { "both" },
+            selectOn: { selectOn }, setSelect: { selectOn = $0 },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] }, toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { true }, onDownload: {},
+            canRetract: { true }, onRetract: {}
+        ))
+        // Select is a branch (an L2 menu opener), not a top-level toggle.
+        let select = chrome.nodes.first { $0.id == "pill.surface.stream.l1.select" }
+        XCTAssertEqual(select?.kind, .branch)
+        // Its L1 fill still tracks select mode (the retired toggle's on-state cue is preserved).
+        XCTAssertFalse(select?.isOn() ?? true)
+        // The ACTUAL on/off toggle lives inside as a child and flips select mode.
+        let toggle = select?.children.first { $0.id == "pill.surface.stream.l1.select.toggle" }
+        XCTAssertEqual(toggle?.kind, .toggle)
+        toggle?.activate()
+        XCTAssertTrue(selectOn)
+        XCTAssertTrue(select?.isOn() ?? false)
+        // Every selection-sensitive action lives under Select.
+        let childIDs = select?.children.map(\.id) ?? []
+        XCTAssertTrue(childIDs.contains("pill.surface.stream.l1.select.download"))
+        XCTAssertTrue(childIDs.contains("pill.surface.stream.l1.select.retract"))
+        // …and none remain under Misc (Settings-only now).
+        let misc = chrome.nodes.first { $0.id.hasSuffix(".misc") }
+        let miscIDs = misc?.children.map(\.id) ?? []
+        XCTAssertFalse(miscIDs.contains { $0.contains("download") })
+        XCTAssertFalse(miscIDs.contains { $0.contains("retract") })
     }
 
     func test_captureModeSelection_collapses() {

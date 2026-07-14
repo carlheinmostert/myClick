@@ -476,27 +476,81 @@ enum PillChromeBuilders {
     }
 
     static func stream(_ i: StreamInputs) -> PillChrome {
+        // AF6 — Direction is no longer a standalone L1 control. It lives INSIDE the Filters branch as an L2
+        // entry: a single up-down (↕) button that DRILLS to an L3 In / Out / Both picker (the same nested
+        // branch → leaves drill the Light Table Styles branch uses for Mosaic → Square/Hex/Crystal). The
+        // fixed up-down glyph names the axis; the current pick shows as the tile's status line + fill. The
+        // child ids keep the `.direction.` fragment so FloatingToolPill's radio-collapse rule (a picked
+        // option closes the open branch, like Capture mode) still fires unchanged.
         let direction = PillNode(
-            id: "pill.surface.stream.l1.direction",
+            id: "pill.surface.stream.l1.filters.direction",
             kind: .branch,
             label: "Direction",
-            glyph: .sfSymbol(on: i.directionGlyph(), off: nil),
+            glyph: .sfSymbol(on: "arrow.up.arrow.down", off: nil),
             statusKind: .branch,
             statusExample: i.directionWord(),
             children: [
                 dirChild("both", "Both", "arrow.up.arrow.down", i),
                 dirChild("inbound", "In", "arrow.down", i),
                 dirChild("outbound", "Out", "arrow.up", i),
-            ]
+            ],
+            // Filled on its L2 tile when a non-default direction (In / Out) is active — the same
+            // constrained-fill signal the sibling filter entries use.
+            isOn: { i.currentDirection() != "both" }
         )
+        // AF2 — Select is no longer a direct L1 toggle; it is an L2 MENU opener (a branch, like the Light
+        // Table Focus / Remove branches). It gathers the ACTUAL Select on/off toggle plus EVERY
+        // selection-sensitive action (Download + Retract) under one scope. Turning select on becomes
+        // "open Select → tap the toggle" — the extra tap is intended (it is a menu now, not a switch) — and
+        // the actions that operate on the selection sit right beside the switch that produced it.
         let select = PillNode(
             id: "pill.surface.stream.l1.select",
-            kind: .toggle,
+            kind: .branch,
             label: "Select",
             glyph: .sfSymbol(on: "checkmark.circle.fill", off: "checkmark.circle"),
-            statusKind: .onOff,
-            isOn: i.selectOn,
-            activate: { i.setSelect(!i.selectOn()) }
+            statusKind: .branch,
+            statusExample: "Select · Download · Retract",
+            children: [
+                // The ACTUAL select on/off switch — the same toggle behaviour, now one level in.
+                PillNode(
+                    id: "pill.surface.stream.l1.select.toggle",
+                    kind: .toggle,
+                    label: "Select",
+                    glyph: .sfSymbol(on: "checkmark.circle.fill", off: "checkmark.circle"),
+                    statusKind: .onOff,
+                    isOn: i.selectOn,
+                    activate: { i.setSelect(!i.selectOn()) }
+                ),
+                // Selection-sensitive actions, moved here from Misc verbatim. Download stays gated on
+                // ≥1 picked photo (env.selectionCount) and arm-confirms; Retract enables on an outbound pick.
+                PillNode(
+                    id: "pill.surface.stream.l1.select.download",
+                    kind: .action,
+                    label: "Download",
+                    glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
+                    statusKind: .action,
+                    requiresConfirm: true,
+                    visibility: PillVisibility(
+                        default: .hidden,
+                        when: [PillEnvPredicate(selectionMin: 1)]
+                    ),
+                    isEnabled: i.canDownload,
+                    activate: i.onDownload
+                ),
+                PillNode(
+                    id: "pill.surface.stream.l1.select.retract",
+                    kind: .action,
+                    label: "Retract",
+                    glyph: .sfSymbol(on: "arrow.uturn.up", off: nil),
+                    statusKind: .action,
+                    requiresConfirm: true,
+                    isEnabled: i.canRetract,
+                    activate: i.onRetract
+                ),
+            ],
+            // Filled on L1 while select mode is active (the closed-branch constrained signal), preserving
+            // the retired toggle's on-state cue on the bar.
+            isOn: i.selectOn
         )
         let filters = PillNode(
             id: "pill.surface.stream.l1.filters",
@@ -504,8 +558,10 @@ enum PillChromeBuilders {
             label: "Filters",
             glyph: .sfSymbol(on: "line.3.horizontal.decrease.circle", off: nil),
             statusKind: .branch,
-            statusExample: "Heart · Hidden · Unseen",
-            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON.
+            statusExample: "Direction · Heart · Hidden · Unseen",
+            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON. Direction is a scope
+            // choice (In/Out/Both), not an applied filter, so it stays out of this count (it never lit the
+            // constrained state as a standalone control either); its own L2 tile carries the In/Out fill.
             badge: {
                 var n = 0
                 if i.heartOn() { n += 1 }
@@ -514,6 +570,8 @@ enum PillChromeBuilders {
                 return min(n, 3)
             },
             children: [
+                // AF6 — Direction drills to L3 (In / Out / Both); it leads the Filters scope.
+                direction,
                 PillNode(
                     id: "pill.surface.stream.l1.filters.heart",
                     kind: .toggle,
@@ -604,6 +662,8 @@ enum PillChromeBuilders {
                 return chips.contains { !$0.on }
             }
         )
+        // AF2 — Download + Retract moved OUT of Misc and under the Select scope (above), so every
+        // selection-sensitive action lives under Select. Misc keeps only its Settings route.
         let miscPrefix = "pill.surface.stream.l1.misc"
         let misc = PillNode(
             id: miscPrefix,
@@ -611,41 +671,18 @@ enum PillChromeBuilders {
             label: "Misc",
             glyph: .unset,
             statusKind: .branch,
-            statusExample: "Download · Retract",
-            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav) + [
-                PillNode(
-                    id: "\(miscPrefix).download",
-                    kind: .action,
-                    label: "Download",
-                    glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
-                    statusKind: .action,
-                    requiresConfirm: true,
-                    visibility: PillVisibility(
-                        default: .hidden,
-                        when: [PillEnvPredicate(selectionMin: 1)]
-                    ),
-                    isEnabled: i.canDownload,
-                    activate: i.onDownload
-                ),
-                PillNode(
-                    id: "\(miscPrefix).retract",
-                    kind: .action,
-                    label: "Retract",
-                    glyph: .sfSymbol(on: "arrow.uturn.up", off: nil),
-                    statusKind: .action,
-                    requiresConfirm: true,
-                    isEnabled: i.canRetract,
-                    activate: i.onRetract
-                ),
-            ]
+            statusExample: "Settings",
+            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav)
         )
         // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, direction, select, filters, clicks])
+        // AF2 — Select is now a menu (actions live under it). AF6 — Direction lives under Filters. The L1
+        // scopes are: Misc · Select (toggle + actions) · Filters (Direction + display filters) · Clicks.
+        return PillChrome(nodes: [misc, select, filters, clicks])
     }
 
     private static func dirChild(_ id: String, _ label: String, _ glyph: String, _ i: StreamInputs) -> PillNode {
         PillNode(
-            id: "pill.surface.stream.l1.direction.\(id)",
+            id: "pill.surface.stream.l1.filters.direction.\(id)",
             kind: .action,
             label: label,
             glyph: .sfSymbol(on: glyph, off: nil),
