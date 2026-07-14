@@ -55,8 +55,26 @@ implemented:
       tests:
       - ios/MyClickTests/Stream/StreamViewModelCacheTests.swift
       - ios/MyClickTests/Crypto/StreamCryptoTests.swift
+  - id: live-photo-aggregate
+    statement: A Live Photo shares as one atomic pair, so its still frame and its motion travel together, arrive
+      as a real press-and-hold Live Photo in the Stream, and save to Apple Photos as a genuine Live Photo; if
+      either half is missing the whole item is refused rather than sharing a flattened still.
+    load_bearing: true
+    roles:
+    - photographer
+    - receiver
+    screens:
+    - capture-review
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Crypto/StreamLiveWire.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamEnvelopeCrypto.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamEnvelopeCryptoTests.swift
   honest_limits:
   - A publisher cannot retract a copy after a receiver exports it.
+  - A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render.
   failures: []
 planned:
   status: none
@@ -67,5 +85,6 @@ help:
   - receive-scope-dial
   - what-you-see-when-receiving
   - who-publishes
+  - live-photos-in-streams
   concepts: []
   icons: []
