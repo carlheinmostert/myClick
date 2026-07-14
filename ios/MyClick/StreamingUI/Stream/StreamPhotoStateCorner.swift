@@ -64,9 +64,15 @@ struct HeartGlyph: View {
     }
 }
 
-// MARK: - StreamPhotoStateCorner — the shared top-right cue view (grid / feed / thumb)
+/// Which EDGE of the grid cell a relocated state control is pinned to (Task 2 — the grid cell mirrors the
+/// one-up view). `.trailing` = the heart (or the unseen dot that shares its slot) on the RIGHT edge; `.leading`
+/// = the hide/unhide eye on the LEFT edge. Both vertically centred, at the same 12pt inset the one-up
+/// `StreamHeartHUD` / `StreamHideHUD` use, so the grid cell and the one-up view read identically.
+enum StreamStateEdge { case leading, trailing }
+
+// MARK: - StreamPhotoStateCorner — the shared state cue view (grid / feed / thumb)
 //
-// ONE component so the three render sites read identically. `isFeed` picks the presentation:
+// ONE component so the render sites read identically. `isFeed` picks the presentation:
 //   - Feed sizes (feed/1-up + the grid's Feed-level cell): the INTERACTIVE `HeartButton` (tap toggles love,
 //     with the 100% pump) and, when hidden, an INTERACTIVE crossed-eye that unhides. Both are their own
 //     `Button` so a tap on them never selects / opens the photo (and the grid's tap arbitration yields to any
@@ -74,21 +80,29 @@ struct HeartGlyph: View {
 //   - Thumb sizes (zoomed-out grid cell + the cluster thumb): COMPACT, NON-INTERACTIVE glyphs — a pure
 //     at-a-glance state cue. The heart is a tap CONTROL only where it was before (feed), never a new tap target
 //     on a tiny thumb (which would starve the tap-to-peek gesture).
+//
+// PLACEMENT: `edge` pins ONE control to a vertically-centred screen edge, mirroring the one-up view (Task 2 —
+// heart right-centre, eye left). `edge == nil` keeps the default top-trailing corner CLUSTER (the feed/1-up row
+// + the cluster thumb still use that — dot/heart/eye stacked top-right).
 struct StreamPhotoStateCorner: View {
     @ObservedObject var model: StreamViewModel
     let id: BlobID
     /// Feed sizes render the interactive controls; thumbs render the compact non-interactive cue.
     var isFeed: Bool = true
 
-    /// INLINE placement (the grid cell's bottom info bar) drops the top-right corner framing + padding so the
-    /// cue can sit right-aligned inside an `HStack`; the default corner placement pins it top-trailing (the
-    /// feed/1-up + cluster thumb still use that). The glyph itself is identical either way.
-    var inline: Bool = false
+    /// EDGE placement (the grid cell, mirroring the one-up view): pins ONE control to a vertically-centred
+    /// screen edge — `.trailing` the heart/dot on the RIGHT, `.leading` the hide/unhide eye on the LEFT. `nil`
+    /// keeps the default top-trailing corner cluster (the feed/1-up row + cluster thumb still use that).
+    var edge: StreamStateEdge? = nil
 
     /// The heart's footprint at this size — the interactive `HeartButton` is a 22 glyph + 12 tap padding;
     /// the compact thumb heart is a 14 glyph in a 20 box. The unseen dot occupies the SAME footprint so the
     /// dot and the heart share the slot exactly (dot before seen, heart after).
     private var slot: CGFloat { isFeed ? 34 : 20 }
+
+    /// The one-up view insets its centred heart / eye by 12pt; match that at Feed level so the grid cell and the
+    /// one-up read identically. A tighter inset on the compact thumb.
+    private var edgeInset: CGFloat { isFeed ? 12 : 4 }
 
     private var state: StreamPhotoCornerState {
         // Gate `hidden` on `showHiddenPhotos` so the cue mirrors the retired top-leading hide HUD exactly: hidden
@@ -99,14 +113,42 @@ struct StreamPhotoStateCorner: View {
     }
 
     var body: some View {
-        if inline {
-            // Right-aligned inside the info bar's HStack — no corner framing, the HStack owns placement.
-            cluster
+        if let edge {
+            edgeContent(edge)
         } else {
             cluster
                 .padding(isFeed ? 8 : 4)
                 // Pin the cue top-trailing within the cell's `.topLeading` ZStack — exactly where the heart sat.
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
+        }
+    }
+
+    /// EDGE placement — ONE control pinned to a vertically-centred screen edge (the grid cell mirrors the one-up
+    /// view). The control fills the cell and aligns to its edge so it sits mid-height, exactly like the one-up
+    /// `StreamHeartHUD` / `StreamHideHUD`. The eye only appears while the photo is hidden (its unhide affordance).
+    @ViewBuilder private func edgeContent(_ edge: StreamStateEdge) -> some View {
+        switch edge {
+        case .trailing:
+            heartSide
+                .padding(.trailing, edgeInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        case .leading:
+            if state == .hidden {
+                eye
+                    .padding(.leading, edgeInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// The RIGHT-edge control: the unseen "new" dot before a photo is seen, else the heart — the dot shares the
+    /// heart's slot exactly, so it lands where the heart will replace it (dot before seen, heart after).
+    @ViewBuilder private var heartSide: some View {
+        switch state {
+        case .unseen:
+            dot
+        case .seen, .hidden:
+            heart
         }
     }
 

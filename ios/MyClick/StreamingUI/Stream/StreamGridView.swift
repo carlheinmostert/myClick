@@ -187,12 +187,6 @@ struct StreamGridView: UIViewRepresentable {
         // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
         // fingerprint and animates in WITHOUT a teardown.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
-        // X67 — keep the model's last-measured feed CONTENT width current (collection width minus the same
-        // gutters the layout uses) so the per-cell overlay density gate (`model.streamCellBadgesVisible`) reads
-        // the SAME width the grid lays out from. A cheap plain store; width only moves on a bounds change
-        // (rotation), never on a zoom tick, so this never triggers a publish. Set BEFORE the live-pinch early
-        // return below so it stays fresh even across a gesture (the width is constant through a pinch anyway).
-        model.lastMeasuredFeedWidth = max(0, uiView.bounds.width - StreamView.contentHPadding * 2)
         // X59 — while a grid pinch is LIVE the pinch path (`applyZoom`) OWNS the layout scalar, the zone flip, and
         // the reflow, driven off the Coordinator-local live scale. Any unrelated `@Published` churn (a decrypt
         // landing, the ~1 Hz `viewTimes` tick) still re-runs `updateUIView`, but it MUST NOT stomp the live gesture:
@@ -1729,11 +1723,16 @@ struct StreamGridCellCore: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            // BOTTOM INFO BAR — media-type glyph + bucket position "# / total" + the state mnemonic (unseen dot
-            // → seen heart → hidden heart+crossed-eye), the last RELOCATED here from the old top-right corner.
-            // On every cell, both zoom zones. Feed cells keep the interactive heart + unhide eye; thumbs get the
-            // compact non-interactive cue (see `StreamCellInfoBar` / `StreamPhotoStateCorner`).
-            StreamCellInfoBar(model: model, entry: entry, isFeed: isFeed)
+            // STATE CUES — MIRROR THE ONE-UP VIEW (Task 2): the heart (or the unseen "new" dot that shares its
+            // slot) on the RIGHT edge vertically centred, and the hide/unhide eye on the LEFT edge — the SAME
+            // placement the one-up `StreamHeartHUD` / `StreamHideHUD` use, so the grid cell and the one-up read
+            // identically. This REPLACES the retired bottom info bar (the media-type glyph + "# / total" are gone;
+            // bucket boundaries are shown by the current-group spotlight). At Feed level these are the interactive
+            // `HeartButton` + unhide eye (their own `UIControl`s, so the grid's single-tap arbitration yields and a
+            // tap loves / unhides WITHOUT opening one-up); on a zoomed-out thumb they are the compact
+            // non-interactive cue (see `StreamPhotoStateCorner`).
+            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed, edge: .trailing)
+            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed, edge: .leading)
         }
         // COMBINED spotlight: dim (× existing opacity, never clobbering the show-hidden dim) + desaturate + a
         // subtle lit swell. Animated by KEYING on `currentTopGroupKey`, so it GLIDES only when the top bucket
@@ -1807,10 +1806,10 @@ struct StreamGridCellBody: View {
         StreamGridCellCore(entry: entry, model: model, isFeed: isFeed)
             .overlay {
                 if isFeed {
-                    // Lift the metadata bean above the bottom info bar so the two bottom overlays STACK rather
-                    // than collide (the info bar owns the very bottom line).
+                    // The metadata bean sits at the very bottom edge — the retired bottom info bar no longer
+                    // occupies that line, and the relocated state cues (heart / eye) now live on the vertical
+                    // edges, so the bean needs no lift. It is transient (fades in only while scrolling).
                     StreamGridCellMetadataBean(entry: entry, model: model)
-                        .padding(.bottom, StreamCellInfoBar.feedHeight)
                 }
             }
     }

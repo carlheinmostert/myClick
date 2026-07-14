@@ -1860,25 +1860,6 @@ final class StreamViewModel: ObservableObject {
     /// and the cell chrome (1-up vs thumb).
     var isFeedLevel: Bool { visibleRungPosition < 0.5 }
 
-    /// The last feed CONTENT width (points) the grid measured — the collection view width minus the layout's
-    /// horizontal gutters, stashed by `StreamGridView.updateUIView` from the SAME source the grid lays out from
-    /// (X67). A PLAIN stored var (not `@Published`): the width only moves on a bounds change (rotation), which
-    /// already forces a full grid reflow + cell re-render, so it never needs to drive a publish itself. Zero
-    /// until the first layout — the overlay gate below then reads 1 column (badges shown), the safe default.
-    var lastMeasuredFeedWidth: CGFloat = 0
-
-    /// X67 — the per-cell overlay density gate. The media-type glyph + "# / total" bucket badge that ride each
-    /// grid thumb (`StreamCellInfoBar`, from X48/X49) DROP once the grid packs 5+ columns, so the shrunken
-    /// photos read clean; at 4 columns and wider they stay. Read off the SAME `StreamLayoutEstimate.columns` the
-    /// layout lays out from — keyed on the live `visibleRungPosition` (published via `zoomScale`, so the info bar
-    /// re-renders and this flips exactly when the rendered column count crosses 5) and the last-measured feed
-    /// width. The floating toolbar is NOT a per-cell overlay and is unaffected (it never fades). The trailing
-    /// state mnemonic is likewise unaffected — it is the review affordance, not a density badge.
-    var streamCellBadgesVisible: Bool {
-        StreamLayoutEstimate.columns(feedWidth: lastMeasuredFeedWidth,
-                                     rungPosition: visibleRungPosition) < 5
-    }
-
     /// LIVE pinch (Item 6) — apply a `MagnificationGesture` factor continuously to the scale. The granularity
     /// auto-follows via `visibleRung`. No animation here: the scale tracks the finger; the feed/spine recompute
     /// reactively. NO zoom haptic fires (Carl, 2026-06-30: no buzz on a pinch) and NO status flash mid-gesture
