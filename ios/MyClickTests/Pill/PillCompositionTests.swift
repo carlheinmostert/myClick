@@ -316,6 +316,45 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(chips.allSatisfy(\.on))
     }
 
+    /// AF6 — Direction is no longer a standalone L1 branch; it lives under Filters and drills to an L3
+    /// In / Out / Both picker (Filters L1 → Direction L2 → options L3), reusing the nested-branch drill.
+    func test_stream_directionDrillsUnderFilters_toThreeOptions() {
+        var picked = "both"
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { picked.capitalized },
+            setDirection: { picked = $0 }, currentDirection: { picked },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] }, toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {}
+        ))
+        // No standalone Direction control at L1 any more.
+        XCTAssertFalse(chrome.nodes.contains { $0.id == "pill.surface.stream.l1.direction" })
+        XCTAssertFalse(chrome.nodes.contains { $0.id == "pill.surface.stream.l1.filters.direction" })
+        // It sits under Filters as a drillable branch.
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let dir = filters?.children.first { $0.id == "pill.surface.stream.l1.filters.direction" }
+        XCTAssertEqual(dir?.kind, .branch)
+        XCTAssertEqual(filters?.children.first?.id, "pill.surface.stream.l1.filters.direction",
+                       "Direction should lead the Filters scope")
+        // Drilling Filters → Direction yields the three options at L3.
+        let env = PillComposeEnv(surface: .stream)
+        let l3 = PillComposition.drilledChildren(
+            chrome: chrome,
+            openBranchID: "pill.surface.stream.l1.filters",
+            drillPath: ["pill.surface.stream.l1.filters.direction"],
+            env: env)
+        XCTAssertEqual(l3?.nodes.map(\.label), ["Both", "In", "Out"])
+        XCTAssertEqual(l3?.canGoBack, true)
+        // Picking an option drives setDirection (same operation as the old standalone control).
+        l3?.nodes.first { $0.label == "Out" }?.activate()
+        XCTAssertEqual(picked, "outbound")
+    }
+
     func test_stylesUseEffectPreviews_notEllipsis() {
         let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { false }, toggleManualObscure: {},

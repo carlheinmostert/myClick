@@ -476,18 +476,27 @@ enum PillChromeBuilders {
     }
 
     static func stream(_ i: StreamInputs) -> PillChrome {
+        // AF6 — Direction is no longer a standalone L1 control. It lives INSIDE the Filters branch as an L2
+        // entry: a single up-down (↕) button that DRILLS to an L3 In / Out / Both picker (the same nested
+        // branch → leaves drill the Light Table Styles branch uses for Mosaic → Square/Hex/Crystal). The
+        // fixed up-down glyph names the axis; the current pick shows as the tile's status line + fill. The
+        // child ids keep the `.direction.` fragment so FloatingToolPill's radio-collapse rule (a picked
+        // option closes the open branch, like Capture mode) still fires unchanged.
         let direction = PillNode(
-            id: "pill.surface.stream.l1.direction",
+            id: "pill.surface.stream.l1.filters.direction",
             kind: .branch,
             label: "Direction",
-            glyph: .sfSymbol(on: i.directionGlyph(), off: nil),
+            glyph: .sfSymbol(on: "arrow.up.arrow.down", off: nil),
             statusKind: .branch,
             statusExample: i.directionWord(),
             children: [
                 dirChild("both", "Both", "arrow.up.arrow.down", i),
                 dirChild("inbound", "In", "arrow.down", i),
                 dirChild("outbound", "Out", "arrow.up", i),
-            ]
+            ],
+            // Filled on its L2 tile when a non-default direction (In / Out) is active — the same
+            // constrained-fill signal the sibling filter entries use.
+            isOn: { i.currentDirection() != "both" }
         )
         let select = PillNode(
             id: "pill.surface.stream.l1.select",
@@ -504,8 +513,10 @@ enum PillChromeBuilders {
             label: "Filters",
             glyph: .sfSymbol(on: "line.3.horizontal.decrease.circle", off: nil),
             statusKind: .branch,
-            statusExample: "Heart · Hidden · Unseen",
-            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON.
+            statusExample: "Direction · Heart · Hidden · Unseen",
+            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON. Direction is a scope
+            // choice (In/Out/Both), not an applied filter, so it stays out of this count (it never lit the
+            // constrained state as a standalone control either); its own L2 tile carries the In/Out fill.
             badge: {
                 var n = 0
                 if i.heartOn() { n += 1 }
@@ -514,6 +525,8 @@ enum PillChromeBuilders {
                 return min(n, 3)
             },
             children: [
+                // AF6 — Direction drills to L3 (In / Out / Both); it leads the Filters scope.
+                direction,
                 PillNode(
                     id: "pill.surface.stream.l1.filters.heart",
                     kind: .toggle,
@@ -640,12 +653,14 @@ enum PillChromeBuilders {
             ]
         )
         // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, direction, select, filters, clicks])
+        // AF6 — Direction is no longer an L1 node; it lives under Filters. The L1 scopes are now
+        // Select (actions) · Filters (Direction + display filters) · Clicks (per-Click cloud).
+        return PillChrome(nodes: [misc, select, filters, clicks])
     }
 
     private static func dirChild(_ id: String, _ label: String, _ glyph: String, _ i: StreamInputs) -> PillNode {
         PillNode(
-            id: "pill.surface.stream.l1.direction.\(id)",
+            id: "pill.surface.stream.l1.filters.direction.\(id)",
             kind: .action,
             label: label,
             glyph: .sfSymbol(on: glyph, off: nil),
