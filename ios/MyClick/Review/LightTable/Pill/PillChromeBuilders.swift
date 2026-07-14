@@ -408,7 +408,7 @@ enum PillChromeBuilders {
             label: "Painterly",
             glyph: .effectSwatch(.painterly(.watercolor)),
             statusKind: .branch,
-            statusExample: "Watercolor · Dots",
+            statusExample: "2 variants",
             children: [
                 painterlyLeaf(.watercolor, id: "pill.surface.lightTable.shared.l1.styles.painterly.watercolor", label: "Watercolor"),
                 painterlyLeaf(.dots, id: "pill.surface.lightTable.shared.l1.styles.painterly.dots", label: "Dots"),
