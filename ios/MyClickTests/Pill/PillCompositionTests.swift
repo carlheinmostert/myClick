@@ -479,14 +479,53 @@ final class PillCompositionTests: XCTestCase {
         ))
         let none = PillComposeEnv(surface: .stream, selectionCount: 0)
         let some = PillComposeEnv(surface: .stream, selectionCount: 2)
-        let miscOpen = "pill.surface.stream.l1.misc"
-        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: none)?
+        // AF2 — Download / Retract now live under the Select menu, not Misc.
+        let selectOpen = "pill.surface.stream.l1.select"
+        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
             .map(\.id) ?? []
-        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: some)?
+        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: some)?
             .map(\.id) ?? []
         XCTAssertFalse(noneL2.contains { $0.contains("download") })
         XCTAssertTrue(someL2.contains { $0.contains("download") })
         XCTAssertTrue(someL2.contains { $0.contains("retract") })
+    }
+
+    /// AF2 — Select is a menu (branch), not a direct toggle. It holds the actual on/off toggle plus every
+    /// selection-sensitive action (Download + Retract); none of those live under Misc any more.
+    func test_stream_selectIsMenu_holdingToggleAndSelectionActions() {
+        var selectOn = false
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
+            setDirection: { _ in }, currentDirection: { "both" },
+            selectOn: { selectOn }, setSelect: { selectOn = $0 },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] }, toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { true }, onDownload: {},
+            canRetract: { true }, onRetract: {}
+        ))
+        // Select is a branch (an L2 menu opener), not a top-level toggle.
+        let select = chrome.nodes.first { $0.id == "pill.surface.stream.l1.select" }
+        XCTAssertEqual(select?.kind, .branch)
+        // Its L1 fill still tracks select mode (the retired toggle's on-state cue is preserved).
+        XCTAssertFalse(select?.isOn() ?? true)
+        // The ACTUAL on/off toggle lives inside as a child and flips select mode.
+        let toggle = select?.children.first { $0.id == "pill.surface.stream.l1.select.toggle" }
+        XCTAssertEqual(toggle?.kind, .toggle)
+        toggle?.activate()
+        XCTAssertTrue(selectOn)
+        XCTAssertTrue(select?.isOn() ?? false)
+        // Every selection-sensitive action lives under Select.
+        let childIDs = select?.children.map(\.id) ?? []
+        XCTAssertTrue(childIDs.contains("pill.surface.stream.l1.select.download"))
+        XCTAssertTrue(childIDs.contains("pill.surface.stream.l1.select.retract"))
+        // …and none remain under Misc (Settings-only now).
+        let misc = chrome.nodes.first { $0.id.hasSuffix(".misc") }
+        let miscIDs = misc?.children.map(\.id) ?? []
+        XCTAssertFalse(miscIDs.contains { $0.contains("download") })
+        XCTAssertFalse(miscIDs.contains { $0.contains("retract") })
     }
 
     func test_captureModeSelection_collapses() {
