@@ -1396,8 +1396,8 @@
             {
               "id": "X34",
               "text": "",
-              "status": "Fail",
-              "notes": "build 1708 — device FAIL; root cause = loupe used non-interactive slider + SwiftUI gesture that cannot beat the pan, and the Live long-press cancelled the touch. Fix = interactive ExclusiveScrubSlider in loupe like the strip + LoupeTapCatcher.cancelsTouchesInView=false + scrub-safe mount guard. Rebuilding."
+              "status": "Pass",
+              "notes": "build 1712 — Carl device-confirmed (attempt 4). Live scrubber rewired to a real EmbeddedRenderMovieController: bar spans true ~1.5s + tracks play-head, picture animates on play + WYSIWYG on drag, key-photo pick preserved. Root cause was no controller/playhead behind the bar (a picker not a scrubber)."
             },
             {
               "id": "X67",
@@ -1455,7 +1455,7 @@
           "notes": "Overnight autonomous batch (build 1708 on CHM, feat/rats-and-mice @8dc640d3, merged+pushed, compile-verified sim). Built+merged: X57 X65 X66 X62 X34 X67 X61 X71 X64 X45 X63. Design docs X42(ADR-0044)+X52 on main+Library. X11 deferred -> issue #689. X43/X47 device-verify (already coded). Awaiting Carl morning device test.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_rats-and-mice.md",
-          "build": "1708"
+          "build": "1712"
         },
         {
           "label": "O2",
@@ -1679,7 +1679,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "555e34c1",
+      "tip": "80c28e70",
       "deviceBuild": null
     }
   ],
