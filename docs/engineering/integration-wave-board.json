@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "83c3b61c",
+      "tip": "759636ee",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1462,9 +1462,9 @@
             "count": 1,
             "building": 1
           },
-          "notes": "AF1 built+signed for device (build 1737, camera.myclick.ios.dev); install held for Carl's approval; project.yml help-contract fix uncommitted; collision parked #776",
+          "notes": "AF1 build 1738: softened spotlight (gentle mute 0.60/0.50), signed for device; install held for Carl's approval; project.yml help-contract fix uncommitted; collision #776",
           "onDeviceBuild": "Not merged",
-          "build": "1737"
+          "build": "1738"
         },
         {
           "label": "AG",
@@ -1498,7 +1498,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "581a064e",
+      "tip": "f4107ed4",
       "deviceBuild": null
     }
   ],
