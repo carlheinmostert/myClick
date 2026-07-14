@@ -3099,15 +3099,17 @@ var body: some View {
                                 // cut model the strip uses, then advancing the loupe (or closing when empty).
                                 onKeepCurrent: { keepCurrentFromLoupe() },
                                 onCutCurrent: { cutCurrentFromLoupe() },
-                                // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
-                                // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
-                                // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
-                                // a place you publish from — so the streams must hide the MOMENT the loupe
-                                // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
-                                // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
-                                // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
-                                // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
-                                bottomBandRack: { AnyView(EmptyView()) })
+                                // §13 / INV-5 (build 896). The loupe NEVER shows the STREAMS / publish rack, at
+                                // ANY zoom: opening the loupe IS the level-1 zoom, an EDITING posture, not a place
+                                // you publish from — publishing stays the strip's flick only. But the loupe DOES
+                                // now carry the SAME bottom control band the strip mounts under its centred plate
+                                // (Lens · Provenance · `index / total`), so the two review surfaces read
+                                // identically and the loupe's counter is no longer stranded top-right. `.none`
+                                // playback: the loupe drives its own in-aperture video / Live controls, so the
+                                // band is the base row only (never a duplicate transport). The slot self-gates to
+                                // fit; the inset makes it read as a contained bottom bar.
+                                bottomBandRack: { AnyView(controlBand(for: $0, kind: .none)
+                                    .padding(.horizontal, 22)) })
     }
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).

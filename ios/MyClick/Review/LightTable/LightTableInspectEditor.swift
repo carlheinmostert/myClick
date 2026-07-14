@@ -98,12 +98,13 @@ struct LightTableInspectEditor: View {
     /// / rigs that don't wire them stay harmless.
     var onKeepCurrent: () -> Void = {}
     var onCutCurrent: () -> Void = {}
-    /// §13 — the Publish BAND RACK for the loupe ("one large photo" surface). The host passes the same
-    /// `PublishBandRack` it mounts on the strip, so the loupe shows the photo's destination bands along its
-    /// bottom edge. Optional + defaulted to an empty view so existing call sites (previews / the repro harness)
-    /// compile unchanged. At full zoom (pixel-peek) the loupe SUPPRESSES the decision swipe (§13 full-zoom rule),
-    /// so Publish there is via the bands / Action toolbar, never an accidental flick.
-    var bottomBandRack: () -> AnyView = { AnyView(EmptyView()) }
+    /// The loupe's fixed BOTTOM CONTROL BAND slot ("one large photo" surface), fed the live loupe frame. The host
+    /// passes the SAME `LightTableControlBand` it mounts under the strip's centred plate (Lens · Provenance ·
+    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar under a
+    /// pixel-peeked photo would crowd the pan); defaulted to an empty view so existing call sites (previews / the
+    /// repro harness) compile unchanged. The loupe never mounts the Publish / streams rack — publishing is the
+    /// strip's flick only (build 896).
+    var bottomBandRack: (LightTableFrame) -> AnyView = { _ in AnyView(EmptyView()) }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -603,7 +604,7 @@ struct LightTableInspectEditor: View {
                 if zoom <= fitZoom + 0.001 {
                     VStack {
                         Spacer()
-                        bottomBandRack()
+                        bottomBandRack(frame)
                             .padding(.bottom, max(safeArea.bottom, 12))
                     }
                     .transition(.opacity)
@@ -968,7 +969,11 @@ struct LightTableInspectEditor: View {
         // feed the fit rect ALSO defines the marker projection and the tap un-projection, so they can never
         // disagree about the photo's dimensions.
         let shown = displayedImage
-        NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+        // The on-photo top-right counter is hoisted into the bottom control band whenever that band is shown (at
+        // fit), exactly as the strip empties its plate number when its band is up. Zoomed in (band hidden) the
+        // on-photo chip returns so the `index / total` position is never lost.
+        let bandCarriesCounter = zoom <= fitZoom + 0.001
+        NegativeTrimFrame(frameNumber: bandCarriesCounter ? "" : frameNumber, positionLabel: positionLabel,
                           captureMode: CaptureMode.forLightTableMedia(
                             isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
                           trimHidden: true,
