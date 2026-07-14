@@ -1471,16 +1471,20 @@
           "featureBranch": "feat/live-photo-stream-publish",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Build 1758 on CHM — 2-phone Live device verify pending; UNMERGED, do NOT merge until device pass + go",
+          "intoInteg": "MERGED to integ (fcab17e1); build 1758 device-verified",
           "worktree": "/Users/chm/dev/myclick-live-photo-stream-publish",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "#774 Live Photo->Stream publish+receive+save. Rebased onto integ 759636ee (R2 migration transparent to .live; help-contract dup dropped). Build + 35/35 crypto+pocket unit tests green (parent-verified). Installed to CHM build 1758 for 2-phone test. Receiver device also needs 1758. Merge only on explicit go after device pass.",
+          "notes": "#774 Live Photo->Stream publish+receive+save. Merged via PR #778 into integ/light-table-wave-july. Help-contract updated (stream-publish-receive live-photo-aggregate fact); help-pr #77 (atom live-photos-in-streams owed). Build 1758 device-verified on CHM (2-account). 35/35 crypto+pocket unit tests green.",
           "onDeviceBuild": "Not merged",
-          "build": "1758"
+          "build": "1758",
+          "pr": 778,
+          "prs": [
+            778
+          ]
         }
       ]
     },
@@ -1499,7 +1503,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "02153b79",
+      "tip": "ff9243f3",
       "deviceBuild": null
     }
   ],
