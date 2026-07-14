@@ -1631,6 +1631,21 @@
           "notes": "OVERNIGHT BUILD 2026-07-13 (rebased onto integ b7fc1c2e via rebase --onto, dropped 21 stale CI commits). R2 migration Phases 1-3 BUILT+VERIFIED on feat/flow-allowance (pushed 5cca8608, UNMERGED). Phase0: R2 creds proven (PUT/GET/DELETE round-trip on myclick-staging). Phase1: edge fn v8 (S3 pre-signed R2, TTL60, upload_url) + Swift direct URLSession PUT — app compiles GREEN. Phase2: shred reroute + drain + stream-blob-shred fn (verify_jwt=false, x-shred-secret) — HELD for cutover. Phase3: Flow meter tested (2 rows/2 debits/2000B, once-per-recipient+accumulate). APPLIED to staging: 0074 queue table, 0076 meter+fetch hook. HELD for cutover: 0075 shred reroute, 0077 publish size_bytes param, v8+shred deploys. Also fixed pre-existing help-contract.yaml clean-build blocker (project.yml, separate commit). CUTOVER needs: STREAM_SHRED_SECRET (Vault+edge-env), R2 CORS+lifecycle, apply 0075/0077, deploy v8+shred, then device test. Full review doc: scratchpad/MORNING_REVIEW.md. Awaiting Carl's cutover go.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md"
+        },
+        {
+          "label": "AF",
+          "featureBranch": "feat/polish-light-table",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-polish-light-table",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -1649,7 +1664,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6776ec1c",
+      "tip": "dabda635",
       "deviceBuild": null
     }
   ],
