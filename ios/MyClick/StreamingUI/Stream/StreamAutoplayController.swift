@@ -1,0 +1,330 @@
+import SwiftUI
+import AVFoundation
+import UIKit
+import os
+
+// MARK: - StreamAutoplayController — the grid's ≤2 muted-looping players, driven by StreamAutoplayPolicy
+//
+// The Stream grid autoplays its motion media (Live Photos + videos) muted + looping IN PLACE. This controller
+// owns the live `AVPlayer`s — at most `StreamAutoplayPolicy.maxConcurrent` (2) of them — and reconciles them to
+// the slot assignment the PURE `StreamAutoplayPolicy` computes from per-cell visibility. It is owned by the grid
+// `Coordinator` (which outlives cell reuse), so players never leak on scroll: they live HERE keyed by blob id,
+// not in a recycled cell's `@State`.
+//
+// PLAYBACK IS FRAMEWORK-FIRST: an `AVQueuePlayer` + `AVPlayerLooper` gives seamless, gap-free looping with no
+// hand-rolled seek-to-zero (the idiom Apple ships for exactly this). Every grid player is MUTED — audio only ever
+// plays on an explicit one-up tap (`StreamProtectedVideoSurface`), never in the grid.
+//
+// DEVICE LIMITS (the brief's two dials):
+//   • DecryptLimiter — we NEVER fetch/decrypt bytes ourselves; a slot that needs a stream calls the model's
+//     `ensureDecryptedForDisplay`, which is already bounded by `DecryptLimiter.maxConcurrent`. So the decrypt
+//     fan-out stays capped by the SAME gate the scroll/prefetch path uses; we only ever consume the URL it
+//     produces. The hard cap of 2 PLAYERS is what bounds the concurrent-DECODER ceiling.
+//   • Memory — a fail-closed floor (`os_proc_available_memory()`, the same primitive the DEBUG `MemoryWatchdog`
+//     samples) refuses to attach another decoder when allocatable memory is low, and a memory-warning observer
+//     tears every player down immediately. A refused/pending slot shows its STATIC thumbnail — never a broken or
+//     black video cell.
+//
+// PRIVACY: a pure on-device playback surface over the model's in-memory decrypt supply. No protocol, no server
+// field, no EXIF/XMP — it only presses local `AVPlayer`s over already-obscured, recipient-masked movies.
+@MainActor
+final class StreamAutoplayController: ObservableObject {
+
+    /// The model that owns the decrypt supply. WEAK — the model (or the grid Coordinator that owns this) owns the
+    /// controller's lifetime; the controller never owns the model back.
+    weak var model: StreamViewModel?
+
+    /// The ids whose players are ATTACHED and playing right now. `@Published` so the hosted grid cells re-render
+    /// and pick up (or drop) their motion layer the instant a slot starts / stops. Fail-closed: an id is only
+    /// here when it has a LIVE stream — a targeted-but-still-decrypting slot is NOT "playing" (its cell shows the
+    /// static thumbnail), so a broken decode can never surface as a black video cell.
+    @Published private(set) var playing: Set<BlobID> = []
+
+    /// The INTENDED slot assignment (≤ maxConcurrent) from the last policy resolve — the source of truth the
+    /// reconcile drives toward. Separate from `playing` (which is the ATTACHED subset) so a slot whose URL is
+    /// still decrypting stays targeted and attaches the instant its stream lands, without re-running the policy.
+    private(set) var currentTarget: Set<BlobID> = []
+
+    /// The live players, keyed by blob id. Only ids in `currentTarget` ever have an entry; a reconcile tears down
+    /// any player whose id left the target. At most `maxConcurrent` entries.
+    private var players: [BlobID: LoopingMoviePlayer] = [:]
+
+    /// The last candidate set (on-screen media cells + visibility) the Coordinator published — cached so a
+    /// tap-driven `requestPlay` can resolve the eviction against the current visibility without a fresh walk.
+    private var lastCandidates: [StreamAutoplayPolicy.Candidate<BlobID>] = []
+
+    /// Whether the current zoom rung is an autoplay zone (feed / near-feed). Set by the Coordinator; when false
+    /// the controller pauses everything (the tiny-thumb matrix never autoplays — Carl's rule).
+    private var zoneActive = false
+
+    /// A cell the user TAPPED to play whose stream is still decrypting — kept pinned across the decrypt latency so
+    /// the tap "sticks" and the cell plays the moment its URL lands (cleared once attached or scrolled off).
+    private var pendingForced: BlobID?
+
+    /// Allocatable-memory floor (binary MB) below which the controller refuses to attach another decoder. Generous
+    /// headroom above the decode working set so autoplay yields the device before it flirts with a jetsam kill.
+    private static let memoryFloorMB = 120
+
+    private static let log = Logger(subsystem: "app.myclick", category: "stream.autoplay")
+    /// The memory-warning observer token. `nonisolated(unsafe)` because it is ONLY assigned in `init` and read in
+    /// `deinit` (never concurrently), so it needs no actor isolation — which lets the `nonisolated init` register
+    /// it without a Swift 6 isolation error.
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+
+    /// `nonisolated` so the grid `Coordinator` can hold it as a plain stored property (its init runs in a
+    /// non-isolated context). All real work happens on the main actor via the isolated methods below.
+    nonisolated init() {
+        // Tear every player down on a memory warning — immediate relief; the cells fall back to their static
+        // thumbnails and autoplay re-resolves (memory permitting) on the next scroll/zoom settle.
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.teardownForMemoryWarning() }
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
+    }
+
+    // MARK: Reads for the cell
+
+    /// The player for a cell, or nil when the cell is not holding a live slot (its body then shows the static
+    /// thumbnail + a tappable play affordance).
+    func player(for id: BlobID) -> AVPlayer? { players[id]?.player }
+
+    // MARK: Drive from the Coordinator
+
+    /// Publish the current on-screen media candidates (+ whether this zoom rung autoplays). Runs the policy and
+    /// reconciles the players. Called on a scroll/zoom SETTLE (not per gesture tick) so the slot set doesn't
+    /// thrash mid-scroll.
+    func updateCandidates(_ candidates: [StreamAutoplayPolicy.Candidate<BlobID>], zoneActive: Bool) {
+        lastCandidates = candidates
+        self.zoneActive = zoneActive
+        guard zoneActive else { setTarget([]); return }
+        // A pinned tap that has scrolled off-screen is no longer forceable — drop it.
+        if let f = pendingForced, !candidates.contains(where: { $0.id == f }) { pendingForced = nil }
+        // REDUCE MOTION suppresses AUTOPLAY (accessibility), but still honours an explicit tap: keep only a
+        // pinned/tapped cell, never the visibility-driven autoplay pair.
+        let target: Set<BlobID>
+        if UIAccessibility.isReduceMotionEnabled {
+            target = pendingForced.map { Set([$0]) } ?? []
+        } else {
+            target = StreamAutoplayPolicy.resolve(candidates: candidates,
+                                                  currentlyPlaying: currentTarget,
+                                                  forced: pendingForced)
+        }
+        setTarget(target)
+    }
+
+    /// A tap on a cell's play affordance — play THIS media in place (Carl's tap model). Forces the cell into a
+    /// slot, evicting the least-visible current player if the cap is full. Honoured even under Reduce Motion (an
+    /// explicit user action). A no-op outside an autoplay zone (the affordance isn't shown there).
+    func requestPlay(_ id: BlobID) {
+        guard zoneActive else { return }
+        // The tap came from an on-screen cell; make sure it's a candidate even if it arrived after the last walk.
+        if !lastCandidates.contains(where: { $0.id == id }) {
+            lastCandidates.append(.init(id: id, visibility: 1))
+        }
+        pendingForced = id
+        let target = StreamAutoplayPolicy.resolve(candidates: lastCandidates,
+                                                  currentlyPlaying: currentTarget,
+                                                  forced: id)
+        setTarget(target)
+    }
+
+    /// A cell scrolled off-screen (the collection view stopped displaying it). Drop it from the target so its
+    /// player tears down immediately — "pause anything scrolled off-screen".
+    func cellWentOffScreen(_ id: BlobID) {
+        guard currentTarget.contains(id) else { return }
+        if pendingForced == id { pendingForced = nil }
+        setTarget(currentTarget.subtracting([id]))
+    }
+
+    /// Re-attach any targeted-but-pending slot whose decrypted stream just landed — cheap (no candidate walk, no
+    /// policy). Driven from the grid's `updateUIView` on the model's `@Published` decrypt churn so a tapped /
+    /// autoplaying cell starts the instant its URL is ready.
+    func reconcileAttachments() { reconcile() }
+
+    /// Tear everything down (grid dismantled / surface left). Idempotent.
+    func teardown() {
+        pendingForced = nil
+        currentTarget = []
+        for (_, lp) in players { lp.teardown() }
+        players.removeAll()
+        if !playing.isEmpty { playing = [] }
+    }
+
+    // MARK: Internals
+
+    private func setTarget(_ target: Set<BlobID>) {
+        // Cap defensively — the policy already bounds it, but the reconcile must never exceed the decoder cap.
+        currentTarget = target.count > StreamAutoplayPolicy.maxConcurrent
+            ? Set(target.prefix(StreamAutoplayPolicy.maxConcurrent))
+            : target
+        reconcile()
+    }
+
+    /// Drive the live players toward `currentTarget`: tear down what left, attach what joined (when it has a
+    /// stream + memory allows), and republish `playing` = the attached subset.
+    private func reconcile() {
+        guard let model else { teardown(); return }
+        // Tear down players no longer targeted (evicted, off-screen, or zone left). Snapshot the keys first —
+        // never mutate `players` while iterating it.
+        for id in Array(players.keys) where !currentTarget.contains(id) {
+            players[id]?.teardown()
+            players[id] = nil
+        }
+        // Attach targeted ids that don't yet have a player.
+        for id in currentTarget where players[id] == nil {
+            // Fail-closed memory guard — refuse another decoder when allocatable memory is low; the cell keeps
+            // its static thumbnail.
+            guard !Self.memoryTooLowForAnotherPlayer() else { continue }
+            guard let url = model.decryptedVideoURL(id) else {
+                // Not decrypted yet — kick the DecryptLimiter-bounded display decrypt; the slot stays a poster
+                // until the URL lands, then a later reconcile attaches it. No bytes are fetched here.
+                model.ensureDecryptedForDisplay(id)
+                continue
+            }
+            players[id] = LoopingMoviePlayer(url: url)
+            players[id]?.play()
+        }
+        // A pinned tap that actually attached (or left the target) is no longer pending.
+        if let f = pendingForced, players[f] != nil || !currentTarget.contains(f) { pendingForced = nil }
+        let nowPlaying = Set(players.keys)
+        if nowPlaying != playing { playing = nowPlaying }
+    }
+
+    private func teardownForMemoryWarning() {
+        guard !players.isEmpty else { return }
+        Self.log.notice("stream autoplay: memory warning — tearing down \(self.players.count, privacy: .public) player(s)")
+        for (_, lp) in players { lp.teardown() }
+        players.removeAll()
+        // Keep `currentTarget` (the intent) so autoplay resumes on the next settle if memory recovers, but drop
+        // the published attached set now so the cells fall back to their static thumbnails immediately.
+        if !playing.isEmpty { playing = [] }
+    }
+
+    /// Whether allocatable memory is below the autoplay floor. Uses `os_proc_available_memory()` — the OS's own
+    /// pre-jetsam headroom estimate, the same primitive the DEBUG `MemoryWatchdog` samples — so the runtime gate
+    /// tracks the metric that actually gets the app killed. 0 (unavailable) is treated as "fine" (never block on
+    /// a bad reading).
+    private static func memoryTooLowForAnotherPlayer() -> Bool {
+        let bytes = os_proc_available_memory()
+        guard bytes > 0 else { return false }
+        return Int(bytes / (1024 * 1024)) < memoryFloorMB
+    }
+}
+
+// MARK: - LoopingMoviePlayer — one muted, gap-free looping AVPlayer (framework-first)
+
+/// A single muted, seamless-looping movie player for a grid slot. `AVQueuePlayer` + `AVPlayerLooper` is Apple's
+/// own gap-free loop primitive (no hand-rolled `AVPlayerItemDidPlayToEndTime` seek). The looper MUST be retained
+/// or looping stops, so it is held here alongside the queue player.
+@MainActor
+final class LoopingMoviePlayer {
+    let player: AVQueuePlayer
+    private let looper: AVPlayerLooper
+
+    init(url: URL) {
+        let item = AVPlayerItem(url: url)
+        let queue = AVQueuePlayer()
+        queue.isMuted = true                 // ALWAYS muted in the grid — audio only on an explicit one-up play
+        queue.allowsExternalPlayback = false
+        queue.actionAtItemEnd = .advance
+        looper = AVPlayerLooper(player: queue, templateItem: item)
+        player = queue
+    }
+
+    func play() { player.play() }
+    func pause() { player.pause() }
+
+    func teardown() {
+        player.pause()
+        looper.disableLooping()
+        player.removeAllItems()
+    }
+}
+
+// MARK: - StreamGridAutoplayMedia — a grid cell's motion-media surface (poster + slot player + tap-to-play)
+
+/// The grid cell body for a VIDEO or LIVE blob. Renders the static thumbnail (fail-closed) with the muted looping
+/// player layered over it WHEN this cell holds an autoplay slot; otherwise a tappable play affordance that plays
+/// the media IN PLACE (Carl's tap model). Photos never route here — they keep `StreamProtectedMediaContent`.
+struct StreamGridAutoplayMedia: View {
+    @ObservedObject var model: StreamViewModel
+    @ObservedObject var autoplay: StreamAutoplayController
+    let id: BlobID
+    let isFeed: Bool
+
+    var body: some View {
+        ZStack {
+            posterLayer
+            if let player = autoplay.player(for: id) {
+                // The slot's muted loop, over the poster. Non-interactive — the cell's own tap (outside any
+                // control) opens one-up; the motion layer must not swallow that.
+                EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspectFill)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            } else if !model.selectMode {
+                // A UIControl-backed play affordance. The grid's single-tap recognizer YIELDS to any `UIControl`
+                // under the touch (the same arbitration the heart / eye use), so tapping this plays in place and
+                // CONSUMES the tap; a tap OUTSIDE it opens one-up. Hidden in select mode (a tap there selects).
+                StreamAutoplayPlayGlyph(isLive: model.isLivePhotoBlob(id), isFeed: isFeed) {
+                    autoplay.requestPlay(id)
+                }
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: autoplay.playing.contains(id))
+    }
+
+    @ViewBuilder private var posterLayer: some View {
+        if let still = model.decryptedImage(id) {
+            // A Live Photo's still is its poster; any decrypted still shows through under the motion layer.
+            Image(uiImage: still).resizable().scaledToFill()
+        } else if model.decryptedVideoURL(id) != nil {
+            // A plain video has NO still poster in the model (movies post as protected temps only) — a neutral
+            // black plate is the fail-closed static thumbnail (never a broken video surface).
+            Color.black
+        } else if model.bytesEncrypted {
+            EncryptedScenePlaceholder(big: isFeed,
+                                      loading: model.displayDecrypting.contains(id),
+                                      failed: model.displayDecryptDidFail(id),
+                                      onRetry: { model.retryDisplayDecrypt(id) })
+        }
+    }
+}
+
+// MARK: - StreamAutoplayPlayGlyph — the cell's tap-to-play affordance (a UIControl)
+
+/// The centre play affordance for a non-playing motion cell. A SwiftUI `Button` (so it surfaces as a `UIControl`
+/// the grid's tap arbitration yields to). Live shows the concentric Live rings (`ShutterModeIcon(mode:.live)`);
+/// video shows a play triangle. Monochrome, house style.
+struct StreamAutoplayPlayGlyph: View {
+    let isLive: Bool
+    let isFeed: Bool
+    let onPlay: () -> Void
+
+    private var diameter: CGFloat { isFeed ? 60 : 38 }
+
+    var body: some View {
+        Button(action: onPlay) {
+            ZStack {
+                Circle().fill(.black.opacity(0.45))
+                if isLive {
+                    ShutterModeIcon(mode: .live, size: diameter * 0.58)
+                } else {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: diameter * 0.40, weight: .bold))
+                        .foregroundStyle(.white)
+                        .offset(x: diameter * 0.03)   // optically centre the triangle in the circle
+                }
+            }
+            .frame(width: diameter, height: diameter)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isLive ? "Play Live Photo" : "Play video")
+        .accessibilityIdentifier("stream-autoplay-play")
+    }
+}

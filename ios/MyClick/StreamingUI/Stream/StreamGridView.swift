@@ -89,6 +89,8 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.isPrefetchingEnabled = true
         context.coordinator.attach(collectionView: collectionView)
         context.coordinator.makeDataSource(for: collectionView)
+        // Wire the autoplay controller to the model's decrypt supply (both main-actor here).
+        context.coordinator.autoplay.model = model
 
         // PULL-TO-REFRESH — the eager path's SwiftUI `.refreshable` (a native spinning-wheel affordance) never
         // carried over when the Stream re-hosted onto this `UICollectionView` (the dev flag became effectively
@@ -168,7 +170,12 @@ struct StreamGridView: UIViewRepresentable {
         // visible-block share/height once the first layout settles, so the re-hosted spine is correct BEFORE the
         // first scroll (the eager path got this from its layout-driven preferences for free).
         model.attachGridScroller(context.coordinator)
-        DispatchQueue.main.async { context.coordinator.publishSpineState() }
+        DispatchQueue.main.async {
+            context.coordinator.publishSpineState()
+            // Resolve the initial autoplay slots once the first layout has settled (so cell frames + the zoom
+            // zone are real) — otherwise nothing autoplays until the first scroll.
+            context.coordinator.refreshAutoplay()
+        }
         return collectionView
     }
 
@@ -187,6 +194,7 @@ struct StreamGridView: UIViewRepresentable {
         // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
         // fingerprint and animates in WITHOUT a teardown.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
+        context.coordinator.autoplay.model = model
         // X59 — while a grid pinch is LIVE the pinch path (`applyZoom`) OWNS the layout scalar, the zone flip, and
         // the reflow, driven off the Coordinator-local live scale. Any unrelated `@Published` churn (a decrypt
         // landing, the ~1 Hz `viewTimes` tick) still re-runs `updateUIView`, but it MUST NOT stomp the live gesture:
@@ -226,6 +234,19 @@ struct StreamGridView: UIViewRepresentable {
         if aspectsChanged || snapshotApplied || context.coordinator.spineRungMovedSinceLastPublish() {
             DispatchQueue.main.async { context.coordinator.publishSpineState() }
         }
+        // AUTOPLAY reconcile. A real change — a new arrival (`snapshotApplied`) or a zoom-rung move — re-resolves
+        // the slots (full candidate walk). Pure background churn (a decrypt landing, the ~1 Hz ViewTime tick)
+        // does only the cheap attach-only pass, so a tapped / autoplaying cell whose stream JUST decrypted starts
+        // without the O(visible) walk. Skipped entirely mid-scroll (the scroll-settle hooks own that).
+        if !model.feedIsScrolling {
+            if snapshotApplied
+                || context.coordinator.autoplayRungMovedSinceLastResolve()
+                || context.coordinator.autoplayBeansStateChangedSinceLastResolve() {
+                context.coordinator.refreshAutoplay()
+            } else {
+                context.coordinator.autoplay.reconcileAttachments()
+            }
+        }
     }
 
     /// Tear down any live paint auto-scroll timer when SwiftUI removes the representable (the Stream surface left,
@@ -235,6 +256,8 @@ struct StreamGridView: UIViewRepresentable {
         coordinator.endPaintSweep()
         // SPINE RE-HOST: drop the scroll target so the model never forwards a spine drag into a torn-down grid.
         coordinator.model.attachGridScroller(nil)
+        // Tear down every autoplay player so none outlives the grid surface.
+        coordinator.autoplay.teardown()
     }
 
     // MARK: - Coordinator — owns the diffable data source + the delegate / prefetch / pinch hooks
@@ -246,6 +269,21 @@ struct StreamGridView: UIViewRepresentable {
         private var onFocus: (BlobID) -> Void
         private var dataSource: UICollectionViewDiffableDataSource<Section, Item>?
         private weak var collectionView: UICollectionView?
+
+        /// The grid's ≤2-slot muted-looping autoplay controller (owns the `AVPlayer`s, driven by the pure
+        /// `StreamAutoplayPolicy`). Lives on the Coordinator so it OUTLIVES cell reuse — players never leak on a
+        /// recycle. Its `model` is wired from `makeUIView` / `updateUIView` (both main-actor).
+        let autoplay = StreamAutoplayController()
+
+        /// The zoom rung `refreshAutoplay` last resolved the autoplay slots at, so a background-churn
+        /// `updateUIView` (a decrypt landing, the ~1 Hz ViewTime tick) does the cheap attach-only reconcile while
+        /// a real zoom-rung move does the full candidate walk. `nan` until the first resolve.
+        private var lastAutoplayRung: CGFloat = .nan
+
+        /// The `streamBeansHidden` state `refreshAutoplay` last resolved at. A flip (a one-up peek / Focus opening
+        /// or closing, or the spine expanding) re-runs the full resolve, so grid autoplay PAUSES while a
+        /// full-screen overlay is up (it has its own player) and RESUMES on return. `nil` until the first resolve.
+        private var lastBeansHiddenForAutoplay: Bool?
 
         /// The applied SECTIONS in order — each a (`Section`, ordered blob ids) pair, the Coordinator's own copy
         /// of the snapshot. `apply(_:animatingDifferences:)` commits asynchronously (the diff is computed off a
@@ -498,13 +536,13 @@ struct StreamGridView: UIViewRepresentable {
             cell.contentView.subviews.forEach { $0.removeFromSuperview() }
             if beansHidden {
                 cell.contentConfiguration = UIHostingConfiguration {
-                    StreamGridCellCore(entry: entry, model: model, isFeed: isFeed)
+                    StreamGridCellCore(entry: entry, model: model, autoplay: autoplay, isFeed: isFeed)
                         .id("\(entry.id.uuidString)-core")
                 }
                 .margins(.all, 0)
             } else {
                 cell.contentConfiguration = UIHostingConfiguration {
-                    StreamGridCellBody(entry: entry, model: model, isFeed: isFeed)
+                    StreamGridCellBody(entry: entry, model: model, autoplay: autoplay, isFeed: isFeed)
                         .id("\(entry.id.uuidString)-full")
                 }
                 .margins(.all, 0)
@@ -730,6 +768,7 @@ struct StreamGridView: UIViewRepresentable {
                 model.setFeedScrolling(false)
                 flushScrollPublish(scrollView)
                 publishVisibleBlocks(scrollView)
+                refreshAutoplay()   // resolve the ≤2 autoplay slots once the scroll has settled
                 #if DEBUG || MYCLICK_DEVELOPER
                 StreamScrollPerfProbe.shared.end()
                 #endif
@@ -740,9 +779,74 @@ struct StreamGridView: UIViewRepresentable {
             model.setFeedScrolling(false)
             flushScrollPublish(scrollView)
             publishVisibleBlocks(scrollView)
+            refreshAutoplay()   // resolve the ≤2 autoplay slots once the scroll has settled
             #if DEBUG || MYCLICK_DEVELOPER
             StreamScrollPerfProbe.shared.end()
             #endif
+        }
+
+        /// A cell left the screen — drop it from the autoplay slots immediately so its player tears down
+        /// ("pause anything scrolled off-screen"), without waiting for the scroll-settle resolve.
+        func collectionView(_ collectionView: UICollectionView,
+                            didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            guard let id = blobID(at: indexPath) else { return }
+            // Only pause it if it isn't STILL visible at another index path (a diffable move can fire an
+            // end-display for an id that remains on screen). Cheap membership check over the small visible set.
+            let stillVisible = collectionView.indexPathsForVisibleItems.contains { blobID(at: $0) == id && $0 != indexPath }
+            if !stillVisible { autoplay.cellWentOffScreen(id) }
+        }
+
+        // MARK: - Autoplay slot resolution (the ≤2 rolling cap driven by StreamAutoplayPolicy)
+
+        /// Resolve the autoplay slots from the CURRENT on-screen media cells + zoom zone, and reconcile the
+        /// players. Called on a scroll / zoom SETTLE + the first layout + an arrival (never per gesture tick).
+        func refreshAutoplay() {
+            guard let cv = collectionView else { return }
+            lastAutoplayRung = model.visibleRungPosition
+            lastBeansHiddenForAutoplay = model.streamBeansHidden
+            autoplay.updateCandidates(autoplayCandidates(in: cv), zoneActive: autoplayZoneActive(in: cv))
+        }
+
+        /// True once the zoom rung has moved since the last `refreshAutoplay` — the latch that lets a
+        /// background-churn `updateUIView` skip the candidate walk while a real zoom crossing re-resolves.
+        func autoplayRungMovedSinceLastResolve() -> Bool {
+            let r = model.visibleRungPosition
+            return lastAutoplayRung.isNaN || abs(r - lastAutoplayRung) > 0.0001
+        }
+
+        /// True once a one-up peek / Focus / expanded-spine flip happened since the last resolve — so the full
+        /// resolve re-runs and grid autoplay pauses (overlay up) or resumes (overlay down).
+        func autoplayBeansStateChangedSinceLastResolve() -> Bool {
+            lastBeansHiddenForAutoplay != model.streamBeansHidden
+        }
+
+        /// Whether the CURRENT zoom rung is an autoplay zone: FEED / NEAR-FEED only (<= 2 columns), and NO
+        /// full-screen overlay up. The tiny-thumb matrix (>= 3 columns) never autoplays — pointless at that size
+        /// + a decoder / battery bonfire (Carl's rule); and while a one-up peek / Focus is open (`streamBeansHidden`)
+        /// the grid autoplay stands down (the one-up owns playback). Reads the SAME `StreamLayoutEstimate.columns`
+        /// the layout + spine read.
+        private func autoplayZoneActive(in cv: UICollectionView) -> Bool {
+            guard !model.streamBeansHidden else { return false }
+            let width = cv.bounds.width - cv.adjustedContentInset.left - cv.adjustedContentInset.right
+            let cols = StreamLayoutEstimate.columns(feedWidth: max(1, width), rungPosition: model.visibleRungPosition)
+            return cols <= 2
+        }
+
+        /// The on-screen MEDIA cells (video / Live) with visibility = the fraction of the cell on screen. Feed
+        /// order (index-path ascending) is preserved, so `StreamAutoplayPolicy`'s stable tie-break IS feed order.
+        private func autoplayCandidates(in cv: UICollectionView) -> [StreamAutoplayPolicy.Candidate<BlobID>] {
+            let visible = CGRect(origin: cv.contentOffset, size: cv.bounds.size)
+            var out: [StreamAutoplayPolicy.Candidate<BlobID>] = []
+            for ip in cv.indexPathsForVisibleItems.sorted() {
+                guard let id = blobID(at: ip) else { continue }
+                let mode = model.cellCaptureMode(id)
+                guard mode == .video || mode == .live else { continue }
+                guard let attr = cv.layoutAttributesForItem(at: ip), attr.frame.height > 0 else { continue }
+                let inter = attr.frame.intersection(visible)
+                let frac = inter.isNull ? 0 : max(0, inter.height) / attr.frame.height
+                out.append(.init(id: id, visibility: min(1, frac)))
+            }
+            return out
         }
 
         /// FEED → THUMB (the auto-track half). Maps the collection view's live scroll offset onto the spine's
@@ -1673,6 +1777,9 @@ struct StreamGridView: UIViewRepresentable {
 struct StreamGridCellCore: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
+    /// The grid's ≤2-slot autoplay controller (owned by the Coordinator). Drives muted looping motion + the
+    /// tap-to-play affordance for a video / Live cell; unused for a still photo.
+    @ObservedObject var autoplay: StreamAutoplayController
     /// Feed level (1-up big photo) vs a zoomed-out thumb. Captured at cell-config time (see header comment).
     var isFeed: Bool = true
 
@@ -1693,7 +1800,16 @@ struct StreamGridCellCore: View {
                 .overlay(
                     Group {
                         if model.bytesEncrypted {
-                            StreamProtectedMediaContent(model: model, id: entry.id, big: isFeed)
+                            // Motion media (video / Live) routes through the autoplay surface — muted looping in
+                            // its ≤2-slot, a static thumbnail + tap-to-play otherwise. Stills keep the plain
+                            // protected-media path.
+                            let mode = model.cellCaptureMode(entry.id)
+                            if mode == .video || mode == .live {
+                                StreamGridAutoplayMedia(model: model, autoplay: autoplay,
+                                                        id: entry.id, isFeed: isFeed)
+                            } else {
+                                StreamProtectedMediaContent(model: model, id: entry.id, big: isFeed)
+                            }
                         } else {
                             ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
                         }
@@ -1714,14 +1830,10 @@ struct StreamGridCellCore: View {
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
-            // LIVE — a CENTRE press-and-hold-to-play ring (the Live concentric rings wrapped in a racing ring),
-            // shown INSTEAD of a video's play/pause. Video keeps its existing centre play/pause inside
-            // `StreamProtectedMediaContent`; a photo shows neither. (Dormant until a Stream Live media-kind
-            // lands — see `StreamViewModel.livePhotoBlobIDs`.)
-            if model.cellCaptureMode(entry.id) == .live {
-                StreamLiveHoldRing(size: isFeed ? 64 : 40)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            // MOTION AFFORDANCE — the centre play glyph (video) / Live rings (Live) and the muted looping
+            // autoplay now live INSIDE `StreamGridAutoplayMedia` (the media overlay above), so the dormant
+            // press-and-hold `StreamLiveHoldRing` is no longer mounted here. The tap-to-play button is a
+            // `UIControl`, so the grid's single-tap yields to it exactly as it does for the heart / eye below.
 
             // STATE CUES — MIRROR THE ONE-UP VIEW (Task 2): the heart (or the unseen "new" dot that shares its
             // slot) on the RIGHT edge vertically centred, and the always-present hide/unhide toggle on the LEFT
@@ -1801,10 +1913,11 @@ private struct StreamGridCellMetadataBean: View {
 struct StreamGridCellBody: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
+    @ObservedObject var autoplay: StreamAutoplayController
     var isFeed: Bool = true
 
     var body: some View {
-        StreamGridCellCore(entry: entry, model: model, isFeed: isFeed)
+        StreamGridCellCore(entry: entry, model: model, autoplay: autoplay, isFeed: isFeed)
             .overlay {
                 if isFeed {
                     // The metadata bean sits at the very bottom edge — the retired bottom info bar no longer
