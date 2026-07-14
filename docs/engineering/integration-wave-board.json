@@ -1433,17 +1433,22 @@
           "featureBranch": "feat/flow-allowance",
           "base": "staging",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "On device test",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-flow-allowance",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "CUTOVER EXECUTED 2026-07-14 (rebased onto integ 83c3b61c, pushed 0dd37d21). Server-side R2 migration LIVE on staging + VERIFIED. Applied: 0074/0075/0076/0077. Deployed: stream-blob-url v8 (verify_jwt=true, 401-gated confirmed) + stream-blob-shred (verify_jwt=false). Verified: Phase0 R2 creds (PUT/GET/DEL round-trip), Phase2 shred drain END-TO-END (both secret stores MATCH -> shred 200/r2 204 -> reconcile deleted_at=true), Phase3 meter (2 rows/2 debits/2000B). PENDING: device round-trip (publish->R2->deliver->decrypt->retract->meter) on Carl's return, THEN merge to integ on his go. HEADS-UP: v8 upload contract changed (upload_url not token) -> the OLD dev client's UPLOAD breaks until the feat/flow-allowance build installs; old staging stream_blob rows (Supabase-Storage objects) are un-deliverable via v8, so publish a FRESH photo for the test. Device method (dev TestFlight vs plugged-in install) = Carl's pick. Full review: scratchpad/MORNING_REVIEW.md.",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ/light-table-wave-july via PR #777 (merge commit 759636ee) on 2026-07-14. R2 blob-storage migration (ADR-0041) + Flow meter (ADR-0042): pre-signed R2 byte plane, crypto-shred re-route, delivery meter, migrations 0074-0077 + homed 0039-0051. Device-tested on CHM build 1754 (cross-account publish->R2->deliver->decrypt); staging cutover LIVE+verified (v8 stream-blob-url + stream-blob-shred deployed, shred drain proven end-to-end). Help-contract gate passed via help-impact:none exemption (backend-only, no user-visible change). OWED at integ->staging->main promotion: PROD R2 config (CORS optional, lifecycle) + STREAM_SHRED_SECRET (Vault+edge) + v8/shred deploy on prod + privacy sign-off. Phase-4 docs (DPIA/what-we-store sub-processor line, data-model note) drafted in scratchpad/MORNING_REVIEW.md for main.",
+          "onDeviceBuild": "Unknown",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_flow-allowance.md",
-          "build": "1754"
+          "build": "1754",
+          "pr": 777,
+          "prs": [
+            777
+          ],
+          "mergedAtSha": "759636ee"
         },
         {
           "label": "AF",
@@ -1493,7 +1498,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3274d97e",
+      "tip": "581a064e",
       "deviceBuild": null
     }
   ],
