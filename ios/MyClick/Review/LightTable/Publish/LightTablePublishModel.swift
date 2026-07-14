@@ -1379,9 +1379,9 @@ final class LightTablePublishModel: ObservableObject {
             }
         }
 
-        // A video that can't be shared as-is (a Live aggregate, an unfinished render, or a clip still over the
-        // byte cap after trimming). HONEST — never "the upload didn't finish", which would be a lie: nothing was
-        // wrong with the connection. The full video is safe; only the shareable copy was refused.
+        // A video that can't be shared as-is (an unfinished render, or a clip still over the byte cap after
+        // trimming). HONEST — never "the upload didn't finish", which would be a lie: nothing was wrong with the
+        // connection. The full video is safe; only the shareable copy was refused.
         if let store = resolved as? StoreError, case .streamVideoPublicationBlocked = store {
             return (title: isMyPhotos ? "Couldn't save" : "Can't share this video",
                     message: isMyPhotos
@@ -1389,6 +1389,32 @@ final class LightTablePublishModel: ObservableObject {
                         : "myClick couldn't prepare this video to share to \(destination). Your full video is safe on the Light Table.",
                     technicalDetail: String(describing: store),
                     shortSummary: "can't share this video")
+        }
+
+        // A LIVE PHOTO whose pair can't be shared as-is. Live sharing now works — so this is NEVER a blanket
+        // "Live Photos can't be shared" (that would be false), NEVER the video copy above (nothing is wrong with
+        // the video), and NEVER "the upload didn't finish" (nothing was on the wire). Two honest, Live-specific
+        // reasons: one half of the pair is missing (an incomplete Live), or the photo + motion together are
+        // larger than a Stream can carry. Either way the original Live Photo is untouched on the Light Table.
+        if let store = resolved as? StoreError {
+            switch store {
+            case .streamLiveAggregateIncomplete:
+                return (title: isMyPhotos ? "Couldn't save" : "Can't share this Live Photo",
+                        message: isMyPhotos
+                            ? "myClick couldn't save this Live Photo to Apple Photos. Nothing was written."
+                            : "This Live Photo is missing part of its pair, so myClick can't share it to \(destination). Your Live Photo is safe on the Light Table.",
+                        technicalDetail: String(describing: store),
+                        shortSummary: "can't share this Live Photo")
+            case .streamLiveAggregateOverBudget:
+                return (title: isMyPhotos ? "Couldn't save" : "This Live Photo is too big to share",
+                        message: isMyPhotos
+                            ? "myClick couldn't save this Live Photo to Apple Photos. Nothing was written."
+                            : "This Live Photo's photo and motion together are larger than a Stream can carry, so it can't be shared to \(destination). Your Live Photo is safe on the Light Table.",
+                        technicalDetail: String(describing: store),
+                        shortSummary: "Live Photo too big to share")
+            default:
+                break
+            }
         }
 
         let fallbackMessage = isMyPhotos
