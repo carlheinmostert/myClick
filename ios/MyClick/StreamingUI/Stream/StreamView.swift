@@ -11,10 +11,21 @@ struct StreamProtectedMediaContent: View {
     /// swallows its own tap (X13).
     var opensOneUpOnBackgroundTap: Bool = false
     var onOpenOneUp: (() -> Void)? = nil
+    /// A LIVE Photo carries BOTH a still (its key photo, in `decryptedImages`) AND a paired movie (in
+    /// `decryptedVideoURLs`). By default the still wins, so a Live reads as a flat photo. In ONE-UP we set this
+    /// so a Live offers the SAME play affordance as a video — playing the paired movie (with audio on the
+    /// explicit play tap) through `StreamProtectedVideoSurface` — instead of a motionless still. Left false
+    /// everywhere the still is the right poster (the grid handles Live motion via its autoplay surface).
+    var livePrefersMotion: Bool = false
 
     var body: some View {
         Group {
-            if let image = model.decryptedImage(id) {
+            if livePrefersMotion, model.isLivePhotoBlob(id), let movieURL = model.decryptedVideoURL(id) {
+                // LIVE in one-up — the same play/pause affordance a video gets (audio only on the explicit play).
+                StreamProtectedVideoSurface(url: movieURL, big: big,
+                                            opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
+                                            onOpenOneUp: onOpenOneUp)
+            } else if let image = model.decryptedImage(id) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let movieURL = model.decryptedVideoURL(id) {
                 StreamProtectedVideoSurface(url: movieURL, big: big,
@@ -2443,7 +2454,9 @@ private struct StreamPeekOverlay: View {
     private func photoLayer(aperture: CGSize) -> some View {
         let frame = feedFrame(for: liveID, in: aperture)
         if model.decryptedImage(liveID) != nil || model.decryptedVideoURL(liveID) != nil {
-            StreamProtectedMediaContent(model: model, id: liveID, big: true)
+            // ONE-UP — a Live Photo gets the same play affordance as a video (`livePrefersMotion`), so its
+            // paired movie is playable here (audio on the explicit play), not just a motionless still.
+            StreamProtectedMediaContent(model: model, id: liveID, big: true, livePrefersMotion: true)
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
