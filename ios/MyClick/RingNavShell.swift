@@ -869,7 +869,7 @@ struct RingNavShell: View {
 //   - TOP lobe: a DESTINATION glyph (camera = SF "camera", light table = SF "rectangle.stack"), at 18pt
 //     (#15 — enlarged with the wider tab). The STREAM destination is special-cased (#F11): instead of an SF
 //     Symbol it draws a bare monochrome MATRIX-WATERFALL glyph (`StreamMatrixGlyph`) — vertical columns of
-//     glyph-strokes with a bright head fading to a tail, in the SAME light ink as `MatrixBackdrop` (white
+//     glyph-strokes with a bright head fading to a tail, in the SAME light streaming ink (white
 //     head / grey tail, never green; single-accent per the app monochrome rule), thinned to ~3 columns at
 //     nav size so it reads as the Stream's falling-glyph identity. The icon says WHERE the handle takes you.
 //   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
@@ -1118,15 +1118,15 @@ struct PeanutHandle: View {
 // MARK: - StreamMatrixGlyph — the Stream destination's animated matrix-waterfall glyph (#F11 / #F11b)
 //
 // A bare, monochrome matrix-waterfall mark that stands in for the Stream in the handle's top lobe, replacing
-// the old `wave.3.up` SF Symbol. It echoes the Stream surface's own falling-glyph identity (`MatrixBackdrop`):
+// the old `wave.3.up` SF Symbol. It gives the Stream destination a distinct falling-glyph identity:
 // a few vertical columns of stacked glyph-strokes, each with a BRIGHT head fading down into a dim tail. It
-// uses the SAME light ink as the backdrop — a white head fading to grey (`StreamingTheme.Palette.lit` /
+// uses the light streaming ink — a white head fading to grey (`StreamingTheme.Palette.lit` /
 // `.inkFaint`), NEVER green (single-accent per the app monochrome rule). At nav size it is deliberately
 // THINNED to ~3 columns so the waterfall reads clearly in the ~18pt lobe box rather than turning to mush.
 //
-// #F11b — ANIMATED. The glyph is now a LIVE, miniature reference to the Stream's `MatrixBackdrop`: when
-// `active` is true the head of each column streams DOWNWARD and recycles from the top, the same fall law
-// `MatrixColumn` uses (head progress = (t/period + phase) mod 1, trailing cells fading behind it). The
+// #F11b — ANIMATED. The glyph is a LIVE, miniature falling-glyph waterfall: when
+// `active` is true the head of each column streams DOWNWARD and recycles from the top, on a simple fall law
+// (head progress = (t/period + phase) mod 1, trailing cells fading behind it). The
 // clock is a single shared `TimelineView(.animation)`, mounted ONLY while `active` is true — when the
 // handle is off-screen (`visible` false) the caller flips `active` false and the whole `TimelineView` tears
 // down, so the animated nav glyph never animates off-screen and never tanks the battery. When inactive a
@@ -1134,12 +1134,12 @@ struct PeanutHandle: View {
 // per-frame cost. The glyph fills whatever frame it is given; the ring handle gives it a tall rectangle.
 private struct StreamMatrixGlyph: View {
     /// Whether the waterfall animates. Tie to the handle's `visible` flag at the call site so the
-    /// `TimelineView(.animation)` clock only runs while the handle is on-screen. Matches `MatrixBackdrop`'s
-    /// `active` discipline — when false, a single static frame is drawn (one draw, no clock, no battery).
+    /// `TimelineView(.animation)` clock only runs while the handle is on-screen. When false, a single
+    /// static frame is drawn (one draw, no clock, no battery).
     var active: Bool = true
 
     /// Number of vertical columns. Thinned to 3 at nav size so the falling-glyph shape stays legible in the
-    /// small lobe box (the full `MatrixBackdrop` uses ~14 across a whole screen).
+    /// small lobe box (a full-screen glyph rain would use far more across a whole screen).
     private let columnCount = 3
     /// Dot cells per column, mirroring the canvas mock's dense rain columns.
     private let cellsPerColumn = 12
@@ -1161,7 +1161,7 @@ private struct StreamMatrixGlyph: View {
                 canvas(now: 0)
             }
         }
-        .drawingGroup()             // composite off the main render tree (GPU, cheap) — same trick as MatrixBackdrop
+        .drawingGroup()             // composite off the main render tree (GPU, cheap)
         .allowsHitTesting(false)    // purely decorative — never intercepts the handle's tap
         .accessibilityHidden(true)
     }

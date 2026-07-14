@@ -6,7 +6,7 @@ import Foundation
 // Device Fail @1595 + recording 2026-07-11 10:10: Stream feed scroll feels jittery on slow finger drags —
 // the same class of problem as X12 Hub scroll (decorative clocks + SwiftUI invalidation starving
 // `UIScrollView`). On Stream the grid path compounded it:
-//   1. `MatrixBackdrop` mounted a live `TimelineView(.animation)` behind the feed during scroll.
+//   1. A live `TimelineView(.animation)` streaming backdrop mounted behind the feed during scroll (since removed).
 //   2. The re-hosted spine called `expandSpine()` on every `gridScrollFraction` auto-track tick (~120 Hz),
 //      re-arming width animations + ring-nav / bean-hide publishes while the collection view was still moving.
 //   3. `scrollViewDidScroll` walked every section's `layoutAttributesForItem` to publish ViewTime block
@@ -19,12 +19,6 @@ import Foundation
 // layout walks until deceleration end. Testable without SwiftUI hosting.
 
 enum StreamScrollDecorationPolicy {
-    /// Whether the live Matrix rain backdrop should run its animation clock. Frozen (static frame) while
-    /// the feed scrolls so `TimelineView` never competes with `UICollectionView` / `ScrollView` panning.
-    static func matrixBackdropAnimates(sceneActive: Bool, feedIsScrolling: Bool) -> Bool {
-        sceneActive && !feedIsScrolling
-    }
-
     /// Whether `scrollViewDidScroll` should run the visible-block union pass (ViewTime area shares + measured
     /// spine mark heights). Deferred during active scroll; flushed on drag/deceleration end.
     static func publishesVisibleBlocksWhileScrolling() -> Bool { false }

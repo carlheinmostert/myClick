@@ -443,12 +443,22 @@ enum MatrixFlowPainter {
     /// The glyph alphabet: katakana + digits/hex.
     static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
 
+    /// A tiny deterministic splitmix-style hash of (seed, index) → stable per-row variation, independent of
+    /// `Hashable`'s per-process randomised seed (so the rain looks identical run-to-run). Moved here from the
+    /// removed Stream `MatrixBackdrop`, which previously shared it.
+    static func hash(seed: Int, index: Int) -> UInt64 {
+        var z = UInt64(bitPattern: Int64(seed)) &+ (UInt64(bitPattern: Int64(index)) &* 0x9E3779B97F4A7C15)
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+
     static func enumerateGlyphs(size: CGSize,
                                 now: TimeInterval,
                                 seed: Int,
                                 maxOpacity: Double,
                                 body: (_ x: CGFloat, _ y: CGFloat, _ alpha: Double, _ symbolIndex: Int) -> Void) {
-        let surface = MatrixField.hash(seed: seed, index: 0)
+        let surface = hash(seed: seed, index: 0)
         let timeOffset = Double(surface % 10000) / 37.0
         let speedScale = 0.65 + Double((surface >> 12) % 70) / 100.0
         let rowCount = rows + Int((surface >> 20) % 3)
@@ -458,7 +468,7 @@ enum MatrixFlowPainter {
         let cols = Int(size.width / cell) + tail + 2
 
         for r in 0..<rowCount {
-            let rowHash = MatrixField.hash(seed: seed, index: r + 1)
+            let rowHash = hash(seed: seed, index: r + 1)
             let speed = matrixSpeed * speedScale * (0.75 + Double(rowHash % 500) / 1000.0)
             let phase = Double(rowHash % 10000) / 10.0 + Double(r) * 7.1
             let headPx = ((effectiveNow * speed) + phase * Double(cell))
