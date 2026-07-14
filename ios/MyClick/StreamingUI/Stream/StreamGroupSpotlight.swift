@@ -23,13 +23,13 @@ enum StreamGroupSpotlight {
     // MARK: Dials (Carl tunes these on real data — single home)
 
     /// How far a NON-current-group photo dims — a MULTIPLIER folded onto the cell's existing opacity (never a
-    /// replacement). 1.0 would be no dim; 0.0 would vanish. 0.30 leaves receded photos clearly present but plainly
-    /// subordinate to the lit group.
-    static let dimmedOpacity: Double = 0.30
+    /// replacement). 1.0 would be no dim; 0.0 would vanish. 0.60 is a GENTLE mute — receded photos stay clearly
+    /// present and readable while browsing, plainly subordinate to the lit group but not pushed toward near-black.
+    static let dimmedOpacity: Double = 0.60
 
-    /// How far a NON-current-group photo desaturates. 1.0 is full colour; 0.0 is greyscale. 0.15 drains most of the
-    /// colour so the receded band reads as "context", not "content", while staying recognisable.
-    static let dimmedSaturation: Double = 0.15
+    /// How far a NON-current-group photo desaturates. 1.0 is full colour; 0.0 is greyscale. 0.50 softly mutes the
+    /// colour so the receded band reads as "context", not "content", while the photos stay obviously colour images.
+    static let dimmedSaturation: Double = 0.50
 
     /// The subtle lift the CURRENT group gets so the spotlight is felt, not merely inferred from the surrounding
     /// dimming. 1.03 is a ~3% swell — enough to register, small enough not to disturb the grid rhythm.

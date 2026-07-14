@@ -54,8 +54,8 @@ final class StreamGroupSpotlightTests: XCTestCase {
     }
 
     func test_recedeDesaturatesTowardGreyWithoutFullyDraining() {
-        // Desaturation is the second recede channel (there is NO colour tint and NO blur — house rules). It drains
-        // most of the colour but stays in the valid [0, 1) range so the receded photo is recognisable, not greyed out.
+        // Desaturation is the second recede channel (there is NO colour tint and NO blur — house rules). It softly
+        // mutes the colour but stays in the valid [0, 1) range so the receded photo stays an obvious colour image.
         XCTAssertGreaterThanOrEqual(StreamGroupSpotlight.dimmedSaturation, 0.0)
         XCTAssertLessThan(StreamGroupSpotlight.dimmedSaturation, 1.0, "recede must actually desaturate")
     }
