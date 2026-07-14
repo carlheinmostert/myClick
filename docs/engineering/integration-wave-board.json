@@ -1196,8 +1196,8 @@
             {
               "id": "X66",
               "text": "",
-              "status": "To test",
-              "notes": "build 1708 — status chip '10 / 10' stays one line"
+              "status": "Pass",
+              "notes": "build 1708 — Carl device-confirmed"
             },
             {
               "id": "X62",
@@ -1461,7 +1461,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "915a0329",
+      "tip": "b2a84678",
       "deviceBuild": null
     }
   ],
