@@ -1221,7 +1221,7 @@
               "id": "X61",
               "text": "",
               "status": "To test",
-              "notes": "build 1708 — received video develops to Apple Photos"
+              "notes": "build 1708 — parked, needs 2-phone receive rig"
             },
             {
               "id": "X71",
@@ -1461,7 +1461,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "35b0cc0b",
+      "tip": "292351fa",
       "deviceBuild": null
     }
   ],
