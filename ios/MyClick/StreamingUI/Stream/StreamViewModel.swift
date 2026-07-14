@@ -642,6 +642,11 @@ final class StreamViewModel: ObservableObject {
     /// re-shuffled by a background arrival. Captures over the FULL loaded feed (scope filters still apply on top
     /// in `displayFiltered`, so a sticky id whose Click is later hidden still drops correctly).
     func captureUnseenStickySet() {
+        // Never snapshot an UNLOADED feed. The `unseenFilterOn` didSet fires while `init` seeds the persisted
+        // value — before `load()` populates `entries` — so without this guard a relaunch into a persisted-on
+        // filter would pin an empty set and lose the fail-closed (nil) contract. Skipping the empty case keeps
+        // the sticky set nil (⇒ pure `isUnseen`) until there is a real feed to capture at a genuine entry.
+        guard !entries.isEmpty else { return }
         unseenStickySet = Set(entries.filter { isUnseen($0.id) }.map { $0.id })
     }
 
