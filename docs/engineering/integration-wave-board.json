@@ -1458,6 +1458,21 @@
           },
           "notes": "",
           "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "AG",
+          "featureBranch": "feat/live-photo-stream-publish",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-live-photo-stream-publish",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -1476,7 +1491,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dabda635",
+      "tip": "8ff36d3f",
       "deviceBuild": null
     }
   ],
