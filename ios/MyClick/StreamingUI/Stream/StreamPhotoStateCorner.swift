@@ -125,7 +125,11 @@ struct StreamPhotoStateCorner: View {
 
     /// EDGE placement — ONE control pinned to a vertically-centred screen edge (the grid cell mirrors the one-up
     /// view). The control fills the cell and aligns to its edge so it sits mid-height, exactly like the one-up
-    /// `StreamHeartHUD` / `StreamHideHUD`. The eye only appears while the photo is hidden (its unhide affordance).
+    /// `StreamHeartHUD` / `StreamHideHUD`.
+    ///   • `.trailing` — the heart (or the unseen dot that shares its slot).
+    ///   • `.leading` — at FEED level, the ALWAYS-present full hide/unhide toggle (the SAME `HideButton` the one-up
+    ///     mounts): a tap HIDES a visible photo, UNHIDES a hidden one, so a photo can be hidden straight from the
+    ///     grid. On a zoomed-out THUMB it stays the compact non-interactive cue, shown only while the photo is hidden.
     @ViewBuilder private func edgeContent(_ edge: StreamStateEdge) -> some View {
         switch edge {
         case .trailing:
@@ -133,7 +137,19 @@ struct StreamPhotoStateCorner: View {
                 .padding(.trailing, edgeInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         case .leading:
-            if state == .hidden {
+            if isFeed {
+                // ALWAYS-present full hide/unhide toggle — the SAME `HideButton` the one-up view mounts (via
+                // `StreamHideHUD` at `.screenLeadingCenter`), so a visible photo can be HIDDEN (or a hidden one
+                // UNHIDDEN) straight from the grid. Its own `Button`/`UIControl`, so the grid's single-tap
+                // arbitration yields (the tap toggles hide, it does NOT open one-up). Left edge, vertically centred.
+                HideButton(hidden: model.isPhotoHidden(id)) {
+                    if model.isPhotoHidden(id) { model.unhidePhoto(id) } else { model.hidePhoto(id) }
+                }
+                .padding(.leading, edgeInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
+            } else if state == .hidden {
+                // Zoomed-out thumb: compact non-interactive unhide cue, only while hidden (unchanged).
                 eye
                     .padding(.leading, edgeInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
