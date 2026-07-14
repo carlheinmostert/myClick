@@ -268,6 +268,10 @@ struct LightTableView: View {
     @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
     /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the centred Live plate.
     @StateObject private var stripLiveAperture = LivePhotoApertureController()
+    /// X34 — the band Live key-photo SCRUBBER's real player (an `AVPlayer` over the decrypted obscured render
+    /// movie), mirroring `stripVideoSurface`. Backs the band scrubber's true duration + play-head + play button.
+    /// Separate from `stripLiveAperture` (which stays the X5 press-and-hold motion preview).
+    @StateObject private var stripLiveScrubSurface = EmbeddedRenderMovieController()
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1528,6 +1532,7 @@ var body: some View {
                 session.setSurfaceActive(false)
                 stripVideoSurface.tearDown()
                 stripLiveAperture.tearDown()
+                stripLiveScrubSurface.tearDown()
             }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
@@ -2463,7 +2468,7 @@ var body: some View {
             case .video:
                 BandVideoPlaybackRow(controller: stripVideoSurface)
             case .live:
-                BandLivePlaybackRow(frameID: frame.id, session: session, aperture: stripLiveAperture,
+                BandLivePlaybackRow(frameID: frame.id, session: session, controller: stripLiveScrubSurface,
                                     currentTimeSeconds: frame.keyPhotoTimeSeconds,
                                     isFullResShutter: frame.keyPhotoIsFullResShutter)
             }
@@ -2495,14 +2500,36 @@ var body: some View {
         }
     }
 
-    /// Prefetch paired Live resources for the centred Live plate (X5). Torn down when paging / loupe / leave.
+    /// Prefetch paired Live resources for the centred Live plate (X5) AND load the band key-photo scrubber's real
+    /// player (X34). Both torn down when paging / loupe / leave.
     private func syncStripLiveAperture() {
         guard inspecting == nil, let frame = centredLivePhotoFrame else {
             stripLiveAperture.tearDown()
+            stripLiveScrubSurface.tearDown()
             return
         }
         stripLiveAperture.prepare(frameID: frame.id, session: session,
                                   placeholderImage: frame.displayRender)
+        // X34 — back the band Live scrubber with a real `EmbeddedRenderMovieController` over the obscured render
+        // movie (same off-main decrypt as `syncStripEmbeddedVideo`), so the bar spans the movie's true duration
+        // and the play button sweeps a real play-head. Restored at the frame's current key time. Loud on failure.
+        if stripLiveScrubSurface.loadedFrameID != frame.id || !stripLiveScrubSurface.isReady {
+            let id = frame.id
+            let restore = frame.keyPhotoTimeSeconds ?? 0
+            Task { @MainActor in
+                do {
+                    let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                    guard inspecting == nil, centredLivePhotoFrame?.id == id else {
+                        try? FileManager.default.removeItem(at: url)
+                        return
+                    }
+                    stripLiveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+                } catch {
+                    stripLiveScrubSurface.tearDown()
+                    print("[LightTable] band live scrub: could not decrypt render movie for \(id): \(error)")
+                }
+            }
+        }
     }
 
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
@@ -3153,6 +3180,7 @@ var body: some View {
         commitPendingShred()
         stripVideoSurface.tearDown()
         stripLiveAperture.tearDown()
+        stripLiveScrubSurface.tearDown()
         inspecting = frame
     }
 

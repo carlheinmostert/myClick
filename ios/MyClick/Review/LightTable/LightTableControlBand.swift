@@ -298,60 +298,51 @@ struct BandVideoPlaybackRow: View {
     }
 }
 
-/// Live-Photo playback row: play/pause drives the in-aperture motion preview (`LivePhotoApertureController`);
-/// the full-width scrubber picks the KEY PHOTO time on the obscured render movie (`session.setKeyPhoto`) — the
-/// same key-photo scrub the loupe uses, never the sealed original. Play/pause is disabled until the paired
-/// preview resources are ready.
+/// Live-Photo playback row (X34): backed by a REAL `EmbeddedRenderMovieController` (an `AVPlayer` over the
+/// decrypted obscured render movie), EXACTLY like `BandVideoPlaybackRow`. The bar range is the movie's TRUE
+/// duration and the play/pause button drives the same controller, so pressing play SWEEPS the bar across the real
+/// ~1.5s timeline (no more `@State duration = 1` placeholder with a silent `try?` fallback). The full-width
+/// scrubber still picks the KEY PHOTO time on the obscured render movie (`session.setKeyPhoto`, on scrub-END) —
+/// never the sealed original. The X5 press-and-hold `PHLivePhotoView` motion preview stays a SEPARATE Apple-style
+/// tactile preview on `stripLiveAperture`; only this scrubber + its play button ride the AVPlayer controller.
+/// Disabled until the render movie is loaded (honest — never a fake transport).
 struct BandLivePlaybackRow: View {
     let frameID: UUID
     let session: LightTableSession
-    @ObservedObject var aperture: LivePhotoApertureController
+    @ObservedObject var controller: EmbeddedRenderMovieController
     let currentTimeSeconds: Double?
     let isFullResShutter: Bool
 
     @State private var scrub: Double = 0
-    @State private var duration: Double = 1
     @State private var isScrubbing = false
-
-    private var apertureReady: Bool { aperture.isReady && aperture.loadedFrameID == frameID }
 
     var body: some View {
         HStack(spacing: 10) {
-            BandPlayPauseButton(isPlaying: aperture.isPlaying, surface: .strip,
-                                onToggle: { aperture.setPressing(!aperture.isPlaying) })
-                .disabled(!apertureReady)
-                .opacity(apertureReady ? 1 : 0.5)
+            BandPlayPauseButton(isPlaying: controller.isPlaying, surface: .strip,
+                                onToggle: { controller.togglePlayPause() })
+                .disabled(!controller.isReady)
+                .opacity(controller.isReady ? 1 : 0.5)
             ExclusiveScrubSlider(
                 value: $scrub,
-                range: 0...max(duration, 0.01),
+                range: 0...max(controller.durationSeconds, 0.01),
                 onEditingChanged: { editing in
                     isScrubbing = editing
+                    controller.setScrubbing(editing)
+                    // Live addition: commit the picked movie time as the key photo on scrub-END only.
                     if !editing { _ = session.setKeyPhoto(id: frameID, timeSeconds: scrub) }
-                })
+                },
+                onValueChanged: { controller.seek(to: $0) })
                 .frame(height: 30)
                 .accessibilityIdentifier("lt-band-live-scrub")
         }
-        .onAppear {
-            scrub = currentTimeSeconds ?? 0
-            loadDuration()
-        }
-        .onChange(of: currentTimeSeconds) { _, new in if !isScrubbing { scrub = new ?? 0 } }
-        .onChange(of: frameID) { _, _ in
-            scrub = currentTimeSeconds ?? 0
-            duration = 1
-            loadDuration()
-        }
-    }
-
-    private func loadDuration() {
-        guard let url = try? session.renderMovieTempFileURL(for: frameID) else { return }
-        let asset = AVURLAsset(url: url)
-        Task {
-            defer { try? FileManager.default.removeItem(at: url) }
-            if let d = try? await asset.load(.duration) {
-                let seconds = CMTimeGetSeconds(d)
-                await MainActor.run { if seconds.isFinite, seconds > 0 { duration = seconds } }
-            }
+        .onAppear { scrub = currentTimeSeconds ?? controller.currentSeconds }
+        // Follow the real play-head (and the settled restored key position) unless the finger owns the scrub.
+        .onChange(of: controller.currentSeconds) { _, s in if !isScrubbing { scrub = s } }
+        // A fresh render movie loaded (paged to a new Live frame): snap the bar to that frame's key.
+        .onChange(of: controller.loadedFrameID) { _, _ in scrub = currentTimeSeconds ?? 0 }
+        // Reflect an external pick change (shutter restore) while idle; never mid-scrub / mid-play.
+        .onChange(of: currentTimeSeconds) { _, new in
+            if !isScrubbing, !controller.isPlaying { scrub = new ?? 0 }
         }
     }
 }
