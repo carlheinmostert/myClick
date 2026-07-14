@@ -428,16 +428,22 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     }
 
     func test_spineMarks_zoomedOut_projectBucketMax_notAverage() async throws {
-        // Two photos in the SAME day bucket: one heavily viewed (100s), one unseen (0s). Build 1023 — the
-        // Day-zoom mark must be the MAX (100s, the hottest member), NOT the average (50s) or the sum (100s).
-        // MAX so a single heavily-viewed photo glows full red rather than being washed out by dilution.
+        // Two photos in the SAME day bucket: one more viewed (10s), one unseen (0s). Build 1023 — the Day-zoom
+        // mark must be the MAX (10s, the hottest member), NOT the average (5s). MAX so a single heavily-viewed
+        // photo glows full red rather than being washed out by dilution.
+        //
+        // AF13: the bucket now maxes EFFECTIVE heat, not raw dwell. `hot`'s 10s stays BELOW the keep threshold
+        // (so it is NOT effectively-loved and passes through as raw dwell) — this keeps THIS test purely about
+        // MAX-vs-average; the love cap (loved ⇒ pinned to the keep threshold) is covered by its own AF13 tests.
         let click = UUID()
         let hot = UUID(), cold = UUID()
         let cache = try makeCache()
+        XCTAssertLessThan(10.0, StreamSettings.keepThresholdSeconds,
+                          "precondition: hot's dwell is below the keep threshold, so it is not love-capped here")
         for id in [hot, cold] {
             try cache.store(blobID: id, displayJPEG: bytes(0xE1), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
-        try cache.addViewTime(hot, delta: 100)
+        try cache.addViewTime(hot, delta: 10)
         // cold stays at 0
         // Both within the same day so they share one Day bucket.
         let base = Date(timeIntervalSince1970: 1_700_000_000)   // a fixed instant
@@ -453,9 +459,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
         let marks = vm.spineMarks
         XCTAssertEqual(marks.count, 1, "the two same-day photos collapse onto one Day-bucket mark")
-        XCTAssertEqual(marks.first?.viewTime ?? -1, 100, accuracy: 1e-9,
-                       "the bucket mark is the MAX (100, the hottest member), not the average (50)")
-        XCTAssertEqual(vm.spinePeak, 100, accuracy: 1e-9, "the zoomed-out peak is the highest bucket max")
+        XCTAssertEqual(marks.first?.viewTime ?? -1, 10, accuracy: 1e-9,
+                       "the bucket mark is the MAX (10, the hottest member), not the average (5)")
+        XCTAssertEqual(vm.spinePeak, 10, accuracy: 1e-9, "the zoomed-out peak is the highest bucket max")
         XCTAssertEqual(marks.first?.memberCount, 2, "the bucket mark carries its photo count (Item 8 sizing)")
     }
 
