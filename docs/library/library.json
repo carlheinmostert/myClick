@@ -586,6 +586,11 @@
           "desc": "Atomic live-aggregate wire schema (new media-kind) to share a Live Photo to a Click and receive a real tap-and-hold Live Photo — one still + one paired movie, obscured whole-pair, provenance baked into both, both-or-nothing atomicity. Rides the existing key hierarchy unchanged; protocol amendment first."
         },
         {
+          "file": "docs/design/consent-purposes-spec.md",
+          "title": "Consent purposes — per-purpose publication consent (#780)",
+          "desc": "The design for #780 — first of five features that make the POPIA/GDPR legal Help atom true. Replaces v1.0's single per-Click distribute toggle with a fixed, organisation-agnostic PURPOSE VOCABULARY arranged as a four-rung capability ladder (In-app/Stream · Internal publication · Public · External/third-party) with the develop/export leak-boundary between rung 1 and the rest. A Click DECLARES its purpose set; the guardian ACCEPTS THE WHOLE SET or doesn't opt in — all-or-nothing, granularity via running more than one Click, never a partial tick — and the opt-in remembers the accepted set as a snapshot, so adding a purpose re-consents only the new one (prior stays covered) and removing just narrows. Enforced at the two points we control: the Stream (publishing IS the In-app purpose, no picker) and develop/export (photographer declares the target purpose, obscure any child whose set lacks it, live count + honest boundary warning); under Stream-only, develop-to-Apple-Photos is DISABLED and copies reach parents only by downloading from the Stream. Recognition stays the separate switch. The provenance stamp gains the develop purpose (ADR-0014) so a mis-purposed file is provable, seeding #782/#783; plus the freely-given admin nudge, the distribute→optin_purpose migration, and honest limits. Workshopped + settled 2026-07-15."
+        },
+        {
           "file": "docs/implementation-plan.md",
           "title": "Implementation plan & tracker",
           "desc": "The living, cross-session source of truth for build progress."
