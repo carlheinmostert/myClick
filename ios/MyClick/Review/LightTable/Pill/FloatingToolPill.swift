@@ -971,10 +971,7 @@ struct FloatingToolPill: View {
             disarm()
             Haptics.tap()
             node.activate()
-            if collapseOnFire {
-                openBranchID = nil
-                drillPath = []
-            }
+            if collapseOnFire { collapseOrPopAfterRadioFire() }
             return
         }
         let isThisArmed = (armedActionID == node.id)
@@ -987,10 +984,22 @@ struct FloatingToolPill: View {
             disarm()
             Haptics.shutter()
             node.activate()
-            if collapseOnFire {
-                openBranchID = nil
-                drillPath = []
-            }
+            if collapseOnFire { collapseOrPopAfterRadioFire() }
+        }
+    }
+
+    /// AF19 + AF24 — resolve a collapse-on-fire radio pick WITHOUT dumping the user all the way out to L1.
+    /// When the picked option was DRILLED (an L3 leaf under an L2 branch — e.g. Filters → Direction → In),
+    /// `drillPath` is non-empty: pop EXACTLY one level (L3 → L2) so the branch stays open and the menu holds
+    /// its place (AF24). When UN-DRILLED (the Viewfinder Capture-mode radio, whose options are the open
+    /// branch's own direct L2 children), `drillPath` is empty: close the branch as before (the openBranchID
+    /// change re-syncs the L2 expand session). Either way the scrim outside-tap (`collapseChromeBranch`) stays
+    /// the ONLY full dismissal — so a Direction pick no longer randomly collapses the whole Filters menu (AF19).
+    private func collapseOrPopAfterRadioFire() {
+        if drillPath.isEmpty {
+            openBranchID = nil
+        } else {
+            drillPath = PillComposition.drillBack(drillPath)
         }
     }
 
