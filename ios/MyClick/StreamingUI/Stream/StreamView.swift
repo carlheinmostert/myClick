@@ -950,6 +950,9 @@ struct StreamView: View {
             },
             canRetract: { sel?.side == .outbound },
             onRetract: { if let s = sel { model.retract(s.id) } },
+            // AF23 — the Filters L2 top-left "Clear all filters" control resets every active filter
+            // (display toggles + per-Click + Direction).
+            clearFilters: { withAnimation { model.clearAllFilters() } },
             nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
         ))
     }

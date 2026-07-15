@@ -476,6 +476,9 @@ enum PillChromeBuilders {
         var onDownload: () -> Void
         var canRetract: () -> Bool
         var onRetract: () -> Void
+        /// AF23 — reset every active filter (display toggles + per-Click + Direction) from the Filters L2
+        /// top-left "Clear all filters" control. Wired to `StreamViewModel.clearAllFilters`.
+        var clearFilters: () -> Void = {}
         var nav: NavInputs? = nil
     }
 
@@ -671,7 +674,10 @@ enum PillChromeBuilders {
                 // chrome from the DEEPEST drilled node so this nested cloud still renders as a chip cloud.
                 clicks,
             ],
-            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() }
+            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() },
+            // AF23 — the Filters L2 shows a "Clear all filters" control in its top-left slot; this closure
+            // resets every active filter (display toggles + per-Click + Direction) via clearAllFilters.
+            l2ClearAction: i.clearFilters
         )
         // AF2 — Download + Retract moved OUT of Misc and under the Select scope (above), so every
         // selection-sensitive action lives under Select. Misc keeps only its Settings route.

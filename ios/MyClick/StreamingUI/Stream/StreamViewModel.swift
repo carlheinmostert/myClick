@@ -1892,6 +1892,22 @@ final class StreamViewModel: ObservableObject {
         }
     }
 
+    /// AF23 — reset EVERY active Stream filter to its default, driven by the "Clear all filters" control at
+    /// the top-left of the Filters L2 menu: the display-filter toggles (Heart / Unseen / Show Hidden), the
+    /// per-Click display filters (`hiddenClicks`), AND Direction (`side` → `.both`, the merged feed).
+    /// DISTINCT from `clearAllStreamConstraints` (the empty-state "Show everything"), which deliberately
+    /// leaves Direction untouched; here Direction is part of "all filters" and is reset too.
+    func clearAllFilters() {
+        heartFilterOn = false
+        unseenFilterOn = false
+        showHiddenPhotos = false
+        if !hiddenClicks.isEmpty {
+            hiddenClicks = []
+            AppSettings.storeStreamHiddenClicks(hiddenClicks)   // hiddenClicks has no didSet — persist here.
+        }
+        side = .both   // Direction back to the merged feed (its didSet reloads only if it actually changed).
+    }
+
     var unseenVisibleCount: Int { visible.filter { isUnseen($0.id) }.count }
 
     /// "All caught up here — N more under hidden Clicks" honesty (data-model §9.2 / streaming §15.3).

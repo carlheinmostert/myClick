@@ -287,6 +287,9 @@ struct PillL2Row: View {
     var isRecording: Bool = false
     let onBack: () -> Void
     let onTap: (PillNode) -> Void
+    /// AF23 — optional "Clear all filters" action for the top-left slot of this L2 (Stream Filters). Shown
+    /// only at the un-drilled captionStatus L2 (where there's no back button); nil = no such control.
+    var onClear: (() -> Void)? = nil
 
     var body: some View {
         Group {
@@ -320,7 +323,13 @@ struct PillL2Row: View {
         // alone on its own row above them. It shares the tile band's height, so a drilled submenu no
         // longer wastes a whole row of vertical space on a lonely chevron.
         HStack(alignment: .top, spacing: 6) {
-            if canGoBack { backButton }
+            // The leading (top-left) slot: the back chevron when drilled, else AF23's "Clear all filters"
+            // control when this branch declares one (Stream Filters). At most one occupies the slot.
+            if canGoBack {
+                backButton
+            } else if let onClear {
+                clearButton(onClear)
+            }
             // Centre tiles inside the remaining width (l2-no-widen — the inline chevron only ever narrows
             // the tile flow, never widens the panel). Leading pack left a strip of empty glass on the
             // right when 3 caption tiles are narrower than L1 — the 1616 Fail look.
@@ -352,6 +361,21 @@ struct PillL2Row: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.l2.back")
         .accessibilityLabel("Back")
+    }
+
+    /// AF23 — the top-left "Clear all filters" control (Stream Filters L2). Same 34pt disc as the back
+    /// button, in the same slot; a counter-clockwise arrow reads as "reset to default".
+    private func clearButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(.white.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.l2.clearFilters")
+        .accessibilityLabel("Clear all filters")
     }
 }
 

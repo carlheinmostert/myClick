@@ -377,6 +377,15 @@ struct FloatingToolPill: View {
         return node.l2Chrome
     }
 
+    /// AF23 — the OPEN L1 branch's optional "Clear all filters" action (Stream Filters declares one via
+    /// `l2ClearAction`). Resolved from `openBranchID` (the L1 branch), not the drilled node, so it belongs to
+    /// the branch's own L2. `PillL2Row` renders it in the top-left slot only while un-drilled (no back button).
+    private var openBranchClearAction: (() -> Void)? {
+        guard let id = openBranchID,
+              let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }) else { return nil }
+        return node.l2ClearAction
+    }
+
     /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
     /// Collapsed chrome → Tools Capsule only (no grip).
     /// Collapsed Tools Capsule width — fixed when unconstrained; grow-to-fit when Filtered (X20 Option C).
@@ -755,7 +764,10 @@ struct FloatingToolPill: View {
                 armProgress: armProgress,
                 isRecording: isRecording,
                 onBack: { drillPath = PillComposition.drillBack(drillPath); disarm() },
-                onTap: { handleChromeL2Tap($0) }
+                onTap: { handleChromeL2Tap($0) },
+                // AF23 — reset in place: the menu stays open so the tiles visibly return to their default
+                // (off) state; the scrim tap remains the way out. Haptic mirrors the other L2 taps.
+                onClear: openBranchClearAction.map { action in { Haptics.tap(); action() } }
             )
             .frame(width: l1CapsuleWidth)
             .background(

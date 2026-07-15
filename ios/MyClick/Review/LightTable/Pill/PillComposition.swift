@@ -122,6 +122,10 @@ struct PillNode: Identifiable {
     /// Branch open side-effect (enter DoF / Remove mode). Called when the branch opens; close tears down via `onClose`.
     var onBranchOpen: (() -> Void)? = nil
     var onBranchClose: (() -> Void)? = nil
+    /// AF23 — an optional "clear / reset" action surfaced in the TOP-LEFT slot of THIS branch's L2 menu (the
+    /// back-button slot, which is empty while un-drilled). Only Stream's Filters branch sets it (→ reset every
+    /// active filter). Rendered by `PillL2Row` when the branch is open and un-drilled; nil = no such control.
+    var l2ClearAction: (() -> Void)? = nil
 
     /// L2 status line for captionStatus chrome. Empty for contrastOnly (cloud uses fill, not text).
     func statusLine(armed: Bool = false) -> String {
