@@ -927,12 +927,16 @@ final class StreamViewModel: ObservableObject {
         feedIsScrolling = scrolling
     }
 
-    func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+    func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat,
+                           firstVisibleIndex: Int, visibleCount: Int, total: Int) {
         // X31 — coalesce onto the spine-only bridge. Deadband + min-interval live in
         // `StreamScrollDecorationPolicy` so slow drags no longer 120 Hz-invalidate StreamView.
+        // FIX 3 — the bridge now positions the handle + white viewport box from the top-most VISIBLE item's index
+        // + the on-screen count (the SAME index axis the marks use), NOT the scroll-offset-in-points fraction.
         spineScroll.publish(offsetMinY: offsetMinY,
-                            viewport: viewport,
-                            content: content,
+                            firstVisibleIndex: firstVisibleIndex,
+                            visibleCount: visibleCount,
+                            total: total,
                             isDraggingThumb: gridSpineIsDragging,
                             feedIsScrolling: feedIsScrolling)
         // CURRENT-GROUP SPOTLIGHT: recompute the top bucket from the SAME offset the spine uses (independent of the
@@ -944,10 +948,12 @@ final class StreamViewModel: ObservableObject {
     }
 
     /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
-    func gridFlushScrollPublish(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+    func gridFlushScrollPublish(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat,
+                                firstVisibleIndex: Int, visibleCount: Int, total: Int) {
         spineScroll.flush(offsetMinY: offsetMinY,
-                          viewport: viewport,
-                          content: content,
+                          firstVisibleIndex: firstVisibleIndex,
+                          visibleCount: visibleCount,
+                          total: total,
                           isDraggingThumb: gridSpineIsDragging)
         // Settle the spotlight on the final resting bucket (drag / deceleration end). The FEED-CHANGE + initial
         // seed comes through `gridPublishScroll` instead: the grid's post-apply `publishSpineState` runs

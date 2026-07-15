@@ -905,14 +905,32 @@ struct StreamGridView: UIViewRepresentable {
             // The scrollable offset measured from the resting top (= -adjustedContentInset.top). 0 at rest,
             // growing positive as the feed scrolls up; negate to the `autoTrackFraction` convention.
             let offsetFromTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-            model.gridPublishScroll(offsetMinY: -offsetFromTop, viewport: viewport, content: content)
+            // FIX 3 — the spine handle + white viewport box now derive from the on-screen item INDEX range, read
+            // exactly from `indexPathsForVisibleItems`, not the scroll offset in points.
+            let vis = visibleIndexRange(for: scrollView)
+            model.gridPublishScroll(offsetMinY: -offsetFromTop, viewport: viewport, content: content,
+                                    firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total)
         }
 
         private func flushScrollPublish(_ scrollView: UIScrollView) {
             let viewport = scrollView.bounds.height
             let content = scrollView.contentSize.height
             let offsetFromTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-            model.gridFlushScrollPublish(offsetMinY: -offsetFromTop, viewport: viewport, content: content)
+            let vis = visibleIndexRange(for: scrollView)
+            model.gridFlushScrollPublish(offsetMinY: -offsetFromTop, viewport: viewport, content: content,
+                                         firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total)
+        }
+
+        /// FIX 3 — the on-screen item range for the spine handle + white viewport box: the SMALLEST visible flat
+        /// item index (the top-most / newest on-screen photo — the grid lays newest-first), the COUNT of visible
+        /// cells, and the total item count. The continuous single `.feed` section makes every grid item a photo in
+        /// `model.visible` order, so `flatIndex(of:)` maps a visible cell straight onto its index in the feed. This
+        /// is the EXACT index the marks are laid on — no height estimate — which is the whole point of the fix.
+        private func visibleIndexRange(for scrollView: UIScrollView) -> (first: Int, count: Int, total: Int) {
+            let total = appliedSections.reduce(0) { $0 + $1.items.count }
+            guard let cv = (scrollView as? UICollectionView) ?? collectionView else { return (0, 0, total) }
+            let visibleFlat = cv.indexPathsForVisibleItems.compactMap { flatIndex(of: $0) }
+            return (visibleFlat.min() ?? 0, visibleFlat.count, total)
         }
 
         /// ViewTime area shares + spine mark HEIGHTS (the visible-cell share block). Folds the laid-out cells into
