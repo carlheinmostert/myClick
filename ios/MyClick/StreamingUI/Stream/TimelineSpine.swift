@@ -253,6 +253,23 @@ struct TimelineSpine: View {
     /// no ticks. On-device layout state only (ADR-0022 §3) — derived from `clusters()`, never a server seam.
     var bucketBoundaryFractions: [CGFloat] = []
 
+    // MARK: - AF14 gutter/scrim opacity knobs (EXPANDED spine only — the collapsed sliver is untouched)
+
+    /// AF14 — the EXPANDED spine's GUTTER (track background band) fill opacity. Dropped to near-transparent so
+    /// the full-width photo reads through the wide gutters when the spine is expanded; the heatmap marks, the
+    /// thumb, and the trailing hairline stay fully legible on their own layers above it. A SINGLE knob so it can
+    /// be flipped to 0 (fully transparent) later without touching the view body. ~10–15% is the founder default.
+    static let expandedGutterOpacity: Double = 0.12
+
+    /// AF14 — opacity of the THIN scrim behind the MARKS COLUMN only (never a full-width grey band). With the
+    /// gutter now near-transparent, this narrow backing keeps the black-to-blue heatmap ribbon legible over a
+    /// BRIGHT photo. Its own knob so it tunes/zeroes independently of the gutter.
+    static let markScrimOpacity: Double = 0.30
+
+    /// AF14 — width in points of that mark-column scrim: the 8pt mark ribbon plus a hair each side. Narrow by
+    /// design so it seats the marks without reading as a grey band.
+    static let markScrimWidth: CGFloat = 14
+
     var body: some View {
         if collapsed { sliverBody } else { expandedBody }
     }
@@ -336,7 +353,10 @@ struct TimelineSpine: View {
             let travel = max(0, track - handleH)
             let handleTop = 8 + scrollFraction * travel
             ZStack(alignment: .top) {
-                StreamingTheme.Palette.panel.opacity(0.4)
+                // AF14 — the GUTTER (track background band) is near-transparent so the full-width photo reads
+                // through when the spine is EXPANDED. Only this panel fill drops; the trailing hairline overlay
+                // keeps its own full opacity (it is composited on top, not multiplied by this fill).
+                StreamingTheme.Palette.panel.opacity(Self.expandedGutterOpacity)
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
                     // TAP-TO-JUMP TRACK (Item 6) — a single tap on the spine BACKGROUND (the track) jumps the
                     // feed to that vertical fraction, but ONLY when the tap misses the thumb handle. The handle
@@ -351,6 +371,21 @@ struct TimelineSpine: View {
                         let frac = TimelineSpineGeometry.fractionForTap(y: location.y, trackHeight: H, topInset: 8)
                         onTrackJump(frac)
                     }
+
+                // AF14 — a THIN scrim behind the MARKS COLUMN only (never a full-width grey band). Now the gutter
+                // reads near-transparent, this narrow backing (mark-column width, centred on the same 8pt ribbon,
+                // spanning the [8, H-8] mark band) keeps the black-to-blue heatmap legible over a BRIGHT photo.
+                // Decorative + non-hit-testing so the tap-to-jump track beneath it still receives taps. Sits ABOVE
+                // the gutter and BELOW the marks Canvas in the ZStack, so only the marks — not the whole band —
+                // gain contrast.
+                if !marks.isEmpty {
+                    Capsule(style: .continuous)
+                        .fill(StreamingTheme.Palette.panel.opacity(Self.markScrimOpacity))
+                        .frame(width: Self.markScrimWidth)
+                        .frame(maxHeight: .infinity)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                }
 
                 if !marks.isEmpty {
                     // ITEM 8 / must-fix 3 — each mark's HEIGHT is proportional to its block's RENDERED height, so
