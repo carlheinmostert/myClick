@@ -1,0 +1,140 @@
+schema_version: 1
+id: click-categories
+title: Click categories and who may capture
+wave: 4
+owns:
+- ios/MyClick/Clicks/CreateClickView.swift
+implemented:
+  since_build: current
+purpose: >-
+  Give every Click a single fixed kind — family, organisation or peer — so that who may take photos
+  and whether the Click can stream follow from the kind, and joining a Click never silently grants
+  photography power or a broadcast surface.
+mental_model: >-
+  A Click's category is chosen once, at creation, and never changes. Family is the private,
+  auto-created home circle. An organisation Click is the asymmetric institutional shape — a few
+  people capture, many are captured. A peer Click is the symmetric cohort where every adult member
+  captures. Both capture permission and streaming eligibility are decided by the category.
+why_it_works_this_way: >-
+  Category is fixed at creation because capture symmetry and streaming eligibility are load-bearing
+  safety properties: letting a Click change kind after people join would silently redraw who is
+  allowed to photograph whom. The family Click is minted automatically at onboarding and hidden from
+  the create picker because a second family Click is semantically broken, and a family's photos are
+  private to Apple Photos and are never streamed.
+# NOTE: honest_limits and failures are in the Help-safe projection allowlist — they cross into
+# myclick-help — so they are written as user-safe prose. Engineering specifics (exact test to
+# write, code symbols) live in YAML comments below, which never parse into the contract and so
+# never project.
+honest_limits:
+# The user-facing rename school -> "Organisation" is in flight; the ClickCategory enum case and the
+# CreateClickView picker title both stay `school` in code. Contract statements say "organisation".
+- >-
+  The institutional Click type is still shown as "School" in the app; the rename to "Organisation"
+  is in progress, so you will currently see "School" on the create screen.
+- >-
+  A Click's kind is fixed when it is created — there is no way to change a Click from one kind to
+  another afterwards.
+# TEST TO WRITE (load-bearing gap): a pgTAP assertion that the streaming RPC set_streaming_enabled()
+# rejects a .family Click, under supabase/tests/. Until it exists, family-cannot-stream keeps its
+# evidence.tests empty and ADR-0037 enforcement stays disabled (fail-loud activation barrier) — the
+# empty tests list must not be read as "no test needed".
+- >-
+  The rule that a family Click can never stream is enforced but is not yet covered by an automated
+  test, so it is not machine-verified yet.
+failures:
+- >-
+  Turning on streaming for a family Click fails outright rather than quietly doing nothing — a
+  family's photos stay in Apple Photos and never enter a stream.
+- >-
+  In an organisation Click, a member who is not an admin or an assigned photographer cannot take
+  photos; their people stay blurred until an admin grants them capture.
+facts:
+- id: three-categories
+  statement: >-
+    A Click is one of three kinds — family, organisation, or peer — fixed at the moment it is
+    created.
+  load_bearing: false
+  roles:
+  - new
+  - member
+  - admin
+  screens:
+  - create-click
+  evidence:
+    code:
+    - ios/MyClick/Backend/ApiTypes.swift
+    tests: []
+- id: family-auto-and-hidden
+  statement: >-
+    The family Click ("My family") is created automatically at onboarding and is never offered in
+    the create picker.
+  load_bearing: false
+  roles:
+  - new
+  - admin
+  screens:
+  - onboarding
+  - create-click
+  evidence:
+    code:
+    - ios/MyClick/Backend/AccountProvisioner.swift
+    - ios/MyClick/Clicks/CreateClickView.swift
+    tests:
+    - ios/MyClickTests/Backend/AccountProvisionerTests.swift
+- id: family-cannot-stream
+  statement: >-
+    A family Click can never be a stream or publish destination; the server refuses to enable
+    streaming on it.
+  load_bearing: true
+  roles:
+  - admin
+  screens:
+  - click-detail
+  evidence:
+    code:
+    - supabase/migrations/0052_streaming_click_settings.sql
+    # tests deliberately empty: the pgTAP assertion is not written yet (see honest_limits). Do NOT
+    # add a fabricated/passing reference here — an empty list is the honest, enforcement-blocking state.
+    tests: []
+- id: create-presets
+  statement: >-
+    The create screen offers two presets — Organisation and Peer cohort — each with a plain
+    description of who takes the photos.
+  load_bearing: false
+  roles:
+  - member
+  - admin
+  screens:
+  - create-click
+  evidence:
+    code:
+    - ios/MyClick/Clicks/CreateClickView.swift
+    tests: []
+- id: capture-acl-by-category
+  statement: >-
+    In an organisation Click only admins and assigned photographers may capture; in a peer or family
+    Click every active member may capture.
+  load_bearing: true
+  roles:
+  - member
+  - admin
+  - photographer
+  screens:
+  - click-members
+  evidence:
+    code:
+    - supabase/migrations/0026_capture_eligibility_by_acl.sql
+    - ios/MyClick/Clicks/ClickMembersSection.swift
+    tests:
+    - supabase/tests/0026_capture_eligibility_by_acl.test.sql
+help:
+  atoms:
+  - click-categories
+  - capturer-acl-symmetric-vs-asymmetric
+  - creating-a-click
+  - what-is-a-click
+  concepts: []
+  icons: []
+planned:
+  status: none
+  references: []

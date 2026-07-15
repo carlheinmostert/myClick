@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://myclick.camera/schemas/help-contract/source-v1.json",
+  "title": "myClick source Help contract (help-contract.yaml)",
+  "description": "Versioned JSON Schema for the SOURCE help-contract.yaml that lives beside a module's code (ADR-0037). This is the private superset: it carries owns globs, code/test evidence and planned work that never cross into myclick-help. A deterministic allowlisted projection strips owns, evidence and planned and keeps id, title, wave, purpose, mental_model, why_it_works_this_way, per-fact {id, statement, load_bearing, roles, screens} plus a fact hash, and the help mappings. See docs/contracts/README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "title",
+    "wave",
+    "owns",
+    "implemented",
+    "purpose",
+    "mental_model",
+    "why_it_works_this_way",
+    "honest_limits",
+    "failures",
+    "facts",
+    "help",
+    "planned"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Contract schema version. Bump only on a breaking shape change.",
+      "const": 1
+    },
+    "id": {
+      "description": "Stable contract id, unique across all contracts. Never renamed once projected and reviewed.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "title": {
+      "description": "Human-readable contract title.",
+      "type": "string",
+      "minLength": 1
+    },
+    "wave": {
+      "description": "Backfill/review wave 1-5 (ADR-0037 activation waves).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "owns": {
+      "description": "Glob(s) of user-visible implementation files this contract owns. Owns globs MUST NOT overlap across contracts; every user-visible file is owned by exactly one contract (or explicitly excluded with a reason).",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "implemented": {
+      "description": "Facts about what ACTUALLY ships. Kept separate from `planned` so unshipped work can never reach live Help through the evidence path.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["since_build"],
+      "properties": {
+        "since_build": {
+          "description": "Build identifier since which the described behavior ships. Projected as `build`.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "purpose": {
+      "description": "What this feature is for, in one or two plain sentences.",
+      "type": "string",
+      "minLength": 1
+    },
+    "mental_model": {
+      "description": "The user's correct mental model of how the feature behaves.",
+      "type": "string",
+      "minLength": 1
+    },
+    "why_it_works_this_way": {
+      "description": "The honest reason the behavior is shaped this way (the load-bearing rationale).",
+      "type": "string",
+      "minLength": 1
+    },
+    "honest_limits": {
+      "description": "Honest limits and known gaps a user (or Help author) should not be surprised by. A load-bearing fact whose evidence.tests is still empty MUST be recorded here.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "failures": {
+      "description": "How the feature fails, in user-safe terms (fail-loud behavior, fail-closed defaults).",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "facts": {
+      "description": "Stable, individually-hashable behavior facts. Every fact cites at least one code path; a load_bearing fact is a test obligation (see README).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "statement", "load_bearing", "roles", "screens", "evidence"],
+        "properties": {
+          "id": {
+            "description": "Stable fact id, unique within the contract.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "statement": {
+            "description": "The user-facing statement of current observable behavior. This is projected verbatim, so it must read as truth to a user.",
+            "type": "string",
+            "minLength": 1
+          },
+          "load_bearing": {
+            "description": "True when the claim is a privacy, security, recognition, permission, retention or destination guarantee. Load-bearing facts require real automated-test evidence (README enforcement rule).",
+            "type": "boolean"
+          },
+          "roles": {
+            "description": "Roles the fact applies to (e.g. new, member, admin, photographer).",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "screens": {
+            "description": "Screens where the behavior is observable.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "description": "Implementation evidence. `code` is required (>=1 path). `tests` may be temporarily empty ONLY for a not-yet-tested load-bearing fact whose gap is recorded in honest_limits/failures; that keeps enforcement disabled rather than silently passing (ADR-0037 fail-loud activation barrier). Paths are repo-relative and may carry a `#Lnn` anchor. Never projected.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "tests"],
+            "properties": {
+              "code": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "tests": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "help": {
+      "description": "Help mappings. `atoms` are ids of human-authored Help atoms in myclick-help this contract informs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["atoms", "concepts", "icons"],
+      "properties": {
+        "atoms": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "concepts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "icons": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "planned": {
+      "description": "Separate, never-projected record of planned (not-yet-shipped) work. Kept out of the live evidence path by design.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "references"],
+      "properties": {
+        "status": {
+          "enum": ["none", "proposed", "accepted-not-shipped", "blocked"]
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
