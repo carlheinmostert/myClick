@@ -140,13 +140,18 @@ enum PillChromeBuilders {
     }
 
     static func lightTable(_ i: LightTableInputs) -> PillChrome {
+        // AF27 MOVE 1 — Styles folds UNDER Faces (Faces -> Blur · Markers · Styles). The Mosaic / Painterly /
+        // Sticker family grouping stays intact: drilling Styles still lands on the three families, and each
+        // variant sits one level deeper (Faces -> Styles -> family -> variant, drillPath depth 2). `styleBranch`
+        // is built ahead of `faces` so it can be appended as the third Faces child.
+        let styles = styleBranch(i)
         let faces = PillNode(
             id: "pill.surface.lightTable.shared.l1.faces",
             kind: .branch,
             label: "Faces",
             glyph: .custom(.faces),
             statusKind: .branch,
-            statusExample: "Blur · Markers",
+            statusExample: "Blur · Markers · Styles",
             children: [
                 PillNode(
                     id: "pill.surface.lightTable.shared.l1.faces.faceBlur",
@@ -166,10 +171,10 @@ enum PillChromeBuilders {
                     isOn: i.markersOn,
                     activate: i.toggleMarkers
                 ),
+                // AF27 MOVE 1 — Styles now lives here as the third Faces child (families kept, variants one deeper).
+                styles,
             ]
         )
-
-        let styles = styleBranch(i)
 
         // X25 — L1 Focus = branch opener only. L2: Apply Focus · Refine · Apply refinements.
         var focusChildren: [PillNode] = [
@@ -280,6 +285,26 @@ enum PillChromeBuilders {
             }
         )
 
+        // AF27 MOVE 2 — a new "Edit" branch groups the two per-photo edit tools (Remove + Focus) under one L1
+        // chip, mirroring `styleBranch`'s shape (a branch whose children are themselves branches). Its L1 fill is
+        // a COMPOSITE active-edit cue: on when a Focus is applied, a Remove is armed, or a removal has already
+        // been applied to the inspected photo. `remove` and `dof` are reused verbatim, keeping their ids
+        // (`…l1.remove`, incl. the `.remove.eraseBrush` child the keep-menu-open policy keys off, and
+        // `…l1.depthOfField`) — the nesting does not re-prefix them. Teardown of the Remove / Focus plate brushes
+        // is handled by the shared pill (option b): `FloatingToolPill` fires a drilled branch's `onBranchClose`
+        // when the user drills back out of it or when this Edit ancestor closes, so no armed brush survives
+        // leaving the Edit group. That is why `edit` itself carries no `onBranchClose`.
+        let edit = PillNode(
+            id: "pill.surface.lightTable.shared.l1.edit",
+            kind: .branch,
+            label: "Edit",
+            glyph: .sfSymbol(on: "pencil", off: nil),
+            statusKind: .branch,
+            statusExample: "Remove · Focus",
+            children: [remove, dof],
+            isOn: { i.dofOn() || i.removeOn() || i.hasAppliedRemovals() }
+        )
+
         let undo = PillNode(
             id: "pill.surface.lightTable.shared.l1.undo",
             kind: .action,
@@ -346,7 +371,8 @@ enum PillChromeBuilders {
         )
 
         // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, faces, styles, dof, remove, undo])
+        // AF27 — the L1 scopes are now: Misc · Faces (Blur · Markers · Styles) · Edit (Remove · Focus) · Undo.
+        return PillChrome(nodes: [misc, faces, edit, undo])
     }
 
     private static func styleBranch(_ i: LightTableInputs) -> PillNode {

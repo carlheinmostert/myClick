@@ -1831,7 +1831,9 @@ var body: some View {
         }
     }
 
-    /// Redesigned Light Table pill tree — Faces · Styles · DoF · Remove · Undo · Misc (no StyleRack cascade).
+    /// Redesigned Light Table pill tree — AF27 consolidation: Misc · Faces (Blur · Markers · Styles) ·
+    /// Edit (Remove · Focus) · Undo. Styles folds under Faces (families kept, variants one level deeper);
+    /// Remove + Focus group under a new Edit branch. (No StyleRack cascade — styles drill in L2.)
     private var lightTablePillChrome: PillChrome {
         PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { session.manualObscureMode },

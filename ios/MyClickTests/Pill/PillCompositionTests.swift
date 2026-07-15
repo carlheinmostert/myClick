@@ -63,12 +63,90 @@ final class PillCompositionTests: XCTestCase {
         ))
         XCTAssertTrue(PillComposition.miscDuplicatesL1(chrome: chrome).isEmpty)
         let ids = chrome.nodes.map(\.id)
-        // Misc is the first surface tool; Hub is a direct trailing L1 anchor and Settings remains under Misc.
-        XCTAssertEqual(ids.first, "pill.surface.lightTable.shared.l1.misc")
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.faces"))
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.styles"))
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.depthOfField"))
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.remove"))
+        // AF27 — the L1 scopes are Misc · Faces · Edit · Undo. Misc is the first surface tool; Hub is a direct
+        // trailing L1 anchor and Settings remains under Misc.
+        XCTAssertEqual(ids, [
+            "pill.surface.lightTable.shared.l1.misc",
+            "pill.surface.lightTable.shared.l1.faces",
+            "pill.surface.lightTable.shared.l1.edit",
+            "pill.surface.lightTable.shared.l1.undo",
+        ])
+        // AF27 MOVE 1 — Styles folded UNDER Faces; it is no longer a top-level L1 node.
+        XCTAssertFalse(ids.contains("pill.surface.lightTable.shared.l1.styles"))
+        let faces = chrome.nodes.first { $0.id.hasSuffix(".faces") }
+        XCTAssertEqual(faces?.children.map(\.id), [
+            "pill.surface.lightTable.shared.l1.faces.faceBlur",
+            "pill.surface.lightTable.shared.l1.faces.faceMarkers",
+            "pill.surface.lightTable.shared.l1.styles",
+        ])
+        // AF27 MOVE 2 — Remove + Focus grouped UNDER the new Edit branch; neither is a top-level L1 node.
+        XCTAssertFalse(ids.contains("pill.surface.lightTable.shared.l1.depthOfField"))
+        XCTAssertFalse(ids.contains("pill.surface.lightTable.shared.l1.remove"))
+        let edit = chrome.nodes.first { $0.id == "pill.surface.lightTable.shared.l1.edit" }
+        XCTAssertEqual(edit?.children.map(\.id), [
+            "pill.surface.lightTable.shared.l1.remove",
+            "pill.surface.lightTable.shared.l1.depthOfField",
+        ])
+    }
+
+    /// AF27 MOVE 2 — Remove + Focus consolidate under a new "Edit" branch (pencil glyph). The Edit L1 chip keeps
+    /// a COMPOSITE active-edit cue, and both child branches keep their own ids (incl. `.remove.eraseBrush`) plus
+    /// their teardown `onBranchClose` — the shared pill fires those on drill-back / ancestor-close (option b).
+    func test_lightTable_editBranchGroupsRemoveAndFocus_withCompositeCue() {
+        var dof = false
+        var removeArmed = false
+        var applied = false
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) },
+            appDefaultStyle: { .mosaic(.square) },
+            applyStyle: { _ in },
+            dofOn: { dof }, applyFocus: {},
+            dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { removeArmed }, armRemovePerson: {}, disarmRemovePerson: {},
+            removeBrushOn: { false }, toggleRemoveBrush: {},
+            hasAppliedRemovals: { applied },
+            undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {},
+            shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+        let edit = chrome.nodes.first { $0.id == "pill.surface.lightTable.shared.l1.edit" }
+        XCTAssertEqual(edit?.kind, .branch)
+        XCTAssertEqual(edit?.label, "Edit")
+        // Pencil glyph, specified inline (there is no ToggleSpec.pencil).
+        if case .sfSymbol(let on, let off) = edit?.glyph {
+            XCTAssertEqual(on, "pencil")
+            XCTAssertNil(off)
+        } else {
+            XCTFail("Edit branch should use the pencil SF Symbol, got \(String(describing: edit?.glyph))")
+        }
+        // Children are Remove then Focus, each still a branch with its own (un-reprefixed) id.
+        XCTAssertEqual(edit?.children.map(\.id), [
+            "pill.surface.lightTable.shared.l1.remove",
+            "pill.surface.lightTable.shared.l1.depthOfField",
+        ])
+        let remove = edit?.children.first { $0.id == "pill.surface.lightTable.shared.l1.remove" }
+        let focus = edit?.children.first { $0.id == "pill.surface.lightTable.shared.l1.depthOfField" }
+        XCTAssertEqual(remove?.kind, .branch)
+        XCTAssertEqual(focus?.kind, .branch)
+        // Both keep their teardown side-effect (the shared pill fires these on drill-back / ancestor-close so a
+        // Focus / Remove plate brush cannot survive leaving the Edit group).
+        XCTAssertNotNil(remove?.onBranchClose, "Remove must keep its brush teardown when nested under Edit")
+        XCTAssertNotNil(focus?.onBranchClose, "Focus must keep its refinement teardown when nested under Edit")
+        // The `.remove.eraseBrush` id fragment is preserved (the keep-menu-open policy keys off it).
+        XCTAssertNotNil(
+            PillComposition.find(id: "pill.surface.lightTable.shared.l1.remove.eraseBrush", in: chrome.nodes),
+            "Nesting under Edit must not rename the eraseBrush child")
+        // Composite Edit L1 cue: off by default; on when Focus is applied OR Remove is armed OR a removal exists.
+        XCTAssertFalse(edit?.isOn() ?? true)
+        dof = true
+        XCTAssertTrue(edit?.isOn() ?? false, "Edit is lit while a Focus is applied")
+        dof = false; removeArmed = true
+        XCTAssertTrue(edit?.isOn() ?? false, "Edit is lit while Remove is armed")
+        removeArmed = false; applied = true
+        XCTAssertTrue(edit?.isOn() ?? false, "Edit stays lit once a removal has been applied")
     }
 
     func test_miscKeepsSettingsButMovesMyClickToDirectL1_onEverySurface() {
@@ -144,8 +222,13 @@ final class PillCompositionTests: XCTestCase {
             chrome: chrome,
             env: PillComposeEnv(surface: .loupeAtFit, context: "loupeAtFit", undoStackNonEmpty: true)
         ).map(\.id)
-        XCTAssertEqual(toolIDs.count, 6)
-        XCTAssertTrue(toolIDs.contains("pill.surface.lightTable.shared.l1.undo"))
+        // AF27 — Misc · Faces · Edit · Undo (was six: Misc · Faces · Styles · DoF · Remove · Undo).
+        XCTAssertEqual(toolIDs, [
+            "pill.surface.lightTable.shared.l1.misc",
+            "pill.surface.lightTable.shared.l1.faces",
+            "pill.surface.lightTable.shared.l1.edit",
+            "pill.surface.lightTable.shared.l1.undo",
+        ])
         let loupeNavigationWidth = PillChromeL1Layout.navigationWidth(
             showsOutHandle: true,
             showsDepthBreadcrumb: true
@@ -161,7 +244,9 @@ final class PillCompositionTests: XCTestCase {
             )
             XCTAssertTrue(layout.fitsAvailableWidth, "Expected \(width)pt portrait width to fit")
             XCTAssertLessThanOrEqual(layout.totalWidth, width - 8)
-            XCTAssertGreaterThan(layout.rowCount, 1, "Constrained loupe should reflow instead of clipping")
+            // AF27 — consolidating six L1 tools to four (Misc · Faces · Edit · Undo) now fits every supported
+            // portrait width in a SINGLE row without clipping (the six-tool row previously had to reflow).
+            XCTAssertEqual(layout.rowCount, 1, "Four consolidated tools fit one row at \(width)pt")
             XCTAssertEqual(layout.anchors.suffix(2), [.myClicksHub, .collapse])
         }
     }
@@ -393,7 +478,9 @@ final class PillCompositionTests: XCTestCase {
             shredEnabled: { true }, shredCount: { 1 }, onShred: {},
             onImport: {}
         ))
-        let styles = chrome.nodes.first { $0.id.hasSuffix(".styles") }
+        // AF27 — Styles now lives under Faces, not at L1.
+        let faces = chrome.nodes.first { $0.id.hasSuffix(".faces") }
+        let styles = faces?.children.first { $0.id.hasSuffix(".styles") }
         let mosaic = styles?.children.first { $0.label == "Mosaic" }
         let sticker = styles?.children.first { $0.label == "Sticker" }
         let appDefault = styles?.children.first { $0.label == "App default" }
@@ -467,20 +554,33 @@ final class PillCompositionTests: XCTestCase {
             onImport: {}
         ))
         let env = PillComposeEnv(surface: .table, context: "strip")
+        // AF27 — the real drill path is Faces (L1) -> Styles (L2) -> family (L3) -> variant (L4).
+        let facesID = "pill.surface.lightTable.shared.l1.faces"
         let stylesID = "pill.surface.lightTable.shared.l1.styles"
         let mosaicID = "pill.surface.lightTable.shared.l1.styles.mosaic"
-        let top = PillComposition.drilledChildren(
-            chrome: chrome, openBranchID: stylesID, drillPath: [], env: env)
-        XCTAssertEqual(top?.nodes.map(\.label), ["Mosaic", "Painterly", "Sticker", "App default"])
-        XCTAssertEqual(top?.canGoBack, false)
 
-        let drilled = PillComposition.drilledChildren(
-            chrome: chrome, openBranchID: stylesID, drillPath: [mosaicID], env: env)
-        XCTAssertEqual(drilled?.nodes.map(\.label), ["Square", "Hex", "Crystal"])
-        XCTAssertEqual(drilled?.canGoBack, true)
+        // Faces L2 = Blur · Markers · Styles.
+        let facesL2 = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: facesID, drillPath: [], env: env)
+        XCTAssertEqual(facesL2?.nodes.map(\.label), ["Face blur", "Face markers", "Styles"])
+        XCTAssertEqual(facesL2?.canGoBack, false)
 
-        let path = PillComposition.drill(path: [], into: mosaicID, kind: .branch)
-        XCTAssertEqual(PillComposition.drillBack(path), [])
+        // Drill Faces -> Styles: the three families + App default (family grouping KEPT, not flattened).
+        let families = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: facesID, drillPath: [stylesID], env: env)
+        XCTAssertEqual(families?.nodes.map(\.label), ["Mosaic", "Painterly", "Sticker", "App default"])
+        XCTAssertEqual(families?.canGoBack, true)
+
+        // Drill Faces -> Styles -> Mosaic: variants are reachable one level deeper (drillPath depth 2).
+        let variants = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: facesID, drillPath: [stylesID, mosaicID], env: env)
+        XCTAssertEqual(variants?.nodes.map(\.label), ["Square", "Hex", "Crystal"])
+        XCTAssertEqual(variants?.canGoBack, true)
+
+        // Back out one level: depth 2 -> depth 1 (families), then depth 1 -> depth 0.
+        let backToFamilies = PillComposition.drillBack([stylesID, mosaicID])
+        XCTAssertEqual(backToFamilies, [stylesID])
+        XCTAssertEqual(PillComposition.drillBack(backToFamilies), [])
     }
 
     /// AF25 — Download is ALWAYS rendered under the Select menu (no selection-visibility gate); its ENABLED
