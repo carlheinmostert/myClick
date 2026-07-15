@@ -224,14 +224,15 @@ final class StreamViewModel: ObservableObject {
               decryptedImages[id] == nil,           // a still already IS the poster — no frame needed
               let url = decryptedVideoURLs[id] else { return }
         videoPosterGenerating.insert(id)
-        Task.detached(priority: .utility) { [weak self] in
+        // `StreamViewModel` is `@MainActor`, so this `Task` resumes on main after the `await`; the extraction
+        // itself runs OFF main (`extractPosterFrame` is a `nonisolated` async static), so the @Published writes
+        // below land on the main actor without a nested `MainActor.run`.
+        Task { [weak self] in
             let image = await Self.extractPosterFrame(url: url)
-            await MainActor.run {
-                guard let self else { return }
-                self.videoPosterGenerating.remove(id)
-                // Only store on success — a failure leaves the neutral plate in place (fail-closed).
-                if let image { self.videoPosterFrames[id] = image }
-            }
+            guard let self else { return }
+            self.videoPosterGenerating.remove(id)
+            // Only store on success — a failure leaves the neutral plate in place (fail-closed).
+            if let image { self.videoPosterFrames[id] = image }
         }
     }
 
