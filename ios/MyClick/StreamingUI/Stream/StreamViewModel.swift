@@ -362,8 +362,16 @@ final class StreamViewModel: ObservableObject {
     /// `DecryptLimiter.maxConcurrent` run at once; `displayDecrypting` stays the per-blob de-dupe. `priority`
     /// is `.userInitiated` for a visible row and `.utility` for a prefetched look-ahead.
     func ensureDecryptedForDisplay(_ id: BlobID, priority: TaskPriority = .userInitiated) {
+        // FIX 7 — a KNOWN Live whose paired movie was discarded (`discardVideo` on Stream exit / cleanup drops
+        // `decryptedVideoURLs` but KEEPS the still + `livePhotoBlobIDs`) must RE-OPEN to re-materialize the movie.
+        // Otherwise the still-present guard below refuses, and the Live is stuck as a flat still with NO play
+        // control in 1-up (`StreamProtectedMediaContent`'s `livePrefersMotion` path needs the paired movie). So a
+        // Live missing its movie counts as NOT-yet-decrypted — and the caches below are skipped for it (the stills
+        // cache holds only the poster; the video cache never holds a Live's movie), so the full aggregate re-open
+        // runs and re-sets BOTH the movie URL and `livePhotoBlobIDs`.
+        let liveMovieMissing = livePhotoBlobIDs.contains(id) && decryptedVideoURLs[id] == nil
         guard bytesEncrypted,
-              decryptedImages[id] == nil,
+              (decryptedImages[id] == nil || liveMovieMissing),
               decryptedVideoURLs[id] == nil,
               !displayDecrypting.contains(id) else { return }
         displayDecrypting.insert(id)
@@ -384,8 +392,10 @@ final class StreamViewModel: ObservableObject {
         let videoDest = videoCache?.targetURL(for: id, version: blobVersion)
         Task(priority: priority) { @MainActor in
             defer { displayDecrypting.remove(id) }
-            // (1) CACHE-FIRST: a hit short-circuits the relay + crypto entirely.
-            if let cache, let jpeg = try? cache.read(id, now: Date(), liveVersion: liveVersion) {
+            // (1) CACHE-FIRST: a hit short-circuits the relay + crypto entirely. SKIPPED for a Live re-open (FIX 7):
+            // the stills cache holds only the poster, so a hit would re-set the still and return WITHOUT the paired
+            // movie — leaving the Live stuck exactly as before.
+            if !liveMovieMissing, let cache, let jpeg = try? cache.read(id, now: Date(), liveVersion: liveVersion) {
                 if let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel) {
                     decryptedImages[id] = img
                     markFirstPhotoRenderedIfNeeded()   // K37b — first real pixels ⇒ drop the cold-start overlay
@@ -402,7 +412,10 @@ final class StreamViewModel: ObservableObject {
             // Version-keyed, so a re-blur-in-place (bumped relay version) misses this and re-decrypts at the new
             // version. This is the perf / thermal win: re-opening the same video is now a `fileExists` stat, not a
             // full decrypt.
-            if let videoCache, let cachedURL = videoCache.cachedURL(for: id, version: blobVersion) {
+            // SKIPPED for a Live re-open (FIX 7): a Live's paired movie is never written to this video cache, and a
+            // cache hit here would set `decryptedVideoURLs` WITHOUT `livePhotoBlobIDs` (reading as a plain video),
+            // so a Live must fall through to the full aggregate re-open below.
+            if !liveMovieMissing, let videoCache, let cachedURL = videoCache.cachedURL(for: id, version: blobVersion) {
                 decryptedVideoURLs[id] = cachedURL
                 decryptedVideoVersions[id] = blobVersion
                 noteMotionBlob(id)   // FIX 6a — a cached movie means this blob is motion (sticky pre-decrypt hint)
