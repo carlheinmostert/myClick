@@ -1750,23 +1750,43 @@ final class StreamViewModel: ObservableObject {
             .filter { arrivalsFilter?.contains($0.id) ?? true }
     }
 
-    /// Whether an inbound photo is still unseen. Seen when ANY of: ViewTime > 0, hidden, or loved.
+    /// The shared "freshly unviewed" test — ViewTime 0, not hidden, not loved. True while the user has not yet
+    /// dwelt on, kept, or hidden a photo, regardless of which side it is on.
+    private func isFreshlyUnviewed(_ id: BlobID) -> Bool {
+        viewTimeSeconds(id) == 0 && !isPhotoHidden(id) && !effectiveHearted(id)
+    }
+
+    /// Whether a photo counts as UNSEEN for the Unseen FILTER. Seen when ANY of: ViewTime > 0, hidden, or loved.
     ///
-    /// INBOUND-ONLY (AF5 finding, kept): the Unseen filter is an INBOX for what OTHERS sent you. A photographer's
-    /// OWN OUTBOUND photos are never "unseen" for them — you have already seen a photo by capturing and
-    /// publishing it, so it must not clutter the unseen inbox. This is why publishing your own photo does not
-    /// make it appear under the Unseen filter; that is correct behaviour, not the bug. The genuine new-arrivals
-    /// requirement is about INBOUND photos arriving from others, which DO surface here (a live poke / pull lands
-    /// them in `entries`, and a fresh inbound photo has ViewTime 0, is unhidden and unloved ⇒ unseen).
+    /// TWO populations count (AF17):
+    ///   • INBOUND photos from others — the inbox of what someone else sent you, unseen until you dwell on / keep /
+    ///     hide them (the original meaning);
+    ///   • your OWN OUTBOUND just-published photos — so "publish, then find them under the Unseen filter" works.
+    ///     They stay unseen only until dwelt-on / loved / hidden, exactly like inbound — symmetric and
+    ///     self-limiting, so a photo you have already looked at does not resurface.
+    ///
+    /// This REVERSES the earlier AF5 "inbound-only" rule for the FILTER (publishing your own photo now DOES make it
+    /// appear under the Unseen filter, until you look at it). The app-icon / peanut BADGE, however, stays
+    /// INBOUND-ONLY — see `inboundUnseenCount` / `isInboundUnseen` — so you are never badged for your own publishes
+    /// even though they surface under the filter. AF5 stickiness is unaffected (`captureUnseenStickySet` and
+    /// `displayFiltered` both flow through this predicate).
     func isUnseen(_ id: BlobID) -> Bool {
+        guard entries.contains(where: { $0.id == id }) else { return false }
+        return isFreshlyUnviewed(id)
+    }
+
+    /// INBOUND-only unseen — the app-icon / peanut BADGE predicate. The badge counts ONLY what OTHERS sent you; an
+    /// own outbound just-published photo is unseen for the FILTER (AF17) but must never badge you.
+    private func isInboundUnseen(_ id: BlobID) -> Bool {
         guard let entry = entries.first(where: { $0.id == id }), entry.side == .inbound else { return false }
-        return viewTimeSeconds(id) == 0 && !isPhotoHidden(id) && !effectiveHearted(id)
+        return isFreshlyUnviewed(id)
     }
 
     /// All inbound unseen photos in the loaded feed (including under hidden Clicks). Drives Stream peanuts
-    /// and the app-icon badge rollup — destination count, not the filtered visible set.
+    /// and the app-icon badge rollup — destination count, not the filtered visible set. INBOUND-ONLY by design
+    /// (AF17): own outbound publishes appear under the Unseen FILTER but do not badge.
     var inboundUnseenCount: Int {
-        entries.filter { isUnseen($0.id) }.count
+        entries.filter { isInboundUnseen($0.id) }.count
     }
 
     // MARK: Filter-chip preview counts (X50)

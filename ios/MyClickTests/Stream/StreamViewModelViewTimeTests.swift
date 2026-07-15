@@ -386,9 +386,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                        "fail-closed: only currently-unseen photos show, exactly as before the sticky feature")
     }
 
-    func test_unseenFilter_outboundOwnPhotosNeverUnseen_inboundOnly() async throws {
-        // AF5 finding (kept): a photographer's OWN OUTBOUND photos are never "unseen" for them — the inbox is for
-        // what OTHERS sent. `isUnseen` is inbound-only.
+    func test_unseenFilter_ownOutboundJustPublished_isUnseenForFilter_butNeverBadges() async throws {
+        // AF17 (reverses the earlier AF5 inbound-only rule for the FILTER): a photographer's OWN OUTBOUND
+        // just-published photo now counts as UNSEEN for the Unseen FILTER — so "publish, then find them under
+        // Unseen" works — until it is dwelt-on / loved / hidden. The app-icon / peanut BADGE, however, stays
+        // INBOUND-ONLY: an own publish must NEVER badge you.
         let click = UUID()
         let mine = UUID()
         let cache = try makeCache()
@@ -399,7 +401,41 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let api = CountingFakeRelay(entries: [outbound])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
-        XCTAssertFalse(vm.isUnseen(mine), "an own outbound photo is never counted unseen (inbound-only)")
+
+        // FILTER predicate — own outbound just-published IS unseen (AF17).
+        XCTAssertTrue(vm.isUnseen(mine), "an own outbound just-published photo counts as unseen for the FILTER (AF17)")
+        // BADGE rollup — stays INBOUND-ONLY, so your own publish never badges you.
+        XCTAssertEqual(vm.inboundUnseenCount, 0, "the badge count is inbound-only — an own publish never badges you")
+
+        // It surfaces under the active Unseen filter.
+        vm.unseenFilterOn = true
+        XCTAssertTrue(vm.visible.contains { $0.id == mine },
+                      "own outbound just-published surfaces under the Unseen filter")
+
+        // Dwelling on it clears the unseen state (symmetric with inbound) — the badge stays 0 throughout.
+        try cache.addViewTime(mine, delta: 5)
+        vm.refreshViewTimes()
+        XCTAssertFalse(vm.isUnseen(mine), "once dwelt-on (ViewTime > 0) it is no longer unseen")
+        XCTAssertEqual(vm.inboundUnseenCount, 0, "still no inbound badge after dwelling on your own photo")
+    }
+
+    func test_inboundUnseenCount_countsInboundUnseen_thenClearsOnDwell() async throws {
+        // The BADGE rollup (app-icon / peanut) counts INBOUND unseen photos — a fresh inbound photo (0 dwell)
+        // contributes, and dwelling on it drops it from the badge. Guards that the AF17 inbound-only carve-out
+        // for the badge did not break inbound badging.
+        let click = UUID()
+        let a = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: a, displayJPEG: bytes(0xC6), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date())])   // inbound (setUp side = .inbound)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertTrue(vm.isUnseen(a), "a fresh inbound photo is unseen")
+        XCTAssertEqual(vm.inboundUnseenCount, 1, "a fresh inbound unseen photo contributes to the badge")
+
+        try cache.addViewTime(a, delta: 4)
+        vm.refreshViewTimes()
+        XCTAssertEqual(vm.inboundUnseenCount, 0, "a dwelt-on inbound photo no longer badges")
     }
 
     func test_unseenFilter_newInboundArrivalViaReload_surfacesUnderActiveFilter_stickyStillPins() async throws {
