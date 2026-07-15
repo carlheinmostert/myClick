@@ -2573,12 +2573,23 @@ private struct StreamPeekOverlay: View {
                 if horizontalSwipeLatched {
                     let committed = abs(swipeX) >= swipeCommitDistance
                     if committed {
-                        // Resolve the NEXT NEWEST photo BEFORE mutating: a hide removes the current photo from the
-                        // visible order (and nils `peekedID`), so `peekNeighbour` afterwards would find nothing and
-                        // fall back to a dismiss. Capture the newer-neighbour id from the current order up front,
-                        // commit the love/hide, then peek that captured id — so HIDE advances exactly like LOVE.
+                        // AF21 — advance in the direction the user was TRAVELLING, not always toward newer. A pure
+                        // love/hide swipe is horizontal and never updates `lastBrowse`, so it faithfully holds the
+                        // last VERTICAL browse direction (or the `.older` default on a freshly-opened 1-up):
+                        // scrolling down-feed (finger up ⇒ `.older`) then loving/hiding advances to the OLDER
+                        // neighbour; scrolling up-feed (finger down ⇒ `.newer`) advances to the NEWER one. So "the
+                        // next photo comes from the direction I was going" holds — and rapid triage without a
+                        // vertical browse keeps flowing the same way. `lastBrowse` ALSO drives the `slide`
+                        // transition, so reading it (and NOT overwriting it) keeps the chosen neighbour and the exit
+                        // animation consistent — the card leaves the way the feed was moving.
+                        //
+                        // Resolve the neighbour BEFORE mutating: a hide removes the current photo from the visible
+                        // order (and nils `peekedID`), so `peekNeighbour` afterwards would find nothing and fall
+                        // back to a dismiss. Capture the neighbour id from the current order up front, commit the
+                        // love/hide, then peek that captured id — so HIDE advances exactly like LOVE.
+                        let advanceDir = lastBrowse
                         let order = model.visible.map(\.id)
-                        let nextNewest = FocusBrowse.neighbour(of: liveID, in: order, direction: .newer)
+                        let nextNeighbour = FocusBrowse.neighbour(of: liveID, in: order, direction: advanceDir)
                         if swipeX > 0 {
                             if !model.effectiveHearted(liveID) { model.toggleFavourite(liveID) }  // swipe-RIGHT LOVES
                             Haptics.tap()
@@ -2586,17 +2597,15 @@ private struct StreamPeekOverlay: View {
                             model.hidePhoto(liveID)         // swipe-LEFT toward the eye HIDES
                             Haptics.tap()
                         }
-                        // The photo has been dealt with — scroll it away to the NEXT NEWEST photo, exactly the
-                        // item + animation a manual SWIPE-DOWN produces: the current card slides DOWN and the
-                        // newer photo enters from the TOP. In the browse model a finger-DOWN maps to `.newer`
-                        // (FocusBrowse.action), and `.newer` inserts the incoming card from `.top` (the `slide`
-                        // transition) — so `lastBrowse = .newer` drives the downward feel. Reset the slide offset
-                        // instantly (no spring-back — the card is leaving) so the transition reads cleanly.
+                        // The photo has been dealt with — scroll it away to the travel-direction neighbour. Reset
+                        // the slide offset instantly (no spring-back — the card is leaving) so the transition reads
+                        // cleanly. `lastBrowse` already equals `advanceDir`, so the `slide` transition matches the
+                        // direction we advance: OLDER ⇒ the current card slides UP and the older photo enters from
+                        // the BOTTOM; NEWER ⇒ the current card slides DOWN and the newer photo enters from the TOP.
                         swipeX = 0
-                        lastBrowse = .newer
                         withAnimation(.easeInOut(duration: 0.22)) {
-                            if let nextNewest {
-                                model.peek(nextNewest)      // advance to the pre-captured next-newest (love OR hide)
+                            if let nextNeighbour {
+                                model.peek(nextNeighbour)   // advance to the pre-captured neighbour (love OR hide)
                             } else {
                                 onDismiss()                 // genuinely no next photo ⇒ close the 1-up
                             }
