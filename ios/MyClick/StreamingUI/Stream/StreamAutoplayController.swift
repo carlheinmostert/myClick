@@ -282,10 +282,15 @@ struct StreamGridAutoplayMedia: View {
         if let still = model.decryptedImage(id) {
             // A Live Photo's still is its poster; any decrypted still shows through under the motion layer.
             Image(uiImage: still).resizable().scaledToFill()
+        } else if let poster = model.videoPosterFrame(id) {
+            // FIX 5 — a plain video has no stored still, so show a real early FRAME extracted from the decrypted
+            // movie (`AVAssetImageGenerator`, cached per id) instead of a black plate.
+            Image(uiImage: poster).resizable().scaledToFill()
         } else if model.decryptedVideoURL(id) != nil {
-            // A plain video has NO still poster in the model (movies post as protected temps only) — a neutral
-            // black plate is the fail-closed static thumbnail (never a broken video surface).
-            Color.black
+            // Movie decrypted but its poster frame is still being extracted (or extraction failed) — the neutral
+            // plate is the fail-closed static thumbnail (never a broken video surface). Kick the one-shot,
+            // de-duped extraction; the cell swaps to the frame reactively when it lands.
+            Color.black.onAppear { model.ensureVideoPosterFrame(id) }
         } else if model.bytesEncrypted {
             EncryptedScenePlaceholder(big: isFeed,
                                       loading: model.displayDecrypting.contains(id),

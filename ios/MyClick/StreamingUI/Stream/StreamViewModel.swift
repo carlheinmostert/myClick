@@ -202,6 +202,58 @@ final class StreamViewModel: ObservableObject {
 
     func decryptedVideoURL(_ id: BlobID) -> URL? { decryptedVideoURLs[id] }
 
+    /// FIX 5 — a real POSTER FRAME extracted from a decrypted PLAIN video (which has no stored still), so a
+    /// non-playing video cell shows a frame instead of a black plate. Cached per blob id; `@Published` so the cell
+    /// swaps the neutral plate for the frame the instant it lands. Cleared with the video URL (`discardVideo`) so a
+    /// re-blur at a new version regenerates. Memory-only, on-device only — never a server field, never persisted.
+    @Published private(set) var videoPosterFrames: [BlobID: UIImage] = [:]
+    /// Blobs whose poster-frame extraction is in flight — the per-blob de-dupe so the cell body re-render doesn't
+    /// kick a second generation.
+    private var videoPosterGenerating: Set<BlobID> = []
+
+    /// The cached poster frame for a decrypted plain video, or nil (still generating / failed / not a video).
+    func videoPosterFrame(_ id: BlobID) -> UIImage? { videoPosterFrames[id] }
+
+    /// Extract + cache an early poster frame from a decrypted plain video (FIX 5). Idempotent + de-duped; a no-op
+    /// once cached or if the blob has no decrypted movie URL (or already carries a still — a Live's key photo is
+    /// its poster, so it never needs one). Fail-closed: on any extraction failure the cache stays empty and the
+    /// cell keeps its neutral plate — never a broken or partial thumbnail.
+    func ensureVideoPosterFrame(_ id: BlobID) {
+        guard videoPosterFrames[id] == nil,
+              !videoPosterGenerating.contains(id),
+              decryptedImages[id] == nil,           // a still already IS the poster — no frame needed
+              let url = decryptedVideoURLs[id] else { return }
+        videoPosterGenerating.insert(id)
+        Task.detached(priority: .utility) { [weak self] in
+            let image = await Self.extractPosterFrame(url: url)
+            await MainActor.run {
+                guard let self else { return }
+                self.videoPosterGenerating.remove(id)
+                // Only store on success — a failure leaves the neutral plate in place (fail-closed).
+                if let image { self.videoPosterFrames[id] = image }
+            }
+        }
+    }
+
+    /// Pure, off-main early-frame extraction via `AVAssetImageGenerator` (downsampled — it is only a poster).
+    /// A hair into the clip (0.1s) to skip a possible black leading frame; tolerant snapping so a keyframe a bit
+    /// off the requested time is fine. Returns nil on any failure (unplayable, no video track, generation threw).
+    nonisolated private static func extractPosterFrame(url: URL) async -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1024, height: 1024)   // poster only — cap the decode
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+        let time = CMTime(seconds: 0.1, preferredTimescale: 600)
+        do {
+            let cg = try await generator.image(at: time).image
+            return UIImage(cgImage: cg)
+        } catch {
+            return nil
+        }
+    }
+
     /// Blobs the feed knows to be LIVE PHOTOS — the media-kind seam the grid cell's info-bar glyph + centre
     /// hold-ring read. Kept parallel to `decryptedVideoURLs` so the cell's media type resolves off ONE model
     /// surface. Populated when a §11.2.3 Live aggregate (mediaKind == 2) is opened on the display decrypt: the
@@ -499,6 +551,10 @@ final class StreamViewModel: ObservableObject {
     private func discardVideo(_ id: BlobID) {
         guard let url = decryptedVideoURLs.removeValue(forKey: id) else { return }
         decryptedVideoVersions.removeValue(forKey: id)
+        // FIX 5 — drop the cached poster frame with the URL so a re-decrypt at a new version regenerates it (a
+        // stale poster is never served for a superseded/re-blurred clip).
+        videoPosterFrames.removeValue(forKey: id)
+        videoPosterGenerating.remove(id)
         // X71 — a cache-backed URL PERSISTS across Stream exits (that is the whole point of the on-disk video
         // cache): only the transient stream-receive-*.mov temps are removed here. The cache owns its own
         // lifecycle — shred on retract + the size-cap sweep — so leaving its files in place is correct.
