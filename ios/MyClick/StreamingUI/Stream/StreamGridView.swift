@@ -1881,17 +1881,27 @@ struct StreamGridCellCore: View {
             // press-and-hold `StreamLiveHoldRing` is no longer mounted here. The tap-to-play button is a
             // `UIControl`, so the grid's single-tap yields to it exactly as it does for the heart / eye below.
 
-            // STATE CUES — MIRROR THE ONE-UP VIEW (Task 2): the heart (or the unseen "new" dot that shares its
-            // slot) on the RIGHT edge vertically centred, and the always-present hide/unhide toggle on the LEFT
-            // edge — the SAME placement the one-up `StreamHeartHUD` / `StreamHideHUD` use, so the grid cell and the
-            // one-up read identically. This REPLACES the retired bottom info bar (the media-type glyph + "# / total"
-            // are gone; bucket boundaries are shown by the current-group spotlight). At Feed level these are the
-            // interactive `HeartButton` + the full `HideButton` toggle (their own `UIControl`s, so the grid's
-            // single-tap arbitration yields and a tap loves / hides WITHOUT opening one-up — hide a visible photo,
-            // unhide a hidden one, straight from the grid); on a zoomed-out thumb they are the compact
-            // non-interactive cue (see `StreamPhotoStateCorner`).
+        }
+        // STATE CUES — MIRROR THE ONE-UP VIEW (Task 2): the heart (or the unseen "new" dot that shares its slot)
+        // on the RIGHT edge vertically centred, and the always-present hide/unhide toggle on the LEFT edge — the
+        // SAME placement the one-up `StreamHeartHUD` / `StreamHideHUD` use. At Feed level these are the interactive
+        // `HeartButton` + the full `HideButton` toggle (a tap loves / hides WITHOUT opening one-up — hide a visible
+        // photo, unhide a hidden one, straight from the grid); on a zoomed-out thumb they are the compact
+        // non-interactive cue (see `StreamPhotoStateCorner`).
+        //
+        // FIX 2 — the two cues are TWO SEPARATE `.overlay` modifiers with DISTINCT stable identities, NOT two
+        // adjacent same-type ZStack siblings. As adjacent siblings the LEADING eye did not render at Feed level on
+        // device (the heart still did) — the #591/#592 `UIHostingConfiguration` ghost/mount class this file has
+        // fought: the second same-type subtree was dropped on cell reconfigure. Distinct `.overlay` nodes + `.id`
+        // give each cue its own identity so both mount reliably. Each self-aligns to its edge via its internal
+        // `.frame(maxWidth:.infinity,…)`, so `.overlay` (centre by default) still pins it edge-centred.
+        .overlay {
             StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed, edge: .trailing)
+                .id("stream-state-trailing-\(entry.id.uuidString)")
+        }
+        .overlay {
             StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed, edge: .leading)
+                .id("stream-state-leading-\(entry.id.uuidString)")
         }
         // COMBINED spotlight: dim (× existing opacity, never clobbering the show-hidden dim) + desaturate + a
         // subtle lit swell. Animated by KEYING on `currentTopGroupKey`, so it GLIDES only when the top bucket
