@@ -77,9 +77,13 @@ enum StreamStateEdge { case leading, trailing }
 //     with the 100% pump) and, when hidden, an INTERACTIVE crossed-eye that unhides. Both are their own
 //     `Button` so a tap on them never selects / opens the photo (and the grid's tap arbitration yields to any
 //     `UIControl`).
-//   - Thumb sizes (zoomed-out grid cell + the cluster thumb): COMPACT, NON-INTERACTIVE glyphs — a pure
-//     at-a-glance state cue. The heart is a tap CONTROL only where it was before (feed), never a new tap target
-//     on a tiny thumb (which would starve the tap-to-peek gesture).
+//   - Thumb sizes (zoomed-out grid cell + the cluster thumb): COMPACT glyphs that ALSO consume their own tap
+//     (FIX 1). At >=2 columns the cell mounts no interactive `HeartButton`, so a tap on a BARE glyph fell THROUGH
+//     the grid's single-tap arbitration (which yields only to a `UIControl`) and opened 1-up instead of loving /
+//     unhiding in place. Each thumb glyph now carries a COMPACT `.streamTapZone` (a real `UIControl`) sized to the
+//     glyph footprint — deliberately NOT the Feed-level `max(44, 2×glyph)` floor, whose two edge zones would
+//     blanket a ~80-110pt thumb and starve the central body-tap that opens 1-up. So the arbitration finds a
+//     control and the tap acts IN PLACE, while a centre body-tap still opens 1-up.
 //
 // PLACEMENT: `edge` pins ONE control to a vertically-centred screen edge, mirroring the one-up view (Task 2 —
 // heart right-centre, eye left). `edge == nil` keeps the default top-trailing corner CLUSTER (the feed/1-up row
@@ -103,6 +107,13 @@ struct StreamPhotoStateCorner: View {
     /// The one-up view insets its centred heart / eye by 12pt; match that at Feed level so the grid cell and the
     /// one-up read identically. A tighter inset on the compact thumb.
     private var edgeInset: CGFloat { isFeed ? 12 : 4 }
+
+    /// FIX 1 — the COMPACT tap-zone side (points) for a THUMB control. Deliberately NOT the Feed-level
+    /// `max(44, 2×glyph)` floor: at >=2 columns the cell is only ~80-110pt, so two 44pt edge zones (heart on the
+    /// right, unhide eye on the left) would blanket the thumb and starve the central body-tap that opens 1-up.
+    /// Sized to the compact glyph footprint (`slot` + a little), so a real `UIControl` exists for the grid's tap
+    /// arbitration to yield to while the cell centre stays open for tap-to-open. Used only on the `!isFeed` branches.
+    private var thumbTapDiameter: CGFloat { slot + 6 }
 
     private var state: StreamPhotoCornerState {
         // Gate `hidden` on `showHiddenPhotos` so the cue mirrors the retired top-leading hide HUD exactly: hidden
@@ -149,7 +160,9 @@ struct StreamPhotoStateCorner: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
             } else if state == .hidden {
-                // Zoomed-out thumb: compact non-interactive unhide cue, only while hidden (unchanged).
+                // Zoomed-out thumb: the compact unhide eye, shown only while hidden. FIX 1 — `eye`'s thumb branch
+                // now carries a real tap-consuming `.streamTapZone`, so a tap here UNHIDES in place instead of
+                // falling through the grid's single-tap arbitration and opening 1-up.
                 eye
                     .padding(.leading, edgeInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -201,9 +214,18 @@ struct StreamPhotoStateCorner: View {
             }
             .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
         } else {
+            // FIX 1 — the compact thumb heart is now a real tap CONSUMER, not a bare glyph. A compact
+            // `.streamTapZone` (a real `UIControl` sized to the glyph footprint — NOT the Feed 44pt floor, which
+            // would blanket the thumb) makes the grid's single-tap arbitration YIELD, so a tap toggles love IN
+            // PLACE instead of falling through and opening 1-up. A centre body-tap still opens 1-up.
             HeartGlyph(filled: model.effectiveHearted(id),
                        fillFraction: model.heartFillFraction(id), size: 14)
                 .frame(width: slot, height: slot)
+                .streamTapZone(diameter: thumbTapDiameter,
+                               accessibilityLabel: model.effectiveHearted(id) ? "Loved — tap to unlove"
+                                                                              : "Tap to love") {
+                    model.toggleFavourite(id)
+                }
                 .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
         }
     }
@@ -221,9 +243,15 @@ struct StreamPhotoStateCorner: View {
                 }
                 .accessibilityIdentifier("stream-unhide-\(id.uuidString.prefix(4))")
         } else {
-            // Compact, non-interactive HIDDEN cue on a thumb (no unhide affordance existed on thumbs before).
+            // FIX 1 — the compact thumb hidden-cue eye is now a real tap CONSUMER (unhide), not a bare glyph. As
+            // with the heart, a bare glyph let the tap fall through the grid arbitration and open 1-up. The thumb
+            // eye only ever appears in the `.hidden` state, so its action is always UNHIDE. Compact tap zone (glyph
+            // footprint), never the Feed 44pt floor.
             eyeGlyph(size: 13)
                 .frame(width: slot, height: slot)
+                .streamTapZone(diameter: thumbTapDiameter, accessibilityLabel: "Hidden — tap to unhide") {
+                    model.unhidePhoto(id)
+                }
                 .accessibilityIdentifier("stream-hidden-\(id.uuidString.prefix(4))")
         }
     }
