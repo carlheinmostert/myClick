@@ -315,13 +315,21 @@ struct EmbeddedVideoPlayPauseControl: View {
 }
 
 /// Chrome-free video surface — AVPlayerLayer only, no AVKit controls.
+///
+/// FIX 2 — `player` is OPTIONAL so this representable can stay PERMANENTLY MOUNTED with a nil player when its host
+/// cell holds no autoplay slot. A nil-player `AVPlayerLayer` draws nothing (the layer is `.clear`-backed), so a
+/// poster behind it shows straight through. This lets the grid's motion cell mount the layer ONCE at cell config
+/// (never as a late `if let player { … }` branch, which did NOT realize on device — the #591/#592, build
+/// 1181-1186 non-realizing-representable class) and simply swap the player in via `updateUIView` when the slot
+/// attaches, toggling the layer's opacity to reveal it. Non-nil callers (the one-up / Light Table surfaces) are
+/// unchanged — Swift auto-promotes their `AVPlayer` to `AVPlayer?`.
 struct EmbeddedRenderMovieLayer: UIViewRepresentable {
-    let player: AVPlayer
+    let player: AVPlayer?
     var videoGravity: AVLayerVideoGravity = .resizeAspect
 
     func makeUIView(context: Context) -> EmbeddedRenderMovieUIView {
         let view = EmbeddedRenderMovieUIView()
-        view.playerLayer.player = player
+        view.playerLayer.player = player               // nil ⇒ a transparent layer; the poster shows through
         view.playerLayer.videoGravity = videoGravity
         view.isUserInteractionEnabled = false
         view.clipsToBounds = true
@@ -331,7 +339,7 @@ struct EmbeddedRenderMovieLayer: UIViewRepresentable {
 
     func updateUIView(_ uiView: EmbeddedRenderMovieUIView, context: Context) {
         if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+            uiView.playerLayer.player = player          // attach on slot-in, detach (nil) on slot-out
         }
         uiView.playerLayer.videoGravity = videoGravity
         uiView.clipsToBounds = true

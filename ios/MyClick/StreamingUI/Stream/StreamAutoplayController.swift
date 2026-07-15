@@ -258,24 +258,38 @@ struct StreamGridAutoplayMedia: View {
     let isFeed: Bool
 
     var body: some View {
-        ZStack {
+        // FIX 2 — `playing` gates VISIBILITY, never MOUNTING. The motion layer stays PERMANENTLY mounted with an
+        // OPTIONAL player, and the play glyph stays mounted too; both toggle by OPACITY. So no UIViewRepresentable
+        // ever appears via a late `if` branch on device (the #591/#592 non-realizing-representable class that left
+        // the video blank even though the controller had ALREADY attached a player — the on-device diagnostic
+        // showed players=1/2 attached, yet nothing rendered). Nothing re-runs the grid representable on player
+        // attach (`StreamGridView` observes only `model`), so a late-appearing layer was never rescued; keeping it
+        // mounted from cell config and only opacity-swapping it is the fix.
+        let isPlaying = autoplay.playing.contains(id)
+        return ZStack {
             posterLayer
-            if let player = autoplay.player(for: id) {
-                // The slot's muted loop, over the poster. Non-interactive — the cell's own tap (outside any
-                // control) opens one-up; the motion layer must not swallow that.
-                EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspectFill)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            } else if !model.selectMode {
-                // A UIControl-backed play affordance. The grid's single-tap recognizer YIELDS to any `UIControl`
-                // under the touch (the same arbitration the heart / eye use), so tapping this plays in place and
-                // CONSUMES the tap; a tap OUTSIDE it opens one-up. Hidden in select mode (a tap there selects).
+            // The slot's muted loop, over the poster — PERMANENTLY MOUNTED with an OPTIONAL player: nil when this
+            // cell holds no slot (a nil-player `AVPlayerLayer` draws nothing, so the poster shows through), the live
+            // player once the slot attaches (`updateUIView` swaps it in and the opacity reveals it). Covers BOTH
+            // videos and Live Photos (the same slot path). Non-interactive so it never eats the cell tap (FIX 1's
+            // tap-consume path is undisturbed). Kept muted by the controller's `LoopingMoviePlayer`.
+            EmbeddedRenderMovieLayer(player: autoplay.player(for: id), videoGravity: .resizeAspectFill)
+                .allowsHitTesting(false)
+                .opacity(isPlaying ? 1 : 0)
+            if !model.selectMode {
+                // A UIControl-backed play affordance, shown only while this cell is IDLE. The grid's single-tap
+                // recognizer YIELDS to any `UIControl` under the touch (the same arbitration the heart / eye use),
+                // so tapping this plays in place and CONSUMES the tap; a tap OUTSIDE it opens one-up. Hidden in
+                // select mode (a tap there selects). Driven by OPACITY + hit-testing (not an `if`) so the
+                // playing⇄idle flip never leaves / re-mounts a stale hosted control.
                 StreamAutoplayPlayGlyph(isLive: model.isLivePhotoBlob(id), isFeed: isFeed) {
                     autoplay.requestPlay(id)
                 }
+                .opacity(isPlaying ? 0 : 1)
+                .allowsHitTesting(!isPlaying)
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: autoplay.playing.contains(id))
+        .animation(.easeInOut(duration: 0.18), value: isPlaying)
     }
 
     @ViewBuilder private var posterLayer: some View {
