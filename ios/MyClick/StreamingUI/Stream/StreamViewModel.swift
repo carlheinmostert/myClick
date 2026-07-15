@@ -1797,6 +1797,25 @@ final class StreamViewModel: ObservableObject {
             .count
     }
 
+    /// DIRECTION-filter preview counts (AF6 badges). How many loaded feed entries each Direction L3 option —
+    /// In / Out / Both — represents, so the Direction picker previews the split BEFORE the user picks one.
+    /// Counts the already-listed `entries` by the SAME per-entry `side` predicate the reload summary uses
+    /// (`$0.side == .inbound` / `.outbound`); `.both` is the whole loaded feed. On-device only, no fetch.
+    ///
+    /// SCOPE (honest): `entries` holds the CURRENTLY-LOADED side(s) — the fetch is side-scoped (`.both` fetches
+    /// both, a single side fetches only that side). On the default `.both` feed — the home state where
+    /// Filters → Direction is normally opened — all three counts are exact. When the feed is already narrowed to
+    /// one side, `entries` holds only that side, so the opposite-direction and Both counts reflect just the
+    /// loaded side until the user picks Both again (which re-fetches both). We never fetch here (no server call),
+    /// matching the sibling Heart / Unseen / Show-Hidden preview counts which also read the loaded `entries`.
+    func directionCount(_ dir: StreamSide) -> Int {
+        switch dir {
+        case .both:     return entries.count
+        case .inbound:  return entries.filter { $0.side == .inbound }.count
+        case .outbound: return entries.filter { $0.side == .outbound }.count
+        }
+    }
+
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
     /// honest empty state ("No hearts yet") instead of a blank grid. Uses the same click + hide filters as
     /// `visible` (minus the heart filter) so hearted-but-hidden photos with showHidden off count as empty.

@@ -454,6 +454,10 @@ enum PillChromeBuilders {
         var directionWord: () -> String
         var setDirection: (String) -> Void  // "both" | "in" | "out"
         var currentDirection: () -> String
+        // AF6 — how many photos each Direction L3 option represents, keyed by the SAME id its `dirChild` uses
+        // ("both" | "inbound" | "outbound"). Drives each option tile's count badge (0 hides it, matching the
+        // sibling Heart / Hidden / Unseen filter chips). Read live from the model's loaded feed; no fetch.
+        var directionCount: (String) -> Int
         var selectOn: () -> Bool
         var setSelect: (Bool) -> Void
         var heartOn: () -> Bool
@@ -481,7 +485,9 @@ enum PillChromeBuilders {
         // branch → leaves drill the Light Table Styles branch uses for Mosaic → Square/Hex/Crystal). The
         // fixed up-down glyph names the axis; the current pick shows as the tile's status line + fill. The
         // child ids keep the `.direction.` fragment so FloatingToolPill's radio-collapse rule (a picked
-        // option closes the open branch, like Capture mode) still fires unchanged.
+        // option closes the open branch, like Capture mode) still fires unchanged. Each L3 option additionally
+        // carries a count BADGE (In = inbound, Out = outbound, Both = whole feed) so the split is visible before
+        // picking — see `dirChild` + `StreamInputs.directionCount`.
         let direction = PillNode(
             id: "pill.surface.stream.l1.filters.direction",
             kind: .branch,
@@ -687,6 +693,9 @@ enum PillChromeBuilders {
             label: label,
             glyph: .sfSymbol(on: glyph, off: nil),
             statusKind: .action,
+            // AF6 badge — the count of photos this direction represents (In = inbound, Out = outbound,
+            // Both = whole feed). Reuses the sibling filter chips' badge mechanism; 0 hides the badge.
+            badge: { i.directionCount(id) },
             isOn: { i.currentDirection() == id },
             activate: { i.setDirection(id) }
         )

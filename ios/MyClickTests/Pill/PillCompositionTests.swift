@@ -109,6 +109,7 @@ final class PillCompositionTests: XCTestCase {
         let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
@@ -270,6 +271,7 @@ final class PillCompositionTests: XCTestCase {
         let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
@@ -290,6 +292,7 @@ final class PillCompositionTests: XCTestCase {
         let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
@@ -323,6 +326,8 @@ final class PillCompositionTests: XCTestCase {
         let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { picked.capitalized },
             setDirection: { picked = $0 }, currentDirection: { picked },
+            // Distinct per-direction counts so the badge assertion below is unambiguous.
+            directionCount: { ["both": 5, "inbound": 3, "outbound": 2][$0] ?? 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
@@ -350,6 +355,10 @@ final class PillCompositionTests: XCTestCase {
             env: env)
         XCTAssertEqual(l3?.nodes.map(\.label), ["Both", "In", "Out"])
         XCTAssertEqual(l3?.canGoBack, true)
+        // AF6 — each option carries a count badge = how many photos that direction represents
+        // (Both = whole feed, In = inbound, Out = outbound), in the same [Both, In, Out] order.
+        XCTAssertEqual(l3?.nodes.compactMap { $0.badge?() }, [5, 3, 2],
+                       "Direction options show their total/inbound/outbound counts as badges")
         // Picking an option drives setDirection (same operation as the old standalone control).
         l3?.nodes.first { $0.label == "Out" }?.activate()
         XCTAssertEqual(picked, "outbound")
@@ -467,6 +476,7 @@ final class PillCompositionTests: XCTestCase {
             directionWord: { "Both" },
             setDirection: { _ in },
             currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
@@ -497,6 +507,7 @@ final class PillCompositionTests: XCTestCase {
         let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { selectOn }, setSelect: { selectOn = $0 },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },

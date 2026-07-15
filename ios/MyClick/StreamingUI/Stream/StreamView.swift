@@ -915,6 +915,11 @@ struct StreamView: View {
                 }
             },
             currentDirection: { model.side.rawValue },
+            // AF6 — badge count per direction option. The option id IS the StreamSide rawValue
+            // ("both"|"inbound"|"outbound"), the same mapping `setDirection` uses above.
+            directionCount: { raw in
+                StreamSide(rawValue: raw).map { model.directionCount($0) } ?? 0
+            },
             selectOn: { model.selectMode },
             setSelect: { on in withAnimation { model.setSelectMode(on) } },
             heartOn: { model.heartFilterOn },
