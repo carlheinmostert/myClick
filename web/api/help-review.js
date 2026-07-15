@@ -5,16 +5,21 @@ const {
   authorizeCollaborator,
   createThread,
   createComparisonThread,
+  replaceText,
+  listThreadSummaries,
   listThreads,
+  getThread,
   comparisonForIssue,
   threadForCreatedIssue,
   replyToThread,
   closeThread,
   getBaseline,
   dashboard,
-  markReviewed,
+  startReview,
+  approveAtom,
   atomActions,
   requestBuild,
+  cancelBuild,
   requestPublish,
   requestDiscussReply,
   promoteDiscussToFix,
@@ -185,11 +190,27 @@ module.exports = async function handler(req, res) {
     if (action === "item" && req.method === "GET") {
       const composition = String(req.headers["x-help-composition"] || "");
       const atomId = composition.startsWith("atom:") ? composition.slice(5) : "";
+      const detail = String(req.query.detail || "") === "1";
+      const started = Date.now();
       const [threads, baseline] = await Promise.all([
-        listThreads(auth.token, composition),
+        detail
+          ? listThreads(auth.token, composition)
+          : listThreadSummaries(auth.token, composition),
         atomId ? getBaseline(auth.token, atomId) : null,
       ]);
+      console.error(
+        "[help-review-timing] item " +
+          Math.round(Date.now() - started) +
+          "ms detail=" +
+          detail +
+          " threads=" +
+          threads.length
+      );
       return send(res, 200, { threads, baseline });
+    }
+    if (action === "thread" && req.method === "GET") {
+      const issueNumber = Number(req.query.issue);
+      return send(res, 200, { thread: await getThread(auth.token, issueNumber) });
     }
     if (action === "dashboard" && req.method === "GET") {
       return send(res, 200, await dashboard(auth.token));
@@ -209,6 +230,9 @@ module.exports = async function handler(req, res) {
         thread: threadForCreatedIssue(issue),
       });
     }
+    if (action === "replace-text" && req.method === "POST") {
+      return send(res, 201, await replaceText(auth.token, body(req), auth.user));
+    }
     if (action === "reply-thread" && req.method === "POST") {
       const input = body(req);
       const comment = await replyToThread(
@@ -224,8 +248,16 @@ module.exports = async function handler(req, res) {
       return send(res, 200, { ok: true });
     }
     if (action === "mark-reviewed" && req.method === "POST") {
-      const baseline = await markReviewed(auth.token, body(req), auth.user);
-      return send(res, 200, { baseline });
+      const baseline = await approveAtom(auth.token, body(req), auth.user);
+      return send(res, 200, { baseline, lifecycle: baseline });
+    }
+    if (action === "start-review" && req.method === "POST") {
+      const lifecycle = await startReview(auth.token, body(req), auth.user);
+      return send(res, 200, { lifecycle });
+    }
+    if (action === "approve-atom" && req.method === "POST") {
+      const lifecycle = await approveAtom(auth.token, body(req), auth.user);
+      return send(res, 200, { baseline: lifecycle, lifecycle });
     }
     if (action === "atom-actions" && req.method === "GET") {
       return send(res, 200, await atomActions(auth.token, String(req.query.atomId || "")));
@@ -238,6 +270,10 @@ module.exports = async function handler(req, res) {
     if (action === "request-build" && req.method === "POST") {
       const input = body(req);
       return send(res, 201, await requestBuild(auth.token, input.atomId, auth.user));
+    }
+    if (action === "cancel-build" && req.method === "POST") {
+      const input = body(req);
+      return send(res, 200, await cancelBuild(auth.token, input.atomId, auth.user));
     }
     if (action === "request-publish" && req.method === "POST") {
       const input = body(req);

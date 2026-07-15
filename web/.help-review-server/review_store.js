@@ -8,11 +8,13 @@ const LABELS = {
   review: "help-review",
   fix: "help-review:fix-this",
   discuss: "help-review:discuss-this",
+  replace: "help-review:replace-this",
   ready: "help-review:ready",
   awaitingCarl: "help-review:awaiting-carl",
   awaitingAgent: "help-review:awaiting-agent",
   system: "help-review:system",
 };
+const ANNOTATION_TYPES = ["fix-this", "discuss-this", "replace-this"];
 const WORKFLOW_ISSUE_TITLE = "[Help review] Workflow requests";
 const WORKFLOW_EVENT = "help-review-workflow";
 const ID = /^[a-z0-9][a-z0-9:-]{0,127}$/;
@@ -29,6 +31,10 @@ const ALLOWED_HUB_IDS = new Set([
   "running-a-click",
   "receiving-streams",
   "school",
+]);
+const ALLOWED_ARTICLE_IDS = new Set([
+  "getting-started",
+  "school-walkthrough",
 ]);
 
 function cleanString(value, max, required) {
@@ -49,9 +55,26 @@ function validateAnnotation(input) {
   if (!ID.test(compositionId)) throw new Error("invalid compositionId");
   if (atomId && !ID.test(atomId)) throw new Error("invalid atomId");
   if (!BLOCK_ID.test(blockId)) throw new Error("invalid blockId");
-  if (!["fix-this", "discuss-this"].includes(type)) throw new Error("invalid annotation type");
+  if (!ANNOTATION_TYPES.includes(type)) throw new Error("invalid annotation type");
   const contentHash = cleanString(input.contentHash, 64, true);
   if (!HASH.test(contentHash)) throw new Error("invalid contentHash");
+  const replacement = type === "replace-this"
+    ? cleanString(input.replacement, 4000, true)
+    : cleanString(input.replacement, 4000, false);
+  if (type === "replace-this") {
+    if (cleanString(input.mediaIdentity, 256, false)) {
+      throw new Error("Replace this only works on text selections");
+    }
+    if (!cleanString(input.quote, 4000, true)) {
+      throw new Error("Replace this requires a selected quote");
+    }
+  }
+  const comment = type === "replace-this" && !cleanString(input.comment, 8000, false)
+    ? "Replaced in place.\n\n**Before:** " +
+      cleanString(input.quote, 4000, true) +
+      "\n\n**After:** " +
+      replacement
+    : cleanString(input.comment, 8000, true);
   const annotation = {
     schemaVersion: 1,
     compositionId,
@@ -65,9 +88,10 @@ function validateAnnotation(input) {
     contentHash,
     originalSnapshot: cleanString(input.originalSnapshot, 16000, true),
     type,
-    comment: cleanString(input.comment, 8000, true),
+    comment,
     pageUrl: cleanString(input.pageUrl, 2048, false),
   };
+  if (replacement) annotation.replacement = replacement;
   if (atomId && input.atomSnapshot) {
     annotation.atomSnapshot = validateAtomSnapshot(input.atomSnapshot, atomId);
   }
@@ -234,6 +258,11 @@ function validateAtomSnapshot(input, expectedId) {
       };
     }),
   };
+  if (Array.isArray(input.articles)) {
+    atom.articles = input.articles
+      .map((articleId) => cleanString(articleId, 128, true))
+      .filter((articleId) => ID.test(articleId));
+  }
   const rawDiagrams = Array.isArray(input.diagramSnapshots)
     ? input.diagramSnapshots
     : input.diagramSnapshot
@@ -282,8 +311,11 @@ function visibleReviewComments(comments) {
   });
 }
 
-function reviewTargetMetadata(input, expectedId, allowedHubIds) {
+function reviewTargetMetadata(input, expectedId, allowedHubIds, allowedArticleIds) {
   const allowed = allowedHubIds instanceof Set ? allowedHubIds : ALLOWED_HUB_IDS;
+  const allowedArticles = allowedArticleIds instanceof Set
+    ? allowedArticleIds
+    : ALLOWED_ARTICLE_IDS;
   const rawHubs = input && input.hubs;
   if (
     !Array.isArray(rawHubs) ||
@@ -295,10 +327,17 @@ function reviewTargetMetadata(input, expectedId, allowedHubIds) {
   ) throw new Error("review target must name only current Help hubs");
   const atom = validateAtomSnapshot(input, expectedId);
   const hubs = Array.from(new Set(atom.hubs));
+  const rawArticles = Array.isArray(input && input.articles) ? input.articles : [];
+  if (rawArticles.some((articleId) => {
+    const clean = cleanString(articleId, 128, true);
+    return !ID.test(clean) || clean !== articleId || !allowedArticles.has(clean);
+  })) throw new Error("review target must name only current Help reading paths");
+  const articles = Array.from(new Set(rawArticles));
   return {
     id: atom.id,
     title: atom.title,
     hubs,
+    articles,
   };
 }
 
@@ -514,6 +553,7 @@ async function ensureLabels(token) {
     [LABELS.review, "2f6f6a", "Help Review Mode conversation"],
     [LABELS.fix, "b45a2a", "Reviewer requested a content change"],
     [LABELS.discuss, "4f6d9a", "Reviewer requested discussion"],
+    [LABELS.replace, "6b7280", "Immediate in-place text replacement (audit only)"],
     [LABELS.ready, "3c7a57", "Agent change or reply is ready for reviewer"],
     [LABELS.awaitingCarl, "b42318", "The next reply or review action belongs to Carl"],
     [LABELS.awaitingAgent, "4f6d9a", "The next reply or change belongs to the agent"],
@@ -531,32 +571,69 @@ async function ensureLabels(token) {
   }
 }
 
+function typeLabelFor(type) {
+  if (type === "discuss-this") return LABELS.discuss;
+  if (type === "replace-this") return LABELS.replace;
+  return LABELS.fix;
+}
+
 async function createThread(token, annotation, requester) {
+  invalidateReviewCaches();
   const value = validateAnnotation(annotation);
   await ensureLabels(token);
+  const labels = [LABELS.review, typeLabelFor(value.type)];
+  if (value.type !== "replace-this") labels.push(LABELS.awaitingAgent);
   const issue = await github(token, "/repos/" + REPO + "/issues", {
     method: "POST",
     body: {
       title: titleFor(value),
       body: issueBody(value),
-      labels: [
-        LABELS.review,
-        value.type === "fix-this" ? LABELS.fix : LABELS.discuss,
-        LABELS.awaitingAgent,
-      ],
+      labels,
     },
   });
-  if (value.type === "discuss-this" && value.atomId) {
+  if (value.type === "replace-this") {
+    await github(token, "/repos/" + REPO + "/issues/" + issue.number, {
+      method: "PATCH",
+      body: { state: "closed", state_reason: "completed" },
+    });
+    issue.state = "closed";
+  } else if (value.type === "discuss-this" && value.atomId) {
     try {
       await requestDiscussReply(token, issue.number, requester || { login: "reviewer" });
     } catch (_) {
       // Thread creation still succeeded; discuss queue is best-effort.
     }
   }
+  // Fix this / Discuss this / Replace this enter In review (Your turn).
+  if (value.atomId) {
+    try {
+      await ensureInReview(token, value.atomId, requester || { login: "reviewer" }, "your-turn");
+    } catch (_) {
+      // Lifecycle write is best-effort; the issue itself is durable.
+    }
+  }
   return issue;
 }
 
+async function replaceText(token, input, requester) {
+  // Production/OAuth path: durable audit issue only. Local Review applies the
+  // markdown edit + pack rebuild in scripts/local_review_server.py.
+  const annotation = validateAnnotation({
+    ...input,
+    type: "replace-this",
+  });
+  if (!annotation.atomId) throw new Error("Replace this requires an atomId");
+  const issue = await createThread(token, annotation, requester);
+  return {
+    number: issue.number,
+    url: issue.html_url,
+    thread: threadForCreatedIssue(issue),
+    appliedLocally: false,
+  };
+}
+
 async function createComparisonThread(token, input) {
+  invalidateReviewCaches();
   const number = Number(input && input.parentIssueNumber);
   const issue = await requireReviewThread(token, number);
   if (issue.state !== "open" || !threadOwnership(issue).awaitingCarl) {
@@ -622,57 +699,136 @@ function threadForCreatedIssue(issue) {
     awaitingAgent: ownership.awaitingAgent,
     annotation,
     comments: [],
+    commentsLoaded: true,
   };
 }
 
-async function listThreads(token, compositionId) {
-  if (!ID.test(compositionId)) throw new Error("invalid composition id");
+const REVIEW_ISSUES_TTL_MS = 30000;
+const reviewIssuesCache = new Map();
+
+function invalidateReviewCaches() {
+  reviewIssuesCache.clear();
+}
+
+function timingLog(label, startedAt, extra) {
+  const ms = Math.round((Date.now() - startedAt));
+  const suffix = extra ? " " + extra : "";
+  // stderr only — stdout is reserved for review_workflow_cli JSON.
+  console.error("[help-review-timing] " + label + " " + ms + "ms" + suffix);
+}
+
+async function listReviewIssues(token) {
+  const key = String(token || "").slice(0, 16) || "anon";
+  const hit = reviewIssuesCache.get(key);
+  if (hit && Date.now() - hit.at < REVIEW_ISSUES_TTL_MS) {
+    return hit.issues;
+  }
+  const started = Date.now();
   const issues = await githubPages(
     token,
     "/repos/" + REPO + "/issues?state=all&labels=" + encodeURIComponent(LABELS.review)
   );
-  const selected = issues.filter((issue) => {
-    const annotation = parseIssueBody(issue.body);
-    return annotation && annotation.compositionId === compositionId;
-  });
-  return Promise.all(
-    selected.map(async (issue) => {
-      const annotation = parseIssueBody(issue.body);
-      const comments = await githubPages(
-        token,
-        "/repos/" + REPO + "/issues/" + issue.number + "/comments"
-      );
-      annotation.comment = parseReviewerNote(issue.body);
-      const ownership = threadOwnership(issue);
-      const comparison = comments
-        .map((comment) => parseComparisonMetadata(comment.body))
-        .filter((value) => value && value.issueNumber === issue.number)
-        .pop() || null;
-      return {
-        number: issue.number,
-        state: issue.state,
-        stateLabel: stateLabel(issue),
-        url: issue.html_url,
-        author: authorFor(issue.user, issue.author_association),
-        createdAt: issue.created_at,
-        updatedAt: issue.updated_at,
-        awaitingCarl: ownership.awaitingCarl,
-        awaitingAgent: ownership.awaitingAgent,
-        comparison,
-        annotation,
-        comments: visibleReviewComments(comments)
-          .map((comment) => ({
-            id: comment.id,
-            author: authorFor(comment.user, comment.author_association),
-            body: cleanString(comment.body, 16000, false),
-            createdAt: comment.created_at,
-            updatedAt: comment.updated_at,
-            url: comment.html_url,
-          }))
-          .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt))),
-      };
-    })
+  timingLog("listReviewIssues", started, "count=" + issues.length);
+  reviewIssuesCache.set(key, { at: Date.now(), issues });
+  return issues;
+}
+
+function threadSummaryFromIssue(issue) {
+  const annotation = parseIssueBody(issue.body);
+  if (!annotation) return null;
+  annotation.comment = parseReviewerNote(issue.body);
+  const ownership = threadOwnership(issue);
+  return {
+    number: issue.number,
+    state: issue.state,
+    stateLabel: stateLabel(issue),
+    url: issue.html_url,
+    author: authorFor(issue.user, issue.author_association),
+    createdAt: issue.created_at,
+    updatedAt: issue.updated_at,
+    awaitingCarl: ownership.awaitingCarl,
+    awaitingAgent: ownership.awaitingAgent,
+    comparison: null,
+    annotation,
+    comments: [],
+    commentsLoaded: false,
+  };
+}
+
+function mapVisibleComments(comments, issueNumber) {
+  const comparison = (comments || [])
+    .map((comment) => parseComparisonMetadata(comment.body))
+    .filter((value) => value && value.issueNumber === issueNumber)
+    .pop() || null;
+  return {
+    comparison,
+    comments: visibleReviewComments(comments)
+      .map((comment) => ({
+        id: comment.id,
+        author: authorFor(comment.user, comment.author_association),
+        body: cleanString(comment.body, 16000, false),
+        createdAt: comment.created_at,
+        updatedAt: comment.updated_at,
+        url: comment.html_url,
+      }))
+      .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt))),
+  };
+}
+
+async function hydrateThreadComments(token, thread) {
+  if (!thread || thread.commentsLoaded) return thread;
+  const started = Date.now();
+  const comments = await githubPages(
+    token,
+    "/repos/" + REPO + "/issues/" + thread.number + "/comments"
   );
+  const mapped = mapVisibleComments(comments, thread.number);
+  thread.comparison = mapped.comparison;
+  thread.comments = mapped.comments;
+  thread.commentsLoaded = true;
+  timingLog("hydrateThreadComments", started, "issue=" + thread.number);
+  return thread;
+}
+
+async function listThreadSummaries(token, compositionId) {
+  if (!ID.test(compositionId)) throw new Error("invalid composition id");
+  const started = Date.now();
+  const issues = await listReviewIssues(token);
+  const threads = issues
+    .map((issue) => {
+      const annotation = parseIssueBody(issue.body);
+      if (!annotation || annotation.compositionId !== compositionId) return null;
+      return threadSummaryFromIssue(issue);
+    })
+    .filter(Boolean);
+  timingLog(
+    "listThreadSummaries",
+    started,
+    "composition=" + compositionId + " count=" + threads.length
+  );
+  return threads;
+}
+
+async function listThreads(token, compositionId, options) {
+  const summariesOnly = Boolean(options && options.summariesOnly);
+  const threads = await listThreadSummaries(token, compositionId);
+  if (summariesOnly) return threads;
+  const started = Date.now();
+  const hydrated = await Promise.all(
+    threads.map((thread) => hydrateThreadComments(token, thread))
+  );
+  timingLog(
+    "listThreads.hydrate",
+    started,
+    "composition=" + compositionId + " count=" + hydrated.length
+  );
+  return hydrated;
+}
+
+async function getThread(token, number) {
+  const issue = await requireReviewThread(token, Number(number));
+  const thread = threadSummaryFromIssue(issue);
+  return hydrateThreadComments(token, thread);
 }
 
 async function comparisonForIssue(token, number) {
@@ -736,11 +892,12 @@ async function requireReviewThread(token, number) {
     ID.test(String(annotation.compositionId || "")) &&
     BLOCK_ID.test(String(annotation.blockId || "")) &&
     HASH.test(String(annotation.contentHash || "")) &&
-    ["fix-this", "discuss-this"].includes(annotation.type);
+    ANNOTATION_TYPES.includes(annotation.type);
   const validType =
     annotation &&
     ((annotation.type === "fix-this" && labels.has(LABELS.fix)) ||
-      (annotation.type === "discuss-this" && labels.has(LABELS.discuss)));
+      (annotation.type === "discuss-this" && labels.has(LABELS.discuss)) ||
+      (annotation.type === "replace-this" && labels.has(LABELS.replace)));
   if (
     !validSchema ||
     !labels.has(LABELS.review) ||
@@ -755,6 +912,7 @@ async function requireReviewThread(token, number) {
 }
 
 async function replyToThread(token, number, body) {
+  invalidateReviewCaches();
   const issue = await requireReviewThread(token, number);
   const content = cleanString(body, 8000, true);
   await ensureLabels(token);
@@ -778,6 +936,7 @@ async function replyToThread(token, number, body) {
 }
 
 async function closeThread(token, number) {
+  invalidateReviewCaches();
   await requireReviewThread(token, number);
   return github(token, "/repos/" + REPO + "/issues/" + number, {
     method: "PATCH",
@@ -794,13 +953,129 @@ async function findBaselineIssue(token) {
 }
 
 function parseBaselines(issue) {
-  if (!issue) return { schemaVersion: 1, atoms: {} };
+  if (!issue) return { schemaVersion: 2, atoms: {} };
   try {
     const value = JSON.parse(issue.body || "");
-    return value.schemaVersion === 1 && value.atoms ? value : { schemaVersion: 1, atoms: {} };
+    if (!value || typeof value !== "object" || !value.atoms) {
+      return { schemaVersion: 2, atoms: {} };
+    }
+    return {
+      schemaVersion: 2,
+      atoms: value.atoms,
+    };
   } catch (_) {
-    return { schemaVersion: 1, atoms: {} };
+    return { schemaVersion: 2, atoms: {} };
   }
+}
+
+async function writeBaselines(token, data, existingIssue) {
+  await ensureLabels(token);
+  const body = JSON.stringify(data, null, 2);
+  if (existingIssue) {
+    await github(token, "/repos/" + REPO + "/issues/" + existingIssue.number, {
+      method: "PATCH",
+      body: { body },
+    });
+    return existingIssue;
+  }
+  return github(token, "/repos/" + REPO + "/issues", {
+    method: "POST",
+    body: {
+      title: "[Help review] Reviewer baselines",
+      body,
+      labels: [LABELS.system],
+    },
+  });
+}
+
+function lifecyclePatch(existing, patch, reviewer) {
+  const next = Object.assign({}, existing || {});
+  Object.keys(patch || {}).forEach((key) => {
+    if (patch[key] !== undefined) next[key] = patch[key];
+  });
+  next.updatedAt = new Date().toISOString();
+  if (reviewer && reviewer.login) next.reviewer = reviewer.login;
+  if (next.status === "in-review") {
+    next.turn = next.turn === "waiting-for-agent" ? "waiting-for-agent" : "your-turn";
+  } else {
+    next.turn = null;
+  }
+  return next;
+}
+
+async function upsertAtomLifecycle(token, atomId, patch, reviewer) {
+  invalidateReviewCaches();
+  if (!ID.test(atomId)) throw new Error("invalid atomId");
+  const issue = await findBaselineIssue(token);
+  const data = parseBaselines(issue);
+  data.schemaVersion = 2;
+  data.atoms[atomId] = lifecyclePatch(data.atoms[atomId], Object.assign({ atomId }, patch), reviewer);
+  await writeBaselines(token, data, issue);
+  return data.atoms[atomId];
+}
+
+async function ensureInReview(token, atomId, reviewer, turn) {
+  if (!atomId || !ID.test(atomId)) return null;
+  const issue = await findBaselineIssue(token);
+  const data = parseBaselines(issue);
+  const existing = data.atoms[atomId] || {};
+  if (existing.status === "in-review") {
+    // Stay in review; do not leave. Only promote turn to your-turn if unset.
+    if (!existing.turn) {
+      return upsertAtomLifecycle(token, atomId, {
+        status: "in-review",
+        turn: turn || "your-turn",
+      }, reviewer);
+    }
+    return existing;
+  }
+  return upsertAtomLifecycle(token, atomId, {
+    status: "in-review",
+    turn: turn || "your-turn",
+  }, reviewer);
+}
+
+async function startReview(token, input, reviewer) {
+  const atomId = cleanString(input && input.atomId, 128, true);
+  if (!ID.test(atomId)) throw new Error("invalid atomId");
+  return upsertAtomLifecycle(token, atomId, {
+    status: "in-review",
+    turn: "your-turn",
+    packVersion: input.packVersion ? cleanString(input.packVersion, 32, false) : undefined,
+    contentHash: input.contentHash && HASH.test(input.contentHash) ? input.contentHash : undefined,
+  }, reviewer);
+}
+
+async function approveAtom(token, input, reviewer) {
+  invalidateReviewCaches();
+  const baseline = validateBaseline(input);
+  const compositionId = "atom:" + baseline.atomId;
+  const threads = await listThreadSummaries(token, compositionId);
+  const blocking = threads.filter((thread) => {
+    if (thread.state === "closed") return false;
+    const type = thread.annotation && thread.annotation.type;
+    if (type === "discuss-this" || type === "replace-this") return false;
+    return type === "fix-this" || !type;
+  });
+  if (blocking.length) {
+    const error = new Error(
+      "Resolve or delete open Fix this / Ready threads before Approve. Discuss may remain."
+    );
+    error.status = 409;
+    throw error;
+  }
+  const issue = await findBaselineIssue(token);
+  const data = parseBaselines(issue);
+  data.schemaVersion = 2;
+  data.atoms[baseline.atomId] = Object.assign({}, baseline, {
+    status: "approved",
+    turn: null,
+    approvedAt: new Date().toISOString(),
+    reviewer: reviewer.login,
+    updatedAt: new Date().toISOString(),
+  });
+  await writeBaselines(token, data, issue);
+  return data.atoms[baseline.atomId];
 }
 
 async function getBaseline(token, atomId) {
@@ -809,6 +1084,7 @@ async function getBaseline(token, atomId) {
 }
 
 async function dashboard(token, allowedHubIds) {
+  const started = Date.now();
   const [issues, baselineIssue] = await Promise.all([
     github(
       token,
@@ -816,27 +1092,40 @@ async function dashboard(token, allowedHubIds) {
     ),
     findBaselineIssue(token),
   ]);
-  const threads = await Promise.all(issues.map(async (issue) => {
+  // Marks / badges only need issue body + labels. Fetch comments only when a
+  // Ready thread lacks atomSnapshot (preview-only After lives in comparison).
+  const threads = [];
+  for (const issue of issues) {
     const annotation = parseIssueBody(issue.body);
-    if (!annotation || !annotation.atomId) return null;
+    if (!annotation || !annotation.atomId) continue;
     const ownership = threadOwnership(issue);
     let targetAtom = null;
-    if (ownership.awaitingCarl) {
-      const comments = await githubPages(
-        token,
-        "/repos/" + REPO + "/issues/" + issue.number + "/comments"
-      );
-      const comparison = comments
-        .map((comment) => parseComparisonMetadata(comment.body))
-        .filter((value) =>
-          value &&
-          value.issueNumber === issue.number &&
-          value.atomId === annotation.atomId
-        )
-        .pop();
+    if (ownership.awaitingCarl || ownership.awaitingAgent) {
+      let snapshot = annotation.atomSnapshot || null;
+      // Ready threads may store After only in comparison comments. Awaiting-agent
+      // threads reuse the issue-body snapshot when present (no extra comment fetch).
+      if (!snapshot && ownership.awaitingCarl) {
+        try {
+          const comments = await githubPages(
+            token,
+            "/repos/" + REPO + "/issues/" + issue.number + "/comments"
+          );
+          const comparison = comments
+            .map((comment) => parseComparisonMetadata(comment.body))
+            .filter((value) =>
+              value &&
+              value.issueNumber === issue.number &&
+              value.atomId === annotation.atomId
+            )
+            .pop();
+          snapshot = comparison ? comparison.after.atom : null;
+        } catch (_) {
+          snapshot = null;
+        }
+      }
       try {
         targetAtom = reviewTargetMetadata(
-          comparison ? comparison.after.atom : annotation.atomSnapshot,
+          snapshot,
           annotation.atomId,
           allowedHubIds
         );
@@ -844,7 +1133,7 @@ async function dashboard(token, allowedHubIds) {
         targetAtom = null;
       }
     }
-    return {
+    threads.push({
       atomId: annotation.atomId,
       blockId: annotation.blockId,
       number: issue.number,
@@ -858,36 +1147,18 @@ async function dashboard(token, allowedHubIds) {
         blockId: annotation.blockId,
         type: annotation.type,
       },
-    };
-  }));
+    });
+  }
+  timingLog("dashboard", started, "open=" + issues.length);
   return {
     baselines: parseBaselines(baselineIssue).atoms,
-    threads: threads.filter(Boolean),
+    threads,
   };
 }
 
 async function markReviewed(token, input, reviewer) {
-  const baseline = validateBaseline(input);
-  await ensureLabels(token);
-  const issue = await findBaselineIssue(token);
-  const data = parseBaselines(issue);
-  data.atoms[baseline.atomId] = Object.assign({}, baseline, { reviewer: reviewer.login });
-  if (issue) {
-    await github(token, "/repos/" + REPO + "/issues/" + issue.number, {
-      method: "PATCH",
-      body: { body: JSON.stringify(data, null, 2) },
-    });
-  } else {
-    await github(token, "/repos/" + REPO + "/issues", {
-      method: "POST",
-      body: {
-        title: "[Help review] Reviewer baselines",
-        body: JSON.stringify(data, null, 2),
-        labels: [LABELS.system],
-      },
-    });
-  }
-  return data.atoms[baseline.atomId];
+  // Legacy alias — Approve in the locked lifecycle.
+  return approveAtom(token, input, reviewer);
 }
 
 async function findWorkflowIssue(token) {
@@ -986,6 +1257,7 @@ function rewriteIssueBodyType(body, nextType) {
 }
 
 async function promoteDiscussToFix(token, issueNumber) {
+  invalidateReviewCaches();
   const issue = await requireReviewThread(token, Number(issueNumber));
   const annotation = parseIssueBody(issue.body);
   if (!annotation || annotation.type !== "discuss-this") {
@@ -1028,10 +1300,30 @@ async function atomActions(token, atomId) {
   const cleanAtom = cleanString(atomId, 128, true);
   if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
   const compositionId = "atom:" + cleanAtom;
+  const started = Date.now();
   const [threads, loaded] = await Promise.all([
-    listThreads(token, compositionId),
+    listThreadSummaries(token, compositionId),
     loadWorkflowRequests(token),
   ]);
+  // Build enablement needs only labels. Publish needs comparison.pullRequest —
+  // hydrate comments only for closed Fix threads that could form a batch.
+  const publishCandidates = threads.filter((thread) =>
+    thread.state === "closed" &&
+    thread.annotation &&
+    thread.annotation.type === "fix-this" &&
+    thread.annotation.atomId === cleanAtom
+  );
+  if (publishCandidates.length) {
+    await Promise.all(
+      publishCandidates.map((thread) => hydrateThreadComments(token, thread))
+    );
+  }
+  timingLog(
+    "atomActions",
+    started,
+    "atom=" + cleanAtom + " threads=" + threads.length +
+      " publishHydrated=" + publishCandidates.length
+  );
   return {
     actions: Workflow.atomActionsState(threads, loaded.store.requests, cleanAtom),
     requests: loaded.store.requests.filter((request) => request.atomId === cleanAtom),
@@ -1039,11 +1331,12 @@ async function atomActions(token, atomId) {
 }
 
 async function requestBuild(token, atomId, requester) {
+  invalidateReviewCaches();
   const cleanAtom = cleanString(atomId, 128, true);
   if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
   const compositionId = "atom:" + cleanAtom;
   const [threads, loaded] = await Promise.all([
-    listThreads(token, compositionId),
+    listThreadSummaries(token, compositionId),
     loadWorkflowRequests(token),
   ]);
   const state = Workflow.buildActionState(threads, loaded.store.requests, cleanAtom);
@@ -1062,6 +1355,14 @@ async function requestBuild(token, atomId, requester) {
     message: "Queued for agent",
   });
   const saved = await appendWorkflowRequest(token, request);
+  try {
+    await upsertAtomLifecycle(token, cleanAtom, {
+      status: "in-review",
+      turn: "waiting-for-agent",
+    }, requester);
+  } catch (_) {
+    // Build queue is durable even if lifecycle write fails.
+  }
   for (const number of saved.issueNumbers) {
     await github(token, "/repos/" + REPO + "/issues/" + number + "/comments", {
       method: "POST",
@@ -1083,14 +1384,82 @@ async function requestBuild(token, atomId, requester) {
   };
 }
 
+async function cancelBuild(token, atomId, requester) {
+  invalidateReviewCaches();
+  const cleanAtom = cleanString(atomId, 128, true);
+  if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
+  const loaded = await loadWorkflowRequests(token);
+  const result = Workflow.cancelActiveBuildRequests(
+    loaded.store.requests,
+    cleanAtom,
+    {
+      message: "Build cancelled — your turn",
+      updatedAt: new Date().toISOString(),
+    }
+  );
+  if (result.cancelled.length) {
+    loaded.store.requests = result.requests;
+    await saveWorkflowRequests(token, loaded.store, loaded.issue);
+    const commented = new Set();
+    for (const request of result.cancelled) {
+      for (const number of request.issueNumbers || []) {
+        if (commented.has(number)) continue;
+        commented.add(number);
+        await github(token, "/repos/" + REPO + "/issues/" + number + "/comments", {
+          method: "POST",
+          body: {
+            body:
+              "Build cancelled from Review Mode for atom `" +
+              cleanAtom +
+              "` (request `" +
+              request.id +
+              "`). Status: Cancelled. Turn returns to the reviewer; open Fix this threads stay.",
+          },
+        }).catch(() => null);
+      }
+    }
+  }
+  let lifecycle = null;
+  try {
+    lifecycle = await upsertAtomLifecycle(token, cleanAtom, {
+      status: "in-review",
+      turn: "your-turn",
+    }, requester);
+  } catch (_) {
+    // Cancelled queue still stands if lifecycle write fails.
+  }
+  const refreshed = await atomActions(token, cleanAtom);
+  return {
+    cancelled: result.cancelled,
+    lifecycle: lifecycle || {
+      status: "in-review",
+      turn: "your-turn",
+      atomId: cleanAtom,
+    },
+    actions: refreshed.actions,
+  };
+}
+
 async function requestPublish(token, atomId, requester) {
+  invalidateReviewCaches();
   const cleanAtom = cleanString(atomId, 128, true);
   if (!ID.test(cleanAtom)) throw new Error("invalid atomId");
   const compositionId = "atom:" + cleanAtom;
   const [threads, loaded] = await Promise.all([
-    listThreads(token, compositionId),
+    listThreadSummaries(token, compositionId),
     loadWorkflowRequests(token),
   ]);
+  const publishCandidates = threads.filter((thread) =>
+    thread.state === "closed" &&
+    thread.annotation &&
+    thread.annotation.type === "fix-this" &&
+    thread.annotation.atomId === cleanAtom
+  );
+  if (publishCandidates.length) {
+    await Promise.all(
+      publishCandidates.map((thread) => hydrateThreadComments(token, thread))
+    );
+  }
   const state = Workflow.publishActionState(threads, loaded.store.requests, cleanAtom);
   if (!state.enabled || !state.pullRequest) {
     const error = new Error(state.reason || "Publish is not available for this topic");
@@ -1180,6 +1549,8 @@ module.exports = {
   LABELS,
   WORKFLOW_ISSUE_TITLE,
   WORKFLOW_EVENT,
+  ALLOWED_HUB_IDS,
+  ALLOWED_ARTICLE_IDS,
   validateAnnotation,
   comparisonChildAnnotation,
   validateBaseline,
@@ -1204,7 +1575,12 @@ module.exports = {
   authorizeCollaborator,
   createThread,
   createComparisonThread,
+  replaceText,
+  listThreadSummaries,
   listThreads,
+  getThread,
+  hydrateThreadComments,
+  invalidateReviewCaches,
   comparisonForIssue,
   reviewContextMatches,
   requireReviewThread,
@@ -1213,11 +1589,16 @@ module.exports = {
   getBaseline,
   dashboard,
   markReviewed,
+  startReview,
+  approveAtom,
+  ensureInReview,
+  upsertAtomLifecycle,
   loadWorkflowRequests,
   saveWorkflowRequests,
   promoteDiscussToFix,
   atomActions,
   requestBuild,
+  cancelBuild,
   requestPublish,
   requestDiscussReply,
   sealSession,

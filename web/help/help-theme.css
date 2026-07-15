@@ -1,35 +1,38 @@
-/* myClick Help — first-pass theme tokens
-   Teaching / warm neutral. Not coral. Not purple AI aesthetic.
-   Brand sprint may retokenize without rewriting atoms. */
+/* myClick Help — monochrome chrome aligned with the iOS app.
+   Near-black ground, near-white ink. Active/selected = white on black.
+   Not coral. Not purple. Not teal. Brand sprint may retokenize later.
+   Review quote marks keep luminous yellow (Review affordance, not brand). */
 
 :root {
-  /* Surfaces */
-  --help-page: #f3efe6;
-  --help-surface: #fffdf8;
-  --help-surface-muted: #ebe6db;
-  --help-board: #f7f4ec;
-  --help-border: #d9d3c6;
-  --help-border-strong: #b8b1a2;
+  /* Surfaces — app StreamingTheme.Palette.bg / panel family */
+  --help-page: #070809;
+  --help-surface: #0c0d0e;
+  --help-surface-muted: #14171b;
+  --help-board: #14171b;
+  --help-border: rgba(255, 255, 255, 0.07);
+  --help-border-strong: rgba(255, 255, 255, 0.14);
 
   /* Ink */
-  --help-ink: #2a2a28;
-  --help-ink-soft: #5a5850;
-  --help-ink-faint: #8a867c;
+  --help-ink: #f3f3f1;
+  --help-ink-soft: #b9bcc0;
+  --help-ink-faint: #74787e;
 
-  /* Accent (temporary — replace when brand lands; NOT coral #FF6B35) */
-  --help-accent: #2f6f6a;
-  --help-accent-soft: rgba(47, 111, 106, 0.12);
-  --help-warn: #b45a2a;
+  /* Accent = lit white (armed / selected / primary). Never a hue. */
+  --help-accent: #f3f3f1;
+  --help-accent-soft: rgba(243, 243, 241, 0.12);
+  --help-warn: #e11d2a;
 
   /* Review attention (semantic; retokenize after brand work without changing behavior) */
   --review-alert-fill: #ff3b30;
   --review-alert-ink: #ffffff;
   --review-alert-ring: #a91e18;
   --review-alert-focus: #7f1713;
-  --review-fix: #c47a4a;
-  --review-fix-soft: rgba(196, 122, 74, 0.22);
+  /* Luminous yellow quote marks — dark ink on bright yellow for readability */
+  --review-fix: #e6b400;
+  --review-fix-soft: #ffe566;
+  --review-fix-ink: #1a1a18;
   --review-discuss: #5c6fb0;
-  --review-discuss-soft: rgba(92, 111, 176, 0.18);
+  --review-discuss-soft: rgba(92, 111, 176, 0.22);
 
   /* Type */
   --help-font-body: "Source Sans 3", "Source Sans Pro", "Segoe UI", sans-serif;
@@ -55,8 +58,13 @@
   --help-max-wide: 64rem;
   --help-radius: 0.35rem;
 
+  /* Review right rail (Discuss / Fix drawer + composer) */
+  --review-rail-width: 28rem;
+  /* Clearance so the fixed Review Mode toggle sits above drawer chrome */
+  --review-toggle-clearance: 4.25rem;
+
   /* Focus */
-  --help-focus: 2px solid var(--help-accent);
+  --help-focus: 2px solid rgba(243, 243, 241, 0.85);
 }
 
 *,
@@ -66,7 +74,7 @@
 }
 
 html {
-  color-scheme: light dark;
+  color-scheme: dark;
 }
 
 body {
@@ -76,20 +84,38 @@ body {
   font-size: var(--help-size-body);
   line-height: var(--help-leading);
   color: var(--help-ink);
-  background:
-    radial-gradient(ellipse 80% 50% at 10% -10%, rgba(47, 111, 106, 0.08), transparent 50%),
-    radial-gradient(ellipse 60% 40% at 100% 0%, rgba(180, 90, 42, 0.05), transparent 45%),
-    var(--help-page);
+  background: var(--help-page);
+}
+
+/* Fixed serve/build stamp — muted, non-interactive, always visible */
+.help-build-label {
+  position: fixed;
+  top: 0.4rem;
+  left: 0.55rem;
+  z-index: 140;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--help-ink-faint);
+  font-family: var(--help-font-mono);
+  font-size: 0.68rem;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 a {
-  color: var(--help-accent);
+  color: var(--help-ink);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.15em;
 }
 
 a:hover {
-  color: var(--help-ink);
+  color: #ffffff;
 }
 
 a:focus-visible,
@@ -114,7 +140,7 @@ button:focus-visible {
 }
 
 .help-brand span {
-  color: var(--help-accent);
+  color: #ffffff;
 }
 
 .help-lede {
@@ -146,9 +172,9 @@ button:focus-visible {
 }
 
 .help-segment button[aria-pressed="true"] {
-  background: var(--help-accent-soft);
-  color: var(--help-ink);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--help-accent) 55%, transparent);
+  background: #ffffff;
+  color: #070809;
+  box-shadow: none;
 }
 
 .help-segment button:hover:not([aria-pressed="true"]) {
@@ -193,13 +219,13 @@ button:focus-visible {
 }
 
 .help-back a {
-  color: var(--help-accent);
+  color: var(--help-ink-soft);
 }
 
 .glossary-term {
   text-decoration: underline;
   text-decoration-style: dotted;
-  text-decoration-color: var(--help-accent);
+  text-decoration-color: var(--help-border-strong);
   text-underline-offset: 0.2em;
   cursor: help;
   color: inherit;
@@ -444,7 +470,10 @@ button:focus-visible {
 }
 
 .help-outline a {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
   position: relative;
   padding: 0.45rem 0.5rem;
   margin: 0.1rem 0;
@@ -462,9 +491,9 @@ button:focus-visible {
 }
 
 .help-outline a.is-active {
-  color: var(--help-ink);
-  background: var(--help-accent-soft);
-  border-left-color: var(--help-accent);
+  color: #070809;
+  background: #ffffff;
+  border-left-color: #ffffff;
   font-weight: 600;
 }
 
@@ -710,19 +739,44 @@ button:focus-visible {
   border-radius: 0.2rem;
 }
 
+.diagram-figure {
+  margin: var(--help-space-5) 0;
+  padding: 0;
+  border: 0;
+}
+
 .diagram-wrap {
   position: relative;
-  margin: var(--help-space-5) 0;
-  background: var(--help-board);
-  border: 1px solid var(--help-border);
+  margin: 0;
+  /* Teaching whiteboard — keep light even on monochrome chrome */
+  background: #f7f4ec;
+  border: 1px solid rgba(42, 42, 40, 0.18);
   border-radius: var(--help-radius);
   overflow: hidden;
+  color: #2a2a28;
 }
 
 .diagram-wrap svg {
   display: block;
   width: 100%;
   height: auto;
+}
+
+/* Whiteboard shapes stay non-selectable; SVG <text> labels are selectable so
+   “picture caption” drags still open Review (mapped to the durable HTML caption). */
+.diagram-figure svg,
+.diagram-figure svg *,
+.diagram-wrap svg,
+.diagram-wrap svg * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.diagram-figure svg text,
+.diagram-wrap svg text {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
 }
 
 .diagram-hotspot {
@@ -740,10 +794,18 @@ button:focus-visible {
   background: var(--help-accent-soft);
 }
 
+/* In Review Mode, hotspots must not steal caption / SVG-label selection drags. */
+.review-mode .diagram-hotspot {
+  pointer-events: none;
+}
+
 .diagram-caption {
   font-size: var(--help-size-small);
   color: var(--help-ink-soft);
   margin: var(--help-space-2) 0 0;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
 }
 
 .help-footer {
@@ -763,13 +825,15 @@ button:focus-visible {
   margin-bottom: var(--help-space-5);
 }
 
-/* Review Mode is inert and invisible until an authenticated reviewer enables it. */
+/* Review Mode is inert and invisible until an authenticated reviewer enables it.
+   Top-right of the viewport, above/outside drawer chrome (see --review-toggle-clearance). */
 .review-login,
 .review-toggle {
   position: fixed;
-  z-index: 80;
+  z-index: 130;
+  top: var(--help-space-3);
   right: var(--help-space-3);
-  bottom: var(--help-space-3);
+  bottom: auto;
   max-width: min(22rem, calc(100vw - 1.5rem));
   padding: var(--help-space-3);
   border: 1px solid var(--help-border-strong);
@@ -787,6 +851,11 @@ button:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--help-space-2);
+}
+
+/* .review-alert-badge sets display:inline-flex; keep [hidden] inert. */
+.review-toggle .review-global-count[hidden] {
+  display: none !important;
 }
 
 .review-user {
@@ -829,12 +898,14 @@ button.review-alert-badge {
 }
 
 .hub-tile,
-.atom-list a {
+.atom-list a,
+.help-outline a {
   position: relative;
 }
 
 .hub-tile > .review-alert-badge,
-.atom-list a > .review-alert-badge {
+.atom-list a > .review-alert-badge,
+.path-tile > .review-alert-badge {
   position: absolute;
   top: var(--help-space-3);
   right: var(--help-space-3);
@@ -855,9 +926,9 @@ button.review-alert-badge {
 }
 
 .review-primary {
-  color: var(--help-surface);
-  border-color: var(--help-accent);
-  background: var(--help-accent);
+  color: #070809;
+  border-color: #ffffff;
+  background: #ffffff;
 }
 
 .review-secondary {
@@ -886,34 +957,39 @@ button.review-alert-badge {
 }
 
 mark.review-quote-highlight {
-  color: inherit;
-  background: var(--review-fix-soft, color-mix(in srgb, #c47a4a 22%, transparent));
-  border-bottom: 2px solid color-mix(in srgb, var(--review-fix, #c47a4a) 75%, transparent);
+  color: var(--review-fix-ink, #1a1a18);
+  background: var(--review-fix-soft, #ffe566);
+  border-bottom: 2px solid var(--review-fix, #e6b400);
   border-radius: 0.12rem;
-  padding: 0 0.05rem;
+  padding: 0 0.08rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
   cursor: pointer;
   transition: background 0.12s ease, box-shadow 0.12s ease;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--review-fix, #e6b400) 45%, transparent);
 }
 
 mark.review-quote-highlight[data-review-type="discuss"],
 .review-media-has-comment[data-review-type="discuss"] {
-  background: var(--review-discuss-soft, color-mix(in srgb, #7a8fd4 22%, transparent));
-  border-bottom-color: color-mix(in srgb, var(--review-discuss, #7a8fd4) 75%, transparent);
+  color: inherit;
+  background: var(--review-discuss-soft, color-mix(in srgb, #7a8fd4 28%, transparent));
+  border-bottom-color: color-mix(in srgb, var(--review-discuss, #7a8fd4) 80%, transparent);
+  box-shadow: none;
 }
 
 mark.review-quote-highlight:hover,
 mark.review-quote-highlight:focus-visible,
 mark.review-quote-highlight.is-open {
-  background: color-mix(in srgb, var(--review-fix, #c47a4a) 35%, transparent);
+  background: #ffd12a;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--review-fix, #e6b400) 70%, transparent);
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--review-fix, #c47a4a) 40%, transparent);
 }
 
 mark.review-quote-highlight[data-review-type="discuss"]:hover,
 mark.review-quote-highlight[data-review-type="discuss"]:focus-visible,
 mark.review-quote-highlight[data-review-type="discuss"].is-open {
-  background: color-mix(in srgb, var(--review-discuss, #7a8fd4) 35%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--review-discuss, #7a8fd4) 40%, transparent);
+  background: color-mix(in srgb, var(--review-discuss, #7a8fd4) 42%, transparent);
+  box-shadow: none;
 }
 
 .review-media-has-comment {
@@ -1037,67 +1113,138 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
   transform: translateX(-50%);
 }
 
-.review-dashboard {
-  padding: var(--help-space-4);
-  margin-bottom: var(--help-space-5);
-  border: 1px solid var(--help-border-strong);
-  background: var(--help-surface);
-}
-
-.review-dashboard h2 {
-  margin-top: 0;
-}
-
 .review-new-content {
-  padding: var(--help-space-3);
-  margin: var(--help-space-3) 0 var(--help-space-4);
-  border: 1px solid var(--help-accent);
+  padding: var(--help-space-2) var(--help-space-3);
+  margin: var(--help-space-3) 0;
+  border-left: 3px solid var(--help-accent);
   background: var(--help-accent-soft);
 }
 
 .review-new-content h2 {
   margin: 0 0 var(--help-space-2);
-  font-size: 1.1rem;
+  font-size: 0.95rem;
+  font-weight: 600;
 }
 
-.review-new-content .review-dashboard-list {
-  margin-bottom: 0;
-}
-
-.review-dashboard-filter {
-  min-height: 2.25rem;
-  padding: 0.35rem;
-  margin-right: var(--help-space-2);
-  color: var(--help-ink);
-  border: 1px solid var(--help-border-strong);
-  background: var(--help-page);
-  font: inherit;
-}
-
-.review-dashboard-list {
+.review-new-content-list {
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.review-dashboard-list li {
+.review-new-content-list li {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: var(--help-space-3);
-  padding: var(--help-space-2) 0;
-  border-bottom: 1px solid var(--help-border);
+  padding: 0.35rem 0;
 }
 
-.review-status {
+.review-new-content-list li + li {
+  border-top: 1px solid color-mix(in srgb, var(--help-accent) 22%, transparent);
+}
+
+.review-new-content .review-status {
   color: var(--help-ink-soft);
   font-size: var(--help-size-small);
   text-align: right;
+  white-space: nowrap;
 }
 
-.review-rollup {
-  padding: var(--help-space-3);
-  margin-bottom: var(--help-space-4);
+.help-outline a.review-new-content-item {
+  border-left: 3px solid var(--help-accent);
+  background: var(--help-accent-soft);
+}
+
+.help-outline a .review-eye-status {
+  margin-left: auto;
+  order: 2;
+}
+
+.help-outline a > .review-alert-badge {
+  order: 3;
+  position: static;
+  top: auto;
+  right: auto;
+  margin-left: 0.2rem;
+}
+
+.review-eye-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--help-ink-soft);
+  flex: 0 0 auto;
+}
+
+.review-eye-status[data-reviewed="true"],
+.review-eye-status[data-phase="reviewed"],
+.review-eye-status[data-phase="approved"] {
+  color: var(--help-accent);
+}
+
+.review-eye-status[data-reviewed="false"],
+.review-eye-status[data-phase="not-reviewed"],
+.review-eye-status[data-phase="require-review"],
+.review-eye-status[data-phase="needs-review"] {
+  color: #b42318;
+}
+
+.review-eye-status[data-phase="your-turn"] {
+  color: #9a6700;
+}
+
+.review-eye-status[data-phase="waiting-agent"] {
+  color: #4f6d9a;
+}
+
+.review-eye-status svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  display: block;
+}
+
+.review-atom-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-right: 0.25rem;
+}
+
+.review-status-label {
+  color: var(--help-ink-soft);
+  font-size: var(--help-size-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.review-atom-status .review-eye-status[data-phase="waiting-agent"] + .review-status-label {
+  color: #4f6d9a;
+}
+
+.review-atom-status .review-eye-status[data-phase="your-turn"] + .review-status-label {
+  color: #9a6700;
+}
+
+.review-atom-status .review-eye-status[data-phase="require-review"] + .review-status-label,
+.review-atom-status .review-eye-status[data-phase="needs-review"] + .review-status-label {
+  color: #b42318;
+}
+
+.review-home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 var(--help-space-4);
+  padding: var(--help-space-3) var(--help-space-4);
   border: 1px solid var(--help-border);
   background: var(--help-surface);
+}
+
+.review-home-publish-note {
   color: var(--help-ink-soft);
   font-size: var(--help-size-small);
 }
@@ -1129,10 +1276,14 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 .review-drawer {
   position: fixed;
   z-index: 100;
-  inset: 0 0 0 auto;
-  width: min(28rem, 100vw);
-  overflow: auto;
-  padding: var(--help-space-4);
+  inset: var(--review-toggle-clearance) 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--review-rail-width), 100vw);
+  height: calc(100vh - var(--review-toggle-clearance));
+  max-height: calc(100dvh - var(--review-toggle-clearance));
+  overflow: hidden;
+  padding: 0;
   border-left: 1px solid var(--help-border-strong);
   background: var(--help-surface);
   box-shadow: -10px 0 28px rgba(42, 42, 40, 0.18);
@@ -1142,6 +1293,46 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 
 .review-drawer.is-open {
   transform: translateX(0);
+}
+
+.review-drawer-head {
+  flex: 0 0 auto;
+  padding: var(--help-space-4) var(--help-space-4) var(--help-space-3);
+  border-bottom: 1px solid var(--help-border);
+  background: var(--help-surface);
+}
+
+.review-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--help-space-3) var(--help-space-4) calc(var(--help-space-4) + env(safe-area-inset-bottom, 0px));
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Desktop: true three-column feel — reserve the rail so atom text reflows clear. */
+@media (min-width: 1100px) {
+  body.review-rail-open {
+    padding-right: var(--review-rail-width);
+  }
+
+  body.review-rail-open .review-drawer.is-open,
+  body.review-rail-open .review-composer {
+    width: var(--review-rail-width);
+    inset: var(--review-toggle-clearance) 0 0 auto;
+    box-shadow: none;
+  }
+}
+
+/* Mobile: full-width overlay with close; toggle stays in the top clearance band. */
+@media (max-width: 800px) {
+  .review-drawer,
+  .review-composer {
+    width: 100vw;
+    inset: var(--review-toggle-clearance) 0 0 0;
+  }
 }
 
 .review-drawer-head,
@@ -1302,7 +1493,7 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 
 .review-selection-toolbar {
   position: fixed;
-  z-index: 90;
+  z-index: 140;
   display: flex;
   gap: var(--help-space-1);
   padding: var(--help-space-1);
@@ -1314,30 +1505,41 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 
 .review-composer {
   position: fixed;
-  z-index: 96;
-  width: min(22rem, calc(100vw - 1.5rem));
-  padding: 0.85rem;
+  z-index: 112;
+  inset: var(--review-toggle-clearance) 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--review-rail-width), 100vw);
+  max-height: calc(100vh - var(--review-toggle-clearance));
+  overflow: auto;
+  padding: var(--help-space-4);
   color: var(--help-ink);
-  border: 1px solid var(--help-border-strong);
-  border-radius: var(--help-radius);
-  background: var(--help-page);
-  box-shadow: 0 14px 36px rgba(42, 42, 40, 0.28);
+  border: 0;
+  border-left: 1px solid var(--help-border-strong);
+  border-radius: 0;
+  background: var(--help-surface);
+  box-shadow: -10px 0 28px rgba(42, 42, 40, 0.18);
+}
+
+.review-composer-head {
+  margin-bottom: var(--help-space-3);
 }
 
 .review-composer h2 {
-  margin: 0 0 0.5rem;
-  font-size: 0.95rem;
+  margin: 0;
+  font-size: 1.05rem;
 }
 
 .review-composer-quote {
-  margin: 0 0 0.65rem;
-  padding: 0.4rem 0.55rem;
+  margin: 0 0 0.85rem;
+  padding: 0.5rem 0.65rem;
   border-left: 2px solid var(--help-accent);
   border-radius: 0 var(--help-radius) var(--help-radius) 0;
-  background: var(--help-surface-muted);
+  background: var(--help-surface-muted, var(--help-page));
   color: var(--help-ink-soft);
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   font-style: italic;
+  overflow-wrap: anywhere;
 }
 
 .review-composer label {
@@ -1348,21 +1550,89 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
   font-weight: 600;
 }
 
-.review-composer form,
-.review-composer textarea,
-.review-composer select {
+.review-composer form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
 }
 
 .review-composer textarea,
 .review-composer select {
+  width: 100%;
   padding: var(--help-space-2);
   margin-bottom: var(--help-space-3);
   color: var(--help-ink);
   border: 1px solid var(--help-border-strong);
   border-radius: var(--help-radius);
-  background: var(--help-surface);
+  background: var(--help-page);
   font: inherit;
+}
+
+.review-composer textarea {
+  flex: 1 1 auto;
+  min-height: 8rem;
+  resize: vertical;
+}
+
+.review-composer-actions {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding-top: var(--help-space-3);
+  background: linear-gradient(
+    to top,
+    var(--help-surface) 70%,
+    color-mix(in srgb, var(--help-surface) 70%, transparent)
+  );
+}
+
+.review-composer-source:not(.is-ghost) {
+  background: color-mix(in srgb, var(--help-accent) 22%, transparent);
+  border-radius: 0.1rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.review-composer-source.is-ghost {
+  pointer-events: none;
+  outline: 1px dashed color-mix(in srgb, var(--help-accent) 70%, transparent);
+  outline-offset: 1px;
+  background: color-mix(in srgb, var(--help-accent) 12%, transparent);
+}
+
+.review-composer-connector {
+  position: fixed;
+  inset: 0;
+  z-index: 111;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.review-composer-connector-path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--help-accent) 75%, var(--help-border-strong));
+  stroke-width: 1.5;
+  stroke-dasharray: 5 5;
+  stroke-linecap: round;
+}
+
+.review-composer-hint {
+  margin: 0 0 var(--help-space-3);
+  color: var(--help-ink-soft);
+  font-size: var(--help-size-small);
+}
+
+.review-replace-original {
+  font-style: normal;
+  opacity: 0.92;
+}
+
+.review-preview-type.replace {
+  color: var(--help-ink-soft);
 }
 
 .review-error {
@@ -1372,6 +1642,26 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
   bottom: var(--help-space-3);
   max-width: min(36rem, calc(100vw - 1.5rem));
   transform: translateX(-50%);
+}
+
+.review-toast {
+  position: fixed;
+  z-index: 125;
+  left: 50%;
+  bottom: var(--help-space-3);
+  max-width: min(28rem, calc(100vw - 1.5rem));
+  padding: var(--help-space-3) var(--help-space-4);
+  transform: translateX(-50%);
+  border: 1px solid var(--help-border-strong);
+  border-left: 4px solid var(--help-accent);
+  background: var(--help-surface);
+  color: var(--help-ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  font-size: 0.95rem;
+}
+
+.review-toast-error {
+  border-left-color: var(--help-warn);
 }
 
 .review-comparison {
@@ -1431,9 +1721,9 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 }
 
 .review-comparison-controls [aria-pressed="true"] {
-  color: var(--help-surface);
-  border-color: var(--help-accent);
-  background: var(--help-accent);
+  color: #070809;
+  border-color: #ffffff;
+  background: #ffffff;
 }
 
 .review-sync-toggle,
@@ -1601,6 +1891,8 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 
 .diagram-wrap:hover > .review-media-comment,
 .diagram-wrap:focus-within > .review-media-comment,
+.diagram-figure:hover > .review-media-comment,
+.diagram-figure:focus-within > .review-media-comment,
 [data-help-media-identity]:hover > .review-media-comment,
 [data-help-media-identity]:focus-within > .review-media-comment,
 .review-media-comment:focus,
@@ -1745,20 +2037,7 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --help-page: #171916;
-    --help-surface: #20231f;
-    --help-surface-muted: #2a2e28;
-    --help-board: #20231f;
-    --help-border: #3b4038;
-    --help-border-strong: #596055;
-    --help-ink: #f0eee7;
-    --help-ink-soft: #c3c0b7;
-    --help-ink-faint: #96998e;
-    --help-accent: #75b8af;
-    --help-accent-soft: rgba(117, 184, 175, 0.16);
-  }
-
+  /* Default chrome is already monochrome dark — keep tokens stable. */
   body {
     background: var(--help-page);
   }

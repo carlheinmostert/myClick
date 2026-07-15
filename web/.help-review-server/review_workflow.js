@@ -148,7 +148,35 @@ function statusLabelFor(request) {
   if (request.status === "publishing") return "Publishing";
   if (request.status === "ready") return "Ready";
   if (request.status === "failed") return "Failed";
+  if (request.status === "cancelled") return "Cancelled";
   return request.status;
+}
+
+const CANCEL_BUILD_HINT =
+  "Cancel the queued or in-progress Build for this topic and take the turn back. Open Fix this threads stay In review.";
+
+function cancelActiveBuildRequests(requests, atomId, meta) {
+  const now = (meta && meta.updatedAt) || new Date().toISOString();
+  const message =
+    (meta && meta.message) || "Build cancelled — your turn";
+  const cancelled = [];
+  const next = (requests || []).map(function (request) {
+    if (
+      request.kind === "build" &&
+      request.atomId === atomId &&
+      ACTIVE_BUILD.has(request.status)
+    ) {
+      const updated = Object.assign({}, request, {
+        status: "cancelled",
+        updatedAt: now,
+        message: message,
+      });
+      cancelled.push(updated);
+      return updated;
+    }
+    return request;
+  });
+  return { requests: next, cancelled: cancelled };
 }
 
 function buildActionState(threads, requests, atomId) {
@@ -191,6 +219,8 @@ function buildActionState(threads, requests, atomId) {
     hint:
       "Handle open Fix this comments on this topic: draft a Help PR + preview so you can Show changes. Does not publish live. " +
       BUILD_TIMING,
+    cancelEnabled: Boolean(active),
+    cancelHint: CANCEL_BUILD_HINT,
   };
 }
 
@@ -328,6 +358,7 @@ module.exports = {
   BUILD_TIMING,
   PUBLISH_TIMING,
   DISCUSS_TIMING,
+  CANCEL_BUILD_HINT,
   openFixAwaitingAgent,
   openDiscussAwaitingAgent,
   publishableBatches,
@@ -341,5 +372,6 @@ module.exports = {
   activeBuildRequest,
   activePublishRequest,
   activeDiscussRequest,
+  cancelActiveBuildRequests,
   comparisonPull,
 };
