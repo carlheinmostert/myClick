@@ -21,10 +21,15 @@ import UIKit
 enum StreamScrubBucketStripTiming {
     /// Appear while scrubbing / scrolling.
     static let appearDuration: TimeInterval = 0.18
-    /// Settle back after release / scroll idle (~0.3s; may coincide with the spine idle-collapse).
+    /// Settle back after release / scroll idle (~0.3s; may coincide with the spine idle-collapse). This is the
+    /// FADE-OUT duration itself — it now runs AFTER the AF16 linger below, not the moment scrolling stops.
     static let settleDuration: TimeInterval = 0.3
     /// Reduce Motion — opacity only, slightly snappier, no scale.
     static let reduceMotionDuration: TimeInterval = 0.25
+    /// AF16 — how long the cue LINGERS fully visible after scrolling STOPS before its gentle fade begins. A
+    /// single knob for the post-scroll hold (was: fade immediately on scroll-idle). The strip holds visible for
+    /// this long, then fades over `settleDuration` / `reduceMotionDuration`.
+    static let lingerDuration: TimeInterval = 3.0
 }
 
 /// Pure layout for pinning the strip under the Dynamic Island (X21 Fail on 1616).
@@ -80,13 +85,16 @@ struct StreamScrubBucketStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var presented = false
     @State private var lastAnnouncedLabel = ""
+    /// AF16 — the pending post-scroll linger→fade. A scroll STOP arms it (hold ~`lingerDuration`, then fade);
+    /// a fresh scroll START cancels it and re-shows. Cancelled on disappear so it can't fire into a dead view.
+    @State private var lingerTask: Task<Void, Never>? = nil
 
     var body: some View {
         stripContent
-            // Clear the left spine so the caption starts to the RIGHT of it and the two never overlap (build 1638
-            // fix). The caption then hugs this leading edge (its own trailing Spacer pushes the empty space right),
-            // so it reads as a top-of-feed caption over the grid content, not a far-right-jammed label.
-            .padding(.leading, StreamScrubBucketStripLayout.leadingInset)
+            // AF16 — the caption is CENTRED horizontally on screen. Symmetric horizontal inset (== the
+            // spine-clearance inset) keeps it clear of the left spine and mirror-margined on the right, so the
+            // Spacer-flanked capsule in `stripContent` centres on the SCREEN, not within the post-spine band.
+            .padding(.horizontal, StreamScrubBucketStripLayout.leadingInset)
             // Pin just below the Dynamic Island (provenance / laser-beam discipline). Unchanged; confirm the
             // vertical seat on device.
             .padding(.top, topInset)
@@ -94,15 +102,31 @@ struct StreamScrubBucketStrip: View {
             .allowsHitTesting(false)
             .accessibilityHidden(!(presented && !label.isEmpty))
             .onChange(of: isActive) { _, active in
-                let duration = reduceMotion
-                    ? StreamScrubBucketStripTiming.reduceMotionDuration
-                    : (active
-                       ? StreamScrubBucketStripTiming.appearDuration
-                       : StreamScrubBucketStripTiming.settleDuration)
-                withAnimation(.easeOut(duration: duration)) {
-                    presented = active
+                // Any change cancels a pending linger→fade: a fresh scroll re-shows, a fresh stop re-arms it.
+                lingerTask?.cancel()
+                lingerTask = nil
+                if active {
+                    // Appear immediately while scrubbing / scrolling.
+                    let appear = reduceMotion
+                        ? StreamScrubBucketStripTiming.reduceMotionDuration
+                        : StreamScrubBucketStripTiming.appearDuration
+                    withAnimation(.easeOut(duration: appear)) { presented = true }
+                } else {
+                    // AF16 — LINGER ~3s after scroll STOPS, THEN a gentle fade (was: fade the moment scrolling
+                    // stopped). Capture the motion preference now rather than reading the @Environment wrapper
+                    // from inside the async task.
+                    let motionReduced = reduceMotion
+                    lingerTask = Task { @MainActor in
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(StreamScrubBucketStripTiming.lingerDuration * 1_000_000_000))
+                        guard !Task.isCancelled else { return }
+                        let fade = motionReduced
+                            ? StreamScrubBucketStripTiming.reduceMotionDuration
+                            : StreamScrubBucketStripTiming.settleDuration
+                        withAnimation(.easeOut(duration: fade)) { presented = false }
+                        lastAnnouncedLabel = ""
+                    }
                 }
-                if !active { lastAnnouncedLabel = "" }
             }
             .onChange(of: label) { _, new in
                 guard isActive, !new.isEmpty, new != lastAnnouncedLabel else { return }
@@ -112,17 +136,23 @@ struct StreamScrubBucketStrip: View {
             .onAppear {
                 if isActive { presented = true }
             }
+            .onDisappear {
+                lingerTask?.cancel()
+                lingerTask = nil
+            }
     }
 
     private var stripContent: some View {
-        // A compact capsule caption hugging the LEADING edge (right of the spine). The trailing Spacer soaks up
-        // the slack so the capsule sizes to the (short) label instead of stretching into a full-width bar; a very
-        // long label still fits via `lineLimit(1)` + `minimumScaleFactor`. `fixedSize(vertical:)` keeps the pill
-        // its intrinsic height so the surrounding row never grows.
+        // AF16 — a compact capsule caption, now CENTRED horizontally on screen. The Spacers on BOTH sides centre
+        // the capsule (paired with the symmetric horizontal inset in `body`), so it reads as a centred scroll cue
+        // rather than a leading-hugged label; the capsule still sizes to its (short) label via `fixedSize`, and a
+        // long label fits via `lineLimit(1)` + `minimumScaleFactor`. The cue font is DOUBLED (AF16) for legibility.
         HStack(spacing: 0) {
+            Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Text(label)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    // AF16 — 2× the prior 12.5pt cue font.
+                    .font(.system(size: 25, weight: .semibold))
                     .tracking(0.2)
                     .foregroundStyle(StreamingTheme.Palette.lit)
                     .lineLimit(1)
@@ -130,13 +160,14 @@ struct StreamScrubBucketStrip: View {
                 // AF12 — the active display filters as compact MONOCHROME glyphs after a thin divider, so the cue
                 // reads "you're viewing [bucket], filtered by [these]". No colour (house monochrome rule); the
                 // symbols mirror the toolbar filter chips 1:1. Empty ⇒ nothing extra (just the bucket, as before).
+                // Divider + glyphs scale with the AF16 2× cue font so the row stays proportioned.
                 if !filterGlyphs.isEmpty {
                     Rectangle()
                         .fill(StreamingTheme.Palette.hairline2)
-                        .frame(width: 1, height: 12)
+                        .frame(width: 1, height: 24)
                     ForEach(filterGlyphs) { g in
                         Image(systemName: g.symbol)
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 21, weight: .semibold))
                             .foregroundStyle(StreamingTheme.Palette.lit)
                     }
                 }
