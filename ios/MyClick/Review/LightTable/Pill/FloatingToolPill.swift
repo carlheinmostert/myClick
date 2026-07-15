@@ -364,8 +364,13 @@ struct FloatingToolPill: View {
     }
 
     /// L2 chrome for the currently open branch (captionStatus default; multiSelectCloud for Clicks).
+    /// AF18 — resolve from the DEEPEST drilled node (`drillPath.last`), not the open L1 branch. Once a
+    /// multiSelectCloud branch (Stream Clicks) is nested under a captionStatus branch (Filters), the cloud is
+    /// reached by DRILLING (drillPath = [clicks]); reading only `openBranchID` (Filters, captionStatus) would
+    /// wrongly render the cloud as caption tiles. `find` walks the whole tree, so the drilled id resolves.
+    /// Both `estimateL2PanelHeight` call sites and the `PillL2Row` render read this, so they stay consistent.
     private var openBranchL2Chrome: PillL2Chrome {
-        guard let id = openBranchID,
+        guard let id = drillPath.last ?? openBranchID,
               let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }) else {
             return .captionStatus
         }

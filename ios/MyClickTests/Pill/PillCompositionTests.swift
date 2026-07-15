@@ -307,7 +307,11 @@ final class PillCompositionTests: XCTestCase {
             canDownload: { false }, onDownload: {},
             canRetract: { false }, onRetract: {}
         ))
-        let clicks = chrome.nodes.first { $0.id.hasSuffix(".clicks") }
+        // AF18 — Clicks is no longer a top-level L1 branch; it lives under Filters and drills to the cloud.
+        XCTAssertFalse(chrome.nodes.contains { $0.id.hasSuffix(".clicks") },
+                       "Clicks should not be a top-level L1 node any more")
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let clicks = filters?.children.first { $0.id.hasSuffix(".clicks") }
         XCTAssertEqual(clicks?.l2Chrome, .multiSelectCloud)
         let children = clicks?.children ?? []
         XCTAssertEqual(children.first?.id, "pill.surface.stream.l1.clicks.all")
@@ -317,6 +321,15 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(chips.allSatisfy { !$0.on })
         children.first?.activate() // select all
         XCTAssertTrue(chips.allSatisfy(\.on))
+        // AF18 — drilling Filters → Clicks resolves the multiSelectCloud nodes (All + per-Click chips).
+        let env = PillComposeEnv(surface: .stream)
+        let drilled = PillComposition.drilledChildren(
+            chrome: chrome,
+            openBranchID: "pill.surface.stream.l1.filters",
+            drillPath: ["pill.surface.stream.l1.clicks"],
+            env: env)
+        XCTAssertEqual(drilled?.nodes.first?.id, "pill.surface.stream.l1.clicks.all")
+        XCTAssertEqual(drilled?.canGoBack, true)
     }
 
     /// AF6 — Direction is no longer a standalone L1 branch; it lives under Filters and drills to an L3

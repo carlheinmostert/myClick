@@ -556,60 +556,9 @@ enum PillChromeBuilders {
             // the retired toggle's on-state cue on the bar.
             isOn: i.selectOn
         )
-        let filters = PillNode(
-            id: "pill.surface.stream.l1.filters",
-            kind: .branch,
-            label: "Filters",
-            glyph: .sfSymbol(on: "line.3.horizontal.decrease.circle", off: nil),
-            statusKind: .branch,
-            statusExample: "Direction · Heart · Hidden · Unseen",
-            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON. Direction is a scope
-            // choice (In/Out/Both), not an applied filter, so it stays out of this count (it never lit the
-            // constrained state as a standalone control either); its own L2 tile carries the In/Out fill.
-            badge: {
-                var n = 0
-                if i.heartOn() { n += 1 }
-                if i.unseenOn() { n += 1 }
-                if i.showHiddenOn() { n += 1 }
-                return min(n, 3)
-            },
-            children: [
-                // AF6 — Direction drills to L3 (In / Out / Both); it leads the Filters scope.
-                direction,
-                PillNode(
-                    id: "pill.surface.stream.l1.filters.heart",
-                    kind: .toggle,
-                    label: "Heart",
-                    glyph: .sfSymbol(on: "heart.fill", off: "heart"),
-                    statusKind: .onOff,
-                    badge: { i.heartCount() },
-                    isOn: i.heartOn,
-                    activate: { i.setHeart(!i.heartOn()) }
-                ),
-                PillNode(
-                    id: "pill.surface.stream.l1.filters.showHidden",
-                    kind: .toggle,
-                    label: "Show hidden",
-                    glyph: .sfSymbol(on: "eye", off: "eye.slash"),
-                    statusKind: .onOff,
-                    badge: { i.showHiddenCount() },
-                    isOn: i.showHiddenOn,
-                    activate: { i.setShowHidden(!i.showHiddenOn()) }
-                ),
-                PillNode(
-                    id: "pill.surface.stream.l1.filters.unseen",
-                    kind: .toggle,
-                    label: "Unseen",
-                    glyph: .sfSymbol(on: "circle.dotted", off: "circle.dotted"),
-                    statusKind: .onOff,
-                    badge: { i.unseenCount() },
-                    isOn: i.unseenOn,
-                    activate: { i.setUnseen(!i.unseenOn()) }
-                ),
-            ],
-            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() }
-        )
-        // multiSelectCloud: All (#71) slot 0 + per-Click chips. Contrast-only On/Off.
+        // AF18 — the per-Click display filter is nested UNDER Filters (mirroring AF6/Direction), so it is
+        // defined before `filters` and referenced in its children. multiSelectCloud: All (#71) slot 0 +
+        // per-Click chips, contrast-only On/Off.
         let allChip = PillNode(
             id: "pill.surface.stream.l1.clicks.all",
             kind: .toggle,
@@ -666,6 +615,64 @@ enum PillChromeBuilders {
                 return chips.contains { !$0.on }
             }
         )
+        let filters = PillNode(
+            id: "pill.surface.stream.l1.filters",
+            kind: .branch,
+            label: "Filters",
+            glyph: .sfSymbol(on: "line.3.horizontal.decrease.circle", off: nil),
+            statusKind: .branch,
+            statusExample: "Direction · Heart · Hidden · Unseen · Clicks",
+            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON. Direction (a scope
+            // choice: In/Out/Both) and Clicks (a per-Click display filter with its own excluded-count badge on
+            // its L2 tile) both stay OUT of this count — like Direction, Clicks carries its own on-state cue,
+            // so the Filters badge/isOn tracks only the three applied display toggles, unchanged by AF18.
+            badge: {
+                var n = 0
+                if i.heartOn() { n += 1 }
+                if i.unseenOn() { n += 1 }
+                if i.showHiddenOn() { n += 1 }
+                return min(n, 3)
+            },
+            children: [
+                // AF6 — Direction drills to L3 (In / Out / Both); it leads the Filters scope.
+                direction,
+                PillNode(
+                    id: "pill.surface.stream.l1.filters.heart",
+                    kind: .toggle,
+                    label: "Heart",
+                    glyph: .sfSymbol(on: "heart.fill", off: "heart"),
+                    statusKind: .onOff,
+                    badge: { i.heartCount() },
+                    isOn: i.heartOn,
+                    activate: { i.setHeart(!i.heartOn()) }
+                ),
+                PillNode(
+                    id: "pill.surface.stream.l1.filters.showHidden",
+                    kind: .toggle,
+                    label: "Show hidden",
+                    glyph: .sfSymbol(on: "eye", off: "eye.slash"),
+                    statusKind: .onOff,
+                    badge: { i.showHiddenCount() },
+                    isOn: i.showHiddenOn,
+                    activate: { i.setShowHidden(!i.showHiddenOn()) }
+                ),
+                PillNode(
+                    id: "pill.surface.stream.l1.filters.unseen",
+                    kind: .toggle,
+                    label: "Unseen",
+                    glyph: .sfSymbol(on: "circle.dotted", off: "circle.dotted"),
+                    statusKind: .onOff,
+                    badge: { i.unseenCount() },
+                    isOn: i.unseenOn,
+                    activate: { i.setUnseen(!i.unseenOn()) }
+                ),
+                // AF18 — the per-Click display filter drills to the multiSelectCloud (All + per-Click chips),
+                // trailing the display-filter toggles. FloatingToolPill.openBranchL2Chrome resolves the L2
+                // chrome from the DEEPEST drilled node so this nested cloud still renders as a chip cloud.
+                clicks,
+            ],
+            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() }
+        )
         // AF2 — Download + Retract moved OUT of Misc and under the Select scope (above), so every
         // selection-sensitive action lives under Select. Misc keeps only its Settings route.
         let miscPrefix = "pill.surface.stream.l1.misc"
@@ -679,9 +686,10 @@ enum PillChromeBuilders {
             children: miscSettingsChild(prefix: miscPrefix, nav: i.nav)
         )
         // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        // AF2 — Select is now a menu (actions live under it). AF6 — Direction lives under Filters. The L1
-        // scopes are: Misc · Select (toggle + actions) · Filters (Direction + display filters) · Clicks.
-        return PillChrome(nodes: [misc, select, filters, clicks])
+        // AF2 — Select is now a menu (actions live under it). AF6 — Direction lives under Filters. AF18 —
+        // Clicks now lives under Filters too. The L1 scopes are: Misc · Select (toggle + actions) ·
+        // Filters (Direction + Heart/Hidden/Unseen + Clicks).
+        return PillChrome(nodes: [misc, select, filters])
     }
 
     private static func dirChild(_ id: String, _ label: String, _ glyph: String, _ i: StreamInputs) -> PillNode {
