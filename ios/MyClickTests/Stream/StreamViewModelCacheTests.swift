@@ -428,6 +428,14 @@ final class StreamViewModelCacheTests: XCTestCase {
 @MainActor
 final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     private let entries: [StreamEntry]
+    /// AF5 regression support — extra entries that "arrive" AFTER the initial load, so a test can prove a fresh
+    /// inbound photo surfaces on the next `reload()`. Additive: empty unless a test calls `simulateArrival`, so
+    /// every existing test sees the exact same immutable feed as before.
+    private var extraArrivals: [StreamEntry] = []
+    private var allEntries: [StreamEntry] { entries + extraArrivals }
+    /// Push a new entry into the feed as though it just landed from the relay; the next `listAllStreams` /
+    /// `listStream` returns it. Used by the AF5 new-arrival test to exercise the literal reload path.
+    func simulateArrival(_ e: StreamEntry) { extraArrivals.append(e) }
     private let plaintext: Data?
     /// The photographer's provenance token the relay "decrypted" out of the sealed payload (ADR-0040 §2.4) —
     /// carried on the ref exactly as `SupabaseStreamRelayApiClient` carries the opened envelope's token. `nil`
@@ -444,14 +452,14 @@ final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     }
 
     func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
-        entries.filter { $0.side == side && !retracted.contains($0.id) }
+        allEntries.filter { $0.side == side && !retracted.contains($0.id) }
     }
     func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage {
-        let e = entries.filter { $0.clickID == clickID && $0.side == side && !retracted.contains($0.id) }
+        let e = allEntries.filter { $0.clickID == clickID && $0.side == side && !retracted.contains($0.id) }
         return StreamPage(entries: e, waitingCount: e.count, nextCursor: nil, entitlementGated: false)
     }
     func subscribedClicks() async throws -> [StreamClick] {
-        Array(Set(entries.map { $0.clickID })).map { StreamClick(id: $0, name: "Click") }
+        Array(Set(allEntries.map { $0.clickID })).map { StreamClick(id: $0, name: "Click") }
     }
     func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         fetchCount += 1
