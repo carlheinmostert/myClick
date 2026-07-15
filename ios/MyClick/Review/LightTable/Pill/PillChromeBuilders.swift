@@ -527,8 +527,10 @@ enum PillChromeBuilders {
                     isOn: i.selectOn,
                     activate: { i.setSelect(!i.selectOn()) }
                 ),
-                // Selection-sensitive actions, moved here from Misc verbatim. Download stays gated on
-                // ≥1 picked photo (env.selectionCount) and arm-confirms; Retract enables on an outbound pick.
+                // Selection-sensitive actions, moved here from Misc verbatim. AF25 — Download is now ALWAYS
+                // rendered (no selection-visibility gate); it is DISABLED via `isEnabled: i.canDownload` when
+                // nothing is selected and enables once a pick exists (Retract is likewise always shown). Both
+                // arm-confirm.
                 PillNode(
                     id: "pill.surface.stream.l1.select.download",
                     kind: .action,
@@ -536,10 +538,6 @@ enum PillChromeBuilders {
                     glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
                     statusKind: .action,
                     requiresConfirm: true,
-                    visibility: PillVisibility(
-                        default: .hidden,
-                        when: [PillEnvPredicate(selectionMin: 1)]
-                    ),
                     isEnabled: i.canDownload,
                     activate: i.onDownload
                 ),

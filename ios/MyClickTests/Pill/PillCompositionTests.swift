@@ -470,7 +470,11 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(PillComposition.drillBack(path), [])
     }
 
-    func test_stream_singleDownload_gatedBySelection() {
+    /// AF25 — Download is ALWAYS rendered under the Select menu (no selection-visibility gate); its ENABLED
+    /// state tracks `canDownload`, so it shows dim + disabled with an empty selection and enables once a pick
+    /// exists. Retract is likewise always present. (Supersedes the old visibility-gated behaviour.)
+    func test_stream_singleDownload_alwaysShown_disabledWhenEmpty() {
+        var canDL = false
         let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" },
             directionWord: { "Both" },
@@ -483,21 +487,25 @@ final class PillCompositionTests: XCTestCase {
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { [] },
             toggleClick: { _ in },
-            selectionCount: { 0 },
-            canDownload: { false }, onDownload: {},
+            selectionCount: { canDL ? 2 : 0 },
+            canDownload: { canDL }, onDownload: {},
             canRetract: { false }, onRetract: {}
         ))
-        let none = PillComposeEnv(surface: .stream, selectionCount: 0)
-        let some = PillComposeEnv(surface: .stream, selectionCount: 2)
-        // AF2 — Download / Retract now live under the Select menu, not Misc.
+        // AF2 — Download / Retract live under the Select menu, not Misc.
         let selectOpen = "pill.surface.stream.l1.select"
-        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
+        let none = PillComposeEnv(surface: .stream, selectionCount: 0)
+        // Present with an EMPTY selection (no visibility gate any more), alongside Retract.
+        let l2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
             .map(\.id) ?? []
-        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: some)?
-            .map(\.id) ?? []
-        XCTAssertFalse(noneL2.contains { $0.contains("download") })
-        XCTAssertTrue(someL2.contains { $0.contains("download") })
-        XCTAssertTrue(someL2.contains { $0.contains("retract") })
+        XCTAssertTrue(l2.contains { $0.contains("download") }, "Download is always shown under Select")
+        XCTAssertTrue(l2.contains { $0.contains("retract") })
+        // ENABLED state tracks canDownload: disabled when nothing is selected, enabled once a pick exists.
+        let download = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
+            .first { $0.id.contains("download") }
+        canDL = false
+        XCTAssertFalse(download?.isEnabled() ?? true, "Download disabled when nothing is selected")
+        canDL = true
+        XCTAssertTrue(download?.isEnabled() ?? false, "Download enables once a selection exists")
     }
 
     /// AF2 — Select is a menu (branch), not a direct toggle. It holds the actual on/off toggle plus every
