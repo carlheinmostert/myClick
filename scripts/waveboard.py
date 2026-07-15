@@ -481,6 +481,312 @@ def cmd_prune(args) -> int:
     return 0
 
 
+# --- Worktree sweep (read-only classifier) ----------------------------------
+#
+# `sweep` is the brain behind the wb-worktree-sweep skill: it enumerates EVERY
+# git worktree (session, agent, throwaway board-write scratch, and the sibling
+# myclick-* dirs), classifies each one, and prints a JSON verdict. It NEVER
+# removes anything and NEVER writes the board — the skill renders the table,
+# takes Carl's confirmation, then does the removal + a `prune` to reconcile
+# rows. Classification fails toward KEEP: anything uncertain is spared.
+
+PROTECTED_BRANCHES = {"main", "staging", "prod", "production", "master", "develop"}
+
+# Files EVERY built worktree shows as modified — auto-stamped by the build, never
+# hand-edited (build number, provenance stamp, generated pending-changes list). A
+# worktree whose only dirt is these holds no real work, so it is not "dirty" for
+# classification. `git worktree remove --force` discards them; they regenerate.
+IGNORABLE_DIRTY = {
+    "ios/MyClick/BuildInfo.swift",
+    "ios/MyClick/BuildNumber.xcconfig",
+    "ios/MyClick/PendingChanges.swift",
+}
+
+
+def _real_dirt(path: Path) -> list[str]:
+    """Porcelain lines excluding auto-stamped build files. Empty => no real work."""
+    real = []
+    for line in git(["status", "--porcelain"], cwd=path, check=False).splitlines():
+        if not line.strip():
+            continue
+        entry = line[3:]
+        if " -> " in entry:  # a rename: judge by its destination path
+            entry = entry.split(" -> ", 1)[1]
+        if entry.strip() in IGNORABLE_DIRTY:
+            continue
+        real.append(line)
+    return real
+
+
+def parse_worktrees(root: Path) -> list[dict]:
+    """Parse `git worktree list --porcelain`. Entry 0 is the main worktree."""
+    out = git(["worktree", "list", "--porcelain"], cwd=root)
+    entries: list[dict] = []
+    cur: dict = {}
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            if cur:
+                entries.append(cur)
+            cur = {
+                "path": line[len("worktree ") :],
+                "head": None,
+                "branch": None,
+                "detached": False,
+                "bare": False,
+                "locked": False,
+                "prunable": False,
+            }
+        elif line.startswith("HEAD "):
+            cur["head"] = line[len("HEAD ") :]
+        elif line.startswith("branch "):
+            cur["branch"] = line[len("branch ") :].replace("refs/heads/", "", 1)
+        elif line == "detached":
+            cur["detached"] = True
+        elif line == "bare":
+            cur["bare"] = True
+        elif line.startswith("locked"):
+            cur["locked"] = True
+        elif line.startswith("prunable"):
+            cur["prunable"] = True
+    if cur:
+        entries.append(cur)
+    return entries
+
+
+def merged_pr_map(root: Path) -> tuple[dict, bool]:
+    """headRefName -> PR number for merged PRs (best-effort via gh).
+
+    Squash-merged branches are NOT ancestors of their target, so this is the
+    load-bearing second signal beyond is-ancestor. Returns (map, gh_available):
+    if gh is missing or errors we degrade to is-ancestor only and say so, rather
+    than pretending nothing was squash-merged.
+    """
+    proc = subprocess.run(
+        [
+            "gh", "pr", "list", "--state", "merged", "--limit", "500",
+            "--json", "number,headRefName",
+        ],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {}, False
+    try:
+        data = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        return {}, False
+    m: dict = {}
+    for pr in data:
+        ref = pr.get("headRefName")
+        if ref and ref not in m:
+            m[ref] = pr.get("number")
+    return m, True
+
+
+def du_size_k(path: Path) -> int:
+    """Disk usage in KiB (0 if it cannot be measured)."""
+    proc = subprocess.run(
+        ["du", "-sk", str(path)], capture_output=True, text=True, check=False
+    )
+    if proc.returncode != 0:
+        return 0
+    try:
+        return int(proc.stdout.split()[0])
+    except (ValueError, IndexError):
+        return 0
+
+
+def human_size_k(kib: int) -> str:
+    if kib < 1024:
+        return f"{kib}K"
+    mib = kib / 1024
+    if mib < 1024:
+        return f"{mib:.0f}M"
+    return f"{mib / 1024:.1f}G"
+
+
+def _rel(p: str, primary: str | None) -> str:
+    if not primary:
+        return p
+    try:
+        return os.path.relpath(p, primary)
+    except ValueError:
+        return p
+
+
+def _contained_in_remote(
+    sha: str, branch: str | None, tracking: set, remote_shas: set, root: Path
+) -> bool:
+    """True if sha lives on some remote (main, staging, or any origin head).
+
+    If nothing contains it, the worktree holds commits that exist on no remote —
+    real work we must never delete. `remote_shas` (live from `git ls-remote`)
+    catches branches whose local remote-tracking ref was never fetched.
+    """
+    if sha in remote_shas:
+        return True
+    for ref in ("origin/main", "origin/staging"):
+        if is_ancestor(sha, ref, root=root) is True:
+            return True
+    if branch:
+        tref = f"origin/{branch}"
+        if tref in tracking and is_ancestor(sha, tref, root=root) is True:
+            return True
+    return False
+
+
+def _merged_verdict(sha: str, branch: str | None, merged_prs: dict, root: Path):
+    """(merged_bool, reason, pr_number) — is this HEAD merged into main/staging?"""
+    if branch and branch in merged_prs:
+        return True, f"PR #{merged_prs[branch]} merged", merged_prs[branch]
+    for ref, name in (("origin/main", "main"), ("origin/staging", "staging")):
+        if is_ancestor(sha, ref, root=root) is True:
+            return True, f"merged into {name}", None
+    return False, "", None
+
+
+def cmd_sweep(args) -> int:
+    root = repo_root()
+    stale_days = args.stale_days
+    self_path = os.path.realpath(args.self) if args.self else os.path.realpath(str(root))
+
+    # One fetch feeds every ancestry check; board + merged-PR set read once.
+    git(["fetch", "origin", "main", "staging"], cwd=root, check=False)
+    board = read_board(root, fetch=False)
+    board_branches: dict = {}
+    for wave in all_waves(board):
+        for row in wave.get("rows", []) or []:
+            b = row.get("featureBranch")
+            if b:
+                board_branches[b] = row.get("mergeTarget") or wave.get("integrationBranch")
+    merged_prs, gh_available = merged_pr_map(root)
+
+    # Local remote-tracking refs, so we never fetch 90 branches one by one.
+    tracking = {
+        line.strip()
+        for line in git(
+            ["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"],
+            cwd=root,
+        ).splitlines()
+        if line.strip()
+    }
+    # One live list of every remote head sha — catches branches whose local
+    # tracking ref was never fetched (so their tip looks unpushed but isn't).
+    remote_shas: set = set()
+    ls = subprocess.run(
+        ["git", "ls-remote", "--heads", "origin"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ls.returncode == 0:
+        for line in ls.stdout.splitlines():
+            parts = line.split()
+            if parts:
+                remote_shas.add(parts[0])
+
+    worktrees = parse_worktrees(root)
+    primary = os.path.realpath(worktrees[0]["path"]) if worktrees else None
+    now = datetime.now(timezone.utc)
+    candidates: list[dict] = []
+    kept: list[dict] = []
+
+    for i, wt in enumerate(worktrees):
+        path = wt["path"]
+        rpath = os.path.realpath(path)
+        branch = wt["branch"]
+        head = wt["head"]
+        base = os.path.basename(path.rstrip("/"))
+        exists = os.path.isdir(path)
+
+        def keep(reason: str) -> None:
+            kept.append({"path": path, "rel": _rel(path, primary), "branch": branch, "reason": reason})
+
+        def candidate(cls: str, reason: str, pr=None) -> None:
+            size_k = du_size_k(Path(path)) if exists else 0
+            candidates.append(
+                {
+                    "path": path,
+                    "rel": _rel(path, primary),
+                    "branch": branch,
+                    "detached": wt["detached"],
+                    "class": cls,
+                    "reason": reason,
+                    "ageDays": age,
+                    "sizeK": size_k,
+                    "sizeH": human_size_k(size_k),
+                    "hasBoardRow": bool(branch and branch in board_branches),
+                    "mergedPr": pr,
+                }
+            )
+
+        age = None
+        if exists and head:
+            ct = git(["log", "-1", "--format=%ct", head], cwd=Path(path), check=False).strip()
+            if ct.isdigit():
+                age = int((now.timestamp() - int(ct)) // 86400)
+
+        # --- keep guards (fail toward keep) ---
+        if i == 0 or rpath == primary:
+            keep("primary checkout"); continue
+        if rpath == self_path:
+            keep("current session"); continue
+        if branch in PROTECTED_BRANCHES:
+            keep(f"protected branch ({branch})"); continue
+        if wt["locked"]:
+            keep("locked worktree"); continue
+        if not exists or wt["prunable"]:
+            candidate("orphan", "worktree dir gone"); continue
+        if _real_dirt(Path(path)):
+            keep("uncommitted changes"); continue
+        if head and not _contained_in_remote(head, branch, tracking, remote_shas, root):
+            keep("unpushed commits"); continue
+
+        merged, mreason, mpr = (
+            _merged_verdict(head, branch, merged_prs, root) if head else (False, "", None)
+        )
+        # A registered, not-yet-merged workline is live/parked work — keep it.
+        if branch in board_branches and not merged:
+            keep("live workline on board"); continue
+        # Throwaway board-write scratch reads as orphan, not "merged", even
+        # though it sits at origin/main.
+        if wt["detached"] and base.startswith("wb-write-"):
+            candidate("orphan", "throwaway board-write scratch"); continue
+        if merged:
+            candidate("merged", mreason, mpr); continue
+        if age is not None and age > stale_days:
+            candidate("stale", f"untouched {age}d, fully pushed"); continue
+        keep("active")
+
+    total_k = sum(c["sizeK"] for c in candidates)
+    print(
+        json.dumps(
+            {
+                "generatedAt": now.isoformat(),
+                "primary": primary,
+                "self": self_path,
+                "staleDays": stale_days,
+                "ghAvailable": gh_available,
+                "counts": {
+                    "total": len(worktrees),
+                    "kept": len(kept),
+                    "candidates": len(candidates),
+                },
+                "candidateSizeK": total_k,
+                "candidateSizeH": human_size_k(total_k),
+                "candidates": candidates,
+                "kept": kept,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_register(args) -> int:
     root = repo_root()
     branch = args.branch
@@ -781,6 +1087,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("prune", help="drop merged/dead standing-lane rows")
     sp.set_defaults(func=cmd_prune)
+
+    sp = sub.add_parser("sweep", help="classify every worktree for cleanup (read-only)")
+    sp.add_argument(
+        "--self",
+        dest="self",
+        default=None,
+        help="path of the running session's worktree (never a candidate)",
+    )
+    sp.add_argument(
+        "--stale-days",
+        dest="stale_days",
+        type=int,
+        default=14,
+        help="a fully-pushed worktree untouched longer than this is a stale candidate",
+    )
+    sp.set_defaults(func=cmd_sweep)
 
     sp = sub.add_parser("handover-store", help="store a handoff doc + mark row Handover")
     sp.add_argument("--branch", required=True)
