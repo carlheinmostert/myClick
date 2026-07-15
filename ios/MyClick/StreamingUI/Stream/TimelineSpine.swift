@@ -146,22 +146,22 @@ enum TimelineSpineGeometry {
         return out
     }
 
-    // MARK: - FIX 3 — INDEX-AXIS handle + white viewport box (the marks live here, not the offset-in-points axis)
+    // MARK: - A3 — HEIGHT-AXIS handle + white viewport box (the marks-alignment fix)
     //
-    // ROOT CAUSE the old model had: the heat marks, bucket-boundary ticks, and tap-to-jump targets are laid out on
-    // a PHOTO-INDEX/COUNT axis, but the draggable HANDLE (and the collapsed sliver tick) were positioned by a
-    // SCROLL-OFFSET-in-POINTS fraction (`autoTrackFraction`). Those two axes diverge whenever tile heights vary
-    // (the masonry grid of mixed portrait/landscape cells) and worst under the Unseen filter (most off-screen
-    // block heights are estimates), so the handle slid off the marks. The fix puts the handle AND a new white
-    // viewport box on the SAME index/count axis the marks use — fed by the top-most VISIBLE item's index and the
-    // on-screen item count, which the live `UICollectionView` grid reads EXACTLY from `indexPathsForVisibleItems`.
-    // At the Feed level the index fraction is EXACT (one equal-height mark per photo); bucketed it is a good
-    // approximation (the marks are weighted by block height, the box/ticks by photo count — as they already were).
-    // `autoTrackFraction` above is retained ONLY for the current-top-group spotlight (a separate concern).
+    // ROOT CAUSE the earlier model had: the heat MARKS are laid out on a WEIGHTED-HEIGHT axis (`markLayout` splits
+    // the track by each block's RENDERED height in points), but the draggable HANDLE and the white viewport box
+    // were positioned on a photo-INDEX/COUNT axis (`firstVisibleIndex/total`, `visibleCount/total`). Those two axes
+    // diverge whenever tile heights vary — the masonry grid of mixed portrait/landscape cells, and unequal buckets
+    // when zoomed out — so the handle/box slid off the marks. The fix maps the index-axis scroll fraction the feed
+    // publishes (and the drag writes) THROUGH the same weighted mark layout, so the box brackets EXACTLY the marks
+    // under the on-screen photos and the handle is a fixed grab centred on that span — both in the marks' own
+    // height space, at every zoom. `viewportTopFraction`/`viewportLengthFraction` still produce the index fractions
+    // (the bridge feeds them into `scrollFraction`/`thumbHeightFraction`); `heightYForIndexFraction` is the bridge
+    // onto the marks' height axis the old box/handle skipped.
 
-    /// The FIXED handle length in points (FIX 3b) — a standard, comfortable grab, INDEPENDENT of the viewport. The
-    /// handle no longer scales with the visible window (the native-scrollbar sizing the marks-alignment fix drops);
-    /// the white viewport box now carries the on-screen extent instead. Capped to the track by `handleRect`.
+    /// The FIXED handle length in points (A3) — a standard, comfortable grab, INDEPENDENT of the viewport. The
+    /// handle no longer scales with the visible window; the white viewport box carries the on-screen extent
+    /// instead. Capped to the track by `handleRectCentred`.
     static let fixedHandlePts: CGFloat = 44
 
     /// The minimum white-box length as a fraction of the track — a deeply zoomed-in feed still shows a visible
@@ -169,56 +169,81 @@ enum TimelineSpineGeometry {
     /// grab, the box the true on-screen extent).
     static let minViewportFraction: CGFloat = 0.02
 
-    /// The handle/box TOP as a content fraction (0 = newest/top, 1 = oldest/bottom): `firstVisibleIndex / total`
-    /// (FIX 3a/3c) — the SAME axis the marks / bucket ticks / tap-to-jump use, so the handle sits ON the marks.
-    /// Clamped [0,1]; a non-positive total pins to 0 (top).
+    /// The handle/box TOP as a content fraction (0 = newest/top, 1 = oldest/bottom): `firstVisibleIndex / total` —
+    /// the index fraction the FEED publishes (the top-most VISIBLE item's index). Mapped onto the marks' height
+    /// axis by `heightYForIndexFraction`; NOT drawn directly on an index axis (the drift bug). Clamped [0,1]; a
+    /// non-positive total pins to 0 (top).
     static func viewportTopFraction(firstVisibleIndex: Int, total: Int) -> CGFloat {
         guard total > 0 else { return 0 }
         return max(0, min(1, CGFloat(firstVisibleIndex) / CGFloat(total)))
     }
 
-    /// The white viewport BOX length as a content fraction: `visibleCount / total` (FIX 3c), clamped
+    /// The white viewport BOX length as a content fraction: `visibleCount / total`, clamped
     /// [minViewportFraction, 1]. `visibleCount >= total` (everything on screen) ⇒ 1 (the box brackets the whole
-    /// track). A non-positive total ⇒ 1. This is the box's share of the timeline, NOT the handle's size.
+    /// track). A non-positive total ⇒ 1. This is the box's share of the timeline; mapped onto the height axis with
+    /// the top fraction by `viewportBoxOnHeightAxis`.
     static func viewportLengthFraction(visibleCount: Int, total: Int) -> CGFloat {
         guard total > 0 else { return 1 }
         return max(minViewportFraction, min(1, CGFloat(visibleCount) / CGFloat(total)))
     }
 
-    /// The handle/box CENTRE as a content fraction: `topFraction + lengthFraction/2`, clamped [0,1] (FIX 3c). The
-    /// handle and the white viewport box SHARE this centre BY CONSTRUCTION, so they can never diverge — the exact
-    /// property the old two-axis model violated.
+    /// The handle/box CENTRE as a content fraction: `topFraction + lengthFraction/2`, clamped [0,1]. Retained as
+    /// the collapsed sliver's FALLBACK tick position when there are no marks to map onto the height axis.
     static func viewportCentreFraction(topFraction: CGFloat, lengthFraction: CGFloat) -> CGFloat {
         max(0, min(1, topFraction + max(0, lengthFraction) / 2))
     }
 
-    /// The white VIEWPORT BOX rect on the spine track (FIX 3c): top = `topFraction`, length = `lengthFraction`,
-    /// over the SAME usable band the marks use (`trackHeight - 2*topInset`). Reuses `MarkRect` (y + height). The
-    /// length is clamped so the box never extends past the bottom of the track. A non-positive track yields a
-    /// zero-height box at the inset (no NaN, no overflow).
-    static func viewportBox(topFraction: CGFloat, lengthFraction: CGFloat,
-                            trackHeight: CGFloat, topInset: CGFloat) -> MarkRect {
-        let usable = max(0, trackHeight - 2 * topInset)
-        guard usable > 0 else { return MarkRect(y: topInset, height: 0) }
-        let top = max(0, min(1, topFraction))
-        let len = max(0, min(1 - top, max(0, lengthFraction)))
-        return MarkRect(y: topInset + top * usable, height: len * usable)
+    /// Map an INDEX FRACTION (0…1 over the total photo count) to a track Y on the marks' WEIGHTED-HEIGHT layout
+    /// (A3). Walks the marks' cumulative member counts to find the mark containing the target photo, then
+    /// interpolates within that mark's rect by the photo's position inside it — so an index fraction lands at the
+    /// exact height its photo's mark occupies, even when block heights vary (masonry / unequal buckets). This is
+    /// the bridge from the index-axis scroll fraction (what the feed publishes + the drag writes) onto the marks'
+    /// height axis (what the heat marks are drawn on) that the old index-axis box/handle skipped. `memberCounts` is
+    /// each mark's photo count (`SpineMark.memberCount`) — all 1 at the Feed level (⇒ a linear map over uniform
+    /// marks), the bucket sizes when zoomed out. An empty layout yields the top inset (no marks to map).
+    static func heightYForIndexFraction(_ frac: CGFloat, layout: [MarkRect], memberCounts: [Int],
+                                        topInset: CGFloat) -> CGFloat {
+        let n = min(layout.count, memberCounts.count)
+        guard n > 0 else { return topInset }
+        let total = max(1, memberCounts.prefix(n).reduce(0) { $0 + max(1, $1) })
+        let target = max(0, min(CGFloat(total), frac * CGFloat(total)))
+        var cursor = 0
+        for i in 0..<n {
+            let count = max(1, memberCounts[i])
+            let end = cursor + count
+            if target < CGFloat(end) {
+                let within = max(0, min(1, (target - CGFloat(cursor)) / CGFloat(count)))
+                return layout[i].y + within * layout[i].height
+            }
+            cursor = end
+        }
+        return layout[n - 1].y + layout[n - 1].height
     }
 
-    /// The FIXED-size handle rect, CENTRED on the viewport box's centre so the two are concentric (FIX 3b/3c). The
-    /// handle height is `handlePts` capped to the track; its centre sits at `viewportCentreFraction` of the usable
-    /// band, then CLAMPED so the handle stays fully within the track. At the extreme top/bottom the fixed handle
-    /// can no longer stay perfectly concentric with a box pinned to the very edge (physically it must not paint
-    /// past the track); in the interior the two share a centre exactly. A non-positive track yields a zero-height
-    /// handle at the inset.
-    static func handleRect(topFraction: CGFloat, lengthFraction: CGFloat,
-                           trackHeight: CGFloat, topInset: CGFloat,
-                           handlePts: CGFloat = fixedHandlePts) -> MarkRect {
+    /// The white VIEWPORT BOX on the marks' HEIGHT axis (A3): its top/bottom are the index-axis `topFraction` and
+    /// `topFraction + lengthFraction` mapped through `heightYForIndexFraction`, so the box spans exactly
+    /// `[topOfFirstVisibleMark … bottomOfLastVisibleMark]` and can never drift off the marks. Reuses `MarkRect`
+    /// (y + height). An empty layout yields a zero-height box at the inset (no NaN, no overflow).
+    static func viewportBoxOnHeightAxis(topFraction: CGFloat, lengthFraction: CGFloat,
+                                        layout: [MarkRect], memberCounts: [Int], topInset: CGFloat) -> MarkRect {
+        guard !layout.isEmpty else { return MarkRect(y: topInset, height: 0) }
+        let topF = max(0, min(1, topFraction))
+        let botF = max(topF, min(1, topFraction + max(0, lengthFraction)))
+        let topY = heightYForIndexFraction(topF, layout: layout, memberCounts: memberCounts, topInset: topInset)
+        let botY = heightYForIndexFraction(botF, layout: layout, memberCounts: memberCounts, topInset: topInset)
+        return MarkRect(y: topY, height: max(0, botY - topY))
+    }
+
+    /// A FIXED-size grab handle CENTRED on a box, capped to the track and clamped fully within it (A3). The handle
+    /// carries the grab; the white box carries the true on-screen extent, so the two share a centre (concentric) in
+    /// the interior and the handle simply stops at the track edge at the extremes. A non-positive track yields a
+    /// zero-height handle at the inset.
+    static func handleRectCentred(onBox box: MarkRect, trackHeight: CGFloat, topInset: CGFloat,
+                                  handlePts: CGFloat = fixedHandlePts) -> MarkRect {
         let usable = max(0, trackHeight - 2 * topInset)
         guard usable > 0 else { return MarkRect(y: topInset, height: 0) }
         let h = min(usable, max(0, handlePts))
-        let centre = viewportCentreFraction(topFraction: topFraction, lengthFraction: lengthFraction)
-        let centreY = topInset + centre * usable
+        let centreY = box.y + box.height / 2
         let y = max(topInset, min(topInset + usable - h, centreY - h / 2))
         return MarkRect(y: y, height: h)
     }
@@ -356,6 +381,11 @@ struct TimelineSpine: View {
             let H = geo.size.height
             let marks = model.spineMarks
             let peak = model.spinePeak
+            // A3 — the marks' WEIGHTED-HEIGHT layout, hoisted so the position tick can share the SAME height axis
+            // the expanded handle + white box use (below), and the compressed marks reuse it.
+            let layout = TimelineSpineGeometry.markLayout(
+                weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
+            let memberCounts = marks.map { $0.memberCount }
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.panel.opacity(0.35)
 
@@ -371,8 +401,6 @@ struct TimelineSpine: View {
                     // `Canvas` renderer is an opaque closure SwiftUI cannot diff, so recolouring a mark from INSIDE
                     // the closure (the prior shape) let SwiftUI reuse its cached drawing — a LOVED photo never
                     // repainted hot. Driving the Canvas from a diffable draw list ties the redraw to the colour.
-                    let layout = TimelineSpineGeometry.markLayout(
-                        weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
                     let draws: [SpineMarkDraw] = marks.indices.compactMap { i in
                         guard i < layout.count else { return nil }
                         let rect = CGRect(x: 0, y: layout[i].y,
@@ -385,17 +413,22 @@ struct TimelineSpine: View {
                         .equatable()
                 }
 
-                // FIX 3 — the sliver's position tick is the collapsed HANDLE: centred on the SAME index-axis
-                // centre the expanded handle + white box share (`viewportCentreFraction`), so collapsing /
-                // expanding never jumps the indicator. No box in the sliver — just this tick.
+                // A3 — the sliver's position tick is the collapsed HANDLE, centred on the SAME marks HEIGHT axis
+                // the expanded handle + white box use (`viewportBoxOnHeightAxis`), so collapsing / expanding never
+                // jumps the indicator. When there are no marks to map, it falls back to the plain index-axis centre.
                 let usable = max(0, H - 16)
-                let centre = TimelineSpineGeometry.viewportCentreFraction(
-                    topFraction: scrollFraction, lengthFraction: thumbHeightFraction)
+                let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(
+                    topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
+                    layout: layout, memberCounts: memberCounts, topInset: 8)
+                let centreY = box.height > 0
+                    ? box.y + box.height / 2
+                    : 8 + TimelineSpineGeometry.viewportCentreFraction(
+                        topFraction: scrollFraction, lengthFraction: thumbHeightFraction) * usable
                 Rectangle()
                     .fill(StreamingTheme.Palette.lit)
                     .frame(maxWidth: .infinity)
                     .frame(height: 2)
-                    .offset(y: 8 + centre * usable - 1)
+                    .offset(y: centreY - 1)
                     .shadow(color: .white.opacity(0.25), radius: 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -430,22 +463,26 @@ struct TimelineSpine: View {
             // member's ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
             let marks = model.spineMarks
             let peak = model.spinePeak
+            // A3 — the marks' WEIGHTED-HEIGHT layout, computed ONCE here so the heat marks, the white viewport box,
+            // and the handle ALL derive from the same `MarkRect`s (the box/handle can no longer drift off the marks).
+            let layout = TimelineSpineGeometry.markLayout(
+                weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
+            let memberCounts = marks.map { $0.memberCount }
             // The draggable scrubber's geometry, computed up front so the track-tap can EXCLUDE the handle's hit
             // area (Item 6 gesture arbitration — a track-tap must not steal the thumb's drag-to-scrub or the dev
-            // double-tap reset). `track`/`handleH`/`travel` mirror the thumb's own layout below exactly.
+            // double-tap reset). `handleTop`/`handleH` mirror the thumb's own layout below exactly.
             //
-            // FIX 3 — the handle + the white viewport box live on the INDEX/COUNT axis (the SAME axis the marks /
-            // bucket ticks / tap-to-jump use), fed by the top-most VISIBLE item's index fraction (`scrollFraction`
-            // = firstVisibleIndex/total) + the on-screen item-count fraction (`thumbHeightFraction` =
-            // visibleCount/total). The old model positioned the handle by a SCROLL-OFFSET-in-points fraction, which
-            // drifted off the marks whenever tile heights varied (masonry / the Unseen filter's estimated
-            // off-screen heights). The handle is now a FIXED grab size CENTRED on the box's centre (concentric by
-            // construction), and the box brackets exactly the on-screen photos' marks. `handleTop`/`handleH` still
-            // feed the tap-to-jump handle-exclusion below, unchanged.
-            let handle = TimelineSpineGeometry.handleRect(
-                topFraction: scrollFraction, lengthFraction: thumbHeightFraction, trackHeight: H, topInset: 8)
-            let viewportBox = TimelineSpineGeometry.viewportBox(
-                topFraction: scrollFraction, lengthFraction: thumbHeightFraction, trackHeight: H, topInset: 8)
+            // A3 — the white viewport box + the handle live on the marks' HEIGHT axis: the index-axis scroll
+            // fraction (`scrollFraction` = firstVisibleIndex/total) and the on-screen count fraction
+            // (`thumbHeightFraction` = visibleCount/total) are mapped THROUGH `layout` by `viewportBoxOnHeightAxis`,
+            // so the box brackets exactly the marks under the on-screen photos even when tile heights vary (masonry
+            // / unequal buckets — the old index-axis box drifted off the marks there). The handle is a FIXED grab
+            // CENTRED on the box's centre (concentric by construction). `handleTop`/`handleH` feed the tap-to-jump
+            // handle-exclusion below, unchanged.
+            let viewportBox = TimelineSpineGeometry.viewportBoxOnHeightAxis(
+                topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
+                layout: layout, memberCounts: memberCounts, topInset: 8)
+            let handle = TimelineSpineGeometry.handleRectCentred(onBox: viewportBox, trackHeight: H, topInset: 8)
             let handleH = handle.height
             let handleTop = handle.y
             ZStack(alignment: .top) {
@@ -492,8 +529,8 @@ struct TimelineSpine: View {
                     // first-frame estimate fallback), NOT raw photo counts — a 14-photo bucket on a 4-column grid
                     // is ~4 rows tall (≈3.5×), not 14×, so counting photos drifted the marks badly out of
                     // alignment. At the Feed level every block is one uniform row ⇒ equal weights ⇒ equal marks.
-                    let layout = TimelineSpineGeometry.markLayout(
-                        weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
+                    // `layout` is the hoisted marks layout the white viewport box + handle also derive from (A3), so
+                    // the marks and the box/handle can never diverge.
                     // AUDIT #2 — the marks (and their glow + the day ticks) are drawn in a SINGLE `Canvas`, not one
                     // `RoundedRectangle` view per photo. A long feed previously pushed hundreds of mark views (each
                     // with its own `.shadow` + `.offset` + `.frame`) into the tree, re-evaluated on every scroll and
@@ -558,28 +595,11 @@ struct TimelineSpine: View {
                     .accessibilityHidden(true)
                 }
 
-                // FIX 3 — the WHITE VIEWPORT BOX: a white-bordered bracket (TRANSPARENT fill, so the red heat marks
-                // show straight through — it must NOT tint the marks) that encloses exactly the ON-SCREEN photos'
-                // marks: top = firstVisibleIndex/total, length = visibleCount/total, on the SAME index axis as the
-                // marks. It shares the handle's centre (concentric by construction — `viewportBox` and `handleRect`
-                // both derive from `scrollFraction` + `thumbHeightFraction`), so the two can never diverge. At feed
-                // zoom the fixed handle is LARGER than the box; zoomed out the box is larger than the handle. Drawn
-                // ABOVE the marks and BELOW the handle. EXPANDED spine only (the collapsed sliver shows just the
-                // handle tick). Decorative + non-hit-testing so the tap-to-jump track beneath it still receives taps.
-                if !marks.isEmpty && viewportBox.height > 0 {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5)
-                        .frame(width: 20, height: viewportBox.height)
-                        .offset(y: viewportBox.y)
-                        .shadow(color: .black.opacity(0.35), radius: 2)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-
-                // The draggable scrubber — a FIXED-size grab (FIX 3b), CENTRED on the viewport box's centre so the
-                // two are concentric. It no longer sizes to the viewport (the white box carries the on-screen extent
-                // now). `handleRect` caps the height to the track and clamps the position within it, and the ZStack
-                // is `.clipped()` below, so the handle can physically never paint outside the spine onto the photos.
+                // The draggable scrubber — a FIXED-size grab (A3), CENTRED on the viewport box's centre so the two
+                // are concentric. It no longer sizes to the viewport (the white box carries the on-screen extent
+                // now). Translucent (`0.10`/`0.18`) so the white viewport box — drawn ABOVE it — shows through / around
+                // it (the approved mock). `handleRectCentred` caps the height to the track and clamps the position
+                // within it, and the ZStack is `.clipped()` below, so the handle can never paint outside the spine.
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.white.opacity(isDragging ? 0.18 : 0.10))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StreamingTheme.Palette.lit, lineWidth: 1))
@@ -591,7 +611,7 @@ struct TimelineSpine: View {
                         DragGesture()
                             .onChanged { v in
                                 isDragging = true
-                                // FIX 3 — the finger points at a CONTENT-centre fraction over the usable band;
+                                // A3 — the finger points at a CONTENT-centre fraction over the usable band;
                                 // convert it to the TOP fraction the feed scroll consumes (top = centre −
                                 // length/2), so the box stays centred under the finger and the feed scrolls so the
                                 // top-visible item lands at the top. `scrollFeed` / `gridRequestScroll` map this top
@@ -612,6 +632,24 @@ struct TimelineSpine: View {
                     // call site — on the production build the gesture is entirely absent.
                     .modifier(SecretResetGesture(onSecretReset: onSecretReset))
                     .accessibilityIdentifier("stream-spine-scrubber")
+
+                // A3 — the WHITE VIEWPORT BOX: a white-bordered bracket (TRANSPARENT fill, so the heat marks show
+                // straight through — it must NOT tint them) enclosing exactly the ON-SCREEN photos' marks, on the
+                // marks' HEIGHT axis (`viewportBoxOnHeightAxis` maps `scrollFraction`/`thumbHeightFraction` through
+                // the SAME `layout` the marks use). Shares the handle's centre (concentric by construction). Drawn
+                // LAST — ABOVE the handle — so it is ALWAYS visible: at feed zoom the box is SMALLER than the fixed
+                // handle, so a box drawn under the handle was fully occluded (the "only the handle shows" bug); on
+                // top of the translucent handle it always reads. EXPANDED spine only. Decorative + non-hit-testing so
+                // the tap-to-jump track + the handle's drag beneath it still receive taps.
+                if !marks.isEmpty && viewportBox.height > 0 {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.95), lineWidth: 1.5)
+                        .frame(width: 22, height: viewportBox.height)
+                        .offset(y: viewportBox.y)
+                        .shadow(color: .black.opacity(0.4), radius: 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
             // OVERFLOW GUARD (coarse-rung fix): clip the spine to its own bounds so the thumb / marks can never
             // paint outside the spine onto the full-width photos, even in a degenerate geometry. The handle is

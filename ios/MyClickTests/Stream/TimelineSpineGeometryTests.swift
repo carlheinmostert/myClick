@@ -513,69 +513,91 @@ final class TimelineSpineGeometryTests: XCTestCase {
                        1, accuracy: 1e-9, "clamped to 1 near the bottom")
     }
 
-    func test_viewportBox_bracketsTheOnScreenRange() {
-        // The box top = firstVisibleIndex/total, its length = visibleCount/total, over the usable [8, H-8] band —
-        // so it brackets exactly [firstVisibleIndex, lastVisibleIndex+1] on the SAME index axis the marks use.
-        let H: CGFloat = 408   // usable = 392
-        let top = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 40, total: 400)   // 0.1
-        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 20, total: 400)      // 0.05
-        let box = TimelineSpineGeometry.viewportBox(topFraction: top, lengthFraction: len, trackHeight: H, topInset: 8)
-        XCTAssertEqual(box.y, 8 + 0.1 * 392, accuracy: 1e-6, "box top == firstVisibleIndex/total on the usable band")
-        XCTAssertEqual(box.height, 0.05 * 392, accuracy: 1e-6, "box length == visibleCount/total")
-        XCTAssertEqual(box.y + box.height, 8 + 0.15 * 392, accuracy: 1e-6,
-                       "box bottom == (firstVisibleIndex+visibleCount)/total (60/400 == 0.15)")
+    // MARK: A3 — the HEIGHT-AXIS handle + white viewport box (the marks-alignment fix)
+    //
+    // The box + handle now map the index-axis scroll fraction (firstVisibleIndex/total, visibleCount/total) THROUGH
+    // the marks' weighted-height `markLayout`, so the box brackets EXACTLY the marks under the on-screen photos even
+    // when block heights vary (masonry / unequal buckets) — the drift the old index-axis box had.
+
+    func test_heightYForIndexFraction_feedLevel_landsOnTheMarkBoundary() {
+        // Feed level: every mark is one photo (memberCount 1). An index fraction lands exactly on a mark boundary.
+        let layout = TimelineSpineGeometry.markLayout(weights: [1, 1, 1, 1], trackHeight: 408, topInset: 8)
+        let counts = [1, 1, 1, 1]
+        XCTAssertEqual(TimelineSpineGeometry.heightYForIndexFraction(0, layout: layout, memberCounts: counts, topInset: 8),
+                       layout[0].y, accuracy: 1e-6, "fraction 0 => the top of mark 0")
+        XCTAssertEqual(TimelineSpineGeometry.heightYForIndexFraction(0.25, layout: layout, memberCounts: counts, topInset: 8),
+                       layout[1].y, accuracy: 1e-6, "index fraction 1/4 lands exactly on mark 1's top")
+        XCTAssertEqual(TimelineSpineGeometry.heightYForIndexFraction(1, layout: layout, memberCounts: counts, topInset: 8),
+                       layout[3].y + layout[3].height, accuracy: 1e-6, "fraction 1 lands at the bottom of the last mark")
     }
 
-    func test_viewportBox_neverOverrunsTheBottom() {
-        let H: CGFloat = 408   // usable = 392
-        let box = TimelineSpineGeometry.viewportBox(topFraction: 0.98, lengthFraction: 0.1, trackHeight: H, topInset: 8)
-        XCTAssertLessThanOrEqual(box.y + box.height, 8 + 392 + 1e-6, "the box length is clamped inside the track bottom")
+    func test_viewportBox_bracketsExactlyTheOnScreenMarks_onTheHeightAxis() {
+        // 3 photos on screen (indices 2,3,4) of 8, blocks of VARYING height (masonry). The box must bracket from the
+        // TOP of the first-visible mark to the BOTTOM of the last-visible mark on the HEIGHT axis — NOT an
+        // index-fraction position, which diverges from the marks when heights vary.
+        let weights: [CGFloat] = [300, 50, 50, 50, 50, 50, 50, 50]   // mark 0 is tall, the rest short (masonry)
+        let counts = Array(repeating: 1, count: 8)
+        let H: CGFloat = 408
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: H, topInset: 8)
+        let top = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 2, total: 8)     // 0.25
+        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 3, total: 8)        // 0.375
+        let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(topFraction: top, lengthFraction: len,
+                                                                layout: layout, memberCounts: counts, topInset: 8)
+        XCTAssertEqual(box.y, layout[2].y, accuracy: 1e-6, "box top == the TOP of the first on-screen mark (height axis)")
+        XCTAssertEqual(box.y + box.height, layout[4].y + layout[4].height, accuracy: 1e-6,
+                       "box bottom == the BOTTOM of the last on-screen mark (index 4), the true bracket")
+        // The OLD index-axis box would place the top at 0.25 * usable — which does NOT match the marks on masonry.
+        let usable = H - 16
+        XCTAssertNotEqual(box.y, 8 + 0.25 * usable, accuracy: 1.0,
+                          "the height-axis box top is NOT the index-fraction position (they diverge on masonry)")
     }
 
-    func test_handleRect_isFixedSizeConcentricWithBox_inTheInterior() {
-        // FIX 3b/3c — the handle is a FIXED grab centred on the box's centre. In the interior (not clamped) the
-        // handle centre EQUALS the box centre, so the two are concentric and can never diverge.
-        let H: CGFloat = 800   // usable = 784, plenty of room
-        let top: CGFloat = 0.4
-        let len: CGFloat = 0.1
-        let box = TimelineSpineGeometry.viewportBox(topFraction: top, lengthFraction: len, trackHeight: H, topInset: 8)
-        let handle = TimelineSpineGeometry.handleRect(topFraction: top, lengthFraction: len, trackHeight: H, topInset: 8)
+    func test_viewportBox_bucketLevel_interpolatesInsideTheCoveringBuckets() {
+        // Zoomed out: 3 buckets of sizes [2, 14, 4] (20 photos), weights ~ block heights. The first visible photo is
+        // #1 (2nd of bucket 0) and 6 are on screen (into bucket 1). The box brackets from inside bucket 0's mark to
+        // inside bucket 1's mark, interpolated by member position — on the height axis (unequal buckets).
+        let weights: [CGFloat] = [98, 341, 160]
+        let counts = [2, 14, 4]
+        let total = 20
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: 408, topInset: 8)
+        let top = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 1, total: total)   // 1/20
+        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 6, total: total)      // 6/20
+        let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(topFraction: top, lengthFraction: len,
+                                                                layout: layout, memberCounts: counts, topInset: 8)
+        XCTAssertEqual(box.y, layout[0].y + 0.5 * layout[0].height, accuracy: 1e-6,
+                       "box top interpolates to photo 1's position inside bucket 0's mark (2 photos => halfway)")
+        XCTAssertEqual(box.y + box.height, layout[1].y + (5.0 / 14.0) * layout[1].height, accuracy: 1e-6,
+                       "box bottom interpolates to photo 7's position inside bucket 1's mark (unequal buckets)")
+    }
+
+    func test_handleRectCentred_isFixedSizeConcentricWithBox_inTheInterior() {
+        // The handle is a FIXED grab centred on the box's centre. In the interior (not clamped) the handle centre
+        // EQUALS the box centre, so the two are concentric and can never diverge.
+        let box = TimelineSpineGeometry.MarkRect(y: 300, height: 40)
+        let handle = TimelineSpineGeometry.handleRectCentred(onBox: box, trackHeight: 800, topInset: 8)
         XCTAssertEqual(handle.height, TimelineSpineGeometry.fixedHandlePts, accuracy: 1e-9,
                        "the handle is the fixed grab size, not viewport-proportional")
         XCTAssertEqual(handle.y + handle.height / 2, box.y + box.height / 2, accuracy: 1e-6,
                        "in the interior the fixed handle is CONCENTRIC with the white box (a shared centre)")
     }
 
-    func test_handleRect_feedZoomHandleLargerThanBox_zoomedOutBoxLargerThanHandle() {
-        let H: CGFloat = 800
-        // Feed zoom: a few of many photos on screen => a TINY box, and the fixed handle is LARGER.
-        let feedBox = TimelineSpineGeometry.viewportBox(topFraction: 0.4, lengthFraction: 0.02, trackHeight: H, topInset: 8)
-        let feedHandle = TimelineSpineGeometry.handleRect(topFraction: 0.4, lengthFraction: 0.02, trackHeight: H, topInset: 8)
-        XCTAssertGreaterThan(feedHandle.height, feedBox.height, "at feed zoom the fixed handle is larger than the box")
-        // Zoomed out: most photos on screen => a TALL box, larger than the fixed handle.
-        let outBox = TimelineSpineGeometry.viewportBox(topFraction: 0.1, lengthFraction: 0.8, trackHeight: H, topInset: 8)
-        let outHandle = TimelineSpineGeometry.handleRect(topFraction: 0.1, lengthFraction: 0.8, trackHeight: H, topInset: 8)
-        XCTAssertGreaterThan(outBox.height, outHandle.height, "zoomed out the box is larger than the handle")
-    }
-
-    func test_handleRect_capsToTrack_andClampsWithinIt() {
-        let tiny: CGFloat = 30   // usable = 14, smaller than the 44pt fixed handle
-        let h = TimelineSpineGeometry.handleRect(topFraction: 0.5, lengthFraction: 0.1, trackHeight: tiny, topInset: 8)
-        XCTAssertEqual(h.height, 14, accuracy: 1e-9, "the handle caps to the usable track when the track is tiny")
+    func test_handleRectCentred_capsToTrack_andClampsWithinIt() {
+        let tiny = TimelineSpineGeometry.handleRectCentred(onBox: .init(y: 10, height: 5), trackHeight: 30, topInset: 8)
+        XCTAssertEqual(tiny.height, 14, accuracy: 1e-9, "the handle caps to the usable track (30 - 16) when tiny")
         let H: CGFloat = 800   // usable = 784
-        let topHandle = TimelineSpineGeometry.handleRect(topFraction: 0, lengthFraction: 0.02, trackHeight: H, topInset: 8)
+        let topHandle = TimelineSpineGeometry.handleRectCentred(onBox: .init(y: 8, height: 4), trackHeight: H, topInset: 8)
         XCTAssertGreaterThanOrEqual(topHandle.y, 8, "the handle never rides above the top inset")
-        let bottomHandle = TimelineSpineGeometry.handleRect(topFraction: 0.98, lengthFraction: 0.02, trackHeight: H, topInset: 8)
-        XCTAssertLessThanOrEqual(bottomHandle.y + bottomHandle.height, 8 + 784 + 1e-6,
-                                 "the handle never rides below the bottom inset")
+        let botHandle = TimelineSpineGeometry.handleRectCentred(onBox: .init(y: 8 + 784, height: 0), trackHeight: H, topInset: 8)
+        XCTAssertLessThanOrEqual(botHandle.y + botHandle.height, 8 + 784 + 1e-6, "the handle never rides below the bottom inset")
     }
 
-    func test_handleRect_and_viewportBox_zeroTrack_isZeroNoNaN() {
-        let h = TimelineSpineGeometry.handleRect(topFraction: 0.5, lengthFraction: 0.1, trackHeight: 0, topInset: 8)
-        XCTAssertEqual(h.height, 0, accuracy: 1e-9)
-        XCTAssertFalse(h.y.isNaN)
-        let box = TimelineSpineGeometry.viewportBox(topFraction: 0.5, lengthFraction: 0.1, trackHeight: 0, topInset: 8)
+    func test_viewportBox_and_handle_emptyLayoutOrZeroTrack_isZeroNoNaN() {
+        let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(topFraction: 0.5, lengthFraction: 0.1,
+                                                                layout: [], memberCounts: [], topInset: 8)
         XCTAssertEqual(box.height, 0, accuracy: 1e-9)
         XCTAssertFalse(box.y.isNaN)
+        let handle = TimelineSpineGeometry.handleRectCentred(onBox: box, trackHeight: 0, topInset: 8)
+        XCTAssertEqual(handle.height, 0, accuracy: 1e-9)
+        XCTAssertFalse(handle.y.isNaN)
     }
 }
