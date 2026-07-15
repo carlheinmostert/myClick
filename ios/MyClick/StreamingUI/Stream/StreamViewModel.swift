@@ -2350,11 +2350,12 @@ final class StreamViewModel: ObservableObject {
         return key == current
     }
 
-    /// The per-cell spotlight treatment (opacity MULTIPLIER + saturation + scale) each Stream grid cell applies.
+    /// The per-cell spotlight treatment (opacity MULTIPLIER + saturation) each Stream grid cell applies.
     /// `StreamGroupSpotlight` is the single home for the constants + the pure lit/recede decision; this binds it to
     /// live top-group membership. The caller MULTIPLIES `opacity` onto its existing per-cell opacity so the two
-    /// never fight, and keys its transition animation on `currentTopGroupKey`.
-    func spotlightTreatment(for id: BlobID) -> (opacity: Double, saturation: Double, scale: Double) {
+    /// never fight, and keys its transition animation on `currentTopGroupKey`. No scale channel (AF20): the lit
+    /// group reads by brightness + colour alone, so highlighted cells never enlarge into their neighbours.
+    func spotlightTreatment(for id: BlobID) -> (opacity: Double, saturation: Double) {
         StreamGroupSpotlight.treatment(isInCurrentGroup: isInCurrentSpotlightGroup(id))
     }
 

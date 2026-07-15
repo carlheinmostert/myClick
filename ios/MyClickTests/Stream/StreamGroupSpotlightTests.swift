@@ -2,28 +2,27 @@ import XCTest
 @testable import MyClick
 
 /// The pure current-group SPOTLIGHT treatment (`StreamGroupSpotlight.treatment`) the Stream grid applies per cell:
-/// the bucket at the top of the viewport stays fully lit while every other bucket recedes (dim + desaturate + rest
-/// scale). This replaces the old per-cell "# / total" badge with a continuous visual cue. No SwiftUI host — pure
-/// value logic. (The fail-closed mapping of an indeterminate top group → "in group" lives at the call site in
+/// the bucket at the top of the viewport stays fully lit while every other bucket recedes (dim + desaturate). This
+/// replaces the old per-cell "# / total" badge with a continuous visual cue. There is no scale channel (AF20: the
+/// lit swell was dropped so highlighted cells never enlarge into their neighbours). No SwiftUI host — pure value
+/// logic. (The fail-closed mapping of an indeterminate top group → "in group" lives at the call site in
 /// `StreamViewModel.isInCurrentSpotlightGroup`; this type only maps the boolean to numbers.)
 final class StreamGroupSpotlightTests: XCTestCase {
 
-    // MARK: In-group ⇒ full + a subtle lit swell
+    // MARK: In-group ⇒ full brightness + colour (no scale swell — AF20)
 
-    func test_inCurrentGroup_isFullyLitWithSwell() {
+    func test_inCurrentGroup_isFullyLit() {
         let t = StreamGroupSpotlight.treatment(isInCurrentGroup: true)
         XCTAssertEqual(t.opacity, 1.0, accuracy: 0.0001, "the current group stays at full opacity (a ×1 multiplier)")
         XCTAssertEqual(t.saturation, 1.0, accuracy: 0.0001, "the current group keeps full colour")
-        XCTAssertEqual(t.scale, StreamGroupSpotlight.litScale, accuracy: 0.0001, "the current group gets the lit swell")
     }
 
-    // MARK: Out-of-group ⇒ recede (dim + desaturate, at rest scale)
+    // MARK: Out-of-group ⇒ recede (dim + desaturate)
 
-    func test_notInCurrentGroup_dimsAndDesaturatesAtRestScale() {
+    func test_notInCurrentGroup_dimsAndDesaturates() {
         let t = StreamGroupSpotlight.treatment(isInCurrentGroup: false)
         XCTAssertEqual(t.opacity, StreamGroupSpotlight.dimmedOpacity, accuracy: 0.0001)
         XCTAssertEqual(t.saturation, StreamGroupSpotlight.dimmedSaturation, accuracy: 0.0001)
-        XCTAssertEqual(t.scale, 1.0, accuracy: 0.0001, "receded cells sit at rest scale — only the lit group swells")
     }
 
     // MARK: The "multiply, don't clobber" contract with the existing per-cell opacity
@@ -60,13 +59,6 @@ final class StreamGroupSpotlightTests: XCTestCase {
         XCTAssertLessThan(StreamGroupSpotlight.dimmedSaturation, 1.0, "recede must actually desaturate")
     }
 
-    func test_litSwellIsSubtleAndAboveRest() {
-        // The lit swell must be a SUBTLE lift above rest — above 1.0 (so it reads as a lift) but small (so it does
-        // not disturb the grid rhythm or clip hard).
-        XCTAssertGreaterThan(StreamGroupSpotlight.litScale, 1.0)
-        XCTAssertLessThanOrEqual(StreamGroupSpotlight.litScale, 1.1, "the swell stays subtle")
-    }
-
     func test_animationDurationIsAGentleGlide() {
         XCTAssertGreaterThan(StreamGroupSpotlight.animationDuration, 0.0)
         XCTAssertLessThanOrEqual(StreamGroupSpotlight.animationDuration, 0.6, "a glide, not a slow crawl")
@@ -79,6 +71,5 @@ final class StreamGroupSpotlightTests: XCTestCase {
         let dim = StreamGroupSpotlight.treatment(isInCurrentGroup: false)
         XCTAssertGreaterThan(lit.opacity, dim.opacity, "lit is brighter than receded")
         XCTAssertGreaterThan(lit.saturation, dim.saturation, "lit is more saturated than receded")
-        XCTAssertGreaterThan(lit.scale, dim.scale, "lit swells above the receded rest scale")
     }
 }

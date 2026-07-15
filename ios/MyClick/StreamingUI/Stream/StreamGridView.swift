@@ -1921,12 +1921,13 @@ struct StreamGridCellCore: View {
             StreamPhotoStateCorner(model: model, id: entry.id, isFeed: isFeed, edge: .leading)
                 .id("stream-state-leading-\(entry.id.uuidString)")
         }
-        // COMBINED spotlight: dim (× existing opacity, never clobbering the show-hidden dim) + desaturate + a
-        // subtle lit swell. Animated by KEYING on `currentTopGroupKey`, so it GLIDES only when the top bucket
-        // changes — not on every scroll tick. Monochrome + blur-free by construction (see `StreamGroupSpotlight`).
+        // COMBINED spotlight: dim (× existing opacity, never clobbering the show-hidden dim) + desaturate.
+        // Animated by KEYING on `currentTopGroupKey`, so it GLIDES only when the top bucket changes — not on
+        // every scroll tick. Monochrome + blur-free by construction (see `StreamGroupSpotlight`). NO scale swell:
+        // the lit group is signalled by brightness + colour alone, so highlighted cells never enlarge into each
+        // other when the grid is zoomed out (AF20).
         .opacity(model.photoTimelineOpacity(entry.id) * spotlight.opacity)
         .saturation(spotlight.saturation)
-        .scaleEffect(spotlight.scale)
         .animation(.easeInOut(duration: StreamGroupSpotlight.animationDuration), value: model.currentTopGroupKey)
         .contentShape(Rectangle())
         .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
