@@ -123,12 +123,53 @@ button:focus-visible {
   margin: 0 0 var(--help-space-6);
 }
 
+.help-segment {
+  display: inline-flex;
+  padding: 0.2rem;
+  border: 1px solid var(--help-border-strong);
+  border-radius: 999px;
+  background: var(--help-page);
+  gap: 0.15rem;
+  margin-bottom: var(--help-space-5);
+}
+
+.help-segment button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--help-ink-soft);
+  font: 600 0.88rem var(--help-font-body);
+  padding: 0.45rem 1rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.help-segment button[aria-pressed="true"] {
+  background: var(--help-accent-soft);
+  color: var(--help-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--help-accent) 55%, transparent);
+}
+
+.help-segment button:hover:not([aria-pressed="true"]) {
+  color: var(--help-ink);
+}
+
+.help-panel-label {
+  margin: 0 0 var(--help-space-4);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--help-ink-faint);
+}
+
 .help-nav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--help-space-2);
-  margin-bottom: var(--help-space-5);
+  margin-bottom: 0;
   font-size: var(--help-size-small);
 }
 
@@ -269,8 +310,298 @@ button:focus-visible {
   color: var(--help-ink-soft);
 }
 
+.hub-tile .meta {
+  display: block;
+  margin-top: var(--help-space-3);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--help-accent);
+}
+
+.path-grid .hub-tile,
+.path-tile {
+  display: flex;
+  flex-direction: column;
+  min-height: 8.5rem;
+}
+
+.path-tile .steps {
+  margin-top: auto;
+  padding-top: var(--help-space-3);
+  font-size: 0.75rem;
+  color: var(--help-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-grid[hidden],
+.path-grid[hidden] {
+  display: none !important;
+}
+
+.help-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--help-space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--help-space-5);
+  padding-bottom: var(--help-space-3);
+  border-bottom: 1px solid var(--help-border);
+}
+
+.help-top-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--help-space-2);
+}
+
+.help-outline-toggle {
+  display: none;
+  appearance: none;
+  border: 1px solid var(--help-border-strong);
+  background: color-mix(in srgb, var(--help-accent) 28%, var(--help-page));
+  border-color: var(--help-accent);
+  color: var(--help-ink);
+  font: 600 0.78rem var(--help-font-body);
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--help-radius);
+  cursor: pointer;
+}
+
+.help-body {
+  display: block;
+}
+
+.help-body.has-outline {
+  display: grid;
+  grid-template-columns: minmax(12rem, 15.5rem) minmax(0, 1fr);
+  gap: 0;
+  align-items: start;
+}
+
+.help-outline-rail {
+  position: sticky;
+  top: var(--help-space-3);
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  margin: 0 var(--help-space-4) 0 0;
+  padding: var(--help-space-3) var(--help-space-3) var(--help-space-5);
+  border: 1px solid var(--help-border);
+  border-radius: var(--help-radius);
+  background: color-mix(in srgb, var(--help-surface-muted) 70%, var(--help-page));
+}
+
+.help-outline-rail[hidden] {
+  display: none !important;
+}
+
+.help-rail-label {
+  margin: 0 0.35rem 0.55rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--help-ink-faint);
+}
+
+.help-rail-title {
+  margin: 0 0.35rem 0.85rem;
+  font-family: var(--help-font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--help-ink);
+  line-height: 1.3;
+}
+
+.help-rail-progress {
+  margin: 0 0.35rem 0.85rem;
+  font-size: 0.78rem;
+  color: var(--help-ink-soft);
+}
+
+.help-progress-track {
+  height: 0.28rem;
+  margin-top: 0.35rem;
+  border-radius: 99px;
+  background: var(--help-border);
+  overflow: hidden;
+}
+
+.help-progress-fill {
+  height: 100%;
+  background: var(--help-accent);
+  border-radius: 99px;
+}
+
+.help-outline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.help-outline li {
+  margin: 0;
+}
+
+.help-outline a {
+  display: block;
+  position: relative;
+  padding: 0.45rem 0.5rem;
+  margin: 0.1rem 0;
+  border-radius: 0.3rem;
+  color: var(--help-ink-soft);
+  text-decoration: none;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  border-left: 2px solid transparent;
+}
+
+.help-outline a:hover {
+  color: var(--help-ink);
+  background: color-mix(in srgb, var(--help-accent) 10%, transparent);
+}
+
+.help-outline a.is-active {
+  color: var(--help-ink);
+  background: var(--help-accent-soft);
+  border-left-color: var(--help-accent);
+  font-weight: 600;
+}
+
+.help-outline a .step {
+  display: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--help-ink-faint);
+  font-weight: 600;
+  font-size: 0.75rem;
+  margin-right: 0.35rem;
+}
+
+.help-body.is-path .help-outline a .step,
+.help-outline-drawer .help-outline a .step {
+  display: inline;
+}
+
+.help-shell.is-path .help-outline a .step {
+  display: inline;
+}
+
+.help-outline a.is-done .step {
+  color: var(--help-accent);
+}
+
+.help-outline a.is-done:not(.is-active) {
+  color: var(--help-ink-faint);
+}
+
+.help-outline a > .review-alert-badge {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+}
+
+.help-path-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--help-space-3);
+  margin-top: var(--help-space-6);
+  padding-top: var(--help-space-4);
+  border-top: 1px solid var(--help-border);
+}
+
+.help-path-nav-btn {
+  appearance: none;
+  border: 1px solid var(--help-border-strong);
+  background: var(--help-page);
+  color: var(--help-ink);
+  font: 600 0.82rem var(--help-font-body);
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--help-radius);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.help-path-nav-btn.is-accent {
+  background: color-mix(in srgb, var(--help-accent) 28%, var(--help-page));
+  border-color: var(--help-accent);
+}
+
+.help-path-nav-btn.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.help-drawer-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.help-drawer-backdrop.is-open {
+  display: block;
+}
+
+.help-outline-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(18rem, 86%);
+  z-index: 70;
+  background: var(--help-surface-muted);
+  border-right: 1px solid var(--help-border-strong);
+  padding: var(--help-space-4) var(--help-space-3) var(--help-space-5);
+  transform: translateX(-105%);
+  transition: transform 0.2s ease;
+  overflow-y: auto;
+  box-shadow: 8px 0 28px rgba(0, 0, 0, 0.2);
+}
+
+.help-outline-drawer.is-open {
+  transform: translateX(0);
+}
+
+.help-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--help-space-2);
+  margin-bottom: var(--help-space-3);
+}
+
+.help-drawer-head strong {
+  font-size: 0.9rem;
+  color: var(--help-ink);
+}
+
+.help-drawer-close {
+  appearance: none;
+  border: 1px solid var(--help-border-strong);
+  background: transparent;
+  color: var(--help-ink-soft);
+  font: 600 0.78rem var(--help-font-body);
+  padding: 0.3rem 0.55rem;
+  border-radius: var(--help-radius);
+  cursor: pointer;
+}
+
+/* Leave the left outline free; Review chrome stays right (fixed drawer / composer). */
+.review-mode .help-shell.has-outline .help-main {
+  /* right gutter for block Comment controls — do not steal the outline column */
+  padding-right: 0.25rem;
+}
+
 .help-main {
   max-width: var(--help-max);
+}
+
+.help-body.has-outline .help-main {
+  max-width: none;
+  min-width: 0;
+  padding-left: var(--help-space-2);
 }
 
 .help-main h1 {
@@ -1393,6 +1724,24 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
     border-left: 0;
   }
 
+}
+
+@media (max-width: 800px) {
+  .help-body.has-outline {
+    grid-template-columns: 1fr;
+  }
+
+  .help-outline-rail {
+    display: none !important;
+  }
+
+  .help-shell.has-outline .help-outline-toggle {
+    display: inline-flex;
+  }
+
+  .help-body.has-outline .help-main {
+    padding-left: 0;
+  }
 }
 
 @media (prefers-color-scheme: dark) {

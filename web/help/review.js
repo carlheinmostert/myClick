@@ -1598,7 +1598,10 @@
 
     if (state.composition === "index") {
       document.querySelectorAll(".hub-tile").forEach(function (link) {
-        const hubId = new URL(link.href, location.href).searchParams.get("id");
+        const hrefUrl = new URL(link.href, location.href);
+        const hubId = link.dataset.hubId ||
+          hrefUrl.searchParams.get("hub") ||
+          hrefUrl.searchParams.get("id");
         const bucket = state.rollup.hubs[hubId];
         if (!bucket || !bucket.count) return;
         link.dataset.reviewOriginalHref = link.getAttribute("href");
@@ -1658,6 +1661,43 @@
       }
       markAnchors();
       addAttentionNavigation(atomBucket ? atomBucket.actions : []);
+
+      // Two-panel outline: badge sibling atoms; keep Review drawer on the right.
+      const params = new URLSearchParams(location.search);
+      const hubId = params.get("hub") || "";
+      const articleId = params.get("article") || "";
+      if (hubId || articleId) {
+        document.querySelectorAll(
+          '.help-outline a[href*="atom.html?id="]'
+        ).forEach(function (link) {
+          if (link.querySelector(".review-alert-badge")) return;
+          const outlineAtomId = new URL(link.href, location.href).searchParams.get("id");
+          const bucket = state.rollup.atoms[outlineAtomId];
+          if (!bucket || !bucket.count) return;
+          const first = bucket.actions[0];
+          link.dataset.reviewOriginalHref = link.getAttribute("href");
+          link.href = reviewUrl(link.href, {
+            focus: first.target,
+            issue: first.issueNumber || "",
+          });
+          link.appendChild(alertBadge(
+            bucket.count,
+            Core.badgeValue(bucket.count).label + " in this topic"
+          ));
+        });
+      }
+      if (params.get("attention") === "1" && hubId &&
+          !document.querySelector(".review-new-content")) {
+        const newContent = newContentList(hubId);
+        if (newContent) {
+          const rail = document.getElementById("outline-rail");
+          if (rail) rail.appendChild(newContent);
+          else {
+            const main = document.getElementById("main");
+            if (main) main.insertBefore(newContent, main.firstChild);
+          }
+        }
+      }
     }
   }
 

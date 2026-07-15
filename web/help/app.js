@@ -147,7 +147,9 @@
   function hrefForOrigin(token) {
     const o = parseOrigin(token);
     if (o.kind === "atom" && o.id) return "atom.html?id=" + encodeURIComponent(o.id);
-    if (o.kind === "hub" && o.id) return "hub.html?id=" + encodeURIComponent(o.id);
+    if (o.kind === "hub" && o.id) {
+      return "hub.html?id=" + encodeURIComponent(o.id);
+    }
     if (o.kind === "article" && o.id) {
       return "article.html?id=" + encodeURIComponent(o.id);
     }
@@ -175,10 +177,105 @@
     return "from=" + encodeURIComponent(currentOriginToken());
   }
 
+  function explicitParentContext() {
+    const article = qs("article");
+    if (article) return { kind: "article", id: article };
+    const hub = qs("hub");
+    if (hub) return { kind: "hub", id: hub };
+    const from = qs("from");
+    if (from) {
+      const origin = parseOrigin(from);
+      if (origin.kind === "article" && origin.id) {
+        return { kind: "article", id: origin.id };
+      }
+      if (origin.kind === "hub" && origin.id) {
+        return { kind: "hub", id: origin.id };
+      }
+    }
+    return null;
+  }
+
+  function resolveParentContext(pack, atom) {
+    const explicit = explicitParentContext();
+    if (explicit) {
+      if (explicit.kind === "hub" && hubById(pack, explicit.id)) return explicit;
+      if (explicit.kind === "article" && articleById(pack, explicit.id)) {
+        return explicit;
+      }
+    }
+    const primaryHub = atom && atom.hubs && atom.hubs[0];
+    if (primaryHub && hubById(pack, primaryHub)) {
+      return { kind: "hub", id: primaryHub };
+    }
+    return null;
+  }
+
+  function parentAtomIds(pack, parent) {
+    if (!parent) return [];
+    if (parent.kind === "hub") {
+      const hub = hubById(pack, parent.id);
+      return (hub && hub.atomIds) || [];
+    }
+    const art = articleById(pack, parent.id);
+    return (art && art.atomIds) || [];
+  }
+
+  function parentLabel(pack, parent) {
+    if (!parent) return "";
+    if (parent.kind === "hub") {
+      const hub = hubById(pack, parent.id);
+      return hub ? hub.title : parent.id;
+    }
+    const art = articleById(pack, parent.id);
+    return art ? art.title : parent.id;
+  }
+
+  function parentEntryHref(pack, parent) {
+    if (!parent) return "index.html";
+    const ids = parentAtomIds(pack, parent);
+    if (!ids.length) {
+      return parent.kind === "article"
+        ? "article.html?id=" + encodeURIComponent(parent.id)
+        : "hub.html?id=" + encodeURIComponent(parent.id);
+    }
+    return atomHrefInContext(ids[0], parent);
+  }
+
+  function atomHrefInContext(id, parent) {
+    let href = "atom.html?id=" + encodeURIComponent(id);
+    if (parent && parent.kind === "article") {
+      href += "&article=" + encodeURIComponent(parent.id);
+    } else if (parent && parent.kind === "hub") {
+      href += "&hub=" + encodeURIComponent(parent.id);
+    }
+    return href;
+  }
+
   function atomHref(id, withOrigin) {
+    const parent = explicitParentContext();
+    if (parent) return atomHrefInContext(id, parent);
     let href = "atom.html?id=" + encodeURIComponent(id);
     if (withOrigin) href += "&" + originQuery();
     return href;
+  }
+
+  function preserveQueryExcept(keysToReplace) {
+    const params = new URLSearchParams(location.search);
+    Object.keys(keysToReplace || {}).forEach(function (key) {
+      const value = keysToReplace[key];
+      if (value == null || value === "") params.delete(key);
+      else params.set(key, value);
+    });
+    const query = params.toString();
+    return query ? "?" + query : "";
+  }
+
+  function redirectToAtomInContext(atomId, parent) {
+    const replace = { id: atomId, hub: "", article: "" };
+    if (parent.kind === "hub") replace.hub = parent.id;
+    else replace.article = parent.id;
+    const query = preserveQueryExcept(replace);
+    location.replace("atom.html" + query + location.hash);
   }
 
   function setBreadcrumb(pack, crumbs) {
@@ -206,6 +303,149 @@
         nav.appendChild(span);
       }
     });
+  }
+
+  function setOutlineDrawer(open) {
+    const drawer = document.getElementById("outline-drawer");
+    const backdrop = document.getElementById("outline-drawer-backdrop");
+    const toggle = document.getElementById("outline-toggle");
+    if (!drawer || !backdrop) return;
+    drawer.classList.toggle("is-open", open);
+    backdrop.classList.toggle("is-open", open);
+    backdrop.hidden = !open;
+    drawer.setAttribute("aria-hidden", open ? "false" : "true");
+    if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function renderOutlineList(pack, parent, activeId, target) {
+    if (!target || !parent) return;
+    const ids = parentAtomIds(pack, parent);
+    const activeIdx = ids.indexOf(activeId);
+    const isPath = parent.kind === "article";
+    const list = document.createElement("ul");
+    list.className = "help-outline";
+    ids.forEach(function (aid, i) {
+      const atom = atomById(pack, aid);
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = atomHrefInContext(aid, parent);
+      a.dataset.atomId = aid;
+      if (aid === activeId) a.classList.add("is-active");
+      if (isPath && activeIdx >= 0 && i < activeIdx) a.classList.add("is-done");
+      if (isPath) {
+        const step = document.createElement("span");
+        step.className = "step";
+        step.textContent = i + 1 + ".";
+        a.appendChild(step);
+      }
+      a.appendChild(document.createTextNode(atom ? atom.title : aid));
+      li.appendChild(a);
+      list.appendChild(li);
+    });
+    target.textContent = "";
+    target.appendChild(list);
+  }
+
+  function mountOutlineChrome(pack, parent, activeId) {
+    const shell = document.getElementById("help-shell");
+    const body = document.getElementById("help-body");
+    const rail = document.getElementById("outline-rail");
+    const toggle = document.getElementById("outline-toggle");
+    const drawer = document.getElementById("outline-drawer");
+    const drawerBody = document.getElementById("outline-drawer-body");
+    const drawerTitle = document.getElementById("outline-drawer-title");
+    const backdrop = document.getElementById("outline-drawer-backdrop");
+    const closeBtn = document.getElementById("outline-drawer-close");
+
+    if (!parent || !rail || !body) {
+      if (shell) shell.classList.remove("has-outline", "is-path");
+      if (body) body.classList.remove("has-outline", "is-path");
+      if (rail) rail.hidden = true;
+      if (toggle) toggle.hidden = true;
+      setOutlineDrawer(false);
+      return null;
+    }
+
+    const isPath = parent.kind === "article";
+    const inLabel = isPath ? "In this path" : "In this hub";
+    const ids = parentAtomIds(pack, parent);
+    const activeIdx = ids.indexOf(activeId);
+
+    if (shell) {
+      shell.classList.add("has-outline");
+      shell.classList.toggle("is-path", isPath);
+    }
+    body.classList.add("has-outline");
+    body.classList.toggle("is-path", isPath);
+    rail.hidden = false;
+    rail.textContent = "";
+
+    const label = document.createElement("p");
+    label.className = "help-rail-label";
+    label.textContent = inLabel;
+    rail.appendChild(label);
+
+    const title = document.createElement("h2");
+    title.className = "help-rail-title";
+    title.textContent = parentLabel(pack, parent);
+    rail.appendChild(title);
+
+    if (isPath && activeIdx >= 0) {
+      const progress = document.createElement("div");
+      progress.className = "help-rail-progress";
+      progress.innerHTML =
+        "Step <span>" +
+        (activeIdx + 1) +
+        "</span> of <span>" +
+        ids.length +
+        "</span>" +
+        '<div class="help-progress-track"><div class="help-progress-fill" style="width:' +
+        ((activeIdx + 1) / ids.length) * 100 +
+        '%"></div></div>';
+      rail.appendChild(progress);
+    }
+
+    const railListHost = document.createElement("div");
+    rail.appendChild(railListHost);
+    renderOutlineList(pack, parent, activeId, railListHost);
+
+    if (toggle) {
+      toggle.hidden = false;
+      toggle.textContent = inLabel;
+    }
+    if (drawerTitle) drawerTitle.textContent = inLabel;
+    if (drawerBody) {
+      drawerBody.textContent = "";
+      const drawerLabel = document.createElement("p");
+      drawerLabel.className = "help-rail-label";
+      drawerLabel.textContent = parentLabel(pack, parent);
+      drawerBody.appendChild(drawerLabel);
+      const drawerListHost = document.createElement("div");
+      drawerBody.appendChild(drawerListHost);
+      renderOutlineList(pack, parent, activeId, drawerListHost);
+    }
+
+    if (toggle && !toggle.dataset.bound) {
+      toggle.dataset.bound = "1";
+      toggle.addEventListener("click", function () {
+        const open = !drawer.classList.contains("is-open");
+        setOutlineDrawer(open);
+      });
+    }
+    if (closeBtn && !closeBtn.dataset.bound) {
+      closeBtn.dataset.bound = "1";
+      closeBtn.addEventListener("click", function () {
+        setOutlineDrawer(false);
+      });
+    }
+    if (backdrop && !backdrop.dataset.bound) {
+      backdrop.dataset.bound = "1";
+      backdrop.addEventListener("click", function () {
+        setOutlineDrawer(false);
+      });
+    }
+
+    return parent;
   }
 
   function closeGlossaryPopup() {
@@ -447,7 +687,11 @@
   async function mountIndex() {
     const pack = await loadPack();
     const grid = document.getElementById("hub-grid");
+    const alist = document.getElementById("article-list");
     const label = document.getElementById("pack-label");
+    const panelLabel = document.getElementById("panel-label");
+    const tabHubs = document.getElementById("tab-hubs");
+    const tabPaths = document.getElementById("tab-paths");
     if (label) {
       label.textContent =
         "v" +
@@ -456,41 +700,110 @@
           ? " · " + pack._meta.sha256.slice(0, 12)
           : "");
     }
-    (pack.hubs || []).forEach((hub, i) => {
-      const li = document.createElement("li");
-      const a = document.createElement("a");
-      a.className = "hub-tile";
-      a.href = "hub.html?id=" + encodeURIComponent(hub.id);
-      a.innerHTML =
-        '<span class="order">' +
-        (i + 1) +
-        " / " +
-        pack.hubs.length +
-        "</span>" +
-        "<h2>" +
-        escapeHtml(hub.title) +
-        "</h2>" +
-        "<p>" +
-        escapeHtml(
-          stripTags(hub.introHtml || hub.introMarkdown || "").slice(0, 160)
-        ) +
-        "</p>";
-      li.appendChild(a);
-      grid.appendChild(li);
-    });
-    const alist = document.getElementById("article-list");
-    (pack.articles || []).forEach((art) => {
-      const li = document.createElement("li");
-      li.innerHTML =
-        '<a href="article.html?id=' +
-        encodeURIComponent(art.id) +
-        '">' +
-        escapeHtml(art.title) +
-        '<span class="sum">' +
-        escapeHtml(art.summary || "") +
-        "</span></a>";
-      alist.appendChild(li);
-    });
+
+    function setBrowseMode(mode) {
+      const hubsOn = mode === "hubs";
+      if (tabHubs) tabHubs.setAttribute("aria-pressed", hubsOn ? "true" : "false");
+      if (tabPaths) tabPaths.setAttribute("aria-pressed", hubsOn ? "false" : "true");
+      if (grid) grid.hidden = !hubsOn;
+      if (alist) alist.hidden = hubsOn;
+      if (panelLabel) {
+        panelLabel.textContent = hubsOn ? "Browse by hub" : "Reading paths";
+      }
+      try {
+        const url = new URL(location.href);
+        if (hubsOn) {
+          url.searchParams.delete("mode");
+          if (url.hash === "#paths") url.hash = "";
+        } else {
+          url.searchParams.set("mode", "paths");
+        }
+        history.replaceState(null, "", url.pathname + url.search + url.hash);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+
+    if (grid) {
+      grid.textContent = "";
+      (pack.hubs || []).forEach(function (hub, i) {
+        const first = (hub.atomIds || [])[0];
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.className = "hub-tile";
+        a.dataset.hubId = hub.id;
+        a.href = first
+          ? atomHrefInContext(first, { kind: "hub", id: hub.id })
+          : "hub.html?id=" + encodeURIComponent(hub.id);
+        a.innerHTML =
+          '<span class="order">' +
+          (i + 1) +
+          " / " +
+          pack.hubs.length +
+          "</span>" +
+          "<h2>" +
+          escapeHtml(hub.title) +
+          "</h2>" +
+          "<p>" +
+          escapeHtml(
+            stripTags(hub.introHtml || hub.introMarkdown || "").slice(0, 160)
+          ) +
+          "</p>" +
+          '<span class="meta">Open hub →</span>';
+        li.appendChild(a);
+        grid.appendChild(li);
+      });
+    }
+
+    if (alist) {
+      alist.textContent = "";
+      (pack.articles || []).forEach(function (art) {
+        const first = (art.atomIds || [])[0];
+        const steps = (art.atomIds || []).length;
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.className = "hub-tile path-tile";
+        a.dataset.articleId = art.id;
+        a.href = first
+          ? atomHrefInContext(first, { kind: "article", id: art.id })
+          : "article.html?id=" + encodeURIComponent(art.id);
+        a.innerHTML =
+          '<span class="order">Reading path</span>' +
+          "<h2>" +
+          escapeHtml(art.title) +
+          "</h2>" +
+          "<p>" +
+          escapeHtml(art.summary || "") +
+          "</p>" +
+          '<span class="steps">' +
+          steps +
+          " steps · ordered</span>" +
+          '<span class="meta">Start path →</span>';
+        li.appendChild(a);
+        alist.appendChild(li);
+      });
+    }
+
+    if (tabHubs && !tabHubs.dataset.bound) {
+      tabHubs.dataset.bound = "1";
+      tabHubs.addEventListener("click", function () {
+        setBrowseMode("hubs");
+      });
+    }
+    if (tabPaths && !tabPaths.dataset.bound) {
+      tabPaths.dataset.bound = "1";
+      tabPaths.addEventListener("click", function () {
+        setBrowseMode("paths");
+      });
+    }
+
+    const params = new URLSearchParams(location.search);
+    const hash = (location.hash || "").replace(/^#/, "");
+    if (params.get("mode") === "paths" || hash === "paths" || hash === "articles") {
+      setBrowseMode("paths");
+    } else {
+      setBrowseMode("hubs");
+    }
   }
 
   async function mountHub() {
@@ -502,34 +815,24 @@
       main.innerHTML = "<p>Hub not found.</p>";
       return;
     }
+    const first = (hub.atomIds || [])[0];
+    if (first) {
+      redirectToAtomInContext(first, { kind: "hub", id: hub.id });
+      return;
+    }
     document.title = hub.title + " — myClick Help";
     setBreadcrumb(pack, [
       { label: "Help", href: "index.html" },
       { label: hub.title },
     ]);
-    let html =
+    main.innerHTML =
       "<h1>" +
       escapeHtml(hub.title) +
       "</h1>" +
       '<div class="help-prose">' +
       (hub.introHtml || "") +
       "</div>" +
-      "<h2>Topics</h2><ul class=\"atom-list\">";
-    (hub.atomIds || []).forEach((aid) => {
-      const atom = atomById(pack, aid);
-      const title = atom ? atom.title : aid;
-      const sum = atom ? atom.summary : "";
-      html +=
-        "<li><a href=\"" +
-        atomHref(aid, false) +
-        "\">" +
-        escapeHtml(title) +
-        '<span class="sum">' +
-        escapeHtml(sum) +
-        "</span></a></li>";
-    });
-    html += "</ul>";
-    main.innerHTML = html;
+      "<p>This hub has no topics yet.</p>";
     bindGlossary(main);
   }
 
@@ -600,6 +903,7 @@
     const main = document.getElementById("main");
     if (!atom) {
       const reviewItem = qs("review") === "1" && /^\d+$/.test(qs("issue") || "");
+      mountOutlineChrome(pack, null, null);
       main.innerHTML = reviewItem
         ? '<p class="review-comparison-loading" role="status">Loading review topic…</p>'
         : '<p>Topic not found. <a href="index.html">Back to Help</a></p>';
@@ -607,37 +911,59 @@
     }
     document.title = atom.title + " — myClick Help";
 
+    const parent = resolveParentContext(pack, atom);
     const from = qs("from");
-    const hubId = (atom.hubs && atom.hubs[0]) || "";
-    const hub = hubId ? hubById(pack, hubId) : null;
     const crumbs = [{ label: "Help", href: "index.html" }];
-    if (from && from !== "index" && from !== "atom:" + id) {
+    if (parent) {
+      crumbs.push({
+        label: parentLabel(pack, parent),
+        href: parentEntryHref(pack, parent),
+      });
+    } else if (from && from !== "index" && from !== "atom:" + id) {
       crumbs.push({
         label: labelForOrigin(pack, from),
         href: hrefForOrigin(from),
       });
-    } else if (hub) {
-      crumbs.push({
-        label: hub.title,
-        href: "hub.html?id=" + encodeURIComponent(hub.id),
-      });
     }
     crumbs.push({ label: atom.title });
     setBreadcrumb(pack, crumbs);
+    mountOutlineChrome(pack, parent, id);
 
     let backHtml = "";
-    if (from && from !== "atom:" + id) {
+    if (!parent && from && from !== "atom:" + id) {
       const backLabel =
         parseOrigin(from).kind === "atom" && atomById(pack, parseOrigin(from).id)
           ? "Back to diagram topic"
           : "Back to " + labelForOrigin(pack, from);
-      // Prefer browser history when we arrived via hotspot (same-session).
       backHtml =
         '<p class="help-back"><a href="' +
         hrefForOrigin(from) +
         '" id="back-origin">' +
         escapeHtml(backLabel) +
         "</a></p>";
+    }
+
+    let pathNavHtml = "";
+    if (parent && parent.kind === "article") {
+      const ids = parentAtomIds(pack, parent);
+      const idx = ids.indexOf(id);
+      if (idx >= 0) {
+        const prevId = idx > 0 ? ids[idx - 1] : null;
+        const nextId = idx < ids.length - 1 ? ids[idx + 1] : null;
+        pathNavHtml =
+          '<div class="help-path-nav">' +
+          (prevId
+            ? '<a class="help-path-nav-btn" href="' +
+              atomHrefInContext(prevId, parent) +
+              '">Previous</a>'
+            : '<span class="help-path-nav-btn is-disabled">Previous</span>') +
+          (nextId
+            ? '<a class="help-path-nav-btn is-accent" href="' +
+              atomHrefInContext(nextId, parent) +
+              '">Next step</a>'
+            : '<span class="help-path-nav-btn is-disabled">Next step</span>') +
+          "</div>";
+      }
     }
 
     main.innerHTML =
@@ -652,14 +978,15 @@
       '<div id="diagram-slot"></div>' +
       '<div class="help-prose">' +
       (atom.bodyHtml || "") +
-      "</div>";
+      "</div>" +
+      pathNavHtml;
 
     if (atom.layout === "reference" && qs("review") !== "1") {
       applyReferenceLayout(main.querySelector(".help-prose"));
     }
 
     const meta = document.getElementById("meta");
-    (atom.hubs || []).forEach((h) => {
+    (atom.hubs || []).forEach(function (h) {
       const s = document.createElement("span");
       s.textContent = h;
       meta.appendChild(s);
@@ -672,7 +999,6 @@
     const back = document.getElementById("back-origin");
     if (back && from) {
       back.addEventListener("click", function (ev) {
-        // If history can return to the origin page, prefer that (keeps scroll).
         if (window.history.length > 1 && document.referrer) {
           try {
             const ref = new URL(document.referrer);
@@ -699,31 +1025,24 @@
       main.innerHTML = "<p>Article not found.</p>";
       return;
     }
+    const first = (art.atomIds || [])[0];
+    if (first) {
+      redirectToAtomInContext(first, { kind: "article", id: art.id });
+      return;
+    }
     document.title = art.title + " — myClick Help";
     setBreadcrumb(pack, [
       { label: "Help", href: "index.html" },
       { label: art.title },
     ]);
-    let html =
+    main.innerHTML =
       "<h1>" +
       escapeHtml(art.title) +
       "</h1>" +
       '<p class="help-summary">' +
       escapeHtml(art.summary || "") +
       "</p>" +
-      '<div class="article-path"><h2 style="margin-top:0">Path</h2><ol>';
-    (art.atomIds || []).forEach((aid) => {
-      const atom = atomById(pack, aid);
-      html +=
-        "<li><a href=\"" +
-        atomHref(aid, true) +
-        "\">" +
-        escapeHtml(atom ? atom.title : aid) +
-        "</a></li>";
-    });
-    html +=
-      '</ol></div><div class="help-prose">' + (art.bodyHtml || "") + "</div>";
-    main.innerHTML = html;
+      "<p>This reading path has no topics yet.</p>";
     bindGlossary(main);
   }
 
@@ -762,6 +1081,11 @@
       resolveGlossaryLabel,
       renderDiagramSnapshot,
       sanitizeSvgMarkup,
+      atomHrefInContext,
+      resolveParentContext,
+      explicitParentContext,
+      parentAtomIds,
+      setOutlineDrawer,
     },
   };
 
