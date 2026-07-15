@@ -444,6 +444,16 @@ private struct StreamChip: View {
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
     private var state: DestinationChipState { DestinationChipState(lensActive: isViewing, armed: band.armed) }
 
+    /// The ONE functional-colour surface on the chip (INV-2): the per-photo coverage count + face glyph.
+    /// GREEN when this photo has recognised faces for the Click (fires even if the chip is unarmed), RED when
+    /// the chip is armed but this photo has zero faces (advisory — it still publishes), else neutral grey.
+    /// Restores the `chipColour` logic the f3be5f20 two-section rewrite deleted.
+    private var coverageColour: Color {
+        if coverage > 0 { return StreamingTheme.Palette.go }      // GREEN — faces present (fires even if unarmed)
+        if band.armed  { return StreamingTheme.Palette.alert }    // RED — armed but zero faces
+        return StreamingTheme.Palette.inkFaint                    // neutral grey
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             lensSection
@@ -482,9 +492,19 @@ private struct StreamChip: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
             if !band.isMyPhotos {
-                Text("· \(coverage)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .opacity(0.7)
+                // Coverage count + face glyph — the restored functional-colour surface (INV-2). The inner
+                // `.foregroundStyle(coverageColour)` overrides the parent HStack's lens grey/white for JUST
+                // these two views: GREEN faces-present, RED armed-but-empty (advisory), else neutral grey. The
+                // face glyph draws in the current foreground colour, so it inherits the same tint automatically.
+                // (f3be5f20's two-section rewrite stripped this to a plain grey Text; this puts the number +
+                // face mark back — the prior-art layout, glyph BESIDE the number.)
+                HStack(spacing: 3) {
+                    Text("· \(coverage)")
+                        .font(.system(size: 12, weight: .semibold))
+                    IconFaceGlyph()
+                        .frame(width: 12, height: 12)
+                }
+                .foregroundStyle(coverageColour)
             }
             // The eye marks the active lens; its space is ALWAYS reserved so activation never re-wraps the row.
             Image(systemName: "eye")
@@ -593,6 +613,45 @@ private struct StreamChip: View {
         .accessibilityLabel("Live")
         .accessibilityValue(state.armed ? "on" : "off")
         .accessibilityAddTraits(state.armed ? .isSelected : [])
+    }
+}
+
+// MARK: - IconFaceGlyph — the fingerprint-face-in-shutter mark, lifted from the app icon
+//
+// A small reusable SwiftUI shape recreating the app-icon's face (ios/scripts/generate-app-icon.py): a round
+// opening with two eyes, a straight vertical nose, and a gentle smile arc, drawn in the current foreground
+// colour so it inherits the coverage colour.
+struct IconFaceGlyph: View {
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height)
+            let r = s / 2
+            let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            ZStack {
+                Circle().stroke(lineWidth: max(0.8, s * 0.07))
+                Circle().frame(width: s * 0.14, height: s * 0.14)
+                    .position(x: c.x - 0.30 * r, y: c.y - 0.20 * r)
+                Circle().frame(width: s * 0.14, height: s * 0.14)
+                    .position(x: c.x + 0.30 * r, y: c.y - 0.20 * r)
+                Capsule()
+                    .frame(width: max(0.8, s * 0.06), height: s * 0.22)
+                    .position(x: c.x, y: c.y + 0.04 * r)
+                SmileArc()
+                    .stroke(lineWidth: max(0.8, s * 0.06))
+                    .frame(width: s * 0.40, height: s * 0.22)
+                    .position(x: c.x, y: c.y + 0.34 * r)
+            }
+        }
+    }
+
+    private struct SmileArc: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
+                           control: CGPoint(x: rect.midX, y: rect.maxY * 1.4))
+            return p
+        }
     }
 }
 
