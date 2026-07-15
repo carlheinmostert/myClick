@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "fcab17e1",
+      "tip": "45ad3f2f",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1492,7 +1492,7 @@
           "featureBranch": "fix/passkey-not-working",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-passkey-not-working",
           "tests": [],
           "stack": {
@@ -1500,7 +1500,13 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Unknown",
+          "pr": 796,
+          "prs": [
+            796
+          ],
+          "build": "1761",
+          "mergedAtSha": "45ad3f2f"
         }
       ]
     },
@@ -1535,7 +1541,7 @@
           "onDeviceBuild": "Not merged"
         }
       ],
-      "tip": "552dd54f",
+      "tip": "063d02c5",
       "deviceBuild": null
     }
   ],
