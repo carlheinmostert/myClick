@@ -276,16 +276,24 @@ struct TimelineSpine: View {
                     // Canvas folds them into ONE GPU-backed draw pass (no per-photo view churn on each scroll /
                     // ViewTime repaint). Same compressed-sliver marks: full sliver width, the block's proportional
                     // height. The colour curve is untouched.
+                    //
+                    // AF13 (render miss) — the per-mark FILL is precomputed HERE, in the observed `body` scope,
+                    // into value-typed `SpineMarkDraw`s and handed to an `Equatable` `SpineHeatmapCanvas`. A
+                    // `Canvas` renderer is an opaque closure SwiftUI cannot diff, so recolouring a mark from INSIDE
+                    // the closure (the prior shape) let SwiftUI reuse its cached drawing — a LOVED photo never
+                    // repainted hot. Driving the Canvas from a diffable draw list ties the redraw to the colour.
                     let layout = TimelineSpineGeometry.markLayout(
                         weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
-                    Canvas { ctx, size in
-                        for (i, m) in marks.enumerated() where i < layout.count {
-                            let rect = CGRect(x: 0, y: layout[i].y,
-                                              width: size.width,
-                                              height: max(1.5, layout[i].height - 1))
-                            ctx.fill(Path(rect), with: .color(markColor(for: m, peak: peak)))
-                        }
+                    let draws: [SpineMarkDraw] = marks.indices.compactMap { i in
+                        guard i < layout.count else { return nil }
+                        let rect = CGRect(x: 0, y: layout[i].y,
+                                          width: geo.size.width,
+                                          height: max(1.5, layout[i].height - 1))
+                        return SpineMarkDraw(rect: rect, fill: markColor(for: marks[i], peak: peak),
+                                             glow: .clear, cornerRadius: 0)
                     }
+                    SpineHeatmapCanvas(marks: draws, dayTicks: [], tickColor: .clear)
+                        .equatable()
                 }
 
                 // A small position tick at the current scroll fraction, over the same usable track band the
@@ -361,44 +369,34 @@ struct TimelineSpine: View {
                     // no hit-testing — taps fall straight through to the jump handler, exactly as the
                     // `.allowsHitTesting(false)` per-mark views did. Same 8pt centred rounded marks, same glow,
                     // same day ticks at the first mark of each day.
-                    Canvas { ctx, size in
-                        let markWidth: CGFloat = 8
-                        let x = (size.width - markWidth) / 2
-                        // GLOW pass first (drawn under the marks) so a strongly-viewed mark haloes the dark UI.
-                        for (i, m) in marks.enumerated() where i < layout.count {
-                            let g = glow(for: m, peak: peak)
-                            guard g != .clear else { continue }
-                            let h = max(2, layout[i].height - 1)
-                            let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
-                            ctx.drawLayer { layer in
-                                layer.addFilter(.shadow(color: g, radius: 4))
-                                layer.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(g))
-                            }
-                        }
-                        // The mark bodies.
-                        for (i, m) in marks.enumerated() where i < layout.count {
-                            let h = max(2, layout[i].height - 1)
-                            let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
-                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2),
-                                     with: .color(markColor(for: m, peak: peak)))
-                        }
-                        // DAY TICKS — a "T" at the top of the first mark of Today, a "·" for each later day. Drawn
-                        // in the same Canvas, resolving each glyph to a sized `Text`.
-                        let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
-                        for i in firstOfDay where i < layout.count {
-                            let glyph = StreamViewModel.dayLabel(marks[i].entry.uploadedAt) == "Today" ? "T" : "·"
-                            let text = ctx.resolve(Text(glyph)
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundColor(StreamingTheme.Palette.ink))
-                            // Match the prior day-tick placement exactly: x=16 from the leading edge, y nudged up 4.
-                            let at = CGPoint(x: 16, y: layout[i].y - 4)
-                            ctx.drawLayer { layer in
-                                layer.addFilter(.shadow(color: .black, radius: 3))
-                                layer.draw(text, at: at, anchor: .topLeading)
-                            }
-                        }
+                    //
+                    // AF13 (render miss) — the per-mark FILL + GLOW + the day ticks are precomputed HERE, in the
+                    // observed `body` scope (`markColor`/`glow` read `model.favourites`/`viewTimes`), into
+                    // value-typed draws handed to an `Equatable` `SpineHeatmapCanvas`. Recolouring a mark from
+                    // INSIDE a `Canvas` closure (the prior shape) let SwiftUI reuse its cached drawing — a photo
+                    // loved by a heart TAP (`effectiveHeat` == the keep threshold) kept rendering DIM despite the
+                    // full red heart, because the Canvas never repainted. A diffable draw list ties the redraw to
+                    // the colour, so a love change repaints the mark hot immediately. `x` centres the 8pt mark in
+                    // the live width (`geo.size.width`, == the Canvas `size.width` since it fills the spine).
+                    let markWidth: CGFloat = 8
+                    let x = (geo.size.width - markWidth) / 2
+                    let draws: [SpineMarkDraw] = marks.indices.compactMap { i in
+                        guard i < layout.count else { return nil }
+                        let h = max(2, layout[i].height - 1)
+                        let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
+                        return SpineMarkDraw(rect: rect, fill: markColor(for: marks[i], peak: peak),
+                                             glow: glow(for: marks[i], peak: peak), cornerRadius: 2)
                     }
-                    .allowsHitTesting(false)
+                    let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
+                    let dayTicks: [SpineDayTickDraw] = firstOfDay.compactMap { i in
+                        guard i < layout.count else { return nil }
+                        let glyph = StreamViewModel.dayLabel(marks[i].entry.uploadedAt) == "Today" ? "T" : "·"
+                        // Match the prior day-tick placement exactly: x=16 from the leading edge, y nudged up 4.
+                        return SpineDayTickDraw(glyph: glyph, at: CGPoint(x: 16, y: layout[i].y - 4))
+                    }
+                    SpineHeatmapCanvas(marks: draws, dayTicks: dayTicks, tickColor: StreamingTheme.Palette.ink)
+                        .equatable()
+                        .allowsHitTesting(false)
                 }
 
                 // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5) — a subtle neutral hairline at each gap-cluster
@@ -518,6 +516,69 @@ struct TimelineSpine: View {
             if d != last { out.append(i); last = d }
         }
         return out
+    }
+}
+
+// MARK: - Spine heatmap draw model (AF13 render-miss fix) — VALUE-typed, diffable Canvas inputs
+//
+// A `Canvas` renderer is an opaque closure SwiftUI cannot compare, so a `Canvas` that recolours a mark from
+// INSIDE its closure can reuse its cached drawing across a data change — the AF13 device bug: a LOVED photo
+// (its `effectiveHeat` pinned to the keep threshold) kept rendering DIM on the spine even though the heart was
+// full red, because the heatmap Canvas never repainted the new colour. Precomputing every mark's fill + glow
+// (and the day ticks) into these value types in the OBSERVED `body` scope, then handing them to an `Equatable`
+// `SpineHeatmapCanvas`, makes SwiftUI's diff drive the redraw: the draw list changes exactly when a colour
+// changes, so a love toggle repaints the mark hot immediately. As a bonus the `.equatable()` skips the redraw
+// when the draw list is unchanged (a settled feed), strictly better than the prior redraw-on-every-body-eval.
+
+/// One heatmap mark to paint: its rect, fill colour, optional glow (`.clear` ⇒ no glow pass), and corner radius
+/// (2 for the rounded expanded marks, 0 for the sharp compressed sliver). `Equatable` so the enclosing Canvas
+/// re-renders precisely when a mark's geometry OR colour changes.
+struct SpineMarkDraw: Equatable {
+    let rect: CGRect
+    let fill: Color
+    let glow: Color
+    let cornerRadius: CGFloat
+}
+
+/// One day tick to paint on the expanded spine: the glyph ("T" for Today, "·" for a later day) and its origin.
+struct SpineDayTickDraw: Equatable {
+    let glyph: String
+    let at: CGPoint
+}
+
+/// The single GPU-backed `Canvas` that folds every heatmap mark (+ glow + day ticks) into one draw pass
+/// (AUDIT #2). `Equatable` on its value-typed inputs so SwiftUI redraws it exactly when the drawing changes —
+/// the AF13 fix: a love recolour now repaints, and an unchanged feed skips the redraw. DECORATIVE — the caller
+/// attaches `.allowsHitTesting(false)` so taps fall through to the track-tap-to-jump beneath it.
+struct SpineHeatmapCanvas: View, Equatable {
+    let marks: [SpineMarkDraw]
+    let dayTicks: [SpineDayTickDraw]
+    let tickColor: Color
+
+    var body: some View {
+        Canvas { ctx, _ in
+            // GLOW pass first (drawn under the marks) so a strongly-viewed mark haloes the dark UI.
+            for m in marks where m.glow != .clear {
+                ctx.drawLayer { layer in
+                    layer.addFilter(.shadow(color: m.glow, radius: 4))
+                    layer.fill(Path(roundedRect: m.rect, cornerRadius: m.cornerRadius), with: .color(m.glow))
+                }
+            }
+            // The mark bodies.
+            for m in marks {
+                ctx.fill(Path(roundedRect: m.rect, cornerRadius: m.cornerRadius), with: .color(m.fill))
+            }
+            // DAY TICKS — resolved to a sized `Text` in the same Canvas.
+            for t in dayTicks {
+                let text = ctx.resolve(Text(t.glyph)
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundColor(tickColor))
+                ctx.drawLayer { layer in
+                    layer.addFilter(.shadow(color: .black, radius: 3))
+                    layer.draw(text, at: t.at, anchor: .topLeading)
+                }
+            }
+        }
     }
 }
 
