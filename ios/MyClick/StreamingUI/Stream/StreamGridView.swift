@@ -241,7 +241,10 @@ struct StreamGridView: UIViewRepresentable {
         if !model.feedIsScrolling {
             if snapshotApplied
                 || context.coordinator.autoplayRungMovedSinceLastResolve()
-                || context.coordinator.autoplayBeansStateChangedSinceLastResolve() {
+                || context.coordinator.autoplayBeansStateChangedSinceLastResolve()
+                || context.coordinator.autoplayMotionRecognitionChangedSinceLastResolve() {
+                // FIX 6a — a newly-recognised motion clip re-runs the FULL candidate walk (not just the attach-only
+                // pass), so a clip that decrypts while the feed sits still becomes an autoplay candidate + slot.
                 context.coordinator.refreshAutoplay()
             } else {
                 context.coordinator.autoplay.reconcileAttachments()
@@ -284,6 +287,12 @@ struct StreamGridView: UIViewRepresentable {
         /// or closing, or the spine expanding) re-runs the full resolve, so grid autoplay PAUSES while a
         /// full-screen overlay is up (it has its own player) and RESUMES on return. `nil` until the first resolve.
         private var lastBeansHiddenForAutoplay: Bool?
+
+        /// The `motionRecognitionEpoch` `refreshAutoplay` last resolved at (FIX 6a). A move means a visible clip
+        /// became known-motion (its decrypt landed / a video-cache hit), so the churn path re-runs the full
+        /// candidate walk — otherwise a clip that decrypts while the feed sits still never becomes a slot. `-1`
+        /// until the first resolve so the first churn after launch re-resolves.
+        private var lastAutoplayMotionEpoch: Int = -1
 
         /// The applied SECTIONS in order — each a (`Section`, ordered blob ids) pair, the Coordinator's own copy
         /// of the snapshot. `apply(_:animatingDifferences:)` commits asynchronously (the diff is computed off a
@@ -804,7 +813,24 @@ struct StreamGridView: UIViewRepresentable {
             guard let cv = collectionView else { return }
             lastAutoplayRung = model.visibleRungPosition
             lastBeansHiddenForAutoplay = model.streamBeansHidden
-            autoplay.updateCandidates(autoplayCandidates(in: cv), zoneActive: autoplayZoneActive(in: cv))
+            lastAutoplayMotionEpoch = model.motionRecognitionEpoch
+            let candidates = autoplayCandidates(in: cv)
+            let cols = autoplayColumns(in: cv)
+            let zoneActive = !model.streamBeansHidden && cols <= 2
+            autoplay.updateCandidates(candidates, zoneActive: zoneActive)
+            // FIX 6b — record this resolve to the on-device diagnostic file channel so the next device run can
+            // pinpoint exactly where autoplay stalls (zone → candidates → target → attached players). `currentTarget`
+            // + `playing` are read AFTER `updateCandidates` has resolved + reconciled them.
+            let candLines = candidates.map { cand -> StreamAutoplayDiagnostic.Candidate in
+                let id = cand.id
+                let mode: String = model.isLivePhotoBlob(id) ? "live"
+                    : (model.decryptedVideoURL(id) != nil ? "video" : "motion?")
+                let decrypted = model.decryptedVideoURL(id) != nil || model.decryptedImage(id) != nil
+                return .init(idPrefix: String(id.uuidString.prefix(8)), mode: mode, decrypted: decrypted)
+            }
+            StreamAutoplayDiagnostic.record(zoneActive: zoneActive, columns: cols, candidates: candLines,
+                                            targetCount: autoplay.currentTarget.count,
+                                            playersCount: autoplay.playing.count)
         }
 
         /// True once the zoom rung has moved since the last `refreshAutoplay` — the latch that lets a
@@ -820,6 +846,14 @@ struct StreamGridView: UIViewRepresentable {
             lastBeansHiddenForAutoplay != model.streamBeansHidden
         }
 
+        /// FIX 6a — true once a blob became known-motion since the last resolve (a video/Live decrypt landed, or a
+        /// video-cache hit). Without this, a clip that decrypts while the feed sits STILL (no scroll/zoom settle to
+        /// re-run the candidate walk) never becomes an autoplay candidate — the device stall. Cheap O(1) epoch
+        /// compare, so the churn path can re-resolve exactly when a clip's kind is newly known.
+        func autoplayMotionRecognitionChangedSinceLastResolve() -> Bool {
+            lastAutoplayMotionEpoch != model.motionRecognitionEpoch
+        }
+
         /// Whether the CURRENT zoom rung is an autoplay zone: FEED / NEAR-FEED only (<= 2 columns), and NO
         /// full-screen overlay up. The tiny-thumb matrix (>= 3 columns) never autoplays — pointless at that size
         /// + a decoder / battery bonfire (Carl's rule); and while a one-up peek / Focus is open (`streamBeansHidden`)
@@ -827,20 +861,31 @@ struct StreamGridView: UIViewRepresentable {
         /// the layout + spine read.
         private func autoplayZoneActive(in cv: UICollectionView) -> Bool {
             guard !model.streamBeansHidden else { return false }
-            let width = cv.bounds.width - cv.adjustedContentInset.left - cv.adjustedContentInset.right
-            let cols = StreamLayoutEstimate.columns(feedWidth: max(1, width), rungPosition: model.visibleRungPosition)
-            return cols <= 2
+            return autoplayColumns(in: cv) <= 2
         }
 
-        /// The on-screen MEDIA cells (video / Live) with visibility = the fraction of the cell on screen. Feed
+        /// The current column count the layout + spine read — extracted so `autoplayZoneActive` and the FIX 6b
+        /// diagnostic report the SAME number.
+        private func autoplayColumns(in cv: UICollectionView) -> Int {
+            let width = cv.bounds.width - cv.adjustedContentInset.left - cv.adjustedContentInset.right
+            return StreamLayoutEstimate.columns(feedWidth: max(1, width), rungPosition: model.visibleRungPosition)
+        }
+
+        /// The on-screen MOTION cells (video / Live) with visibility = the fraction of the cell on screen. Feed
         /// order (index-path ascending) is preserved, so `StreamAutoplayPolicy`'s stable tie-break IS feed order.
+        ///
+        /// FIX 6a — motion is recognised via `model.isMotionMediaBlob`, the PRE-DECRYPT signal, NOT
+        /// `cellCaptureMode` (which reads `.video` only AFTER the movie URL exists). So an UNDECRYPTED clip is
+        /// still a candidate; once it becomes a slot target the controller's reconcile kicks its
+        /// `ensureDecryptedForDisplay` and attaches the player when the URL lands. This closes the catch-22 where
+        /// an undecrypted clip read as `.photo`, never became a candidate, and its decrypt was never kicked by
+        /// autoplay.
         private func autoplayCandidates(in cv: UICollectionView) -> [StreamAutoplayPolicy.Candidate<BlobID>] {
             let visible = CGRect(origin: cv.contentOffset, size: cv.bounds.size)
             var out: [StreamAutoplayPolicy.Candidate<BlobID>] = []
             for ip in cv.indexPathsForVisibleItems.sorted() {
                 guard let id = blobID(at: ip) else { continue }
-                let mode = model.cellCaptureMode(id)
-                guard mode == .video || mode == .live else { continue }
+                guard model.isMotionMediaBlob(id) else { continue }
                 guard let attr = cv.layoutAttributesForItem(at: ip), attr.frame.height > 0 else { continue }
                 let inter = attr.frame.intersection(visible)
                 let frac = inter.isNull ? 0 : max(0, inter.height) / attr.frame.height
@@ -1802,9 +1847,10 @@ struct StreamGridCellCore: View {
                         if model.bytesEncrypted {
                             // Motion media (video / Live) routes through the autoplay surface — muted looping in
                             // its ≤2-slot, a static thumbnail + tap-to-play otherwise. Stills keep the plain
-                            // protected-media path.
-                            let mode = model.cellCaptureMode(entry.id)
-                            if mode == .video || mode == .live {
+                            // protected-media path. FIX 6a — route on the PRE-DECRYPT `isMotionMediaBlob` signal so
+                            // a known clip mounts the autoplay surface (poster + play glyph) before its movie URL
+                            // lands; a still simply never routes here.
+                            if model.isMotionMediaBlob(entry.id) {
                                 StreamGridAutoplayMedia(model: model, autoplay: autoplay,
                                                         id: entry.id, isFeed: isFeed)
                             } else {

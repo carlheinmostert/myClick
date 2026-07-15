@@ -222,6 +222,39 @@ final class StreamViewModel: ObservableObject {
                                        isLivePhoto: isLivePhotoBlob(id))
     }
 
+    /// Blobs LEARNED to be MOTION media (video / Live) from a decrypt or a protected-video-cache hit — the STICKY
+    /// pre-decrypt signal `isMotionMediaBlob` reads (FIX 6a). It only ever grows and survives the in-memory movie
+    /// URL being discarded on Stream exit / memory reclaim, so a clip stays recognised as motion for autoplay
+    /// candidacy even after its `decryptedVideoURLs` entry is dropped. Not `@Published` (a pure hint); the
+    /// `motionRecognitionEpoch` below is what drives the reactive autoplay re-resolve.
+    private var knownMotionBlobIDs: Set<BlobID> = []
+
+    /// Monotone counter bumped the first time each blob is recognised as motion (a video/Live decrypt landed or a
+    /// video-cache hit). The grid Coordinator latches this at every autoplay resolve; a move means a clip that was
+    /// an undecrypted `.photo`-reading cell just became known-motion, so the ≤2-slot candidate walk must re-run
+    /// (otherwise an on-screen clip that decrypts while the feed sits still never becomes an autoplay candidate —
+    /// the device stall). Pure on-device UI state; never a server field.
+    private(set) var motionRecognitionEpoch: Int = 0
+
+    /// Record that `id` is motion media (idempotent). Bumps `motionRecognitionEpoch` on the FIRST recognition so a
+    /// resting feed re-resolves its autoplay slots the instant a visible clip's kind becomes known.
+    private func noteMotionBlob(_ id: BlobID) {
+        guard !knownMotionBlobIDs.contains(id) else { return }
+        knownMotionBlobIDs.insert(id)
+        motionRecognitionEpoch &+= 1
+    }
+
+    /// Whether this blob is MOTION media (video / Live) by any signal known WITHOUT a fresh decrypt (FIX 6a):
+    /// already decrypted this session (`decryptedVideoURLs` / `livePhotoBlobIDs`), or LEARNED motion from an
+    /// earlier decrypt / video-cache hit (`knownMotionBlobIDs`). This is what autoplay candidacy + the grid cell's
+    /// motion-surface routing test, so an UNDECRYPTED clip is still an autoplay candidate — the reconcile then
+    /// kicks its `ensureDecryptedForDisplay` and attaches the player when the URL lands. Fail-closed: an unknown
+    /// blob reads as a still (a still simply never autoplays), never a black video cell. Note the relay carries no
+    /// media-kind on the `StreamEntry`, so this is the honest on-device pre-decrypt signal.
+    func isMotionMediaBlob(_ id: BlobID) -> Bool {
+        decryptedVideoURLs[id] != nil || livePhotoBlobIDs.contains(id) || knownMotionBlobIDs.contains(id)
+    }
+
     /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
     /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
     /// a duplicate fetch.
@@ -320,6 +353,7 @@ final class StreamViewModel: ObservableObject {
             if let videoCache, let cachedURL = videoCache.cachedURL(for: id, version: blobVersion) {
                 decryptedVideoURLs[id] = cachedURL
                 decryptedVideoVersions[id] = blobVersion
+                noteMotionBlob(id)   // FIX 6a — a cached movie means this blob is motion (sticky pre-decrypt hint)
                 markFirstPhotoRenderedIfNeeded()
                 return
             }
@@ -410,6 +444,8 @@ final class StreamViewModel: ObservableObject {
             case let .video(url, version):
                 decryptedVideoURLs[id] = url
                 decryptedVideoVersions[id] = version
+                noteMotionBlob(id)   // FIX 6a — recognised as motion; re-resolve autoplay for a resting feed
+
                 // X71 — the movie just materialized straight into the protected cache (`url == videoDest`): drop
                 // any superseded-version sibling and keep the cache under its size cap. Prune keys on `blobVersion`
                 // (the version `videoDest`'s filename was built from), NOT the result's `version`, so it can never
@@ -429,6 +465,7 @@ final class StreamViewModel: ObservableObject {
                 decryptedVideoURLs[id] = movieURL
                 decryptedVideoVersions[id] = version
                 livePhotoBlobIDs.insert(id)
+                noteMotionBlob(id)   // FIX 6a — recognised as motion (Live); re-resolve autoplay for a resting feed
                 markFirstPhotoRenderedIfNeeded()
             }
         }
