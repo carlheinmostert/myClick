@@ -308,23 +308,25 @@ struct StreamAutoplayPlayGlyph: View {
     private var diameter: CGFloat { isFeed ? 60 : 38 }
 
     var body: some View {
-        Button(action: onPlay) {
-            ZStack {
-                Circle().fill(.black.opacity(0.45))
-                if isLive {
-                    ShutterModeIcon(mode: .live, size: diameter * 0.58)
-                } else {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: diameter * 0.40, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: diameter * 0.03)   // optically centre the triangle in the circle
-                }
+        // FIX 1: the tap is owned by a real `UIControl` (`streamTapZone`) rather than a SwiftUI `Button`, so the
+        // grid's single-tap arbitration YIELDS to it (a SwiftUI Button never surfaces as a `UIControl`, so the
+        // grid used to steal the play tap into 1-up). A tap plays THIS media in place; a tap OUTSIDE the glyph
+        // still opens 1-up.
+        ZStack {
+            Circle().fill(.black.opacity(0.45))
+            if isLive {
+                ShutterModeIcon(mode: .live, size: diameter * 0.58)
+            } else {
+                Image(systemName: "play.fill")
+                    .font(.system(size: diameter * 0.40, weight: .bold))
+                    .foregroundStyle(.white)
+                    .offset(x: diameter * 0.03)   // optically centre the triangle in the circle
             }
-            .frame(width: diameter, height: diameter)
-            .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isLive ? "Play Live Photo" : "Play video")
+        .frame(width: diameter, height: diameter)
+        .streamTapZone(diameter: diameter,
+                       accessibilityLabel: isLive ? "Play Live Photo" : "Play video",
+                       onTap: onPlay)
         .accessibilityIdentifier("stream-autoplay-play")
     }
 }

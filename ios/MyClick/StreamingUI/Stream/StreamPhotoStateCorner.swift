@@ -210,16 +210,15 @@ struct StreamPhotoStateCorner: View {
 
     @ViewBuilder private var eye: some View {
         if isFeed {
-            // INTERACTIVE crossed-eye — tap to unhide. Its own Button (a UIControl) so the tap unhides WITHOUT
-            // selecting / opening the photo (the grid's single-tap arbitration yields to any UIControl).
-            Button { model.unhidePhoto(id) } label: {
-                eyeGlyph(size: 22)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Hidden — tap to unhide")
-            .accessibilityIdentifier("stream-unhide-\(id.uuidString.prefix(4))")
+            // INTERACTIVE crossed-eye — tap to unhide. FIX 1: its tap area is a real `UIControl` (`streamTapZone`)
+            // so the grid's single-tap arbitration yields to it (a SwiftUI Button never surfaces as a `UIControl`),
+            // and a tap unhides WITHOUT selecting / opening the photo.
+            eyeGlyph(size: 22)
+                .frame(width: 34, height: 34)
+                .streamTapZone(diameter: 34, accessibilityLabel: "Hidden — tap to unhide") {
+                    model.unhidePhoto(id)
+                }
+                .accessibilityIdentifier("stream-unhide-\(id.uuidString.prefix(4))")
         } else {
             // Compact, non-interactive HIDDEN cue on a thumb (no unhide affordance existed on thumbs before).
             eyeGlyph(size: 13)

@@ -2019,22 +2019,22 @@ struct HeartButton: View {
     @State private var pumpScale: CGFloat = 1.0
 
     var body: some View {
-        Button(action: onTap) {
-            // The heart VISUAL is `HeartGlyph` (fill mask + white outline) — the single source of truth shared
-            // with the compact, non-interactive thumb heart in the state-corner cue. This Button adds the tap +
-            // the 100% pump around it.
-            HeartGlyph(filled: filled, fillFraction: fillFraction, size: size)
-                .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
-                .contentShape(Rectangle())
-                .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(filled ? "Hearted" : "Heart")
-        // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out, never
-        // while it stays full — a completion signal, not a loop.
-        .onChange(of: filled) { wasFilled, isFilled in
-            if StreamHeart.shouldPump(wasFilled: wasFilled, isFilled: isFilled) { pump() }
-        }
+        // The heart VISUAL is `HeartGlyph` (fill mask + white outline) — the single source of truth shared with
+        // the compact, non-interactive thumb heart in the state-corner cue. FIX 1: the tap is owned by a real
+        // `UIControl` (`streamTapZone`) rather than a SwiftUI `Button`, so the Stream grid's single-tap
+        // arbitration YIELDS to it (a SwiftUI Button never surfaces as a `UIControl`, so the grid used to steal
+        // every heart tap into 1-up). The 100% pump rides the glyph's `scaleEffect` exactly as before.
+        HeartGlyph(filled: filled, fillFraction: fillFraction, size: size)
+            .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
+            .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
+            .streamTapZone(diameter: size + 12,
+                           accessibilityLabel: filled ? "Hearted" : "Heart",
+                           onTap: onTap)
+            // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out,
+            // never while it stays full — a completion signal, not a loop.
+            .onChange(of: filled) { wasFilled, isFilled in
+                if StreamHeart.shouldPump(wasFilled: wasFilled, isFilled: isFilled) { pump() }
+            }
     }
 
     /// The one-shot celebratory pulse: a light haptic on the FIRST beat, then 3 quick springy beats

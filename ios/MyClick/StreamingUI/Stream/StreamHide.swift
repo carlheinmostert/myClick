@@ -15,17 +15,18 @@ struct HideButton: View {
     private let size: CGFloat = 22
 
     var body: some View {
-        Button(action: onTap) {
-            Image(systemName: hidden ? "eye" : "eye.slash")
-                .resizable().scaledToFit()
-                .frame(width: size, height: size)
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
-                .frame(width: size + 12, height: size + 12)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(hidden ? "Unhide photo" : "Hide photo")
+        // FIX 1: the tap is owned by a real `UIControl` (`streamTapZone`) rather than a SwiftUI `Button`, so the
+        // Stream grid's single-tap arbitration YIELDS to it (a SwiftUI Button never surfaces as a `UIControl`, so
+        // the grid used to steal every hide-eye tap into 1-up). Same eye/eye.slash glyph as before.
+        Image(systemName: hidden ? "eye" : "eye.slash")
+            .resizable().scaledToFit()
+            .frame(width: size, height: size)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+            .frame(width: size + 12, height: size + 12)
+            .streamTapZone(diameter: size + 12,
+                           accessibilityLabel: hidden ? "Unhide photo" : "Hide photo",
+                           onTap: onTap)
     }
 }
 
