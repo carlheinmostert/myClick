@@ -144,11 +144,13 @@ final class ViewTimeSampler {
 
     /// The "flat on a surface" threshold on `abs(gravity.z)` (ADR-0022 §7 tunable). Gravity's z-component is the
     /// fraction of the 1g vector pointing through the screen normal: `±1.0` when the phone lies perfectly flat
-    /// (face-up `+1`, face-down `−1`), `0.0` when held vertical. At `0.8` the screen is within ~37° of
-    /// horizontal — a phone resting on a table or held nearly flat reads ≥ 0.8 and PAUSES; anything tilted more
-    /// toward a face reads < 0.8 and ACCRUES. Chosen to pause only a genuinely table-flat phone, not a relaxed
-    /// hand-held tilt.
-    static let defaultFlatGravityThreshold: Double = 0.8
+    /// (face-up `+1`, face-down `−1`), `0.0` when held vertical. At `0.94` the screen is within ~20° of horizontal:
+    /// a phone lying face-up / face-down on a table reads ≥ 0.94 and PAUSES; anything tilted more toward a face —
+    /// held to watch, propped on a stand, even reclined in bed — reads < 0.94 and ACCRUES. (C13: raised from the
+    /// old `0.8`, which paused within ~37° of horizontal and so wrongly killed accrual for a normal tilted-back
+    /// hand-held viewing angle. `0.94` pauses ONLY a genuinely table-flat phone, roughly doubling the hand-held
+    /// tolerance — the phone can now tilt back to ~70° from vertical and still count as being watched.)
+    static let defaultFlatGravityThreshold: Double = 0.94
 
     /// The CoreMotion device-motion poll interval while the Stream is on-screen. ~1 Hz matches the sampler
     /// cadence — flat/not-flat is a slow, coarse signal, so a fast accelerometer rate would burn battery for no

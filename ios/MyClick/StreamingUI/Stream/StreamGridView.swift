@@ -956,19 +956,27 @@ struct StreamGridView: UIViewRepresentable {
         ///     its head id — so per-bucket accrual + per-bucket mark heights are restored and no single mark can
         ///     swallow the whole content height.
         private func publishVisibleBlocks(_ scrollView: UIScrollView) {
-            let viewport = scrollView.bounds.height
-            guard viewport > 0, let cv = collectionView else { model.setVisibleBlocks([]); return }
+            model.setVisibleBlocks(currentOnScreenBlocks())
+        }
+
+        /// C13 (StreamGridScrolling) — the photos ACTUALLY on screen right now, as ViewTime blocks. This is the
+        /// SAME computation `publishVisibleBlocks` files into the model on a scroll-settle / structural apply /
+        /// zoom change, factored out so the model can pull it LIVE on every ~1 Hz sampler tick (and on Stream
+        /// re-appear) — closing the gap where a STATIC feed (or one just re-appeared) accrued nothing because the
+        /// frozen `currentAreaShares` snapshot was empty/stale. Pure read of the laid-out cell frames — no
+        /// mutation, no publish, safe to call at 1 Hz. Empty when the collection view has no usable viewport yet.
+        func currentOnScreenBlocks() -> [ViewTimeBlockShare] {
+            guard let cv = collectionView, cv.bounds.height > 0 else { return [] }
+            let viewport = cv.bounds.height
             let layout = cv.collectionViewLayout
             // The visible window in CONTENT space (what the area share intersects against).
-            let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            let visibleTop = cv.contentOffset.y + cv.adjustedContentInset.top
             let visibleBottom = visibleTop + viewport
-
-            let blocks = model.isFeedLevel
+            return model.isFeedLevel
                 ? feedFloorBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
                                   viewport: viewport)
                 : zonedBucketBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
                                     viewport: viewport)
-            model.setVisibleBlocks(blocks)
         }
 
         /// FEED FLOOR blocks (unchanged): the single continuous section is ONE block over the whole visible run.

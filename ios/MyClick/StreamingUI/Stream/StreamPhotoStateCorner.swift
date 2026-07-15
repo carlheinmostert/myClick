@@ -12,8 +12,11 @@ import SwiftUI
 // supplementary pip in the heart's corner while a photo is still unseen, so "new" stays glanceable without ever
 // hiding the heart or the eye.
 //
-//   - `.unseen` — a NEW photo not yet dwelt-on / loved / hidden ⇒ the heart PLUS the small supplementary pip.
-//   - `.seen`   — dwelt-on, loved, or already-published (and not hidden) ⇒ the heart, no pip.
+//   - `.unseen` — a NEW photo ⇒ the heart PLUS the small supplementary pip. For an INBOUND photo that means not
+//     yet grid-watched (dwelt-on) / loved / hidden; for your OWN just-published OUTBOUND photo it stays unseen
+//     until you DELIBERATELY re-view it (a 1-up open) — passive top-of-feed dwell does not clear it (C13).
+//   - `.seen`   — grid-watched (inbound), loved, or deliberately re-viewed via a 1-up open (and not hidden) ⇒ the
+//     heart, no pip.
 //   - `.hidden` — hidden from the timeline ⇒ the heart AND the open-eye unhide toggle.
 //
 // The resolution is a pure function of two orthogonal facts so it is unit-tested without a SwiftUI host.

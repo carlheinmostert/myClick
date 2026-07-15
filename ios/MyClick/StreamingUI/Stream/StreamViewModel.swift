@@ -65,6 +65,13 @@ enum StreamZoom: Int, CaseIterable, Sendable {
 protocol StreamGridScrolling: AnyObject {
     /// Scroll the grid so `frac` (0 = newest/top, 1 = oldest/bottom) maps onto the collection view's offset.
     func scrollGrid(toFraction frac: CGFloat)
+
+    /// C13 — the photos ACTUALLY on screen this instant, as ViewTime blocks (Item 7b shares: a feed row is a
+    /// one-member block; a wrapped bucket is an N-member block). The model pulls this on EVERY ~1 Hz sampler tick
+    /// (and on Stream re-appear) so ViewTime accrues to what is genuinely on screen NOW — not the frozen snapshot
+    /// `setVisibleBlocks` last filed on a scroll-settle / structural apply / zoom change. A pure read of laid-out
+    /// cell frames; no mutation, no publish. Empty when the collection view has no usable viewport yet.
+    func currentOnScreenBlocks() -> [ViewTimeBlockShare]
 }
 
 private enum StreamDisplayMediaResult {
@@ -1261,11 +1268,31 @@ final class StreamViewModel: ObservableObject {
         }
     }
 
+    /// C13 — refresh `currentAreaShares` from the grid's LIVE on-screen cells (the attached `gridScroller`), so
+    /// ViewTime accrues to what is ACTUALLY on screen this instant rather than the frozen snapshot last filed by
+    /// `setVisibleBlocks` on a scroll-settle / structural apply / zoom change. Called on EVERY ~1 Hz sampler tick
+    /// (via the `areaShares` closure) and on Stream re-appear. Updates ONLY the per-photo area shares — NOT the
+    /// `@Published blockHeights` — so it can run every second without triggering a layout/publish feedback loop.
+    /// A no-op when no grid is attached (the mock / unit-test path), where `currentAreaShares` stays whatever
+    /// `setVisibleBlocks` last set, so the existing sampler tests keep driving accrual directly.
+    private func refreshOnScreenAreaSharesFromLiveGrid() {
+        guard let scroller = gridScroller else { return }
+        currentAreaShares = ViewTimeAccrual.perPhotoShares(
+            fromBlocks: scroller.currentOnScreenBlocks().map { ($0.share, $0.members) })
+    }
+
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
     /// and `false` on disappear; the sampler pauses instantly when it drops. A no-op on the mock path.
     func setStreamOnScreen(_ on: Bool) {
         isStreamOnScreen = on
-        if !on { currentAreaShares = [] }   // off-screen earns nothing
+        if on {
+            // C13 — RE-APPEAR: repopulate the on-screen shares LIVE from the grid so a static feed (no scroll/zoom
+            // since it appeared) accrues from the very first tick, instead of sitting at the `[]` the off-screen
+            // teardown left behind until the next scroll-settle republish.
+            refreshOnScreenAreaSharesFromLiveGrid()
+        } else {
+            currentAreaShares = []   // off-screen earns nothing
+        }
         viewTimeSampler?.setStreamOnScreen(on)
     }
 
@@ -1388,7 +1415,15 @@ final class StreamViewModel: ObservableObject {
         // target is the encrypted sidecar, never a server seam.
         if let displayCache {
             self.viewTimeSampler = ViewTimeSampler(
-                areaShares: { [weak self] in self?.effectiveAreaShares ?? [] },
+                areaShares: { [weak self] in
+                    guard let self else { return [] }
+                    // C13 — refresh the on-screen area shares LIVE from the grid's current visible cells FIRST, so
+                    // this tick accrues to what is genuinely on screen right now, not a frozen scroll-settle
+                    // snapshot. A no-op on the mock/test path (no grid attached), where `currentAreaShares` stays
+                    // whatever `setVisibleBlocks` last set — so the sampler unit tests drive accrual exactly as before.
+                    self.refreshOnScreenAreaSharesFromLiveGrid()
+                    return self.effectiveAreaShares
+                },
                 flush: { deltas in
                     // The flush runs on the main actor (the sampler is `@MainActor`); `addViewTime` is too.
                     // PERSIST ONLY — do NOT republish `viewTimes` here. At this point the disk already holds
@@ -1750,26 +1785,49 @@ final class StreamViewModel: ObservableObject {
             .filter { arrivalsFilter?.contains($0.id) ?? true }
     }
 
-    /// The shared "freshly unviewed" test — ViewTime 0, not hidden, not loved. True while the user has not yet
-    /// dwelt on, kept, or hidden a photo, regardless of which side it is on.
-    private func isFreshlyUnviewed(_ id: BlobID) -> Bool {
-        viewTimeSeconds(id) == 0 && !isPhotoHidden(id) && !effectiveHearted(id)
+    /// Whether the entry for `id` is an OWN OUTBOUND photo (one the current user published). `entries` holds only
+    /// deliverable references for the loaded side(s); an entry's `side` is the authoritative in/out marker.
+    private func isOutbound(_ id: BlobID) -> Bool {
+        entries.first(where: { $0.id == id })?.side == .outbound
     }
 
-    /// Whether a photo counts as UNSEEN for the Unseen FILTER. Seen when ANY of: ViewTime > 0, hidden, or loved.
+    /// The shared "freshly unviewed" test. Seen resolves differently for the two populations (C13 founder decision):
     ///
-    /// TWO populations count (AF17):
-    ///   • INBOUND photos from others — the inbox of what someone else sent you, unseen until you dwell on / keep /
-    ///     hide them (the original meaning);
-    ///   • your OWN OUTBOUND just-published photos — so "publish, then find them under the Unseen filter" works.
-    ///     They stay unseen only until dwelt-on / loved / hidden, exactly like inbound — symmetric and
-    ///     self-limiting, so a photo you have already looked at does not resurface.
+    ///   • ANY side — an explicit VERDICT (love or hide) always resolves a photo as seen.
+    ///   • ANY side — a DELIBERATE 1-up open records `readState.seen` (via `markSeen`, which `peek` now calls); that
+    ///     is a deliberate re-view and marks the photo seen.
+    ///   • OWN OUTBOUND (your publish) — EXEMPT from passive grid accrual. A just-published photo sits at the TOP of
+    ///     the feed, where the ViewTime sampler would otherwise mark it seen within ~1-2 s of passive on-screen time,
+    ///     BEFORE the user ever opens the Unseen filter. So its accrued ViewTime is intentionally NOT consulted: an
+    ///     own publish stays UNSEEN until DELIBERATELY re-viewed (the 1-up open above) or resolved with love/hide.
+    ///   • INBOUND (what others sent you) — GENUINE grid-watching counts: any accrued ViewTime marks it seen (the
+    ///     sampler now accrues reliably from the live on-screen set), no separate mark-seen tap needed.
+    private func isFreshlyUnviewed(_ id: BlobID) -> Bool {
+        // An explicit verdict resolves it on either side.
+        if isPhotoHidden(id) || effectiveHearted(id) { return false }
+        // A deliberate 1-up open (recorded as seen) resolves it on either side.
+        if readState.isSeen(id) { return false }
+        // OWN OUTBOUND: passive dwell must NOT mark your own publish seen — only the deliberate events above do.
+        if isOutbound(id) { return true }
+        // INBOUND: genuine grid-watching (accrued ViewTime) marks it seen.
+        return viewTimeSeconds(id) == 0
+    }
+
+    /// Whether a photo counts as UNSEEN for the Unseen FILTER (see `isFreshlyUnviewed` for the exact per-side rule).
+    ///
+    /// TWO populations count (AF17), with the C13 refinement:
+    ///   • INBOUND photos from others — the inbox of what someone else sent you, unseen until you GRID-WATCH (accrue
+    ///     ViewTime on) / keep / hide / deliberately open them;
+    ///   • your OWN OUTBOUND just-published photos — so "publish, then find them under the Unseen filter" works. An
+    ///     own publish is EXEMPT from passive top-of-feed accrual (C13): it stays unseen until you DELIBERATELY
+    ///     re-view it (a 1-up open) or resolve it with love / hide — NOT merely because the sampler accrued a second
+    ///     or two while it sat at the top of the feed right after publishing.
     ///
     /// This REVERSES the earlier AF5 "inbound-only" rule for the FILTER (publishing your own photo now DOES make it
-    /// appear under the Unseen filter, until you look at it). The app-icon / peanut BADGE, however, stays
-    /// INBOUND-ONLY — see `inboundUnseenCount` / `isInboundUnseen` — so you are never badged for your own publishes
-    /// even though they surface under the filter. AF5 stickiness is unaffected (`captureUnseenStickySet` and
-    /// `displayFiltered` both flow through this predicate).
+    /// appear under the Unseen filter, until you deliberately re-view it). The app-icon / peanut BADGE, however,
+    /// stays INBOUND-ONLY — see `inboundUnseenCount` / `isInboundUnseen` — so you are never badged for your own
+    /// publishes even though they surface under the filter. AF5 stickiness is unaffected (`captureUnseenStickySet`
+    /// and `displayFiltered` both flow through this predicate).
     func isUnseen(_ id: BlobID) -> Bool {
         guard entries.contains(where: { $0.id == id }) else { return false }
         return isFreshlyUnviewed(id)
@@ -2030,6 +2088,10 @@ final class StreamViewModel: ObservableObject {
     func peek(_ id: BlobID) {
         peekedID = id
         selectedID = id          // keep the card's one-photo target + the focus anchor in step with the peek
+        // C13 — a 1-up open is a DELIBERATE re-view: record it as seen. This is the event that finally clears an own
+        // just-published photo out of Unseen (it is exempt from passive grid accrual until you deliberately look at
+        // it). Idempotent + local; for inbound it is redundant with the ViewTime the peek then funnels 100% to it.
+        markSeen(id)
         ensureDecryptedForDisplay(id)
         Haptics.navTap()
         syncStreamBeansHidden()
