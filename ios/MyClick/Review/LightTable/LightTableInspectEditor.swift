@@ -602,12 +602,28 @@ struct LightTableInspectEditor: View {
                 // inset by the threaded safe area so it clears the home indicator. DEVICE-ONLY-TRUTH: its overlap
                 // with the loupe's pan/zoom gesture lanes is first-pass and verified on device.
                 if zoom <= fitZoom + 0.001 {
-                    VStack {
-                        Spacer()
-                        bottomBandRack(frame)
-                            .padding(.bottom, max(safeArea.bottom, 12))
-                    }
-                    .transition(.opacity)
+                    // AF4 — anchor the control band to the PHOTO'S aspect-fit BOTTOM EDGE, not the screen safe-area
+                    // bottom. On a letterboxed frame (a landscape photo in the portrait aperture) the picture ends
+                    // well above the home indicator, so a screen-pinned band floated far below the image. Reuse the
+                    // SAME aspect-fit geometry the marker layer + pan clamp read (`aspectFitRect` inside the
+                    // rebate/gutter-free aperture) so the band tracks the real picture bottom at ANY aspect — no
+                    // hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the region
+                    // bottom (`region.maxY`, already inside the safe inset), so the band is never worse-placed than
+                    // before, never over the home indicator.
+                    let bandAperture = apertureSize(in: region.size)
+                    let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
+                    let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
+                    bottomBandRack(frame)
+                        .frame(width: screen.width)
+                        // Seat the band's BOTTOM edge on the picture's bottom edge (`photoBottomY`, true-glass
+                        // space): a [0, photoBottomY]-tall wrapper pins the band to its own bottom, then a full
+                        // screen-tall wrapper pinned to the TOP places that band-bottom exactly at the picture bottom.
+                        .frame(width: screen.width, height: photoBottomY, alignment: .bottom)
+                        .frame(width: screen.width, height: screen.height, alignment: .top)
+                        // The SAME true-glass centring every other loupe surface uses (item 22) so screen-space Ys
+                        // map straight through the phantom `geo` — the band lines up with the photo, not the phantom.
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .transition(.opacity)
                 }
 
                 // THE REMOVE-PERSON UX OVERLAY (design spec section 4.2, brush-to-trace) — the "brush to remove"

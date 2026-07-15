@@ -402,6 +402,45 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertFalse(vm.isUnseen(mine), "an own outbound photo is never counted unseen (inbound-only)")
     }
 
+    func test_unseenFilter_newInboundArrivalViaReload_surfacesUnderActiveFilter_stickyStillPins() async throws {
+        // AF5 core requirement, LITERAL arrival path: a fresh inbound photo that lands in `entries` via `reload()`
+        // AFTER the Unseen filter was entered must appear under the still-active filter immediately (it is
+        // currently unseen ⇒ the `isUnseen` arm of the union surfaces it), while the sticky set keeps a
+        // now-SEEN photo pinned so it does not vanish under the user's finger. This exercises the fetch → entries →
+        // union pipeline end to end, not just an in-place state flip, so the "new arrivals surface" contract can
+        // never silently regress. An automatic reload must NOT re-capture the sticky set.
+        let click = UUID()
+        let pinned = UUID(), arrival = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: pinned, displayJPEG: bytes(0xC5), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(pinned, click: click, at: now)])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.unseenFilterOn = true   // ENTRY captures the sticky set over the loaded feed
+        XCTAssertEqual(vm.unseenStickySet, [pinned], "entering the filter captures the currently-unseen id")
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [pinned])
+
+        // SEE `pinned` — accrue ViewTime so it is no longer unseen; the sticky set must keep it visible.
+        try cache.addViewTime(pinned, delta: 6)
+        vm.refreshViewTimes()
+        XCTAssertFalse(vm.isUnseen(pinned), "pinned is now seen (ViewTime > 0)")
+
+        // A NEW inbound photo lands from the relay; a live poke / reload folds it into `entries`.
+        api.simulateArrival(entry(arrival, click: click, at: now.addingTimeInterval(1)))
+        await vm.reload()
+
+        XCTAssertTrue(vm.isUnseen(arrival), "the fresh inbound arrival is unseen (0 dwell, unhidden, unloved)")
+        let ids = Set(vm.visible.map { $0.id })
+        XCTAssertTrue(ids.contains(arrival),
+                      "AF5: a new inbound unseen arrival surfaces under the active Unseen filter immediately")
+        XCTAssertTrue(ids.contains(pinned),
+                      "STICKY preserved: the just-seen photo stays put across the arrival — it did not vanish")
+        XCTAssertEqual(vm.unseenStickySet, [pinned],
+                       "an automatic reload does NOT re-capture the sticky set (only entry / pull-to-refresh does)")
+    }
+
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {
