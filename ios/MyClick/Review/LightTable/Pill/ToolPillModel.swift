@@ -328,33 +328,49 @@ enum PillFloat {
         return southRoom >= northRoom ? .south : .north
     }
 
+    /// The COLUMN COUNT for the L2 caption-tile GRID (2026-07-15 grid redesign). The drilled caption menus
+    /// (the Filter items, the Direction options, the Styles families / variants) render as a `LazyVGrid`
+    /// rather than one tall single column that ate the whole screen height. TWO columns is the FLOOR — the
+    /// founder-approved minimum that roughly halves the menu height; THREE is the CEILING, used only when the
+    /// pill is wide enough to seat three `tileWidth` tiles plus their gaps. Pure so BOTH the view
+    /// (`PillL2Row.captionBody`) and the panel-height estimate below derive the SAME column count from the
+    /// SAME content width and can never disagree (measured height then refines the estimate once laid out).
+    static func captionGridColumns(contentWidth: CGFloat, tileWidth: CGFloat = 88, spacing: CGFloat = 6) -> Int {
+        let fits = Int((contentWidth + spacing) / (tileWidth + spacing))
+        return min(3, max(2, fits))
+    }
+
     /// Conservative L2 panel height for X26 direction choice at open (before layout measures).
     /// Prefer slight over-estimate: under-estimating falsely picks south and clips near the bottom edge.
     static func estimateL2PanelHeight(
         nodeCount: Int,
         chrome: PillL2Chrome,
         canGoBack: Bool,
+        hasClear: Bool = false,
         capsuleWidth: CGFloat = 300
     ) -> CGFloat {
-        // X47 — the back chevron is now inlined BESIDE the options row (see `PillL2Row`), not stacked on
-        // its own row above it, so a drilled submenu no longer adds a separate header row's worth of
-        // height. `canGoBack` is retained for call-site / test compatibility.
-        _ = canGoBack
-        let back: CGFloat = 0
         switch chrome {
         case .captionStatus:
-            // PillL2Tile: 46 glyph + 8 gap + ~28 two-line labels + 20 vertical pad ≈ 102.
+            // 2026-07-15 grid redesign — caption menus render as a 2-or-3-column GRID (`captionGridColumns`),
+            // and the back chevron (when drilled) / AF23 "Clear" control (Filters root) is the grid's FIRST
+            // CELL, not a width-stealing inline header. So it counts toward the cell total, and
+            // rows = ceil(cells / columns). `tileH` stays a slight over-estimate (46 glyph + 8 gap + ~28
+            // two-line labels + 20 vertical pad ≈ 102); the measured `ChromeL2PanelHeightKey` refines it once
+            // laid out. Over-estimating beats under-estimating: under would falsely pick south and clip.
             let tileH: CGFloat = 102
             let tileW: CGFloat = 88
             let spacing: CGFloat = 6
+            let lineSpacing: CGFloat = 10
             let hPad: CGFloat = 20
             let contentW = max(tileW, capsuleWidth - hPad)
-            let perRow = max(1, Int((contentW + spacing) / (tileW + spacing)))
-            let rows = max(1, (max(0, nodeCount) + perRow - 1) / perRow)
-            return back + CGFloat(rows) * tileH + CGFloat(max(0, rows - 1)) * 10
+            let columns = captionGridColumns(contentWidth: contentW, tileWidth: tileW, spacing: spacing)
+            let controlCell = (canGoBack || hasClear) ? 1 : 0
+            let cells = max(1, max(0, nodeCount) + controlCell)
+            let rows = max(1, (cells + columns - 1) / columns)
+            return CGFloat(rows) * tileH + CGFloat(max(0, rows - 1)) * lineSpacing
         case .multiSelectCloud:
             // One cloud row baseline; wrapped clouds run taller — over-estimate so we prefer north when tight.
-            return back + 96
+            return 96
         }
     }
 

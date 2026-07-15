@@ -146,7 +146,6 @@ struct PillL2Tile: View {
     let onTap: () -> Void
 
     private let glyphSize: CGFloat = 46
-    private let tileWidth: CGFloat = 88
 
     var body: some View {
         let on = node.isOn() || armed
@@ -205,7 +204,11 @@ struct PillL2Tile: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .frame(width: tileWidth)
+            // 2026-07-15 grid redesign — the tile FILLS its grid cell (the `LazyVGrid` track sets the width)
+            // rather than pinning a fixed 88pt; the glyph disc stays centred and the caption gets the cell's
+            // full width. Two columns is the floor, so a cell is always at least ~88pt wide (see
+            // `PillFloat.captionGridColumns`).
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
         .disabled(!node.isEnabled() && node.kind == .action)
@@ -319,32 +322,38 @@ struct PillL2Row: View {
     }
 
     private var captionBody: some View {
-        // X47 — the back chevron sits INLINE at the leading edge of the options row (top-aligned), not
-        // alone on its own row above them. It shares the tile band's height, so a drilled submenu no
-        // longer wastes a whole row of vertical space on a lonely chevron.
-        HStack(alignment: .top, spacing: 6) {
-            // The leading (top-left) slot: the back chevron when drilled, else AF23's "Clear all filters"
-            // control when this branch declares one (Stream Filters). At most one occupies the slot.
+        // 2026-07-15 grid redesign — the caption tiles render as a 2-or-3-column `LazyVGrid` instead of the
+        // single tall column that ate the whole screen height (X47's inline chevron stole a width column,
+        // which is what forced one tile per row). The back chevron (when drilled) / AF23 "Clear" control
+        // (Filters root) is now the grid's FIRST CELL, so the option tiles flow AFTER it (row 1 col 2, row 2
+        // col 1, ...) with the full width available to the grid. Two columns is the founder floor; a wide
+        // pill (e.g. the Light Table) opens a third (`captionGridColumns`). l2-no-widen holds: the grid fills
+        // the L1 width and never exceeds it.
+        let spacing: CGFloat = 6
+        let contentWidth = max(0, maxWidth - 20)   // 20 = the .horizontal padding below (10 + 10)
+        let columnCount = PillFloat.captionGridColumns(contentWidth: contentWidth, spacing: spacing)
+        // `.top` so the control's disc / "Clear" pill sits on the same top line as the tile glyph discs.
+        let tracks = Array(
+            repeating: GridItem(.flexible(), spacing: spacing, alignment: .top),
+            count: columnCount)
+        return LazyVGrid(columns: tracks, alignment: .center, spacing: 10) {
+            // The FIRST CELL: the back chevron when drilled, else AF23's "Clear" control when this branch
+            // declares one (Stream Filters). At most one occupies the cell; when neither, the tiles start at
+            // cell one (a freshly-opened, un-drilled non-Filters branch has no control cell).
             if canGoBack {
-                backButton
+                backButton.frame(maxWidth: .infinity)
             } else if let onClear {
-                clearButton(onClear)
+                clearCell(onClear)
             }
-            // Centre tiles inside the remaining width (l2-no-widen — the inline chevron only ever narrows
-            // the tile flow, never widens the panel). Leading pack left a strip of empty glass on the
-            // right when 3 caption tiles are narrower than L1 — the 1616 Fail look.
-            PillFlowLayout(spacing: 6, lineSpacing: 10, rowAlignment: .center) {
-                ForEach(nodes) { node in
-                    PillL2Tile(
-                        node: node,
-                        armed: armedActionID == node.id,
-                        armProgress: armProgress,
-                        isRecording: isRecording,
-                        onTap: { onTap(node) }
-                    )
-                }
+            ForEach(nodes) { node in
+                PillL2Tile(
+                    node: node,
+                    armed: armedActionID == node.id,
+                    armProgress: armProgress,
+                    isRecording: isRecording,
+                    onTap: { onTap(node) }
+                )
             }
-            .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
@@ -363,15 +372,19 @@ struct PillL2Row: View {
         .accessibilityLabel("Back")
     }
 
-    /// AF23 — the top-left "Clear all filters" control (Stream Filters L2). Same 34pt disc as the back
-    /// button, in the same slot; a counter-clockwise arrow reads as "reset to default".
-    private func clearButton(_ action: @escaping () -> Void) -> some View {
+    /// AF23 / 2026-07-15 — the Filters-root "Clear all filters" control, now the grid's FIRST CELL and a TEXT
+    /// label ("Clear") rather than the old circular-arrow icon (which read as "reload" — the founder chose the
+    /// word for zero ambiguity). Fills its cell so it reads as a peer of the option tiles; the capsule hugs
+    /// the word and centres in the cell, sitting on the tiles' glyph line via the grid's `.top` alignment.
+    private func clearCell(_ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: 15, weight: .semibold))
+            Text("Clear")
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(.white.opacity(0.12)))
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(Capsule().fill(.white.opacity(0.12)))
+                .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.l2.clearFilters")

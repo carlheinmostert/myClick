@@ -610,6 +610,7 @@ struct FloatingToolPill: View {
                 nodeCount: l2.nodes.count,
                 chrome: openBranchL2Chrome,
                 canGoBack: l2.canGoBack,
+                hasClear: openBranchClearAction != nil,
                 capsuleWidth: l1CapsuleWidth
             )
         } else {
@@ -738,6 +739,7 @@ struct FloatingToolPill: View {
                     nodeCount: l2.nodes.count,
                     chrome: openBranchL2Chrome,
                     canGoBack: l2.canGoBack,
+                    hasClear: openBranchClearAction != nil,
                     capsuleWidth: l1CapsuleWidth
                 )
             // Host-space top-leading corner of the hang: L1's leading edge; south butts the panel top
