@@ -69,3 +69,7 @@ Full pack schema, hub topic maps, screen/role enums, and theme live in `myclick-
 - #342 Assistant grounding is unblocked in principle; KB authoring is this corpus, not a third wiki.
 - Brand sprint can retokenize Help chrome and whiteboard SVG variables without a content rewrite.
 - `myclick-help` stays private until the first full corpus + Help UI are fit for school-facing eyes; then flip public.
+
+## Amendment 2026-07-15 — plain-English legal duties may live as Help atoms
+
+The original isolation posture (recorded in the myclick-help ARCHITECTURE.md isolation table) held that legal pages — Privacy Policy, Terms, DPA — link out and are never duplicated as atoms. That is refined: a plain-English **explanation** of a school's legal duties for photographing children now lives in Help as atoms, under a new `legal` hub titled "Your rights & the law", anchored by the atom `myclick-and-the-law-on-childrens-photos` (a POPIA/GDPR obligation map) plus supporting atoms (deletion/crypto-shred, stream retention, provenance, open-source posture, the DPA). What still links out and is NOT reproduced: the **binding** legal instruments themselves (the signed Privacy Policy, Terms, and school DPA). The full contract change is in the myclick-help repo (ARCHITECTURE.md isolation table + the new hub), on branch `feat/legal-hub-childrens-photos` / PR #79. The Help corpus stays user-facing product Help; it is an explanation, never a substitute for the binding documents.
