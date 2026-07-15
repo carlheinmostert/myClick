@@ -265,9 +265,9 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    /// The default zoom-feel gain — Carl's on-glass pick (2026-07-03): calmer than the analytic 3.0, each
-    /// column stop ~1.5× wider.
-    static let defaultStreamZoomGain: Double = 2.0
+    /// The default zoom-feel gain — Carl's on-glass pick (2026-07-15): tuned live to 4.0 (snappier than the
+    /// earlier 2.0, which was still under-responsive). The Developer "Stream zoom gain" slider tunes from here.
+    static let defaultStreamZoomGain: Double = 4.0
 
     /// Developer-only: on-screen HUD on the Stream tab showing `streamBeansHidden` and its inputs (E2/E7/E10
     /// third-failure debug). Also logs every flip to os_log (subsystem camera.myclick, category stream-beans).
@@ -300,8 +300,8 @@ final class AppSettings: ObservableObject {
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
-        // Absent key -> the 3.0 default (UserDefaults.double returns 0.0 for a missing key, which would kill
-        // the pinch entirely), so seed explicitly. Push the seeded value onto the live gain too — property
+        // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would
+        // kill the pinch entirely), so seed explicitly. Push the seeded value onto the live gain too — property
         // observers don't fire during init, and the pinch math reads the static.
         let seededZoomGain = defaults.object(forKey: Self.streamZoomGainKey) == nil
             ? Self.defaultStreamZoomGain

@@ -179,12 +179,12 @@ enum StreamZoomScale {
     /// `applyZoom`). Work in log space so spread/pinch are symmetric, apply the ONE feel gain (`cumulativeGain`),
     /// and soft-cap a single fast tick so a dropped-frame catch-up can't overshoot.
     ///
-    /// RESPONSIVENESS + LIVE SLIDER (2026-07-14): the gain is now `cumulativeGain` (default 2.0) rather than the
-    /// old hard-wired ~1.0 taper, so the live grid pinch responds ~2× per unit of finger travel (it was
-    /// under-responsive) AND the Developer "Stream zoom gain" slider — which writes `cumulativeGain` — actually
+    /// RESPONSIVENESS + LIVE SLIDER (2026-07-14): the gain is now `cumulativeGain` (default 4.0) rather than the
+    /// old hard-wired ~1.0 taper, so the live grid pinch responds proportionally more per unit of finger travel (it
+    /// was under-responsive) AND the Developer "Stream zoom gain" slider — which writes `cumulativeGain` — actually
     /// moves the live feel. Previously that slider only touched the (unused) cumulative path while the live grid ran
-    /// this function's fixed gain: a silent disconnect. The soft cap scales WITH the gain (`0.16 * gain`, = 0.32 at
-    /// the 2.0 default) so a snappier slider setting raises the per-tick ceiling proportionally while a runaway tick
+    /// this function's fixed gain: a silent disconnect. The soft cap scales WITH the gain (`0.16 * gain`, = 0.64 at
+    /// the 4.0 default) so a snappier slider setting raises the per-tick ceiling proportionally while a runaway tick
     /// is still tanh-damped.
     static func tunedPinchFactor(_ factor: CGFloat) -> CGFloat {
         guard factor > 0 else { return 1 }
@@ -204,13 +204,12 @@ enum StreamZoomScale {
     /// finger-distance doubling advances. With the log-linear size ramp this is the ONE feel dial left: higher =
     /// snappier (fewer mm per column stop), lower = calmer (wider stops). It now drives BOTH pinch paths off the
     /// SAME dial: the LIVE grid pinch (the incremental `tunedPinchFactor` → `applyPinch` the Coordinator runs every
-    /// tick) and the cumulative `tunedCumulativePinchFactor`. Default 2.0 — the live grid responds ~2× per unit of
-    /// finger travel at this default (2026-07-14: it was under-responsive because the incremental curve used a
-    /// fixed ~1.0 gain and ignored this dial). Live-tunable from Settings > Developer (the "Stream zoom gain"
-    /// slider writes straight through `AppSettings.streamZoomGain`, which sets this on every change), so the slider
-    /// now moves the ACTUAL live feel with no rebuild; unit tests pin their own gain explicitly so a device-tuned
-    /// value can never skew them.
-    static var cumulativeGain: CGFloat = 2.0
+    /// tick) and the cumulative `tunedCumulativePinchFactor`. Default 4.0 — Carl's on-glass pick (2026-07-15,
+    /// tuned live from the earlier 2.0, which was still under-responsive). Live-tunable from Settings > Developer
+    /// (the "Stream zoom gain" slider writes straight through `AppSettings.streamZoomGain`, which sets this on
+    /// every change), so the slider now moves the ACTUAL live feel with no rebuild AND tunes from this default;
+    /// unit tests pin their own gain explicitly so a device-tuned value can never skew them.
+    static var cumulativeGain: CGFloat = 4.0
 
     /// Cumulative grid-pinch feel curve. Work in log space so spread and pinch are symmetric; the gain maps
     /// finger-distance ratio to scale ratio with no per-frame cap (the cap made hot-device dropped frames feel
