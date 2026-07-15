@@ -247,6 +247,12 @@
           "badge": "research"
         },
         {
+          "file": "docs/research/2026-07-15-child-face-recognition-model-threshold.md",
+          "title": "Child face recognition: model, threshold, and false-accept research",
+          "desc": "Cited research on whether to switch/fine-tune the face model for children vs fix the operating point; informs the recognition threshold work.",
+          "badge": "research"
+        },
+        {
           "file": "docs/research/2026-07-05-person-removal-ondevice-inpainting.md",
           "title": "Person removal research",
           "desc": "Deep-research report (2026-07-05): removing a blurred person entirely with on-device AI background fill — three approaches scored, staged recommendation, fail-closed quality gate."
