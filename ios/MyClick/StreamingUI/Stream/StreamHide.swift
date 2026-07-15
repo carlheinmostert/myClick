@@ -24,7 +24,9 @@ struct HideButton: View {
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
             .frame(width: size + 12, height: size + 12)
-            .streamTapZone(diameter: size + 12,
+            // FIX 3 — tap zone ~2× the glyph (100% margin all round), never below 44pt. The left-edge zone stays
+            // clear of the cell centre, which keeps opening 1-up.
+            .streamTapZone(diameter: max(44, size * 2),
                            accessibilityLabel: hidden ? "Unhide photo" : "Hide photo",
                            onTap: onTap)
     }

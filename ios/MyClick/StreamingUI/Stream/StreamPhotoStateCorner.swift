@@ -215,7 +215,8 @@ struct StreamPhotoStateCorner: View {
             // and a tap unhides WITHOUT selecting / opening the photo.
             eyeGlyph(size: 22)
                 .frame(width: 34, height: 34)
-                .streamTapZone(diameter: 34, accessibilityLabel: "Hidden — tap to unhide") {
+                // FIX 3 — tap zone ~2× the glyph, never below 44pt.
+                .streamTapZone(diameter: max(44, 22 * 2), accessibilityLabel: "Hidden — tap to unhide") {
                     model.unhidePhoto(id)
                 }
                 .accessibilityIdentifier("stream-unhide-\(id.uuidString.prefix(4))")

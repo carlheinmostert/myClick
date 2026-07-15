@@ -324,7 +324,9 @@ struct StreamAutoplayPlayGlyph: View {
             }
         }
         .frame(width: diameter, height: diameter)
-        .streamTapZone(diameter: diameter,
+        // FIX 3 — tap zone never below 44pt (the win on a zoomed-out thumb, where the play circle is only ~38pt),
+        // kept at the circle size otherwise so a central ring around it still opens 1-up rather than playing.
+        .streamTapZone(diameter: max(44, diameter),
                        accessibilityLabel: isLive ? "Play Live Photo" : "Play video",
                        onTap: onPlay)
         .accessibilityIdentifier("stream-autoplay-play")

@@ -2027,7 +2027,9 @@ struct HeartButton: View {
         HeartGlyph(filled: filled, fillFraction: fillFraction, size: size)
             .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
             .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
-            .streamTapZone(diameter: size + 12,
+            // FIX 3 — tap zone ~2× the glyph (100% margin all round), never below 44pt, so a tap lands even on a
+            // small heart. The right-edge zone stays clear of the cell centre, which keeps opening 1-up.
+            .streamTapZone(diameter: max(44, size * 2),
                            accessibilityLabel: filled ? "Hearted" : "Heart",
                            onTap: onTap)
             // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out,
