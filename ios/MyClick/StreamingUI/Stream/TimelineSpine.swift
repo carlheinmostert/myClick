@@ -358,9 +358,9 @@ struct TimelineSpine: View {
     // MARK: - AF14 mark-scrim knobs (EXPANDED spine only — the collapsed sliver is untouched)
 
     /// AF14 — opacity of the THIN scrim behind the MARKS COLUMN only (never a full-width grey band). With the
-    /// gutter now rendered as translucent Liquid Glass (`expandedGutterGlass`), this narrow backing keeps the
-    /// black-to-blue heatmap ribbon legible over a BRIGHT photo. Its own knob so it tunes/zeroes independently
-    /// of the gutter glass.
+    /// gutter now GENUINELY TRANSPARENT (A4 — `expandedGutterFill` is clear so the photo shows through), this narrow
+    /// localized backing is the ONLY thing keeping the black-to-blue heatmap ribbon legible over a BRIGHT photo. Its
+    /// own knob so it tunes/zeroes independently of the (now clear) gutter.
     static let markScrimOpacity: Double = 0.30
 
     /// AF14 — width in points of that mark-column scrim: the 8pt mark ribbon plus a hair each side. Narrow by
@@ -374,8 +374,10 @@ struct TimelineSpine: View {
     // MARK: Collapsed sliver (4-refine) — always-visible compressed heatmap + position tick
 
     /// The slim always-present sliver: the SAME marks compressed into `sliverWidth`, plus a faint tick at the
-    /// current scroll position. Frosted, barely occluding, no gestures (the Stream view's edge-reveal + scroll
-    /// signals expand it). The heatmap colour/curve is untouched — only the width compresses.
+    /// current scroll position. A4 — the AT-REST sliver is now largely TRANSPARENT (the photo shows through) with
+    /// only a FAINT localized scrim behind its narrow marks column, not the old near-opaque panel band that read as
+    /// a dark strip after the idle-collapse. No gestures (the Stream view's edge-reveal + scroll signals expand it).
+    /// The heatmap colour/curve is untouched — only the width compresses.
     private var sliverBody: some View {
         GeometryReader { geo in
             let H = geo.size.height
@@ -387,7 +389,10 @@ struct TimelineSpine: View {
                 weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
             let memberCounts = marks.map { $0.memberCount }
             ZStack(alignment: .top) {
-                StreamingTheme.Palette.panel.opacity(0.35)
+                // A4 — a FAINT localized scrim (was `.opacity(0.35)`, a dark band) so the compressed marks read over
+                // a bright photo while the AT-REST sliver stays largely TRANSPARENT and the photo shows through. The
+                // sliver is a narrow `sliverWidth` column, so this fill IS the localized behind-marks scrim.
+                StreamingTheme.Palette.panel.opacity(0.15)
 
                 if !marks.isEmpty {
                     // AUDIT #2 — the heatmap marks are drawn as a SINGLE `Canvas`, not one rect-view per photo. A
@@ -439,21 +444,15 @@ struct TimelineSpine: View {
 
     // MARK: Expanded spine (Item 4 + Item 6) — full heatmap, day ticks, grabbable thumb, tap-to-jump track
 
-    /// AF17 — the EXPANDED gutter fill as the app's LIQUID GLASS. On iOS 26 it is Apple's real
-    /// `.glassEffect(.regular, in:)` over a CLEAR rectangle — the exact call shape the Light Table plate
-    /// (`LightTableView`) and the publish band-rack (`PublishBandRack`) use — so the photo behind the spine reads
-    /// right through it; below iOS 26 it falls back to the app's frosted `.ultraThinMaterial`. Either way it is
-    /// far more translucent than the old flat panel tint. Decorative and non-interactive (`.regular`, not
-    /// `.interactive()`), so the tap-to-jump track + hairline the caller layers on top keep their own hit-testing.
-    @ViewBuilder private var expandedGutterGlass: some View {
-        if #available(iOS 26.0, *) {
-            Rectangle()
-                .fill(.clear)
-                .glassEffect(.regular, in: Rectangle())
-        } else {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-        }
+    /// A4 — the EXPANDED gutter fill is GENUINELY TRANSPARENT (a clear rectangle), so the photo in the
+    /// `StreamGridView` UIKit collection-view layer BELOW shows straight THROUGH the spine overlay (the founder
+    /// chose transparent). A SwiftUI `glassEffect` / `.ultraThinMaterial` backdrop CANNOT sample that UIKit layer —
+    /// it samples the near-black `Palette.bg` behind the overlay and paints a dark band (the "reads solid black"
+    /// bug). Legibility over a bright photo comes from the THIN localized mark-column scrim the caller layers behind
+    /// the marks, not from a full-width gutter fill. Still a real (clear) shape so the caller's `.contentShape` +
+    /// `.onTapGesture` tap-to-jump and the trailing hairline keep their hit-testing / placement.
+    @ViewBuilder private var expandedGutterFill: some View {
+        Rectangle().fill(.clear)
     }
 
     private var expandedBody: some View {
@@ -486,12 +485,13 @@ struct TimelineSpine: View {
             let handleH = handle.height
             let handleTop = handle.y
             ZStack(alignment: .top) {
-                // AF17 — the GUTTER (track background band) is the app's LIQUID GLASS so the full-width photo
-                // reads right THROUGH it when the spine is EXPANDED (far more translucent than the old flat panel
-                // tint). It is the BOTTOM layer of the ZStack, so the mark-column scrim, the heatmap marks, the
-                // day ticks, the handle, and the white viewport box all composite ABOVE it and stay fully legible.
-                // The trailing hairline keeps its own full opacity (composited on top, not multiplied by the glass).
-                expandedGutterGlass
+                // A4 — the GUTTER (track background band) is GENUINELY TRANSPARENT (a clear fill), so the full-width
+                // photo in the UIKit grid layer BELOW shows straight THROUGH the spine overlay when EXPANDED. A
+                // SwiftUI glass/material backdrop cannot sample that layer (it sampled the near-black bg and painted
+                // a dark band — the "reads solid black" bug), so there is NO glass here. It is the BOTTOM layer of
+                // the ZStack; the thin localized mark-column scrim, the heatmap marks, the day ticks, the handle, and
+                // the white viewport box all composite ABOVE it. The trailing hairline keeps its own full opacity.
+                expandedGutterFill
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
                     // TAP-TO-JUMP TRACK (Item 6) — a single tap on the spine BACKGROUND (the track) jumps the
                     // feed to that vertical fraction, but ONLY when the tap misses the thumb handle. The handle

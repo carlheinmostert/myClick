@@ -995,12 +995,12 @@ struct StreamView: View {
 
     // MARK: The sliver ⇄ expanding spine overlay (Item 4 + 4-refine + Item 6)
 
-    /// The spine as a frosted overlay pinned to the feed's leading edge, ALWAYS present (4-refine). It renders
+    /// The spine as a TRANSPARENT overlay pinned to the feed's leading edge, ALWAYS present (4-refine). It renders
     /// either as the slim COLLAPSED sliver (`collapsed: !spineExpanded`) or the full EXPANDED spine; the `.frame`
-    /// width + opacity animate between the two. The frosted (`.ultraThinMaterial`) backdrop lets the full-width
-    /// photo show through under it. The model's `spineMarks` / `spineMarkWeights(feedWidth:)` read the SAME full
-    /// grid content width the feed blocks use, so the marks stay 1:1 with the blocks even though the feed is
-    /// full-width.
+    /// width + opacity animate between the two. A4 — there is NO material backdrop: the gutter is clear so the
+    /// full-width photo shows straight through (the founder chose transparent). The model's `spineMarks` /
+    /// `spineMarkWeights(feedWidth:)` read the SAME full grid content width the feed blocks use, so the marks stay
+    /// 1:1 with the blocks even though the feed is full-width.
     private func spineOverlay(gridContentWidth: CGFloat) -> some View {
         TimelineSpine(model: model,
                       scrollFraction: $scrollFraction,
@@ -1020,9 +1020,10 @@ struct StreamView: View {
                       // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5): the gap-cluster seams for the expanded spine
                       // to hairline over its heatmap. Empty at the Feed level (no bucketing) ⇒ no ticks.
                       bucketBoundaryFractions: model.bucketBoundaryFractions)
-            // The frosted layer: a translucent material backdrop so the photo shows through, with the marks +
-            // thumb (or the compressed sliver) on top. Width ANIMATES between the sliver and the full spine.
-            .background(.ultraThinMaterial)
+            // A4 — NO material backdrop: the gutter is a clear fill so the photo shows straight through (a SwiftUI
+            // material over the grid can't sample it and painted a dark band). The marks + thumb (or the compressed
+            // sliver) composite on the transparent overlay. Width ANIMATES between the sliver and the full spine.
+            .background(Color.clear)
             .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
             .opacity(spineExpanded ? 1 : 0.85)
             .padding(.top, 8)
@@ -1680,7 +1681,11 @@ private struct StreamGridSpineChrome: View {
                       onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil,
                       // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5) — same gap-cluster seams on the grid-hosted spine.
                       bucketBoundaryFractions: model.bucketBoundaryFractions)
-            .background(.ultraThinMaterial)
+            // A4 — NO material backdrop on the GRID-hosted spine: this overlay sits over the `StreamGridView` UIKit
+            // collection-view, which a SwiftUI `.ultraThinMaterial` CANNOT sample — it sampled the near-black bg and
+            // painted the dark band the founder saw. A clear background lets the photo in the grid layer show
+            // straight through (transparent); legibility comes from the spine's own localized mark-column scrim.
+            .background(Color.clear)
             .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : sliverWidth)
             .opacity(spineExpanded ? 1 : 0.85)
             .padding(.top, 8)
