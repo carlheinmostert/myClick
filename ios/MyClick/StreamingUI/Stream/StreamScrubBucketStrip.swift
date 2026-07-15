@@ -156,7 +156,11 @@ struct StreamScrubBucketStrip: View {
                     .tracking(0.2)
                     .foregroundStyle(StreamingTheme.Palette.lit)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    // AF17 — the cue must NEVER truncate to an ellipsis. When a long label ("Mon 13 · Evening · N"
+                    // plus filter glyphs) can't fit the centred capsule, it scales DOWN to fit instead of clipping.
+                    // The 0.5 floor bottoms out at the ORIGINAL 12.5pt cue size — still fully legible, and low
+                    // enough that no realistic label at any width shows a "…". (Was 0.85, which truncated.)
+                    .minimumScaleFactor(0.5)
                 // AF12 — the active display filters as compact MONOCHROME glyphs after a thin divider, so the cue
                 // reads "you're viewing [bucket], filtered by [these]". No colour (house monochrome rule); the
                 // symbols mirror the toolbar filter chips 1:1. Empty ⇒ nothing extra (just the bucket, as before).
