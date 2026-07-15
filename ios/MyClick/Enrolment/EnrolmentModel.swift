@@ -82,7 +82,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// non-active set's constellation. In-memory ONLY (CGImages), zeroed on every teardown path exactly like
     /// `thumbnails`. The active pass's thumbnails stay in `thumbnails`; this holds only the banked passes.
     @Published private(set) var completedThumbnails: [String?: [EnrolmentPose: CGImage]] = [:]
-    /// A single, calm hint ("Turn your head left"), or nil for a quiet screen. One at a time. Surfaced
+    /// A single, calm hint ("Slowly turn your head to the left"), or nil for a quiet screen. One at a time. Surfaced
     /// only when a real face is present but matches no still-needed slot — never into an empty room.
     @Published private(set) var nudge: String?
 

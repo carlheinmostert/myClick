@@ -44,18 +44,23 @@ enum EnrolmentPose: Int, CaseIterable, Identifiable {
         }
     }
 
-    /// A single, calm directional nudge used when the harvester wants this look and is not getting it.
+    /// A single, calm directional nudge used when the harvester wants this look and is not getting it. The eight
+    /// head-movement nudges lead with "Slowly" (AF26): people snap their head to the pose and lose eye-tracking, so
+    /// framing it as a slow, controlled motion keeps the subject trackable. Founder voice — plain and warm.
+    ///
+    /// NOTE: these exact strings are the KEYS of `EnrolmentSpeech.poseSpeechMap`; the two must stay in lockstep or
+    /// the spoken-prompt lookup falls through to the raw on-screen text. `EnrolmentSpeechTests` round-trips them.
     var nudge: String {
         switch self {
         case .straight:  return "Look straight at me"
-        case .left:      return "Turn your head left"
-        case .right:     return "Turn your head right"
-        case .up:        return "Tip your head up"
-        case .down:      return "Tip your head down"
-        case .upLeft:    return "Turn left and tip your chin up"
-        case .upRight:   return "Turn right and tip your chin up"
-        case .downLeft:  return "Turn left and tip your chin down"
-        case .downRight: return "Turn right and tip your chin down"
+        case .left:      return "Slowly turn your head to the left"
+        case .right:     return "Slowly turn your head to the right"
+        case .up:        return "Slowly tip your head up"
+        case .down:      return "Slowly tip your head down"
+        case .upLeft:    return "Slowly turn left and tip your chin up"
+        case .upRight:   return "Slowly turn right and tip your chin up"
+        case .downLeft:  return "Slowly turn left and tip your chin down"
+        case .downRight: return "Slowly turn right and tip your chin down"
         case .smile:     return "Look straight and smile"
         }
     }
