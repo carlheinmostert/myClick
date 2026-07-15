@@ -12,10 +12,13 @@
 8. [Backfill and activation](#backfill-and-activation)
 9. [Consequences](#consequences)
 10. [Alternatives considered](#alternatives-considered)
+11. [Amendment (2026-07-15) — Contract accuracy under agent authorship](#amendment-2026-07-15--contract-accuracy-under-agent-authorship)
 
 ## Status
 
 Accepted, 2026-07-10. Carl locked the model in the structured Help-contract workshop. Enforcement may activate only after the complete user-facing backfill validates, load-bearing evidence exists, blocking discrepancies are resolved, and private cross-repo credentials are installed.
+
+Amendment proposed 2026-07-15 (awaiting owner review) — see [Amendment (2026-07-15) — Contract accuracy under agent authorship](#amendment-2026-07-15--contract-accuracy-under-agent-authorship): a pre-projection accuracy stage that test-anchors load-bearing facts because contracts are authored by AI agents re-deriving behavior, not by the developer who wrote the code. It does not change the accepted decision until reviewed.
 
 ## Context
 
@@ -120,3 +123,19 @@ The inventory validator must report zero ownership gaps and overlaps. Open load-
 - **Enable enforcement after a partial pilot.** Rejected: it would advertise completeness while legacy behavior remained invisible.
 - **Allow automation to update Help `main`.** Rejected: removes review, hides semantic drift and violates the visible-PR publication model.
 - **Use PR labels without module contracts.** Rejected: labels express intent but cannot provide stable facts, evidence, ownership or deterministic drift hashes.
+
+## Amendment (2026-07-15) — Contract accuracy under agent authorship
+
+Proposed 2026-07-15, awaiting owner review. This amendment does not change the accepted decision above; it closes a trust-root gap the original model left implicit.
+
+**Gap — authorship is not authority.** The decision treats a `help-contract.yaml` as implementation evidence and treats the fact of contract authorship as adequate grounding for a projected fact. That implicitly assumes the contract is a faithful self-report by the developer who wrote the code, someone with first-hand knowledge of what the code does. In practice the author is an AI agent re-deriving behavior by reading the code — the same act that produces a Help atom, and wrong in the same ways. Authorship therefore confers no authority: the agent stating the fact has no more ground truth than the agent that would write the Help.
+
+The existing controls do not catch this. A confidently wrong fact still carries a stable id, a well-formed statement, a citable evidence path and a valid deterministic hash; it projects clean and a human may acknowledge it. The drift hash only detects *change* — an acknowledged fact whose hash later moves — never a fact that was wrong the first time it was written. Nothing in the model tests the fact against the behavior it claims. This is a trust-root gap: the chain of hashes and acknowledgements is only as true as the root fact an author first asserted.
+
+**Fix — a pre-projection accuracy stage.** Before a contract's facts become eligible for projection, they pass an accuracy stage that grounds each fact in something stronger than its author's confidence. The stage runs in the app repository, on the feature PR, ahead of the [Help-safe projection](#help-safe-projection) allowlist.
+
+- **Load-bearing facts are test-anchored.** Privacy, security, recognition, permission, retention and destination facts are not trusted until an automated test asserts *exactly* the stated behavior. This strengthens the rule in [Contract and evidence rules](#contract-and-evidence-rules) — that load-bearing claims must cite an automated test — from "cite a test path that exists" to "cite a test that asserts the statement"; an unrelated passing test no longer satisfies the obligation. Where a load-bearing claim has no such test, writing that test is the stage's work, not a follow-up: the fact stays untrusted, and therefore unprojectable, until the asserting test exists and passes.
+- **Ordinary UI facts get adversarial verification.** A visible UI fact still cites implementation code, but citation alone no longer clears it. A second agent, given only the fact and its cited evidence, attempts to refute the fact from that evidence; only facts that survive the attempt are projected. Separating the author agent from the verifier agent keeps one reading error from both writing and blessing the same fact.
+- **Owner sign-off remains, reserved for load-bearing facts.** Human acknowledgement in `myclick-help` is unchanged and stays required for load-bearing facts. The accuracy stage does not replace the human; it ensures the human signs off on a test-anchored fact rather than an agent's unverified assertion.
+
+A fact that fails its stage — a load-bearing claim with no asserting test, or a UI fact the verifier refutes — is a fail-loud accuracy barrier of the same kind as an open load-bearing discrepancy: it blocks projection and merge until resolved rather than degrading to a warning.
