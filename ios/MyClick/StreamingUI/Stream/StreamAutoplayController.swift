@@ -124,7 +124,9 @@ final class StreamAutoplayController: ObservableObject {
         guard zoneActive else { return }
         // The tap came from an on-screen cell; make sure it's a candidate even if it arrived after the last walk.
         if !lastCandidates.contains(where: { $0.id == id }) {
-            lastCandidates.append(.init(id: id, visibility: 1))
+            // A2 — carry the media kind for the policy's video bias (a tapped id is pinned regardless, but keep the
+            // candidate honest for the eviction ranking of the OTHER slot).
+            lastCandidates.append(.init(id: id, visibility: 1, isVideo: model?.isLivePhotoBlob(id) == false))
         }
         pendingForced = id
         let target = StreamAutoplayPolicy.resolve(candidates: lastCandidates,
@@ -186,13 +188,31 @@ final class StreamAutoplayController: ObservableObject {
                 model.ensureDecryptedForDisplay(id)
                 continue
             }
-            players[id] = LoopingMoviePlayer(url: url)
-            players[id]?.play()
+            // A2 — kick a real POSTER FRAME the moment a video is TARGETED (not only via the non-playing poster's
+            // `.onAppear`), so a real frame sits beneath the movie layer instead of `Color.black` while the player
+            // prepares. Idempotent + de-duped in the model; a no-op for a Live (its still already IS its poster).
+            model.ensureVideoPosterFrame(id)
+            let lp = LoopingMoviePlayer(url: url)
+            // A2 READINESS GATE — reveal this slot (admit it into `playing`) only ONCE its looping item is ready, so
+            // a plain video behaves like a Live (poster → seamless loop) instead of flashing black while preparing.
+            lp.onReady = { [weak self] in self?.publishPlaying() }
+            players[id] = lp
+            lp.play()
         }
         // A pinned tap that actually attached (or left the target) is no longer pending.
         if let f = pendingForced, players[f] != nil || !currentTarget.contains(f) { pendingForced = nil }
-        let nowPlaying = Set(players.keys)
-        if nowPlaying != playing { playing = nowPlaying }
+        publishPlaying()
+    }
+
+    /// Republish `playing` = the READY attached subset (A2 readiness gate). A player attaches immediately but only
+    /// enters `playing` — where the cell reveals its motion layer at opacity 1 — once its looping item reaches
+    /// `.readyToPlay` (fired via `LoopingMoviePlayer.onReady`); until then the cell shows its poster. This is what
+    /// makes a plain video behave like a Live (never a black reveal): a targeted-but-still-preparing player is
+    /// deliberately absent from `playing`. Fail-closed by construction.
+    private func publishPlaying() {
+        var ready: Set<BlobID> = []
+        for (id, lp) in players where lp.isReady { ready.insert(id) }
+        if ready != playing { playing = ready }
     }
 
     private func teardownForMemoryWarning() {
@@ -221,10 +241,25 @@ final class StreamAutoplayController: ObservableObject {
 /// A single muted, seamless-looping movie player for a grid slot. `AVQueuePlayer` + `AVPlayerLooper` is Apple's
 /// own gap-free loop primitive (no hand-rolled `AVPlayerItemDidPlayToEndTime` seek). The looper MUST be retained
 /// or looping stops, so it is held here alongside the queue player.
+///
+/// A2 READINESS GATE — the controller must NOT reveal this player's layer (flip the cell to opacity 1) until the
+/// looping item can actually render a frame. A Live Photo's tiny paired movie is ready almost instantly, but a
+/// plain video is still preparing for a beat after `play()`; revealing it transparent for that beat — over a cell
+/// with NO still poster (`.video` stores no `decryptedImages` entry) — is what flashed BLACK. `isReady` flips on
+/// the first `.readyToPlay` of the current (looping) item and fires `onReady`, so the controller reveals the layer
+/// exactly like a Live: poster → seamless loop, never a black frame.
 @MainActor
 final class LoopingMoviePlayer {
     let player: AVQueuePlayer
     private let looper: AVPlayerLooper
+    private var statusObservation: NSKeyValueObservation?
+
+    /// Whether the looping item has reached `.readyToPlay` at least once — the gate the controller reads to admit
+    /// this slot into `playing` (→ reveal the layer). False until the first ready frame is available.
+    private(set) var isReady = false
+    /// Fired ONCE on the main actor the first time the looping item is ready. The controller sets it to republish
+    /// its `playing` set (revealing this cell's motion layer). `nil` before the controller wires it.
+    var onReady: (() -> Void)?
 
     init(url: URL) {
         let item = AVPlayerItem(url: url)
@@ -234,12 +269,26 @@ final class LoopingMoviePlayer {
         queue.actionAtItemEnd = .advance
         looper = AVPlayerLooper(player: queue, templateItem: item)
         player = queue
+        // Observe the queue player's CURRENT (looping) item status. The KVO callback can arrive off-main, so it
+        // hops to the main actor before reading the status and touching `isReady` / `onReady`. `.initial` fires once
+        // immediately (status `.unknown` ⇒ the guard no-ops); the first `.readyToPlay` flips the gate exactly once.
+        statusObservation = queue.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isReady,
+                      self.player.currentItem?.status == .readyToPlay else { return }
+                self.isReady = true
+                self.onReady?()
+            }
+        }
     }
 
     func play() { player.play() }
     func pause() { player.pause() }
 
     func teardown() {
+        statusObservation?.invalidate()
+        statusObservation = nil
+        onReady = nil
         player.pause()
         looper.disableLooping()
         player.removeAllItems()

@@ -25,6 +25,12 @@ enum StreamAutoplayPolicy {
     /// protects the device's concurrent-decoder ceiling — never raise this without a device thermal retest.
     static let maxConcurrent = 2
 
+    /// A2 — coarse visibility band (0…10, width 0.1) for the ranking's STABLE total order. Cells whose on-screen
+    /// fraction lands in the same band count as "comparably visible" and are ordered by the video preference, then
+    /// feed order — so a near-equal float jitter can't flip the two slots between a video and a Live on every
+    /// redraw (thrash). A whole-band (>0.1) visibility gap still ranks by visibility, kind-independent.
+    static func visibilityBand(_ v: CGFloat) -> Int { Int((max(0, min(1, v)) * 10).rounded()) }
+
     // MARK: A candidate
 
     /// One on-screen media-eligible cell, with its visibility score. `visibility` is the fraction of the cell
@@ -33,9 +39,15 @@ enum StreamAutoplayPolicy {
     struct Candidate<ID: Hashable>: Equatable {
         let id: ID
         let visibility: CGFloat
-        init(id: ID, visibility: CGFloat) {
+        /// A2 — whether this candidate is a PLAIN VIDEO (vs a Live Photo). The resolve biases equal-visibility
+        /// slots toward videos, so a plain video — which prepares slower and, unlike a Live, has no instant still
+        /// poster — is not starved out of the two slots by a Live it ties for visibility. Defaults false so plain
+        /// call sites / tests (all-Live) keep the prior pure-visibility behaviour.
+        let isVideo: Bool
+        init(id: ID, visibility: CGFloat, isVideo: Bool = false) {
             self.id = id
             self.visibility = visibility
+            self.isVideo = isVideo
         }
     }
 
@@ -73,11 +85,17 @@ enum StreamAutoplayPolicy {
                                       forced: ID? = nil) -> Set<ID> {
         guard maxConcurrent > 0, !candidates.isEmpty else { return [] }
 
-        // Most-visible first; ties keep the caller's (feed) order via the enumerated offset — a fully
-        // deterministic ranking so the same inputs always resolve to the same slots (no flip-flop on a redraw).
+        // Most-visible first, but QUANTIZE visibility into coarse bands so cells at COMPARABLE visibility tie and a
+        // VIDEO preference then feed order decide (A2 — a plain video must not be starved by a Live it ties for
+        // visibility). A clearly-more-visible cell (a whole band higher) still wins its slot regardless of kind —
+        // you autoplay what is actually on screen; the bias only breaks near-ties. Banding keeps this a stable total
+        // order, so identical inputs always resolve identically (no video⇄Live flip-flop / thrash on a redraw).
         let ranked = candidates.enumerated()
             .sorted { a, b in
-                if a.element.visibility != b.element.visibility { return a.element.visibility > b.element.visibility }
+                let ba = Self.visibilityBand(a.element.visibility)
+                let bb = Self.visibilityBand(b.element.visibility)
+                if ba != bb { return ba > bb }
+                if a.element.isVideo != b.element.isVideo { return a.element.isVideo }
                 return a.offset < b.offset
             }
             .map(\.element.id)

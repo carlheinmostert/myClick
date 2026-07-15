@@ -889,7 +889,10 @@ struct StreamGridView: UIViewRepresentable {
                 guard let attr = cv.layoutAttributesForItem(at: ip), attr.frame.height > 0 else { continue }
                 let inter = attr.frame.intersection(visible)
                 let frac = inter.isNull ? 0 : max(0, inter.height) / attr.frame.height
-                out.append(.init(id: id, visibility: min(1, frac)))
+                // A2 — tag the candidate's kind so the policy can bias equal-visibility slots toward plain VIDEOS
+                // (slower to prepare, no instant poster) over Live Photos. A Live is known via `isLivePhotoBlob`;
+                // any other motion blob reads as a video for the bias (harmless if it later resolves to a Live).
+                out.append(.init(id: id, visibility: min(1, frac), isVideo: !model.isLivePhotoBlob(id)))
             }
             return out
         }

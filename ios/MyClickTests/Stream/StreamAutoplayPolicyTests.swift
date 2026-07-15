@@ -156,4 +156,40 @@ final class StreamAutoplayPolicyTests: XCTestCase {
         XCTAssertEqual(t.start, [3])
         XCTAssertEqual(t.pause, [2])
     }
+
+    // MARK: A2 — the video bias (a plain video isn't starved by a Live it ties for visibility)
+
+    func test_videoBias_videoTakesTheSlotOverALiveAtComparableVisibility() {
+        // A clearly most-visible Live holds slot 1; a plain VIDEO and a Live TIE for the last slot — the video wins,
+        // so a plain video (slower to prepare, no instant poster) is not starved out by the Live.
+        let filler = Candidate(id: 1, visibility: 0.95, isVideo: false)   // clearly most visible
+        let live = Candidate(id: 2, visibility: 0.80, isVideo: false)
+        let video = Candidate(id: 3, visibility: 0.80, isVideo: true)
+        let result = StreamAutoplayPolicy.resolve(candidates: [filler, live, video])
+        XCTAssertTrue(result.contains(1), "the clearly most-visible cell holds a slot regardless of kind")
+        XCTAssertTrue(result.contains(3), "at comparable visibility the VIDEO takes the remaining slot")
+        XCTAssertFalse(result.contains(2), "the Live is the one starved when it ties a video for the last slot")
+    }
+
+    func test_videoBias_doesNotOverrideAClearVisibilityGap() {
+        // The bias breaks NEAR-ties only. Two clearly-more-visible Lives out-rank a barely-visible video — the
+        // video does NOT jump the queue just for being a video (you autoplay what is actually on screen).
+        let liveA = Candidate(id: 1, visibility: 0.9, isVideo: false)
+        let liveB = Candidate(id: 2, visibility: 0.7, isVideo: false)
+        let video = Candidate(id: 3, visibility: 0.2, isVideo: true)
+        let result = StreamAutoplayPolicy.resolve(candidates: [liveA, liveB, video])
+        XCTAssertEqual(result, [1, 2], "a barely-visible video does not displace clearly-more-visible Lives")
+    }
+
+    func test_videoBias_isStableAcrossRedraws_noThrash() {
+        // The quantized banding gives a deterministic total order, so the same near-tie inputs always resolve to the
+        // same slots — no video⇄Live flip-flop between redraws.
+        let c = [Candidate(id: 1, visibility: 0.81, isVideo: true),
+                 Candidate(id: 2, visibility: 0.79, isVideo: false),
+                 Candidate(id: 3, visibility: 0.80, isVideo: true)]
+        let a = StreamAutoplayPolicy.resolve(candidates: c)
+        let b = StreamAutoplayPolicy.resolve(candidates: c)
+        XCTAssertEqual(a, b, "deterministic — identical inputs resolve identically (no thrash)")
+        XCTAssertEqual(a, [1, 3], "the two VIDEOS in the same visibility band hold the slots over the tied Live")
+    }
 }
