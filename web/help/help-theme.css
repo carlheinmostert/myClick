@@ -1418,3 +1418,18 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
   }
 }
+
+/* Reference layout — collapsible sections for long reference atoms (layout: reference) */
+.ref-index { display: flex; flex-wrap: wrap; gap: var(--help-space-2); margin: var(--help-space-4) 0 var(--help-space-2); }
+.ref-chip { font-family: var(--help-font-body); font-size: var(--help-size-small); min-width: 2rem; padding: 0.2rem 0.55rem; border: 1px solid var(--help-border); border-radius: var(--help-radius); background: transparent; color: var(--help-ink-soft); cursor: pointer; }
+.ref-chip:hover { background: var(--help-surface-muted); border-color: var(--help-border-strong); color: var(--help-ink); }
+.ref-item { border-top: 1px solid var(--help-border); }
+.ref-item:last-child { border-bottom: 1px solid var(--help-border); }
+.ref-head { display: flex; align-items: flex-start; gap: var(--help-space-3); width: 100%; padding: var(--help-space-3) var(--help-space-1); background: transparent; border: 0; text-align: left; cursor: pointer; color: var(--help-ink); font-family: var(--help-font-body); }
+.ref-head:hover { background: var(--help-accent-soft); }
+.ref-head h2 { margin: 0; }
+.ref-chev { margin-left: auto; color: var(--help-ink-faint); display: inline-flex; align-items: center; transition: transform 0.18s ease; flex: 0 0 auto; margin-top: 0.35rem; }
+.ref-item.ref-collapsed .ref-chev { transform: rotate(-90deg); }
+.ref-body { padding: 0 var(--help-space-1) var(--help-space-4) var(--help-space-5); }
+.ref-item.ref-collapsed .ref-body { display: none; }
+.ref-head:focus-visible { outline: var(--help-focus); outline-offset: 2px; }

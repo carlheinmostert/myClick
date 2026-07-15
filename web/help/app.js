@@ -533,6 +533,66 @@
     bindGlossary(main);
   }
 
+  function applyReferenceLayout(prose) {
+    if (!prose || prose.dataset.refApplied) return;
+    var kids = Array.prototype.slice.call(prose.children);
+    var firstH2 = -1;
+    for (var k = 0; k < kids.length; k++) {
+      if (kids[k].tagName === "H2") { firstH2 = k; break; }
+    }
+    if (firstH2 < 0) return;
+    prose.dataset.refApplied = "1";
+    prose.classList.add("ref-layout");
+    var groups = [];
+    var cur = null;
+    kids.slice(firstH2).forEach(function (el) {
+      if (el.tagName === "H2") { cur = { head: el, body: [] }; groups.push(cur); }
+      else if (cur) { cur.body.push(el); }
+    });
+    var index = document.createElement("div");
+    index.className = "ref-index";
+    var acc = document.createElement("div");
+    acc.className = "ref-acc";
+    var CHEV = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+    groups.forEach(function (g, i) {
+      var section = document.createElement("section");
+      section.className = "ref-item" + (i > 0 ? " ref-collapsed" : "");
+      var head = document.createElement("button");
+      head.className = "ref-head";
+      head.type = "button";
+      head.setAttribute("aria-expanded", i === 0 ? "true" : "false");
+      head.appendChild(g.head);
+      var chev = document.createElement("span");
+      chev.className = "ref-chev";
+      chev.innerHTML = CHEV;
+      head.appendChild(chev);
+      var body = document.createElement("div");
+      body.className = "ref-body";
+      g.body.forEach(function (el) { body.appendChild(el); });
+      section.appendChild(head);
+      section.appendChild(body);
+      acc.appendChild(section);
+      head.addEventListener("click", function () {
+        var collapsed = section.classList.toggle("ref-collapsed");
+        head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      });
+      var chip = document.createElement("button");
+      chip.className = "ref-chip";
+      chip.type = "button";
+      var m = g.head.textContent.match(/^\s*(\d+)/);
+      chip.textContent = m ? m[1] : String(i + 1);
+      chip.setAttribute("aria-label", "Jump to " + g.head.textContent.trim());
+      chip.addEventListener("click", function () {
+        section.classList.remove("ref-collapsed");
+        head.setAttribute("aria-expanded", "true");
+        section.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      index.appendChild(chip);
+    });
+    prose.appendChild(index);
+    prose.appendChild(acc);
+  }
+
   async function mountAtom() {
     const pack = await loadPack();
     const id = qs("id");
@@ -593,6 +653,10 @@
       '<div class="help-prose">' +
       (atom.bodyHtml || "") +
       "</div>";
+
+    if (atom.layout === "reference" && qs("review") !== "1") {
+      applyReferenceLayout(main.querySelector(".help-prose"));
+    }
 
     const meta = document.getElementById("meta");
     (atom.hubs || []).forEach((h) => {
