@@ -1530,7 +1530,7 @@
           "featureBranch": "docs/gdpr-popi-feature-specs",
           "base": "main",
           "mergeTarget": "main",
-          "intoInteg": "Handover",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-gdpr-popi-feature-specs",
           "tests": [],
           "stack": {
@@ -1542,7 +1542,7 @@
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/docs_gdpr-popi-feature-specs.md"
         }
       ],
-      "tip": "d854bef1",
+      "tip": "c01bbbae",
       "deviceBuild": null
     }
   ],
