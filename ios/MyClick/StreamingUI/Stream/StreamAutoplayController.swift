@@ -97,7 +97,16 @@ final class StreamAutoplayController: ObservableObject {
 
     /// The player for a cell, or nil when the cell is not holding a live slot (its body then shows the static
     /// thumbnail + a tappable play affordance).
-    func player(for id: BlobID) -> AVPlayer? { players[id]?.player }
+    func player(for id: BlobID) -> AVPlayer? {
+        let p = players[id]?.player
+        #if DEBUG || MYCLICK_DEVELOPER
+        // DIAG (reveal+render trace): the movie layer is asking us for a player. `ap_playerfor hasPlayer=false` on
+        // a cell the controller believes is a slot is a smoking gun (the VIEW requests, we have nothing). Deduped
+        // to a per-id TRANSITION so a per-cell-body re-eval doesn't spam.
+        diagNotePlayerFor(id, hasPlayer: p != nil)
+        #endif
+        return p
+    }
 
     // MARK: Drive from the Coordinator
 
@@ -229,6 +238,15 @@ final class StreamAutoplayController: ObservableObject {
             // prepares. Idempotent + de-duped in the model; a no-op for a Live (its still already IS its poster).
             model.ensureVideoPosterFrame(id)
             let lp = LoopingMoviePlayer(url: url)
+            #if DEBUG || MYCLICK_DEVELOPER
+            // DIAG: a player was just created for this slot (creation is gated on a decrypted URL above, so hasURL
+            // is true by construction). Push the id + kind onto the player so its own item.status / timeControlStatus
+            // logs correlate to this photo.
+            lp.diagIDPrefix = Self.diagPfx(id)
+            lp.diagKind = diagKind(id)
+            StreamAutoplayDiagnostic.event("ap_create",
+                                           ["id=\(Self.diagPfx(id))", "kind=\(diagKind(id))", "hasURL=true"])
+            #endif
             // A2 READINESS GATE — reveal this slot (admit it into `playing`) only ONCE its looping item is ready, so
             // a plain video behaves like a Live (poster → seamless loop) instead of flashing black while preparing.
             lp.onReady = { [weak self] in self?.publishPlaying() }
@@ -249,6 +267,14 @@ final class StreamAutoplayController: ObservableObject {
         var ready: Set<BlobID> = []
         for (id, lp) in players where lp.isReady { ready.insert(id) }
         if ready != playing { playing = ready }
+        #if DEBUG || MYCLICK_DEVELOPER
+        // DIAG: the controller's SIDE of the reveal — what it just published as `playing` (the set the grid cells
+        // read via `playing.contains(id)`). Pair against `ap_cell` (the view actually receiving it) and `ap_layer`
+        // (a frame actually on screen). `attached` is the raw player count; `ready` the readiness-gated subset.
+        let readyList = ready.map { Self.diagPfx($0) }.sorted().joined(separator: ",")
+        StreamAutoplayDiagnostic.event("ap_publish",
+                                       ["playing=[\(readyList)]", "ready=\(ready.count)", "attached=\(players.count)"])
+        #endif
     }
 
     private func teardownForMemoryWarning() {
@@ -270,6 +296,41 @@ final class StreamAutoplayController: ObservableObject {
         guard bytes > 0 else { return false }
         return Int(bytes / (1024 * 1024)) < memoryFloorMB
     }
+
+    // MARK: Diagnostics (reveal+render chain — pure logging, no behavior change)
+
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// First-8 of a blob id — the SAME correlation key the resolve log's `cand=[prefix:mode:…]` field uses.
+    static func diagPfx(_ id: BlobID) -> String { String(id.uuidString.prefix(8)) }
+
+    /// Media kind for the trace, from the SAME `isLivePhotoBlob` signal the candidate walk's `isVideo` bias and the
+    /// resolve log read. "?" only if the model was released.
+    func diagKind(_ id: BlobID) -> String {
+        guard let model else { return "?" }
+        return model.isLivePhotoBlob(id) ? "live" : "video"
+    }
+
+    /// Last `hasPlayer` logged per id, so `player(for:)` (called on every motion-cell body eval) emits only on a
+    /// TRANSITION (first attach / detach), never per re-render. Non-`@Published` — mutating it drives no SwiftUI churn.
+    private var diagPlayerForState: [BlobID: Bool] = [:]
+    func diagNotePlayerFor(_ id: BlobID, hasPlayer: Bool) {
+        if diagPlayerForState[id] == hasPlayer { return }
+        diagPlayerForState[id] = hasPlayer
+        StreamAutoplayDiagnostic.event("ap_playerfor",
+                                       ["id=\(Self.diagPfx(id))", "kind=\(diagKind(id))", "hasPlayer=\(hasPlayer)"])
+    }
+
+    /// Last `isPlaying` logged per id for the grid cell reveal, so `StreamGridAutoplayMedia`'s body emits only on a
+    /// TRANSITION (or the first true), never per re-render. This is the VIEW's side of the reveal (does the cell
+    /// actually receive `playing.contains(id)`), paired against `ap_publish` (the controller's side).
+    private var diagCellRevealState: [BlobID: Bool] = [:]
+    func diagNoteCellReveal(_ id: BlobID, isPlaying: Bool) {
+        if diagCellRevealState[id] == isPlaying { return }
+        diagCellRevealState[id] = isPlaying
+        StreamAutoplayDiagnostic.event("ap_cell",
+                                       ["id=\(Self.diagPfx(id))", "kind=\(diagKind(id))", "isPlaying=\(isPlaying)"])
+    }
+    #endif
 }
 
 // MARK: - LoopingMoviePlayer — one muted, gap-free looping AVPlayer (framework-first)
@@ -297,6 +358,16 @@ final class LoopingMoviePlayer {
     /// its `playing` set (revealing this cell's motion layer). `nil` before the controller wires it.
     var onReady: (() -> Void)?
 
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// DIAG-ONLY correlation fields, set by the controller right after creation. The KVO closures read them at FIRE
+    /// time (not init time), so post-init assignment is fine. Absent from a release build.
+    var diagIDPrefix = "-"
+    var diagKind = "?"
+    /// DIAG-ONLY observation of the concrete TEMPLATE item's `status` (added in `init` purely to log readiness —
+    /// it does not feed the reveal gate). Retained so it delivers; invalidated in `teardown`.
+    private var diagItemStatusObservation: NSKeyValueObservation?
+    #endif
+
     init(url: URL) {
         let item = AVPlayerItem(url: url)
         let queue = AVQueuePlayer()
@@ -310,13 +381,63 @@ final class LoopingMoviePlayer {
         // `currentItem` — so AVPlayerLooper's item churn can't swallow the notification (the old `\.currentItem?.status`
         // KVO never fired, so autoplay never revealed — build 1817 bug).
         statusObservation = queue.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+            #if DEBUG || MYCLICK_DEVELOPER
+            // DIAG: log EVERY timeControlStatus change (paused / waiting / playing) + the wait reason — the round-3
+            // signal. A slot the controller "revealed" that never reaches `.playing` (stuck `waiting`, or `paused`
+            // with a stall reason) is exactly the no-frame-on-screen case. Values are captured here (off the KVO
+            // thread) and logged on the main actor so the id/kind reads are actor-safe. This block does NOT change
+            // the reveal gate below (which is byte-identical to the pre-diag code once the `#if`s are stripped).
+            let tcsForLog = p.timeControlStatus
+            let reasonForLog = p.reasonForWaitingToPlay?.rawValue
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let s: String
+                switch tcsForLog {
+                case .paused: s = "paused"
+                case .waitingToPlayAtSpecifiedRate: s = "waiting"
+                case .playing: s = "playing"
+                @unknown default: s = "unknown"
+                }
+                StreamAutoplayDiagnostic.event("ap_timecontrol",
+                    ["id=\(self.diagIDPrefix)", "kind=\(self.diagKind)", "status=\(s)",
+                     "reason=\(reasonForLog ?? "-")"])
+            }
+            #endif
             guard p.timeControlStatus == .playing else { return }
             Task { @MainActor [weak self] in
                 guard let self, !self.isReady else { return }
                 self.isReady = true
+                #if DEBUG || MYCLICK_DEVELOPER
+                StreamAutoplayDiagnostic.event("ap_ready", ["id=\(self.diagIDPrefix)", "kind=\(self.diagKind)"])
+                #endif
                 self.onReady?()
             }
         }
+        #if DEBUG || MYCLICK_DEVELOPER
+        // DIAG: the concrete TEMPLATE item's readiness. AVPlayerLooper loads this template to seed its looping
+        // replicas, so its status transition (unknown → readyToPlay / failed, with the error on failure) tells us
+        // whether the decrypted asset is even openable — a level the reveal gate above (which watches only the
+        // queue player's timeControlStatus) cannot see. `.new` only; read off-thread, logged on the main actor.
+        diagItemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+            let st = it.status
+            let errText = it.error?.localizedDescription
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let s: String
+                switch st {
+                case .unknown: s = "unknown"
+                case .readyToPlay: s = "readyToPlay"
+                case .failed: s = "failed"
+                @unknown default: s = "unknown"
+                }
+                let err = (errText ?? "-")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\t", with: " ")
+                StreamAutoplayDiagnostic.event("ap_itemstatus",
+                    ["id=\(self.diagIDPrefix)", "kind=\(self.diagKind)", "status=\(s)", "err=\(err)"])
+            }
+        }
+        #endif
     }
 
     func play() { player.play() }
@@ -325,6 +446,10 @@ final class LoopingMoviePlayer {
     func teardown() {
         statusObservation?.invalidate()
         statusObservation = nil
+        #if DEBUG || MYCLICK_DEVELOPER
+        diagItemStatusObservation?.invalidate()
+        diagItemStatusObservation = nil
+        #endif
         onReady = nil
         player.pause()
         looper.disableLooping()
@@ -352,6 +477,12 @@ struct StreamGridAutoplayMedia: View {
         // attach (`StreamGridView` observes only `model`), so a late-appearing layer was never rescued; keeping it
         // mounted from cell config and only opacity-swapping it is the fix.
         let isPlaying = autoplay.playing.contains(id)
+        #if DEBUG || MYCLICK_DEVELOPER
+        // DIAG: the VIEW's side of the reveal — did this motion cell actually receive `playing.contains(id)` true.
+        // `StreamGridAutoplayMedia` is only ever mounted for motion (video / Live) cells, so this is inherently
+        // scoped to them. Deduped to a per-id transition in the controller (never spams, never misses a true).
+        autoplay.diagNoteCellReveal(id, isPlaying: isPlaying)
+        #endif
         return ZStack {
             posterLayer
             // The slot's muted loop, over the poster — PERMANENTLY MOUNTED with an OPTIONAL player: nil when this
@@ -359,7 +490,9 @@ struct StreamGridAutoplayMedia: View {
             // player once the slot attaches (`updateUIView` swaps it in and the opacity reveals it). Covers BOTH
             // videos and Live Photos (the same slot path). Non-interactive so it never eats the cell tap (FIX 1's
             // tap-consume path is undisturbed). Kept muted by the controller's `LoopingMoviePlayer`.
-            EmbeddedRenderMovieLayer(player: autoplay.player(for: id), videoGravity: .resizeAspectFill)
+            EmbeddedRenderMovieLayer(player: autoplay.player(for: id), videoGravity: .resizeAspectFill,
+                                     diagBlobID: id,
+                                     diagKind: model.isLivePhotoBlob(id) ? "live" : "video")
                 .allowsHitTesting(false)
                 .opacity(isPlaying ? 1 : 0)
             if !model.selectMode {

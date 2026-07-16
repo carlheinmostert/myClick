@@ -327,6 +327,13 @@ struct EmbeddedRenderMovieLayer: UIViewRepresentable {
     let player: AVPlayer?
     var videoGravity: AVLayerVideoGravity = .resizeAspect
 
+    /// DIAG-ONLY per-photo correlation for the autoplay reveal+render trace (`ap_layer`). The Stream grid cell
+    /// passes its blob id + media kind; the Light Table / one-up callers leave them nil (logged as `-` / `?`).
+    /// Carried unconditionally (a `UUID?` copy + an optional literal — no allocation) so the grid call site needs no
+    /// `#if`; only their CONSUMPTION (the `#if DEBUG || MYCLICK_DEVELOPER` layer log) is compiled out of release.
+    var diagBlobID: BlobID? = nil
+    var diagKind: String? = nil
+
     func makeUIView(context: Context) -> EmbeddedRenderMovieUIView {
         let view = EmbeddedRenderMovieUIView()
         view.playerLayer.player = player               // nil ⇒ a transparent layer; the poster shows through
@@ -334,6 +341,11 @@ struct EmbeddedRenderMovieLayer: UIViewRepresentable {
         view.isUserInteractionEnabled = false
         view.clipsToBounds = true
         view.backgroundColor = .clear
+        #if DEBUG || MYCLICK_DEVELOPER
+        view.diagBlobID = diagBlobID
+        view.diagKind = diagKind ?? "?"
+        view.diagLogLayerState("make")
+        #endif
         return view
     }
 
@@ -343,6 +355,11 @@ struct EmbeddedRenderMovieLayer: UIViewRepresentable {
         }
         uiView.playerLayer.videoGravity = videoGravity
         uiView.clipsToBounds = true
+        #if DEBUG || MYCLICK_DEVELOPER
+        uiView.diagBlobID = diagBlobID
+        uiView.diagKind = diagKind ?? "?"
+        uiView.diagLogLayerState("update")
+        #endif
     }
 
     static func dismantleUIView(_ uiView: EmbeddedRenderMovieUIView, coordinator: ()) {
@@ -355,8 +372,44 @@ final class EmbeddedRenderMovieUIView: UIView {
 
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// DIAG-ONLY correlation, pushed from the representable. Never present in a release build.
+    var diagBlobID: BlobID?
+    var diagKind: String = "?"
+    private var diagLastLayerSig: String?
+    /// Emit `ap_layer` — the CRUCIAL render-level truth the controller/view levels can't see: is the AVPlayerLayer
+    /// actually ATTACHED to a player, LAID OUT (non-zero bounds), and is that player RUNNING (rate /
+    /// timeControlStatus) with a VIDEO TRACK. Deduped by a signature so a transition is never missed and steady
+    /// state never spams. `hasVideoTrack` is best-effort — `currentItem.tracks` may be empty until the asset loads,
+    /// which is itself diagnostic (a laid-out, attached, but track-less layer paints nothing).
+    func diagLogLayerState(_ src: String) {
+        let p = playerLayer.player
+        let attached = (p != nil)
+        let w = Int(bounds.width.rounded())
+        let h = Int(bounds.height.rounded())
+        let rate = p?.rate ?? 0
+        let tc = p?.timeControlStatus.rawValue ?? -1
+        let hasVideo: Bool = {
+            guard let item = p?.currentItem else { return false }
+            return item.tracks.contains { $0.assetTrack?.mediaType == .video }
+        }()
+        let sig = "\(attached)|\(w)x\(h)|\(rate)|\(tc)|\(hasVideo)"
+        guard sig != diagLastLayerSig else { return }
+        diagLastLayerSig = sig
+        let pfx = diagBlobID.map { String($0.uuidString.prefix(8)) } ?? "-"
+        StreamAutoplayDiagnostic.event("ap_layer",
+            ["id=\(pfx)", "kind=\(diagKind)", "src=\(src)", "attached=\(attached)",
+             "bounds=\(w)x\(h)", "rate=\(rate)", "tc=\(tc)", "hasVideoTrack=\(hasVideo)"])
+    }
+    #endif
+
     override func layoutSubviews() {
         super.layoutSubviews()
         playerLayer.frame = bounds
+        #if DEBUG || MYCLICK_DEVELOPER
+        // Bounds just settled — the level where a never-laid-out (zero-bounds) layer reveals itself even though the
+        // controller "revealed" the slot. Deduped, so a stable-bounds relayout during scroll emits nothing.
+        diagLogLayerState("layout")
+        #endif
     }
 }

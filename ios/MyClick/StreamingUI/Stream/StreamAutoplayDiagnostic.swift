@@ -57,6 +57,30 @@ enum StreamAutoplayDiagnostic {
         #endif
     }
 
+    /// Append ONE lifecycle event through the SAME writer as `record`, UN-THROTTLED (these are rare — a player
+    /// create / an AV status change / a publish / a cell reveal / a layer-state transition — never per-frame, so
+    /// nothing coalesces or drops them). This is the "reveal+render chain" trace that sits BETWEEN the controller's
+    /// `autoplay_resolve` (its own view of a reveal) and a frame actually being on screen — the exact gap the device
+    /// autoplay stall lives in. Each file line is `<iso>\t<tag>\t<field>\t<field>…`, every `field` a compact
+    /// `key=value`, so a device run greps by tag (`ap_create` / `ap_itemstatus` / `ap_timecontrol` / `ap_ready` /
+    /// `ap_publish` / `ap_playerfor` / `ap_cell` / `ap_layer`) and correlates by the `id=` first-8 prefix (and the
+    /// `kind=live|video` tag, logged on every event). SAME gating + privacy as `record`: the os_log line always
+    /// emits; the FILE append is compiled in ONLY under DEBUG / MYCLICK_DEVELOPER. Fields carry ONLY id prefixes, a
+    /// media-kind tag, booleans, counts, sizes, and AVFoundation status enums — NEVER plaintext, ciphertext, key
+    /// material, a URL, or a name.
+    static func event(_ tag: String, _ fields: [String]) {
+        let readable = fields.joined(separator: " ")
+        log.info("stream autoplay \(tag, privacy: .public) \(readable, privacy: .public)")
+        #if DEBUG || MYCLICK_DEVELOPER
+        let ts = ISO8601DateFormatter().string(from: Date())
+        // Newlines would split one event across lines; strip them from the joined body (tabs stay — they are the
+        // column separators). Free-text fields (an error's localizedDescription) are additionally tab-scrubbed at
+        // their call site.
+        let body = fields.joined(separator: "\t").replacingOccurrences(of: "\n", with: " ")
+        append("\(ts)\t\(tag)\t\(body)\n")
+        #endif
+    }
+
     #if DEBUG || MYCLICK_DEVELOPER
     private static var fileURL: URL? {
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
