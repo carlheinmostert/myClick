@@ -146,7 +146,11 @@ struct CaptureProcessor {
             // masker leaves that face obscured, fail-closed. The per-face review UUID (`ReviewFace.id`) stays a
             // separate identity used for review-UX selection only.
             ReviewFace(rect: $0.rect, isMatch: $0.isMatch, isHidden: !$0.isMatch, name: $0.personName ?? "",
-                       personID: $0.personID)
+                       personID: $0.personID,
+                       // AI4 dev diagnostic: carry the cosine match score so the Light Table marker can show
+                       // it after the name in a developer build. Privacy-inert telemetry; the caption reads it
+                       // only under MYCLICK_DEVELOPER and it is never written into the saved photo.
+                       similarity: $0.similarity)
         }
 
         // Person-segmentation head fallback (step D), app-only. One extra full-frame Vision human-body

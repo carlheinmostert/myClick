@@ -132,7 +132,11 @@ enum FaceBridge {
                    // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
                    // them (Obscure Styles spec section 4.2).
                    isRemoved: f.isRemoved ? true : nil,
-                   editorialReveal: f.editorialReveal ? true : nil)
+                   editorialReveal: f.editorialReveal ? true : nil,
+                   // AI4 dev diagnostic: persist the cosine match score only for a match (nil for a stranger /
+                   // manual blur / head fallback), the same match-gated idiom as name/personID, so the reopened
+                   // marker can show it after the name in a developer build. Privacy-inert; never in the photo.
+                   similarity: f.isMatch ? f.similarity : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -149,7 +153,28 @@ enum FaceBridge {
                    personID: r.personID,
                    // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
                    isRemoved: r.isRemoved ?? false,
-                   editorialReveal: r.editorialReveal == true)
+                   editorialReveal: r.editorialReveal == true,
+                   // AI4 dev diagnostic: restore the cosine match score (legacy nil stays nil → the name alone)
+                   // so the loupe caption can show it after the name in a developer build.
+                   similarity: r.similarity)
+    }
+}
+
+/// AI4 dev diagnostic — composes a face marker's caption from the recognised name plus, in a DEVELOPER build
+/// only, the cosine match score in brackets to 2 decimal places (e.g. "mary anne (0.46)"). Shared by both photo
+/// surfaces — the strip (`StripMarkerLayer`) and the loupe (`caption(for:)`) — so the format lives in exactly
+/// one place and the two can never drift. In a release build the whole score branch is compiled out and this
+/// returns the name unchanged; the score is purely a SwiftUI overlay and is NEVER written into the saved photo.
+/// A face with no stored score (a stranger, a manual blur, a video / legacy face) draws the name alone —
+/// graceful absence, never a "(nil)".
+enum RecognitionMarkerCaption {
+    static func compose(name: String, score: Double?) -> String {
+        #if MYCLICK_DEVELOPER
+        guard !name.isEmpty, let score else { return name }
+        return name + String(format: " (%.2f)", score)
+        #else
+        return name
+        #endif
     }
 }
 

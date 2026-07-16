@@ -1599,7 +1599,10 @@ struct LightTableInspectEditor: View {
         // AH21 — the recognised person's name sits under the marker like the viewfinder does, whether the face is
         // revealed OR still blurred (a SwiftUI overlay only — never written into the saved photo), so you can see
         // who a blurred recognised face is and tap to manage them.
-        (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
+        let base = (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
+        // AI4 dev diagnostic: in a developer build the caption also carries the cosine match score after the name
+        // (e.g. "mary anne (0.46)") via the shared composer; release builds return the name alone.
+        return RecognitionMarkerCaption.compose(name: base, score: face.similarity)
     }
 
     // MARK: chrome

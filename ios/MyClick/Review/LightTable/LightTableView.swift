@@ -4744,7 +4744,10 @@ private struct StripMarkerLayer: View {
         let name = face.name ?? ""
         // Only a recognised (detected + matched) face is captioned — never a stranger, an obscure, or a manual
         // blur (a caption is a positive signal of a known person), mirroring the loupe's `caption(for:)`.
-        let caption = (!isManual && face.isMatch && !name.isEmpty) ? name : ""
+        let baseCaption = (!isManual && face.isMatch && !name.isEmpty) ? name : ""
+        // AI4 dev diagnostic: in a developer build the caption also carries the cosine match score after the
+        // name (e.g. "mary anne (0.46)") via the shared composer; release builds return the name alone.
+        let caption = RecognitionMarkerCaption.compose(name: baseCaption, score: face.similarity)
         ZStack(alignment: .top) {
             if isManual {
                 Ellipse()
