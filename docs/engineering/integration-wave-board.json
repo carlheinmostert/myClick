@@ -1510,8 +1510,8 @@
             {
               "id": "AF-T10",
               "text": "Stream spine — the slider thumb's HEIGHT represents how much of the timeline is on screen, and the heatmap reflects average love (a run of loved photos reads hotter than a run of unloved ones) [AF13]",
-              "status": "Partial",
-              "notes": "build 1847 — Carl 2026-07-16: PASSES at 1-column (thumb height + love heatmap both correct). FAILS at 2-column (and suspected at all >1-column): unhearted two cells, the spine beside them stayed dark red — love is not projected at the zoomed level at all. Feed level and zoomed level use different block paths; AF48 fixed only the feed level. See AF59."
+              "status": "Pass",
+              "notes": "build 1850 — Carl 2026-07-16: was Partial (1-col passed, 2-col dead). AF59's per-row marks fix the >1-column half. Both halves now pass."
             },
             {
               "id": "AF-T11",
@@ -1647,7 +1647,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a2df0b8f",
+      "tip": "5fd7c280",
       "deviceBuild": null
     }
   ],
