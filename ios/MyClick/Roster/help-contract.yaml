@@ -64,6 +64,7 @@ planned:
   references: []
 help:
   atoms:
+  - person-surname
   - privacy-for-dependents
   - re-enrol-when-appearance-changes
   - co-guardians-honest

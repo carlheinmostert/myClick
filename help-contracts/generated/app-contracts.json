@@ -555,6 +555,7 @@
       "help": {
         "atoms": [
           "co-guardians-honest",
+          "person-surname",
           "privacy-for-dependents",
           "re-enrol-when-appearance-changes"
         ],
