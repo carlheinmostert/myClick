@@ -1461,7 +1461,8 @@
             {
               "id": "AF-T1",
               "text": "Stream 2-across, let a video start, then drag the timeline spine in and out — the video keeps playing and LOOPS (before: died after ~1.5s on every spine move) [AF55]",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "build 1847 — Carl 2026-07-16: video does NOT loop even when the spine is never touched. AF55's spine decoupling is therefore not the whole cause; a second defect underneath it. Re-analysing."
             },
             {
               "id": "AF-T2",
@@ -1626,7 +1627,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8a8ae002",
+      "tip": "35c60f98",
       "deviceBuild": null
     }
   ],
