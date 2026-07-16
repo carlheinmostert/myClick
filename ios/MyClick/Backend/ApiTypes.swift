@@ -2415,6 +2415,48 @@ struct BiometricVerificationStatusRow: Decodable, Sendable, Identifiable, Equata
     let lastConfidenceBucket: BiometricConfidenceBucket?
     /// How many vouches (of any decision) exist on this biometric.
     let verificationCount: Int
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case isVerified = "is_verified"
+        case verifiedAt = "verified_at"
+        case lastDecision = "last_decision"
+        case lastConfidenceBucket = "last_confidence_bucket"
+        case verificationCount = "verification_count"
+    }
+}
+
+/// One vouch WITH the validator identity — `list_biometric_verifications`, for admins and the
+/// controller evidence view (#782).
+///
+/// `validatorAccountID` is an account id, not a name: the readable validator name and Click name
+/// are E2EE ciphertext elsewhere (0023 / 0027) and resolve CLIENT-side for a reader holding the
+/// group key. The server never holds a readable validator or school name.
+struct BiometricVerificationRow: Decodable, Sendable, Identifiable, Equatable {
+    let id: UUID
+    let personID: UUID
+    /// Who vouched. Resolve to a name client-side; never broadcast to plain members.
+    let validatorAccountID: UUID
+    /// The Click they vouched under — the "org" half of "validator name + org". `nil` if that
+    /// Click has since been deleted: the receipt outlives it (the vouch is global per biometric).
+    let validatedViaClickID: UUID?
+    let decision: BiometricVerificationDecision
+    let confidenceBucket: BiometricConfidenceBucket
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case personID = "person_id"
+        case validatorAccountID = "validator_account_id"
+        case validatedViaClickID = "validated_via_click_id"
+        case decision
+        case confidenceBucket = "confidence_bucket"
+        case createdAt = "created_at"
+    }
+}
+
 // ===========================================================================
 // MARK: - BEGIN Wave-1 #818 — school-admin verified-email read (guardian binding)
 //
@@ -2462,42 +2504,6 @@ struct GuardedChildRow: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case personID = "person_id"
-        case isVerified = "is_verified"
-        case verifiedAt = "verified_at"
-        case lastDecision = "last_decision"
-        case lastConfidenceBucket = "last_confidence_bucket"
-        case verificationCount = "verification_count"
-    }
-}
-
-/// One vouch WITH the validator identity — `list_biometric_verifications`, for admins and the
-/// controller evidence view (#782).
-///
-/// `validatorAccountID` is an account id, not a name: the readable validator name and Click name
-/// are E2EE ciphertext elsewhere (0023 / 0027) and resolve CLIENT-side for a reader holding the
-/// group key. The server never holds a readable validator or school name.
-struct BiometricVerificationRow: Decodable, Sendable, Identifiable, Equatable {
-    let id: UUID
-    let personID: UUID
-    /// Who vouched. Resolve to a name client-side; never broadcast to plain members.
-    let validatorAccountID: UUID
-    /// The Click they vouched under — the "org" half of "validator name + org". `nil` if that
-    /// Click has since been deleted: the receipt outlives it (the vouch is global per biometric).
-    let validatedViaClickID: UUID?
-    let decision: BiometricVerificationDecision
-    let confidenceBucket: BiometricConfidenceBucket
-    let createdAt: Date
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case personID = "person_id"
-        case validatorAccountID = "validator_account_id"
-        case validatedViaClickID = "validated_via_click_id"
-        case decision
-        case confidenceBucket = "confidence_bucket"
-        case createdAt = "created_at"
-    }
-}
         case displayNameCiphertextBase64 = "display_name_ciphertext"
         case nameNeedsBackfill = "name_needs_backfill"
         case groupKeyVersionID = "group_key_version_id"
