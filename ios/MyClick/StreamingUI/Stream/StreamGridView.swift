@@ -959,12 +959,17 @@ struct StreamGridView: UIViewRepresentable {
             model.setVisibleBlocks(currentOnScreenBlocks())
         }
 
-        /// C13 (StreamGridScrolling) — the photos ACTUALLY on screen right now, as ViewTime blocks. This is the
-        /// SAME computation `publishVisibleBlocks` files into the model on a scroll-settle / structural apply /
-        /// zoom change, factored out so the model can pull it LIVE on every ~1 Hz sampler tick (and on Stream
-        /// re-appear) — closing the gap where a STATIC feed (or one just re-appeared) accrued nothing because the
-        /// frozen `currentAreaShares` snapshot was empty/stale. Pure read of the laid-out cell frames — no
-        /// mutation, no publish, safe to call at 1 Hz. Empty when the collection view has no usable viewport yet.
+        /// C13 (StreamGridScrolling) — the photos ACTUALLY on screen right now, as ViewTime BLOCKS (a feed run / a
+        /// gap-cluster), each carrying its member ids + a MEASURED rendered height. `publishVisibleBlocks` files
+        /// these into `model.setVisibleBlocks` on a scroll-settle / structural apply / zoom change so the Timeline
+        /// Spine can weight each mark's HEIGHT by its block's on-screen extent (the masonry spine fix). Pure read of
+        /// the laid-out cell frames — no mutation, no publish. Empty when the collection view has no usable viewport
+        /// yet.
+        ///
+        /// NOTE (AF42/AF43): device ViewTime ACCRUAL no longer rides these blocks' even-split area share — the
+        /// model pulls `currentOnScreenPhotoShares()` (per-on-screen-CELL true area) each ~1 Hz tick instead. These
+        /// blocks now drive the spine mark HEIGHTS (and, on the mock/test path with no grid attached, the legacy
+        /// `setVisibleBlocks` accrual the sampler unit tests exercise directly).
         func currentOnScreenBlocks() -> [ViewTimeBlockShare] {
             guard let cv = collectionView, cv.bounds.height > 0 else { return [] }
             let viewport = cv.bounds.height
@@ -977,6 +982,38 @@ struct StreamGridView: UIViewRepresentable {
                                   viewport: viewport)
                 : zonedBucketBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
                                     viewport: viewport)
+        }
+
+        /// AF42/AF43 (StreamGridScrolling) — the ViewTime ACCRUAL shares: one entry per ON-SCREEN cell carrying its
+        /// OWN visible-area fraction of the viewport (ADR-0022 §2.6). Unlike `currentOnScreenBlocks()` — which folds
+        /// the feed / a bucket into ONE block whose share is split EVENLY across all its members (right for the
+        /// spine's mark-HEIGHT weighting, WRONG for accrual: at the Feed level that even-split gave every photo,
+        /// on-screen and off, an identical 1/N of each second, so dwelling reddened nothing (AF42) while every photo
+        /// slowly auto-loved into an all-red column spine (AF43)) — this measures each visible cell's TRUE
+        /// on-screen area. A cell filling the screen earns ~1.0; a tile earns its fraction; an off-screen cell is
+        /// absent (earns 0, stays black). The shares sum to at most 1.0 (the visible cells partition the viewport;
+        /// chrome / gaps are the remainder). Pure read of the laid-out cell frames — no mutation, safe at 1 Hz.
+        func currentOnScreenPhotoShares() -> [ViewTimeAreaShare] {
+            guard let cv = collectionView, cv.bounds.width > 0, cv.bounds.height > 0 else { return [] }
+            let top = cv.contentOffset.y + cv.adjustedContentInset.top
+            let bottom = top + cv.bounds.height
+            let left = cv.contentOffset.x + cv.adjustedContentInset.left
+            let right = left + cv.bounds.width
+            let viewportArea = (right - left) * (bottom - top)
+            guard viewportArea > 0 else { return [] }
+            let layout = cv.collectionViewLayout
+            var out: [ViewTimeAreaShare] = []
+            out.reserveCapacity(cv.indexPathsForVisibleItems.count)
+            for indexPath in cv.indexPathsForVisibleItems {
+                guard let id = blobID(at: indexPath),
+                      let attrs = layout.layoutAttributesForItem(at: indexPath) else { continue }
+                let f = attrs.frame
+                let visW = max(0, min(right, f.maxX) - max(left, f.minX))
+                let visH = max(0, min(bottom, f.maxY) - max(top, f.minY))
+                let share = Double((visW * visH) / viewportArea)
+                if share > 0 { out.append(ViewTimeAreaShare(blobID: id, share: share)) }
+            }
+            return out
         }
 
         /// FEED FLOOR blocks (unchanged): the single continuous section is ONE block over the whole visible run.

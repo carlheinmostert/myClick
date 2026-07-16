@@ -147,6 +147,16 @@ final class StreamDisplayCacheStore {
         return record.version == version
     }
 
+    /// AF44 — the presence probe the love/hide RETRY reads: does a sidecar RECORD exist for `blobID` at all
+    /// (any version, ignoring TTL)? A grid heart/eye tap on a still whose display sidecar has not warmed yet
+    /// throws `sidecarNotCached` (there is no record to attach the mark to); the model warms it via a decrypt and
+    /// polls THIS to know the record has landed, then re-applies the write. Version/TTL-agnostic on purpose — the
+    /// caller only needs "is there somewhere to write the mark now?", not a display-validity check. NEVER shreds,
+    /// NEVER mutates recency. ON-DEVICE ONLY.
+    func hasRecord(_ blobID: BlobID) -> Bool {
+        (try? journal.loadOne(blobID)) != nil
+    }
+
     // MARK: ViewTime (ADR-0022 — on-device-only attention duration)
 
     /// Read the persisted per-photo ViewTime (seconds) for `blobID`, or `0` on a miss / absent field. NEVER
