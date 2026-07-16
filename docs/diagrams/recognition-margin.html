@@ -64,11 +64,13 @@
   .caption b{color:var(--ink)}
 
   /* break-even */
-  .be{display:flex;gap:12px;flex-wrap:wrap;margin-top:4px}
-  .be-card{flex:1 1 150px;background:#0c0e12;border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+  .be{display:flex;gap:10px;flex-wrap:wrap;margin-top:4px}
+  .be-card{flex:1 1 118px;background:#0c0e12;border:1px solid var(--line);border-radius:9px;padding:10px 11px}
   .be-card .k{font-size:11px;letter-spacing:.04em;color:var(--dim);text-transform:uppercase;font-weight:700}
-  .be-card .v{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums;margin:3px 0 1px}
-  .be-abs .v{color:var(--accent)} .be-rat .v{color:var(--async)}
+  .be-card .v{font-size:23px;font-weight:750;font-variant-numeric:tabular-nums;margin:3px 0 1px}
+  /* rule tint: A = gold, B = blue, C = violet (C measures from the violet floor) */
+  .be-abs .v{color:var(--accent)} .be-rat .v{color:var(--async)} .be-fc .v{color:var(--queue)}
+  .be-card .v.nosig{font-size:13px;font-weight:650;color:var(--disk);letter-spacing:0;line-height:1.3;margin:5px 0 3px}
   .be-card .u{font-size:11.5px;color:var(--dim)}
   .be-lead{font-size:13px;color:var(--ink);margin:0 0 10px}
 
@@ -137,20 +139,20 @@
 </head>
 <body>
 
-<h2 class="sr-only">This interactive design study explores the recognition margin proposed as stack item AI5, after a stranger child in bench photo IMG_3260 scored 0.456 cosine similarity against enrolled roster person "mary anne" and cleared the then-shipped absolute bar of 0.40 — a false-accept, the exact error myClick exists to prevent. It compares two candidate definitions of "clearly winning" against the runner-up: an absolute gap, which requires best minus second to be at least delta, and a ratio test, which requires second divided by best to be at most r. A third gate compares the best score against a generic stranger reference and requires a gap of at least gamma. Seven sliders drive the model live — best, runner-up, stranger, threshold, delta, ratio and gamma — and two verdicts are shown side by side, one under each margin definition, each reading either RECOGNISE or BLUR, fail-closed, so anything that does not pass every applicable gate blurs. A toggle for a single-person roster makes the runner-up gate degenerate, because a roster of one has no second place, leaving only the threshold and the stranger reference to protect that family. Five presets load the real collision, a genuine match, a high-score case where the ratio is stricter than the absolute gap, a low-score case where the absolute gap is stricter than the ratio, and the one-child family. Colour marks whose score is whose — gold for the best match, blue for the runner-up, violet for the stranger reference — and green or red for the verdict, but every bar is labelled and every verdict carries a word, so the meaning survives in greyscale. Every margin number on this page is uncalibrated: delta, ratio and gamma are placeholders for exploration, the real values must be measured under stack item AI2, and AI5 is not built.</h2>
+<h2 class="sr-only">This interactive design study explores the recognition margin proposed as stack item AI5, after a stranger child in bench photo IMG_3260 scored 0.456 cosine similarity against enrolled roster person "mary anne" and cleared the then-shipped absolute bar of 0.40 — a false-accept, the exact error myClick exists to prevent. It compares three candidate definitions of "clearly winning" against the runner-up: an absolute gap, which requires best minus second to be at least delta; a raw ratio, which requires second divided by best to be at most r; and a floor-corrected ratio, which requires second minus the floor, divided by best minus the floor, to be at most r sub c. The floor is the stranger reference itself, because cosine similarity has a non-zero floor — a stranger scores about 0.32 on this model, so 0.32 is the no-information point and not zero. The raw ratio implicitly measures from zero, which makes it systematically over-strict near the floor, and near the floor is exactly where children score. A further gate compares the best score against the stranger reference and requires a gap of at least gamma. Eight sliders drive the model live — best, runner-up, stranger, threshold, delta, r, r sub c and gamma — and three verdicts are shown side by side, one under each margin definition, each reading either RECOGNISE or BLUR, fail-closed, so anything that does not pass every applicable gate blurs. Two edge cases are handled explicitly: a runner-up at or below the floor reads as a corrected ratio of zero, meaning the runner-up is pure noise, while a best match at or below the floor reports no signal and fails rather than reporting the misleading zero the bare formula would produce. A toggle for a single-person roster makes all three runner-up gates degenerate, because a roster of one has no second place, leaving only the threshold and the stranger reference to protect that family. Seven presets load the real collision, a genuine match, a high-score case where the ratio is stricter than the absolute gap, a low-score case where the absolute gap is stricter than the ratio, the one-child family, and a pair of cases that return the identical raw ratio of 0.889 while deserving opposite answers, which the floor-corrected ratio tells apart. Colour marks whose score is whose — gold for the best match, blue for the runner-up, violet for the stranger reference which doubles as the floor — and green or red for the verdict, but every bar is labelled and every verdict carries both a margin letter and a word, so the meaning survives in greyscale. Every margin number on this page is uncalibrated: delta, r, r sub c and gamma are placeholders for exploration, the real values must be measured under stack item AI2, and AI5 is not built.</h2>
 
 <header>
   <h1>The recognition margin — what "clearly winning" means</h1>
-  <p class="sub">myClick recognises a face if its score clears an absolute bar. On 2026-07-15 a <b>stranger child scored 0.456 against an enrolled person</b> and cleared the 0.40 bar we shipped. This is the design study for the fix: recognise only if one person <i>clearly wins</i>. Drag the sliders and watch the two candidate margins disagree. <b>Every margin number here is uncalibrated</b> — this is a thinking tool, not shipped behaviour. Hover any slider, gate, verdict, swatch or mark for the detail.</p>
+  <p class="sub">myClick recognises a face if its score clears an absolute bar. On 2026-07-15 a <b>stranger child scored 0.456 against an enrolled person</b> and cleared the 0.40 bar we shipped. This is the design study for the fix: recognise only if one person <i>clearly wins</i>. Drag the sliders and watch the three candidate margins disagree. The newest one starts from a fact the other two ignore: <b>a stranger already scores about 0.32, so the scale does not start at zero</b>. <b>Every margin number here is uncalibrated</b> — this is a thinking tool, not shipped behaviour. Hover any slider, gate, verdict, swatch or mark for the detail.</p>
 </header>
 
 <div class="wrap">
   <div class="stage">
-    <svg id="scene" viewBox="0 0 600 470" role="img" aria-label="Live chart of the recognition margin model: a cosine similarity axis with the stranger, runner-up and best scores, the absolute gap test, the ratio test, and the two verdicts. Updates as the sliders change."></svg>
+    <svg id="scene" viewBox="0 0 600 574" role="img" aria-label="Live chart of the recognition margin model: a cosine similarity axis with the stranger floor, runner-up and best scores, the absolute gap test, the raw ratio test, the floor-corrected ratio test, and the three verdicts. Updates as the sliders change."></svg>
     <div class="legend">
       <span data-tip="legBest" tabindex="0"><i class="sw-best"></i>best match</span>
       <span data-tip="legSecond" tabindex="0"><i class="sw-second"></i>runner-up</span>
-      <span data-tip="legStranger" tabindex="0"><i class="sw-stranger"></i>stranger reference</span>
+      <span data-tip="legStranger" tabindex="0"><i class="sw-stranger"></i>stranger reference = the floor</span>
       <span data-tip="legRec" tabindex="0"><i class="sw-rec"></i>RECOGNISE (kept)</span>
       <span data-tip="legBlur" tabindex="0"><i class="sw-blur"></i>BLUR (fail-closed)</span>
     </div>
@@ -191,9 +193,13 @@
         <input type="range" id="delta" min="0" max="0.30" step="0.01" value="0.05"
                data-tip="delta" aria-label="Delta: the absolute gap the best match must beat the runner-up by, 0 to 0.30. Uncalibrated placeholder">
 
-        <label for="ratio">Ratio test — r <span class="val" id="ratioVal">0.85</span><span class="uncal">UNCALIBRATED</span></label>
+        <label for="ratio">Raw ratio — r <span class="val" id="ratioVal">0.85</span><span class="uncal">UNCALIBRATED</span></label>
         <input type="range" id="ratio" min="0.50" max="1" step="0.01" value="0.85"
                data-tip="ratio" aria-label="r: the largest share of the best score the runner-up may reach, 0.50 to 1. Uncalibrated placeholder">
+
+        <label for="rc">Floor-corrected ratio — r<sub>c</sub> <span class="val" id="rcVal">0.75</span><span class="uncal">UNCALIBRATED</span></label>
+        <input type="range" id="rc" min="0.50" max="1" step="0.01" value="0.75"
+               data-tip="rc" aria-label="r sub c: the largest share of the distance above the stranger floor the runner-up may reach, 0.50 to 1. Uncalibrated placeholder">
 
         <label for="gamma">Stranger gap — &gamma; <span class="val" id="gammaVal">0.10</span><span class="uncal">UNCALIBRATED</span></label>
         <input type="range" id="gamma" min="0" max="0.40" step="0.01" value="0.10"
@@ -206,6 +212,8 @@
         <button id="p3" data-tip="p3">High scores — ratio is stricter</button>
         <button id="p4" data-tip="p4">Low scores — absolute is stricter</button>
         <button id="p5" data-tip="p5">Family with one child</button>
+        <button id="p6" data-tip="p6">The raw ratio punishes children</button>
+        <button id="p7" data-tip="p7">Same raw ratio, different truth</button>
       </div>
       <div class="caption" id="caption" aria-live="polite"></div>
     </div>
@@ -220,9 +228,14 @@
           <div class="u">best &minus; &delta;</div>
         </div>
         <div class="be-card be-rat" data-tip="beRat" tabindex="0">
-          <div class="k">ratio test</div>
+          <div class="k">raw ratio</div>
           <div class="v" id="beRatV">0.388</div>
           <div class="u">best &times; r</div>
+        </div>
+        <div class="be-card be-fc" data-tip="beFc" tabindex="0">
+          <div class="k">floor-corrected</div>
+          <div class="v" id="beFcV">0.422</div>
+          <div class="u">floor + r<sub>c</sub>(best &minus; floor)</div>
         </div>
       </div>
       <p class="note" id="beNote"></p>
@@ -233,7 +246,7 @@
       <table id="gates"><thead><tr>
         <th>gate</th><th class="num">computed</th><th>result</th>
       </tr></thead><tbody></tbody></table>
-      <p class="note"><b>Fail-closed:</b> a face is recognised only if every gate that <i>can</i> fire passes. A gate that cannot fire &mdash; the runner-up test on a one-person roster &mdash; is skipped, not failed.</p>
+      <p class="note"><b>Fail-closed:</b> a face is recognised only if every gate that <i>can</i> fire passes. A gate that cannot fire &mdash; any of the three runner-up tests, on a one-person roster &mdash; is skipped, not failed. A gate that fires and cannot answer &mdash; G2c when the best match sits at or below the floor &mdash; <i>fails</i>.</p>
     </div>
   </div>
 </div>
@@ -246,47 +259,81 @@
   <p>An absolute threshold on its own is <b>fail-open by construction</b>. It asks exactly one question &mdash; "is this score big enough?" &mdash; and a stranger who happens to look a bit like someone on your roster can answer yes. It never asks the question a human would ask first: <i>big enough compared to what?</i></p>
   <p>AI5 adds that second question. Recognise a face only if one person <b>clearly wins</b>.</p>
 
-  <h2>2 &middot; The two margins</h2>
-  <p>"Clearly wins" needs a definition, and there are two obvious ones. Both compare the best match against its <b>runner-up</b> &mdash; the second-highest score in the same roster.</p>
+  <h2>2 &middot; The three margins</h2>
+  <p>"Clearly wins" needs a definition. Two are obvious, and a third only becomes obvious once you notice something about the scale. All three compare the best match against its <b>runner-up</b> &mdash; the second-highest score in the same roster.</p>
   <div class="formula"><span class="lbl">G2a &mdash; absolute gap: require a fixed distance between first and second place</span>best &minus; second &nbsp;&ge;&nbsp; &delta;</div>
-  <div class="formula"><span class="lbl">G2b &mdash; ratio test: require the runner-up to stay under a fixed share of the winner</span>second &divide; best &nbsp;&le;&nbsp; r</div>
-  <p>Both sit alongside two gates that need no runner-up at all &mdash; the absolute bar itself, and the <b>stranger reference</b>, which asks whether the best match beats a generic stranger by enough to mean anything:</p>
+  <div class="formula"><span class="lbl">G2b &mdash; raw ratio: require the runner-up to stay under a fixed share of the winner</span>second &divide; best &nbsp;&le;&nbsp; r</div>
+  <div class="formula"><span class="lbl">G2c &mdash; floor-corrected ratio: the same, but measured from the floor rather than from zero</span>(second &minus; floor) &divide; (best &minus; floor) &nbsp;&le;&nbsp; r<sub>c</sub></div>
+  <p>All three sit alongside two gates that need no runner-up at all &mdash; the absolute bar itself, and the <b>stranger reference</b>, which asks whether the best match beats a generic stranger by enough to mean anything:</p>
   <div class="formula"><span class="lbl">G1 &mdash; absolute threshold &nbsp;&middot;&nbsp; G3 &mdash; stranger reference</span>best &nbsp;&ge;&nbsp; threshold &nbsp;&nbsp;&nbsp;&nbsp; best &minus; stranger &nbsp;&ge;&nbsp; &gamma;</div>
-  <p>The gates are ANDed, and the whole thing is <b>fail-closed</b>: a face is recognised only if every applicable gate passes. Anything else blurs. The choice in front of us is not whether to have a margin &mdash; it is which of G2a and G2b to build.</p>
+  <p>The gates are ANDed, and the whole thing is <b>fail-closed</b>: a face is recognised only if every applicable gate passes. Anything else blurs. The choice in front of us is not whether to have a margin &mdash; it is which of G2a, G2b and G2c to build.</p>
+  <p>Note what the floor in G2c is: <b>it is the stranger reference</b>. The same number, doing a second job. We do not need a new dial for it or a new measurement &mdash; we already have that number, and section four is about why the ratio has to use it.</p>
 
   <h2>3 &middot; Where they disagree</h2>
-  <p>The two margins are not the same shape, and the difference shows up at the ends of the scale.</p>
+  <p>The margins are not the same shape, and the difference shows up at the ends of the scale.</p>
   <p>A fixed absolute gap is <b>a small relative difference at high scores and a large one at low scores</b>. At best 0.90, a gap of 0.05 puts the runner-up at 0.85 &mdash; within six per cent of the winner. That is not a clear win by any reading, but &delta;&nbsp;=&nbsp;0.05 waves it through. At best 0.20, that same 0.05 gap puts the runner-up at 0.15 &mdash; twenty-five per cent behind. The absolute test calls that too close to call; the ratio test calls it a comfortable win.</p>
-  <p>The ratio normalises for exactly that. It asks the same question at every point on the scale: <i>how far behind is second place, as a share of first?</i> Load <b>High scores</b> and <b>Low scores</b> and watch the two runner-up gates disagree in opposite directions.</p>
+  <p>The ratio normalises for exactly that. It asks the same question at every point on the scale: <i>how far behind is second place, as a share of first?</i> Load <b>High scores</b> and <b>Low scores</b> and watch the runner-up gates disagree in opposite directions.</p>
   <p>You do not need the synthetic cases to see it, either. Load <b>IMG_3260 &mdash; the collision</b> and drag the runner-up down to <b>0.40</b>. The gap is now 0.056, so the absolute test calls it a clear win and <b>recognises her</b>. The ratio is 0.877, still over r&nbsp;=&nbsp;0.85, so the ratio test calls it too close and <b>blurs her</b>. Same numbers, same incident, opposite answers.</p>
   <p>None of which tells us which one is right. It tells us they are genuinely different, and that picking one is a decision, not a detail.</p>
+  <p>And there is a third disagreement, which is the one that changed our minds. It does not live at the ends of the scale &mdash; it lives at the <b>bottom</b>, where the ratio has been quietly measuring from a zero that does not exist.</p>
 
-  <h2>4 &middot; The stranger reference, and the one-child roster</h2>
+  <h2>4 &middot; The floor &mdash; why the raw ratio punishes children</h2>
+  <p>Here is the fact the first two margins were built without. <b>Cosine similarity has a non-zero floor.</b> Two face templates that have nothing to do with each other do not score 0 &mdash; on this model they score about <b>0.32</b>. That is the bench's measured stranger band, and it is the number this page has been drawing in violet the whole time.</p>
+  <p>So 0.32 is the <b>"no information" point</b>. It is what the matcher returns when it has learned nothing at all. Zero is not that point. Zero is a place the scale never visits.</p>
+  <p>Now look again at the raw ratio. <code>second &divide; best</code> is a statement about how far second place is from <i>zero</i> relative to how far first place is from <i>zero</i>. It takes the origin seriously. And the origin is wrong &mdash; so every score near the floor gets mis-weighted, and the closer to the floor, the worse the error.</p>
+
+  <h3 style="margin:18px 0 6px">Prove it</h3>
+  <p>The claim is not a hunch. For any floor <b>f</b> with <code>0 &lt; f &lt; second &lt; best</code>:</p>
+  <div class="formula"><span class="lbl">floor-correction always reads a match as MORE decisive than the raw ratio does</span>(second &minus; f) &divide; (best &minus; f) &nbsp;&lt;&nbsp; second &divide; best</div>
+  <p>Cross-multiply &mdash; both denominators are positive, so the inequality survives it intact:</p>
+  <div class="formula"><span class="lbl">expand both sides</span>(second &minus; f)&middot;best &nbsp;=&nbsp; second&middot;best &minus; f&middot;best<br>second&middot;(best &minus; f) &nbsp;=&nbsp; second&middot;best &minus; f&middot;second</div>
+  <p>The <code>second&middot;best</code> term is on both sides, so it cancels and the whole thing reduces to comparing <code>&minus;f&middot;best</code> against <code>&minus;f&middot;second</code>. Since <code>f &gt; 0</code> and <code>best &gt; second</code>, we know <code>f&middot;best &gt; f&middot;second</code>, so the negated version flips: <code>&minus;f&middot;best &lt; &minus;f&middot;second</code>. The left side is smaller. Always. There is no configuration of scores where floor-correction reads a match as <i>less</i> decisive than the raw ratio does &mdash; it is a one-way door.</p>
+  <p>And the size of the correction is not a mystery either. Hold the raw ratio fixed at <b>&rho;</b> and the difference between the two readings comes out clean:</p>
+  <div class="formula"><span class="lbl">how far apart the two rules read, at the same raw ratio &rho;</span>raw &minus; corrected &nbsp;=&nbsp; f&nbsp;(1 &minus; &rho;) &divide; (best &minus; f)</div>
+  <p>Read the denominator. <b>The disagreement is inversely proportional to how far the best score sits above the floor.</b> High above it, the two rules very nearly agree. As the best score falls toward the floor, they diverge without limit. The two new presets are exactly this identity made visible: same &rho;&nbsp;=&nbsp;0.889 in both, and the readings diverge by <b>0.061 at best 0.90</b> but <b>0.274 at best 0.45</b> &mdash; a factor of 4.46, which is precisely the ratio of their distances above the floor (0.58 &divide; 0.13).</p>
+
+  <h3 style="margin:18px 0 6px">Which means the raw ratio blurs your own children</h3>
+  <p>Put the two facts together. The raw ratio is over-strict near the floor. <b>Children score near the floor</b> &mdash; they are the model's known weak spot, and they are also, unhelpfully, myClick's entire population. The raw ratio is therefore systematically over-strict in the one place our users live.</p>
+  <p>Think of a test where the lowest possible mark is 32%, because you get 32% for writing your name at the top. Two students score 35% and 50%. As a ratio that is 0.70 &mdash; a close race, 70% of the winner's mark. But <b>one of them earned 3 marks and the other earned 18</b>. It is not a close race, it is a blowout: 3 &divide; 18 is 0.167. The ratio lied because it measured from zero, and zero was never on the table. Everyone in the room started at 32.</p>
+  <p>That is preset <b>The raw ratio punishes children</b>, and it is worth sitting with. Your daughter at 0.45, her nearest rival at 0.40, and the raw ratio calls it 0.889 &mdash; too close, blur her. Measured honestly, she claimed 0.13 of the useful range and the rival claimed 0.08. She earned 63% more than it did. That is not a coin flip.</p>
+  <p>A raw ratio would still be <b>fail-closed</b> &mdash; nothing unsafe leaves the device. But it buys that safety by wrecking recall on the actual users, and it does the wrecking invisibly, in the one region where every one of our photographs is taken. "Your app melts my daughter's face" is not a safety property either.</p>
+
+  <div class="alarm">
+    <b>The honest counter, which we are not going to bury.</b> Floor-correction cuts both ways. The same move that stops blurring your daughter at 0.45 also <b>softens the gate on a stranger at 0.45</b> &mdash; and a near-floor stranger is precisely what IMG_3260 <i>is</i>. Load the collision and drag the runner-up to 0.40: the raw ratio catches her and the floor-corrected ratio lets her through. Floor-correction is not a free win over the raw ratio. It is a <b>re-parametrisation</b> &mdash; it moves the rule onto a scale where the numbers mean what they say, and then the number still has to be set. Whether r<sub>c</sub> ends up stricter or looser <i>in practice</i> than r depends entirely on where the impostors actually sit, and nobody has measured that.
+  </div>
+  <p>Which is the real conclusion of this section. Floor-correction is not the answer &mdash; it is the <b>right coordinate system to ask the question in</b>. The raw ratio's numbers are contaminated by an origin error, so calibrating it means calibrating an artefact. Correct the floor first, then measure. That ordering is the argument.</p>
+
+  <h2>5 &middot; The stranger reference, and the one-child roster</h2>
   <p>Turn on <b>Roster has only one person</b> and watch the runner-up gate go dark.</p>
   <p>There is no second place. The gate has nothing to compare against, so it cannot fire &mdash; and <b>a gate that cannot fire is skipped, not failed</b>. If we failed it instead, a family with one enrolled child would never have a single photo recognised. That is not a safety property, that is a broken product.</p>
   <p>So for that family &mdash; and one child is the common case, not the edge case &mdash; the runner-up margin contributes <b>nothing at all</b>. Whichever of G2a and G2b we pick, these users get neither. The threshold and the stranger reference are their entire defence. That is why &gamma; is in the model: it is the only margin that works on a roster of one.</p>
   <p>Load <b>Family with one child</b>. It is the IMG_3260 collision again, on a one-child roster. The runner-up gate that caught her in the first preset is gone. At &gamma;&nbsp;=&nbsp;0.10 she clears the stranger reference too, and she is <b>recognised</b>. Fail-open, again. Drag &gamma; up to 0.14 and she blurs.</p>
-  <p>So which is it &mdash; 0.10 or 0.14? We do not know. That is section six.</p>
+  <p>So which is it &mdash; 0.10 or 0.14? We do not know. That is section seven.</p>
 
-  <h2>5 &middot; The asymmetric tradeoff</h2>
+  <h2>6 &middot; The asymmetric tradeoff</h2>
   <p>The two ways to be wrong here are not the same size, and it matters that we say so out loud.</p>
   <p>A margin that is <b>too big blurs your own children</b>. You get a photo of your daughter with her face melted, you swear at the app, you take it again. It is annoying. It is recoverable. Nothing left the device wrong.</p>
   <p>A margin that is <b>too small lets a stranger's child through sharp</b>. That photo goes to Apple Photos, and from there to iCloud, and from there wherever it goes. There is no reaching into it afterwards. We say this plainly everywhere else and it applies here too: revocation is forward-only.</p>
   <p>Fail-closed says: when in doubt, err bigger. That is a <b>direction</b>. It is not a number. You cannot ship a direction.</p>
 
-  <h2>6 &middot; Status: every number here is UNCALIBRATED</h2>
+  <h2>7 &middot; Status: every number here is UNCALIBRATED</h2>
   <div class="alarm">
-    <b>&delta;, r and &gamma; are placeholders.</b> They were picked to make this page explorable, not because anything measured them. 0.05, 0.85 and 0.10 are round numbers somebody typed. Do not read them as shipped behaviour &mdash; <b>AI5 is not built</b>, and no value on this page has survived contact with data.
+    <b>&delta;, r, r<sub>c</sub> and &gamma; are placeholders.</b> They were picked to make this page explorable, not because anything measured them. 0.05, 0.85, 0.75 and 0.10 are round numbers somebody typed. Do not read them as shipped behaviour &mdash; <b>AI5 is not built</b>, and no value on this page has survived contact with data. r<sub>c</sub> is the worst of them: it is not even anchored by analogy, because it lives on a different scale from r.
   </div>
   <p>The value has to be <b>measured</b>. That is stack item <b>AI2</b>: a child-heavy synthetic impostor set, swept for the margin that separates real matches from collisions like IMG_3260 with room to spare. That work is blocked on HDA permission, which is pending.</p>
   <p>Shipping a guessed margin would repeat exactly the mistake 0.40 made. 0.40 was also a reasonable-sounding number. It was also picked before the data existed. And it also held up right until a real stranger child walked into a real photo and cleared it by 0.056.</p>
+  <p>It is worth being precise about how thin the evidence under 0.40 actually was. <b>The labelled bench set is nine cases.</b> Nine. That is where 0.40's reported "precision 1.00" came from &mdash; a number that sounds like certainty and is arithmetically incapable of detecting a one-in-a-thousand error. A 0.1% false-accept ceiling needs on the order of <b>3,000 impostor comparisons</b> to demonstrate, and it cannot be established on nine photos no matter how the nine come out. See the decision history below.</p>
   <p>The <b>form</b> of the margin &mdash; absolute or ratio &mdash; can be argued from first principles, and that is what this page is for. The <b>value</b> cannot. It gets measured or it does not ship.</p>
 
-  <h2>7 &middot; Decision history</h2>
+  <h2>8 &middot; Decision history</h2>
   <table class="hist"><tbody>
     <tr>
       <td class="d">2026-07-16</td>
       <td>AI5 specced; margin form (absolute vs ratio) undecided. The cheapest next datapoint is IMG_3260's per-person roster scores from the bench &mdash; does she have a close runner-up? If she does not, the runner-up gate never fires on the very case that motivated it, and the stranger reference is carrying the fix alone. Calibration of &delta;, r and &gamma; blocked on AI2 (child-heavy synthetic impostor set; HDA permission pending).</td>
+    </tr>
+    <tr>
+      <td class="d">2026-07-16</td>
+      <td><b>Raw ratio rejected as the sole candidate:</b> cosine has a non-zero floor (~0.32 measured on this model), so <code>second &divide; best</code> mis-weights near-floor scores and is systematically over-strict exactly where children score. <b>Floor-corrected ratio added as a third candidate</b>, using the stranger reference as the floor. Form still <b>UNDECIDED</b>: the choice between absolute / raw-ratio / floor-corrected is downstream of the impostor distribution's floor and spread, which AI2 must measure (HDA permission pending). Also recorded: <b>the labelled bench set is nine cases</b> &mdash; the source of 0.40's false "precision 1.00" confidence; a 0.1% false-accept ceiling needs ~3,000 impostor comparisons and cannot be calibrated on nine photos.</td>
     </tr>
   </tbody></table>
   <p class="note">Append a dated row here as the decision moves. This table is the record.</p>
@@ -301,9 +348,17 @@
 // A face is recognised only if EVERY gate that can fire passes (fail-closed):
 //   G1  absolute threshold      best >= threshold
 //   G2a margin vs runner-up     (best - second) >= delta      [absolute gap]
-//   G2b margin vs runner-up     (second / best) <= ratio      [ratio test]
+//   G2b margin vs runner-up     (second / best) <= ratio      [raw ratio]
+//   G2c margin vs runner-up     (second - floor) / (best - floor) <= rc
+//                                                             [floor-corrected ratio]
 //   G3  margin vs stranger      (best - stranger) >= gamma
-// The two verdicts differ ONLY in which runner-up gate they use.
+// The three verdicts differ ONLY in which runner-up gate they use.
+//
+// The FLOOR (G2c) is the stranger reference — the same slider. Cosine similarity
+// has a non-zero floor: on this model a stranger scores ~0.32, so 0.32 is the
+// "no information" point, NOT zero. The raw ratio implicitly measures from zero,
+// so it mis-weights everything near the floor. G2c re-zeros onto the floor.
+// Set the stranger slider to 0.00 and G2c collapses exactly onto G2b.
 //
 // Float note: the sliders step by 0.01, and IEEE754 makes exact boundaries
 // unreliable (0.30 - 0.25 === 0.04999999999999999, which naively FAILS a
@@ -321,40 +376,65 @@ function evaluate(m){
   var gap = m.best - m.second;
   var rat = m.best > EPS ? (m.second / m.best) : null;
 
+  // ---- G2c, the floor-corrected ratio, and its two edge cases ----
+  // EDGE 1 — best at or below the floor: there is no signal above the noise at
+  // all, so the corrected ratio is meaningless. Reported as "no signal", NOT as
+  // a number: the bare formula would clamp the numerator to 0 and read 0.000,
+  // which looks like a decisive win when it is the exact opposite. Fires + FAILS.
+  var fcNoSignal = lte(m.best, m.stranger);
+  // EDGE 2 — runner-up at or below the floor: the numerator clamps to 0, so the
+  // corrected ratio is 0. That is CORRECT and meaningful — the runner-up is pure
+  // noise and the winner has the field to itself. Flagged so the chart can say so.
+  var fcNoiseSecond = lte(m.second, m.stranger);
+  var fc = null;   // null = no meaningful number to show (no runner-up, or no signal)
+  if(!m.onePerson && !fcNoSignal){
+    fc = Math.max(0, m.second - m.stranger) / Math.max(EPS, m.best - m.stranger);
+  }
+
   // null = the gate CANNOT fire (no runner-up on a one-person roster) -> skipped.
   // false = the gate fired and failed.
   var g2a = m.onePerson ? null : gte(gap, m.delta);
   var g2b = m.onePerson ? null : (rat === null ? false : lte(rat, m.ratio));
+  var g2c = m.onePerson ? null : (fc === null ? false : lte(fc, m.rc));
   var g3  = gte(m.best - m.stranger, m.gamma);
 
   return {
-    g1:g1, g2a:g2a, g2b:g2b, g3:g3,
-    gap:gap, rat:rat,
+    g1:g1, g2a:g2a, g2b:g2b, g2c:g2c, g3:g3,
+    gap:gap, rat:rat, fc:fc,
+    fcNoSignal:fcNoSignal, fcNoiseSecond:fcNoiseSecond,
     strangerGap: m.best - m.stranger,
     // fail-closed; a skipped gate contributes nothing rather than failing the face
     vAbs: g1 && (g2a === null ? true : g2a) && g3,
     vRat: g1 && (g2b === null ? true : g2b) && g3,
+    vFc:  g1 && (g2c === null ? true : g2c) && g3,
     // break-even: the runner-up score ABOVE which each margin blurs this face
     beAbs: m.best - m.delta,
-    beRat: m.best * m.ratio
+    beRat: m.best * m.ratio,
+    // solve (second - floor)/(best - floor) = rc  ->  second = floor + rc*(best - floor)
+    beFc: m.stranger + m.rc * (m.best - m.stranger)
   };
 }
 
 var PRESETS = {
-  p1:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
-  p2:{best:0.62,  second:0.30, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
-  p3:{best:0.90,  second:0.85, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
-  p4:{best:0.20,  second:0.17, stranger:0.32, threshold:0.20, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
-  p5:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, gamma:0.10, onePerson:true}
+  p1:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
+  p2:{best:0.62,  second:0.30, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
+  p3:{best:0.90,  second:0.85, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
+  p4:{best:0.20,  second:0.17, stranger:0.32, threshold:0.20, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
+  p5:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:true},
+  // The pair. IDENTICAL raw ratio (8/9 = 0.889) — one deserves ACCEPT, one REJECT.
+  p6:{best:0.45,  second:0.40, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
+  p7:{best:0.90,  second:0.80, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false}
 };
 
 var CAPTIONS = {
-  p1:"<b>The real collision, 2026-07-15.</b> A stranger child scored 0.456 against enrolled \"mary anne\" and cleared the 0.40 bar we shipped. Both margins blur her — the bare threshold did not. <b>But her runner-up is NOT yet measured:</b> 0.44 is an assumption, invented for this page. Nobody has pulled her per-person roster scores off the bench, and that readout is the next thing to fetch. Sweep the <b>runner-up</b> slider to find where each verdict flips — and stop at 0.40, where the absolute gap already says RECOGNISE while the ratio still says BLUR.",
-  p2:"<b>A clear win.</b> The best match is far above the bar, the runner-up is nowhere near it, and the stranger reference is well behind. Every gate passes under both margins, so both recognise. This is what the common case is supposed to look like — the margin should be invisible here, and it is.",
-  p3:"<b>High scores — the ratio is stricter.</b> The gap is 0.05, so the absolute test passes at δ = 0.05. But the runner-up is at 0.94 of the winner, so the ratio test fails at r = 0.85. The verdicts split: absolute-gap RECOGNISES, ratio BLURS. At high scores a fixed gap is a tiny relative difference, and calling that a clear win is generous.",
-  p4:"<b>Low scores — the absolute gap is stricter.</b> The gap is 0.03, so the absolute test fails at δ = 0.05, while the runner-up sits at exactly 0.85 of the winner, so the ratio test passes at r = 0.85. The runner-up gates disagree — that is the lesson. <b>Both verdicts still land on BLUR</b>, and honestly so: a best score of 0.20 is below the stranger band of 0.32, so the stranger reference kills it. Three independent gates, and here the third one catches what the ratio waved through.",
-  p5:"<b>A family with one child — and this one is sobering.</b> Same collision as the first preset, but the roster has one person, so there is no second place and the runner-up gate cannot fire. The gate that caught her is <b>gone</b>. At γ = 0.10 she clears the stranger reference too, and she is RECOGNISED — fail-open, on the exact case the margin was built for. Drag <b>γ</b> up to 0.14 and she blurs. Which is right? Nobody has measured it.",
-  custom:"<b>Custom settings.</b> The two verdicts differ only in which runner-up gate they use — the absolute gap (δ) or the ratio test (r). Everything else is shared. Load a preset for a worked scenario, or keep sweeping. Remember that δ, r and γ are placeholders, not measured values."
+  p1:"<b>The real collision, 2026-07-15.</b> A stranger child scored 0.456 against enrolled \"mary anne\" and cleared the 0.40 bar we shipped. All three margins blur her — the bare threshold did not. <b>But her runner-up is NOT yet measured:</b> 0.44 is an assumption, invented for this page. Nobody has pulled her per-person roster scores off the bench, and that readout is the next thing to fetch. Sweep the <b>runner-up</b> slider to find where each verdict flips — and stop at 0.40, where the absolute gap already says RECOGNISE while both ratio rules still say BLUR.",
+  p2:"<b>A clear win.</b> The best match is far above the bar, the runner-up is nowhere near it, and the stranger reference is well behind. Every gate passes under all three margins, so all three recognise. This is what the common case is supposed to look like — the margin should be invisible here, and it is. Note the runner-up at 0.30 sits <b>below the 0.32 floor</b>: floor-correction clamps it to 0.000, which is the honest reading — a runner-up scoring under the stranger band is not a rival, it is noise.",
+  p3:"<b>High scores — the ratio is stricter.</b> The gap is 0.05, so the absolute test passes at δ = 0.05. But the runner-up is at 0.94 of the winner, so the ratio test fails at r = 0.85. The verdicts split: absolute-gap RECOGNISES, both ratio rules BLUR. At high scores a fixed gap is a tiny relative difference, and calling that a clear win is generous. Far above the floor, the raw and floor-corrected ratios nearly agree (0.944 vs 0.914) — floor-correction barely matters up here. It matters down where children score.",
+  p4:"<b>Low scores — the absolute gap is stricter.</b> The gap is 0.03, so the absolute test fails at δ = 0.05, while the runner-up sits at exactly 0.85 of the winner, so the raw ratio passes at r = 0.85. The runner-up gates disagree — that is the lesson. <b>All three verdicts still land on BLUR</b>, and honestly so: a best score of 0.20 is below the stranger band of 0.32, so the stranger reference kills it. Three independent gates, and here the third one catches what the raw ratio waved through. <b>Floor-correction catches it too, on its own:</b> with the best match under the floor there is no signal to take a ratio of, so Margin C refuses to answer and blurs — it has the stranger-reference insight built in.",
+  p5:"<b>A family with one child — and this one is sobering.</b> Same collision as the first preset, but the roster has one person, so there is no second place and the runner-up gate cannot fire. The gate that caught her is <b>gone</b> — all three of them, because all three measure against a runner-up that does not exist. At γ = 0.10 she clears the stranger reference too, and she is RECOGNISED — fail-open, on the exact case the margin was built for. Drag <b>γ</b> up to 0.14 and she blurs. Which is right? Nobody has measured it.",
+  p6:"<b>The raw ratio punishes children.</b> Suppose this is your own daughter. Children are the model's known weak spot, so she scores 0.45 — close to the 0.32 floor, which is where children live. Her runner-up is 0.40. The raw ratio reads <b>0.889 → REJECT</b>: it blurs her. But measured from the floor, the runner-up earned 0.08 and she earned 0.13 — <b>she earned 63% more than it did</b>, and the floor-corrected ratio reads <b>0.615 → ACCEPT</b>. Same faces, same evidence, opposite answers. The raw ratio blurs her only because it measured from zero, and zero is not where the scale starts. (Whether 0.45 is a match at all is G1 and γ's question, not the runner-up gate's.)",
+  p7:"<b>Same raw ratio, different truth.</b> Best 0.90, runner-up 0.80 — and the raw ratio is <b>0.889, the identical number</b> it returned for the preset above, where the scores were 0.45 and 0.40. Two situations that deserve different answers, and the raw ratio cannot tell them apart: it rejects both. Floor-correction can. Up here, well clear of the floor, it reads <b>0.828 → REJECT</b> and agrees the race is too close. Down at 0.45 it read 0.615 and said the winner was clear. <b>That is the whole argument:</b> a rule that returns one number for two different truths is not measuring the thing we care about.",
+  custom:"<b>Custom settings.</b> The three verdicts differ only in which runner-up gate they use — the absolute gap (δ), the raw ratio (r), or the floor-corrected ratio (r<sub>c</sub>). Everything else is shared. Load a preset for a worked scenario, or keep sweeping. Try dragging the <b>stranger reference to 0.00</b>: the floor-corrected verdict collapses onto the raw-ratio verdict, because the raw ratio <i>is</i> the floor-corrected ratio with the floor wrongly set to zero. Remember that δ, r, r<sub>c</sub> and γ are placeholders, not measured values."
 };
 
 // ============================================================
@@ -391,13 +471,18 @@ function bar(y, h, v, colour, label, key, opts){
   return '<g data-tip="' + key + '" tabindex="0" role="img">' + s + '</g>';
 }
 
-function verdictBadge(x, w, y, ok, label, key){
+// The badge frame + word carry the VERDICT (green/red). The label carries WHICH RULE,
+// tinted with that rule's colour — the same tint the break-even cards already use
+// (A = gold, B = blue, C = violet, because C measures from the violet floor).
+// Greyscale-safe: every badge also carries its margin letter and the verdict word.
+function verdictBadge(x, w, y, ok, letter, label, key, tint){
   var col = ok ? 'var(--ram)' : 'var(--disk)';
   var word = ok ? 'RECOGNISE' : 'BLUR';
   var s = '';
   s += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="46" rx="8" fill="' + col
      + '" fill-opacity="0.14" stroke="' + col + '" stroke-width="1.6"/>';
-  s += '<text x="' + (x + w/2) + '" y="' + (y + 17) + '" class="vlab">' + label + '</text>';
+  s += '<text x="' + (x + w/2) + '" y="' + (y + 17) + '" class="vlab" style="fill:' + tint + '">'
+     + letter + ' · ' + label + '</text>';
   s += '<text x="' + (x + w/2) + '" y="' + (y + 37) + '" class="vword" fill="' + col + '">' + word + '</text>';
   return '<g data-tip="' + key + '" tabindex="0" role="img">' + s + '</g>';
 }
@@ -433,8 +518,13 @@ function buildSVG(m, ev){
   s += bar(130, 18, m.best,     'var(--accent)', 'best match', 'mBest',     {op:0.9, prec:3});
 
   // ---------- SECTION 2 — absolute gap ----------
-  s += '<text x="10" y="212" class="sec">2 · Margin A — absolute gap</text>';
-  s += '<text x="' + PR + '" y="212" class="secf" text-anchor="end">best − second ≥ δ</text>';
+  // Header row sits at y=200, NOT 212: the δ zone's label rides at y=217 and its
+  // box (~210-219) overlapped a header at 212 whenever the two shared an x-range —
+  // visible on the high-scores and low-scores presets, where the zone sits under
+  // the formula or the title. Pre-existing; fixed here because the new pair preset
+  // lands the zone under the formula too.
+  s += '<text x="10" y="200" class="sec">2 · Margin A — absolute gap</text>';
+  s += '<text x="' + PR + '" y="200" class="secf" text-anchor="end">best − second ≥ δ</text>';
 
   if(m.onePerson){
     s += '<rect x="' + PL + '" y="222" width="' + PWID + '" height="34" rx="6" class="dead"/>';
@@ -466,8 +556,8 @@ function buildSVG(m, ev){
     s += '</g>';
   }
 
-  // ---------- SECTION 3 — ratio test ----------
-  s += '<text x="10" y="316" class="sec">3 · Margin B — ratio test</text>';
+  // ---------- SECTION 3 — raw ratio ----------
+  s += '<text x="10" y="316" class="sec">3 · Margin B — raw ratio (measures from zero)</text>';
   s += '<text x="' + PR + '" y="316" class="secf" text-anchor="end">second ÷ best ≤ r</text>';
 
   if(m.onePerson){
@@ -503,12 +593,76 @@ function buildSVG(m, ev){
        + ' — ' + (ev.g2b ? 'PASS' : 'FAIL') + '</text>';
   }
 
+  // ---------- SECTION 4 — floor-corrected ratio ----------
+  // Same bar width and the same "100%" convention as section 3 directly above, so the
+  // two fills are read against each other. The ONLY difference is where zero sits:
+  // section 3 measures from 0, section 4 measures from the floor. Same two scores,
+  // different fill — that retreat IS the lesson.
+  // Title stays short: the r_c formula is long and is right-anchored at PR, so a
+  // longer title collides with it. The "from the floor" contrast is carried by the
+  // formula, the violet floor cap, and the bar legend instead.
+  s += '<text x="10" y="404" class="sec">4 · Margin C — floor-corrected ratio</text>';
+  s += '<text x="' + PR + '" y="404" class="secf" text-anchor="end">(second − floor) ÷ (best − floor) ≤ r_c</text>';
+
+  if(m.onePerson){
+    s += '<rect x="' + PL + '" y="422" width="' + PWID + '" height="34" rx="6" class="dead"/>';
+    s += '<text x="' + (PL + PWID/2) + '" y="443" class="deadt">no runner-up — this gate cannot fire</text>';
+    s += '<g data-tip="fcBar" tabindex="0" role="img"><rect x="' + PL + '" y="422" width="' + PWID + '" height="34" fill="transparent"/></g>';
+  } else if(ev.fcNoSignal){
+    // EDGE 1 — best is at or below the floor. Show the STATE, never a number: the
+    // bare formula reads 0.000 here, which would look like a decisive win.
+    s += '<g data-tip="fcNoSignal" tabindex="0" role="img">';
+    s += '<rect x="' + PL + '" y="418" width="' + PWID + '" height="44" rx="6" class="nosig"/>';
+    s += '<text x="' + (PL + PWID/2) + '" y="437" class="nosigt">best is at or below the stranger floor — no signal</text>';
+    s += '<text x="' + (PL + PWID/2) + '" y="453" class="nosigs">nothing above the noise to take a ratio of — FAIL, blurs</text>';
+    s += '</g>';
+  } else {
+    var ccol = ev.g2c ? 'var(--ram)' : 'var(--disk)';
+    for(var q2 = 0; q2 <= 4; q2++){
+      var fx2 = PL + (q2/4)*PWID;
+      s += '<text x="' + fx2 + '" y="418" class="tk">' + (q2*25) + '%</text>';
+    }
+    var shareC = Math.max(0, Math.min(1, ev.fc));
+    s += '<g data-tip="fcBar" tabindex="0" role="img">';
+    s += '<rect x="' + PL + '" y="440" width="' + PWID + '" height="22" rx="3" fill="var(--accent)" fill-opacity="0.1" stroke="var(--accent)" stroke-width="1.3"/>';
+    s += '<rect x="' + PL + '" y="440" width="' + Math.max(0.5, shareC*PWID) + '" height="22" rx="3" fill="var(--async)" fill-opacity="0.65" stroke="var(--async)" stroke-width="1.3"/>';
+    s += '<text x="' + (PR - 6) + '" y="479" class="bval" style="text-anchor:end" fill="var(--accent)">bar = best − floor (100%)</text>';
+    s += '<rect x="' + PL + '" y="436" width="' + PWID + '" height="30" fill="transparent"/>';
+    s += '</g>';
+    // EDGE 2 — runner-up at or below the floor: numerator clamps to 0. Correct AND
+    // meaningful (the runner-up is noise), so say so instead of showing a bare 0.
+    if(ev.fcNoiseSecond){
+      s += '<text x="' + (PL + 10) + '" y="455" class="ghost">runner-up is at or below the floor — pure noise, so this reads 0</text>';
+    }
+    // the violet floor cap: zero has MOVED here, off the left edge of the bar
+    s += '<g data-tip="fcFloor" tabindex="0" role="img">';
+    s += '<line x1="' + PL + '" y1="436" x2="' + PL + '" y2="466" stroke="var(--queue)" stroke-width="2.6"/>';
+    s += '<text x="' + (PL - 8) + '" y="455" class="blab" style="fill:var(--queue)">0 = floor ' + f2(m.stranger) + '</text>';
+    s += '<rect x="' + (PL - 8) + '" y="436" width="16" height="30" fill="transparent"/>';
+    s += '</g>';
+    // the r_c line. Its label gets its OWN row (y=433): r_c defaults to 0.75, which
+    // lands exactly on the "75%" quartile label, so sharing section 3's row collides.
+    var xrc = PL + m.rc*PWID;
+    s += '<g data-tip="fcLine" tabindex="0" role="img">';
+    s += '<rect x="' + xrc + '" y="440" width="' + Math.max(1, PR - xrc) + '" height="22" fill="' + ccol + '" fill-opacity="0.12"/>';
+    s += '<line x1="' + xrc + '" y1="436" x2="' + xrc + '" y2="466" stroke="' + ccol + '" stroke-width="1.8" stroke-dasharray="3 2"/>';
+    s += '<text x="' + (xrc + 5) + '" y="433" class="zlab" style="text-anchor:start" fill="' + ccol + '">r_c ' + f2(m.rc) + '</text>';
+    s += '<rect x="' + (xrc - 8) + '" y="428" width="16" height="38" fill="transparent"/>';
+    s += '</g>';
+    // Parallel with section 3's line ("... of best ..."), so the ONE changed word
+    // — "of best" vs "of best − floor" — is the whole difference between the rules.
+    s += '<text x="' + PL + '" y="479" class="gval" style="text-anchor:start" fill="' + ccol + '">runner-up = '
+       + f3(ev.fc) + ' of best − floor' + (ev.g2c ? ' ≤ ' : ' > ') + f2(m.rc)
+       + ' — ' + (ev.g2c ? 'PASS' : 'FAIL') + '</text>';
+  }
+
   // ---------- verdicts ----------
-  s += '<line x1="10" y1="392" x2="' + (VBW - 10) + '" y2="392" class="rule"/>';
-  s += '<text x="10" y="412" class="sec">4 · The verdict — fail-closed, so anything not passing blurs</text>';
-  var half = (PR - 10 - 10 - 14) / 2;
-  s += verdictBadge(10, half, 420, ev.vAbs, 'under absolute-gap (δ)', 'vAbs');
-  s += verdictBadge(10 + half + 14, half, 420, ev.vRat, 'under ratio test (r)', 'vRat');
+  s += '<line x1="10" y1="496" x2="' + (VBW - 10) + '" y2="496" class="rule"/>';
+  s += '<text x="10" y="516" class="sec">5 · The verdict — fail-closed, so anything not passing blurs</text>';
+  var third = (PR - 10 - 10 - 24) / 3;
+  s += verdictBadge(10, third, 524, ev.vAbs, 'A', 'absolute gap (δ)', 'vAbs', 'var(--accent)');
+  s += verdictBadge(10 + third + 12, third, 524, ev.vRat, 'B', 'raw ratio (r)', 'vRat', 'var(--async)');
+  s += verdictBadge(10 + 2*(third + 12), third, 524, ev.vFc, 'C', 'floor-corrected (r_c)', 'vFc', 'var(--queue)');
 
   return '<style>'
     + '.sec{fill:var(--dim);font:700 11.5px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.04em}'
@@ -528,6 +682,10 @@ function buildSVG(m, ev){
     + '.gval{font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle;paint-order:stroke;stroke:#0c0e12;stroke-width:3.5;stroke-linejoin:round}'
     + '.dead{fill:#161a21;stroke:#2a313c;stroke-width:1.2;stroke-dasharray:5 4}'
     + '.deadt{fill:#77818f;font:italic 11.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
+    // no-signal is NOT the dead/skipped grey: the gate fires and FAILS, so it reads warm.
+    + '.nosig{fill:#241512;stroke:#5c2f26;stroke-width:1.2}'
+    + '.nosigt{fill:#e4a99b;font:700 11.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
+    + '.nosigs{fill:#b98878;font:11px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
     + '.vlab{fill:var(--dim);font:600 10.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
     + '.vword{font:800 17px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle;letter-spacing:.06em}'
     + '</style>' + s;
@@ -547,8 +705,8 @@ var TIPS = {
     "The highest cosine similarity (a 0-to-1 score for how alike two face templates are, where 1 is identical) between the face in the photo and anyone on the roster (the set of people enrolled in the Clicks — myClick's private circles of consenting families — that this photographer can shoot under). This is the score an absolute threshold looks at, and the only score it looks at. On 2026-07-15 a stranger child scored 0.456 here against enrolled \"mary anne\" and was wrongly recognised." },
   second: { title:"Runner-up — the second-best roster score", body:
     "The second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). It is clamped so it can never exceed the best match — a runner-up that outranked the winner would be the winner. This slider is the whole argument: a genuine match leaves its runner-up far behind, while a false-accept (a stranger wrongly recognised, so not blurred) often has several roster people bunched up near the top." },
-  stranger: { title:"Stranger reference — the generic stranger score", body:
-    "What a face that belongs to nobody typically scores against a roster person. The bench measures this band at roughly 0.32. It is the baseline for \"this means nothing\": if the best match barely beats it, the match is noise. This is the only margin available on a one-person roster, where there is no runner-up to compare against. Defaults to the bench-measured 0.32." },
+  stranger: { title:"Stranger reference — the generic stranger score, and the floor", body:
+    "What a face that belongs to nobody typically scores against a roster person. The bench measures this band at roughly 0.32. It is the baseline for \"this means nothing\": if the best match barely beats it, the match is noise. This slider does TWO jobs. First, it is the only margin available on a one-person roster, where there is no runner-up to compare against. Second, it is the FLOOR: cosine similarity (the 0-to-1 score for how alike two face templates are) does not start at zero — 0.32 is the no-information point on this model, so it is where the useful scale actually begins. Margin C measures from here instead of from zero. Drag it to 0.00 and Margin C collapses exactly onto the raw ratio, which is the whole point: the raw ratio IS the floor-corrected ratio with the floor wrongly set to zero. Defaults to the bench-measured 0.32." },
   onePerson: { title:"Roster has only one person", body:
     "Models a real and common myClick user: a family with one enrolled child. With one person on the roster (the set of enrolled people this photographer can shoot under) there IS no second place, so both runner-up gates have nothing to compare against and cannot fire. A gate that cannot fire is skipped, not failed — failing it would mean this family never gets a photo recognised at all, which is a broken product rather than a safety property. What is left is the absolute threshold and the stranger reference (what a face belonging to nobody typically scores), and that is why gamma exists." },
 
@@ -557,8 +715,10 @@ var TIPS = {
     "The minimum cosine similarity (a 0-to-1 score for how alike two face templates are) the best match must clear to be considered at all. This is the whole of the currently-shipped test, and on its own it is fail-open (it lets errors through rather than blocking them): it asks only \"is this score big enough?\", never \"big enough compared to what?\". 0.40 was the bar the stranger child cleared on 2026-07-15. 0.50 is the current dev default. Raising it alone does not fix the problem — it just moves it." },
   delta: { title:"δ (delta) — the absolute-gap margin · UNCALIBRATED", body:
     "How far ahead of the runner-up (the second-best roster score) the best match must be, measured as a plain subtraction: best minus second must be at least δ. A fixed distance, applied identically at every point on the scale — which is exactly its weakness, since 0.05 is a huge lead at low scores and a rounding error at high ones. 0.05 is a PLACEHOLDER. Nothing measured it. The real value has to come from stack item AI2 (a child-heavy synthetic impostor set), which is blocked on HDA permission." },
-  ratio: { title:"r — the ratio-test margin · UNCALIBRATED", body:
-    "The largest share of the best score the runner-up (the second-best roster score) is allowed to reach: second divided by best must be at most r. Because it is a proportion rather than a distance, it asks the same question at every point on the scale — 0.85 means \"second place must stay under 85% of first place\" whether the winner scored 0.90 or 0.20. This is what normalises away the magnitude problem δ has. 0.85 is a PLACEHOLDER. Nothing measured it; stack item AI2 must (blocked on HDA permission)." },
+  ratio: { title:"r — the raw-ratio margin · UNCALIBRATED", body:
+    "The largest share of the best score the runner-up (the second-best roster score) is allowed to reach: second divided by best must be at most r. Because it is a proportion rather than a distance, it asks the same question at every point on the scale — 0.85 means \"second place must stay under 85% of first place\" whether the winner scored 0.90 or 0.20. This is what normalises away the magnitude problem δ (delta, the fixed-distance margin) has. But it measures from ZERO, and cosine similarity (the 0-to-1 score for how alike two face templates are) does not start at zero — a stranger already scores about 0.32 on this model. So the raw ratio mis-weights every score near that floor, which is exactly where children score. That is what Margin C fixes. 0.85 is a PLACEHOLDER. Nothing measured it; stack item AI2 must (blocked on HDA permission)." },
+  rc: { title:"r_c — the floor-corrected-ratio margin · UNCALIBRATED", body:
+    "The same idea as r (the raw ratio), but measured from the stranger floor instead of from zero: (second − floor) ÷ (best − floor) must be at most r_c, where the floor is the stranger reference (what a face belonging to nobody typically scores against a roster person — about 0.32 on this model). It asks how much of the USEFUL range — the distance above the no-information point — the runner-up (the second-best roster score) managed to claim. Because floor-correction always reads a match as more decisive than the raw ratio does, r_c is not on the same scale as r: they are different rules and their numbers are not comparable. 0.75 is a PLACEHOLDER, and a particularly unanchored one — nothing measured it, and it cannot even be guessed by analogy to r. Stack item AI2 must measure it (blocked on HDA permission)." },
   gamma: { title:"γ (gamma) — the stranger-reference margin · UNCALIBRATED", body:
     "How far the best match must beat the stranger reference (what a face belonging to nobody typically scores against a roster person, measured on the bench at about 0.32) before we believe the match means anything. Best minus stranger must be at least γ. This is the ONLY margin that works on a one-person roster, where there is no runner-up to compare against — so for a family with one child, γ is the entire defence. 0.10 is a PLACEHOLDER. Nothing measured it; stack item AI2 must (blocked on HDA permission)." },
 
@@ -574,33 +734,44 @@ var TIPS = {
   p5: { title:"Preset — family with one child", body:
     "The same collision as the first preset, but on a one-person roster (the set of enrolled people this photographer can shoot under). There is no second place, so both runner-up gates go dark — they cannot fire, and a gate that cannot fire is skipped, not failed. The gate that caught her is gone. At γ (gamma) = 0.10 she also clears the stranger reference (what a face belonging to nobody typically scores, about 0.32 on the bench), so she is RECOGNISED: fail-open, on the very case the margin was designed for. Drag γ up to 0.14 and she blurs. Nobody has measured which is right." },
 
+  p6: { title:"Preset — the raw ratio punishes children", body:
+    "Best 0.45 against a runner-up (second-best roster score) of 0.40, with the stranger floor at 0.32 — the score a face belonging to nobody typically reaches, and the point where the useful scale actually begins. Stipulate that this is your own child: children are the model's known weak spot, so they score low, near that floor. The raw ratio reads 0.40 ÷ 0.45 = 0.889 and REJECTS at r = 0.85, blurring her. Measured from the floor, though, the runner-up earned 0.08 of the useful range and she earned 0.13 — the floor-corrected ratio reads 0.615 and ACCEPTS at r_c = 0.75. Identical evidence, opposite answers, and the raw ratio's answer is an artefact of measuring from zero. Pair this with the next preset." },
+  p7: { title:"Preset — same raw ratio, different truth", body:
+    "Best 0.90 against a runner-up (second-best roster score) of 0.80. The raw ratio is 0.80 ÷ 0.90 = 0.889 — the IDENTICAL number it returned for the preset before this one, where the scores were 0.45 and 0.40. Two situations that deserve different answers; the raw ratio returns one number and cannot tell them apart. Floor-correction can: up here, well clear of the 0.32 stranger floor (what a face belonging to nobody typically scores), it reads 0.828 and REJECTS at r_c = 0.75, agreeing the race is too close — while down at 0.45 it read 0.615 and called the winner clear. A rule that collapses two different truths into one number is not measuring the thing we care about." },
+
   // ---- break-even ----
   beAbs: { title:"Break-even — absolute gap", body:
     "The runner-up score (the second-best roster score) at which this face stops being recognised under the absolute-gap margin. It is simply best minus δ (delta, the required gap). Any runner-up ABOVE this number means the race is too close to call and the face blurs; at exactly this number the gap is precisely δ, so it still passes and the face is recognised. For the IMG_3260 collision this frames the open bench question: we do not know whether she has a runner-up that high." },
-  beRat: { title:"Break-even — ratio test", body:
-    "The runner-up score (the second-best roster score) at which this face stops being recognised under the ratio-test margin. It is best multiplied by r (the largest share of the winner the runner-up may reach). Any runner-up ABOVE this number blurs the face; at exactly this number the ratio is precisely r, so it still passes. Note it moves with the best score — that proportionality is the whole difference from the absolute gap, whose break-even sits a fixed distance below the best score no matter what." },
+  beRat: { title:"Break-even — raw ratio", body:
+    "The runner-up score (the second-best roster score) at which this face stops being recognised under the raw-ratio margin. It is best multiplied by r (the largest share of the winner the runner-up may reach). Any runner-up ABOVE this number blurs the face; at exactly this number the ratio is precisely r, so it still passes. Note it moves with the best score — that proportionality is the whole difference from the absolute gap, whose break-even sits a fixed distance below the best score no matter what." },
+  beFc: { title:"Break-even — floor-corrected ratio", body:
+    "The runner-up score (the second-best roster score) at which this face stops being recognised under the floor-corrected margin. Solve the gate for the runner-up and it is floor + r_c × (best − floor), where the floor is the stranger reference (what a face belonging to nobody typically scores, about 0.32 here). It is always at least the floor, because a runner-up below the floor is noise rather than a rival. Compare it against the raw-ratio break-even beside it: down near the floor this one sits noticeably HIGHER, meaning it tolerates a closer runner-up before blurring — which is the floor-corrected rule being less trigger-happy exactly where children score. When the best match is at or below the floor there is no break-even at all: the gate then fails for every possible runner-up, so this card reads \"no signal\" instead of inventing a number." },
 
   // ---- gate rows ----
   gG1: { title:"G1 — absolute threshold", body:
     "Passes if the best match is at least the threshold: best ≥ threshold. This is the entire currently-shipped test, and on its own it is fail-open (it lets errors through rather than blocking them). It cannot tell a genuine match from a stranger who happens to score well — on 2026-07-15 a stranger child scored 0.456 and cleared the shipped bar of 0.40. Necessary but nowhere near sufficient; every margin on this page exists because this gate is not enough." },
   gG2a: { title:"G2a — margin vs runner-up, absolute gap", body:
     "Passes if the best match beats the runner-up (the second-best roster score) by a fixed distance: (best − second) ≥ δ (delta). A plain subtraction, applied identically at every point on the scale. Its weakness is magnitude: the same δ is a commanding lead at low scores and a rounding error at high ones. On a one-person roster there is no runner-up, so this gate cannot fire and is skipped rather than failed." },
-  gG2b: { title:"G2b — margin vs runner-up, ratio test", body:
-    "Passes if the runner-up (the second-best roster score) stays under a fixed share of the best match: (second ÷ best) ≤ r. Because it is a proportion rather than a distance, it asks the same question at every score — which is exactly what the absolute gap cannot do. This is the classic ratio test used in feature matching, and the reason it is a candidate here. On a one-person roster there is no runner-up, so this gate cannot fire and is skipped rather than failed." },
+  gG2b: { title:"G2b — margin vs runner-up, raw ratio", body:
+    "Passes if the runner-up (the second-best roster score) stays under a fixed share of the best match: (second ÷ best) ≤ r. Because it is a proportion rather than a distance, it asks the same question at every score — which is exactly what the absolute gap cannot do. This is the classic ratio test used in feature matching, and the reason it is a candidate here. Its flaw is that division treats 0 as \"no match at all\", and cosine similarity (the 0-to-1 score for how alike two face templates are) has a floor of about 0.32 — so this gate mis-weights everything near that floor and is systematically over-strict there. On a one-person roster there is no runner-up, so this gate cannot fire and is skipped rather than failed." },
+  gG2c: { title:"G2c — margin vs runner-up, floor-corrected ratio", body:
+    "Passes if the runner-up (the second-best roster score) stays under a fixed share of the range ABOVE the floor: (second − floor) ÷ (best − floor) ≤ r_c. The floor is the stranger reference — what a face belonging to nobody typically scores against a roster person, about 0.32 on this model — which is the real zero of the scale, the point where a score carries no information. Two edge cases are handled explicitly. If the runner-up is at or below the floor, the numerator clamps to 0 and the gate reads 0.000: correct, the runner-up is pure noise and the winner has the field to itself. If the BEST match is at or below the floor, there is no signal to take a ratio of at all, so the gate refuses to answer and FAILS — fail-closed — rather than reporting the 0.000 the bare formula would produce, which would look like a decisive win when it is the exact opposite. On a one-person roster there is no runner-up, so this gate cannot fire and is skipped rather than failed, exactly like the other two." },
   gG3: { title:"G3 — margin vs stranger reference", body:
     "Passes if the best match beats the stranger reference by γ (gamma): (best − stranger) ≥ γ. The stranger reference is what a face belonging to nobody typically scores against a roster person — the bench measures that band at roughly 0.32. This gate needs no runner-up, which makes it the ONLY margin that protects a family with one enrolled child. It is also the gate that correctly kills nonsense the ratio test waves through, such as a best score of 0.20 sitting below the stranger band." },
 
   // ---- verdicts ----
   vAbs: { title:"Verdict under the absolute-gap margin", body:
     "The outcome if we build the margin as an absolute gap: RECOGNISE (the face is kept sharp) only if G1 (the best match clears the absolute bar) AND G2a (best minus the runner-up is at least δ) AND G3 (best beats the stranger reference by at least γ) all pass. Fail-closed: anything else BLURS. A gate that cannot fire — the runner-up test on a one-person roster — is skipped, not failed, so it does not by itself blur the face." },
-  vRat: { title:"Verdict under the ratio-test margin", body:
-    "The outcome if we build the margin as a ratio test: RECOGNISE (the face is kept sharp) only if G1 (the best match clears the absolute bar) AND G2b (the runner-up stays under share r of the best) AND G3 (best beats the stranger reference by at least γ) all pass. Fail-closed: anything else BLURS. This differs from the absolute-gap verdict in exactly one gate — everything else is shared, so any disagreement between the two is entirely down to the margin's form." },
+  vRat: { title:"Verdict under the raw-ratio margin", body:
+    "The outcome if we build the margin as a raw ratio: RECOGNISE (the face is kept sharp) only if G1 (the best match clears the absolute bar) AND G2b (the runner-up stays under share r of the best) AND G3 (best beats the stranger reference by at least γ) all pass. Fail-closed: anything else BLURS. This differs from the other two verdicts in exactly one gate — everything else is shared, so any disagreement between them is entirely down to the margin's form." },
+  vFc: { title:"Verdict under the floor-corrected-ratio margin", body:
+    "The outcome if we build the margin as a floor-corrected ratio: RECOGNISE (the face is kept sharp) only if G1 (the best match clears the absolute bar) AND G2c (the runner-up stays under share r_c of the range above the stranger floor — the roughly 0.32 a face belonging to nobody typically scores) AND G3 (best beats the stranger reference by at least γ) all pass. Fail-closed: anything else BLURS. Like the other two, it differs from them in exactly one gate. Because floor-correction always reads a match as more decisive than the raw ratio does, this verdict is never stricter than the raw-ratio verdict at the same threshold value — but r and r_c are different rules on different scales, so the honest comparison is between measured settings of each, and nothing here is measured yet." },
 
   // ---- marks ----
   mBest: { title:"Best match — the top roster score", body:
     "The gold bar: the highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Its tip is the number every gate is measured from — the threshold compares against it, both runner-up margins measure back from it, and the stranger reference subtracts from it. Drawn thickest and most solid because it is the anchor of the whole picture." },
   mSecond: { title:"Runner-up — the second-best roster score", body:
-    "The blue bar: the second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster (the enrolled people this photographer can shoot under). It can never pass the gold best-match bar. How close it creeps to gold is the entire question this page asks — and the two candidate margins measure that closeness in two different ways, one by subtraction and one by proportion. On a one-person roster this bar is replaced by a dashed empty outline, because there is no second place." },
+    "The blue bar: the second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster (the enrolled people this photographer can shoot under). It can never pass the gold best-match bar. How close it creeps to gold is the entire question this page asks — and the three candidate margins measure that closeness in three different ways: one by subtraction, one by proportion measured from zero, and one by proportion measured from the stranger floor (the roughly 0.32 a face belonging to nobody typically scores). On a one-person roster this bar is replaced by a dashed empty outline, because there is no second place." },
   mStranger: { title:"Stranger reference — the generic stranger score", body:
     "The violet bar, drawn quietly and dashed because it is a reference line rather than a measurement of this particular face. It is what a face belonging to nobody typically scores against a roster person — the bench measures that band at about 0.32. If the gold best-match bar barely clears it, the match means nothing. On a one-person roster, where there is no runner-up, this is the only margin left." },
   mThreshold: { title:"Threshold — the absolute bar", body:
@@ -614,15 +785,24 @@ var TIPS = {
   ratBar: { title:"The proportion bar — the runner-up's share of the winner", body:
     "The whole bar is the best match, treated as 100%. The blue fill is the runner-up (the second-best roster score) as a share of it: second divided by best. This is the ratio test's natural coordinate system — it deliberately throws away the absolute scores and asks only how far behind second place is, proportionally. A short fill means a clear win; a fill that stretches nearly the whole bar means two roster people scored almost the same, which is not recognition, it is a guess." },
   ratLine: { title:"The r line — the runner-up must not reach it", body:
-    "The dashed line at r, the largest share of the best match the runner-up (the second-best roster score) is allowed to reach. If the blue fill crosses into the shaded zone beyond it, the runner-up is too close and the face blurs. Unlike the δ (delta) band in the section above, this line's position in real score terms moves with the best match — at best 0.90 it sits at 0.765, at best 0.20 it sits at 0.17. That proportionality is the whole difference between the two margins." },
+    "The dashed line at r, the largest share of the best match the runner-up (the second-best roster score) is allowed to reach. If the blue fill crosses into the shaded zone beyond it, the runner-up is too close and the face blurs. Unlike the δ (delta) band in the section above, this line's position in real score terms moves with the best match — at best 0.90 it sits at 0.765, at best 0.20 it sits at 0.17. That proportionality is the whole difference between this margin and the absolute gap. Note what it is still doing wrong, though: it scales from zero, so at best 0.20 it will happily accept a runner-up at 0.17 even though both scores sit below the 0.32 stranger floor and neither means anything. The floor-corrected line in the section below is the same idea with the origin put back where it belongs." },
+
+  fcBar: { title:"The floor-corrected proportion bar — the runner-up's share of the USEFUL range", body:
+    "The same bar as the section above, with one thing changed: where zero sits. Here the whole bar is best MINUS the floor — the range above the stranger reference (what a face belonging to nobody typically scores, about 0.32 on this model), which is the only part of the scale that carries information. The blue fill is the runner-up (the second-best roster score) as a share of that range. Compare the two fills: identical scores, identical bar width, and the fill retreats — because the section above measures from a zero that does not exist. The retreat is small at high scores and large near the floor, and near the floor is where children score. On a one-person roster there is no runner-up and this gate cannot fire, so the bar is replaced by a dead zone." },
+  fcFloor: { title:"The floor — where zero actually is", body:
+    "The violet cap marks the new origin. The stranger reference (what a face belonging to nobody typically scores against a roster person — roughly 0.32 on this model) is the no-information point: a score down there means the matcher learned nothing. So it, not zero, is where the useful scale begins, and Margin C measures from here. The raw ratio in the section above ignores this and divides as though zero were the bottom, which is what makes it over-strict near the floor. Drag the stranger slider to 0.00 and watch this cap put zero back at the left edge — Margin C then becomes the raw ratio exactly, which is the cleanest demonstration on the page that the raw ratio is just this rule with the floor wrongly set to zero." },
+  fcLine: { title:"The r_c line — the runner-up must not reach it", body:
+    "The dashed line at r_c, the largest share of the range above the floor that the runner-up (the second-best roster score) may claim. The floor is the stranger reference — about 0.32 here, what a face belonging to nobody typically scores. If the blue fill crosses into the shaded zone beyond this line, the runner-up is too close and the face blurs. Do not read this line against the r line in the section above as though they were the same setting: because floor-correction always reads a match as more decisive, the same number means something stricter here. r and r_c are separate dials on separate scales, and both are uncalibrated placeholders." },
+  fcNoSignal: { title:"No signal — the best match is at or below the floor", body:
+    "The best match did not beat the stranger reference (what a face belonging to nobody typically scores against a roster person, about 0.32 on this model), so there is no signal above the noise to take a ratio of. The gate refuses to answer and FAILS, which blurs the face — fail-closed, myClick's rule when the pipeline cannot decide. This state exists to avoid a specific lie: the bare formula, with its numerator clamped at zero, would compute 0.000 here and 0.000 reads as the most decisive win possible, when in fact it means the opposite. A rule that reports its most confident answer at the moment it knows least is a rule that would ship a false-accept, so the state is shown instead of the number." },
 
   // ---- legend ----
   legBest: { title:"Gold — the best match", body:
     "The top cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Colour only reinforces the label: the gold bar is also the thickest, is always the longest of the three, and is labelled \"best match\", so the chart still reads with no colour at all." },
   legSecond: { title:"Blue — the runner-up", body:
     "The second-best cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster. Both candidate margins are definitions of how far behind this has to be. Colour only reinforces the label — the bar is labelled \"runner-up\" and always sits between the stranger reference and the best match, so the meaning survives in greyscale." },
-  legStranger: { title:"Violet — the stranger reference", body:
-    "What a face belonging to nobody typically scores against a roster person; the bench measures that band at roughly 0.32. Drawn quietly and dashed because it is a reference rather than a measurement of this face. It is the only margin that works on a one-person roster, where there is no runner-up to compare against." },
+  legStranger: { title:"Violet — the stranger reference, which is also the floor", body:
+    "What a face belonging to nobody typically scores against a roster person; the bench measures that band at roughly 0.32. Drawn quietly and dashed because it is a reference rather than a measurement of this face. Violet marks it wherever it appears, and it appears in three places, because it does three jobs. It is the only margin that works on a one-person roster, where there is no runner-up to compare against. It is the γ (gamma) gate's yardstick. And it is the FLOOR — the real zero of the cosine-similarity scale (the 0-to-1 measure of how alike two face templates are), the point below which a score carries no information — which is what Margin C measures from and what the raw ratio ignores. Same violet, one meaning: this is where nothing starts." },
   legRec: { title:"Green — RECOGNISE (the face is kept)", body:
     "Every gate that could fire passed, so the face is treated as a known person on the roster and is kept sharp in the photo. Colour is never the only channel: the verdict badge also carries the word RECOGNISE, and each gate row spells out PASS, so the outcome reads without colour. Green marks the outcome we want ONLY when it is correct — a wrongly green stranger is the failure this whole page is about." },
   legBlur: { title:"Red — BLUR (fail-closed)", body:
@@ -662,6 +842,7 @@ function escapeHtml(s){
 }
 var KIND = { mBest:'best', legBest:'best', best:'best', mSecond:'second', legSecond:'second', second:'second',
              gapMark:'second', mStranger:'stranger', legStranger:'stranger', stranger:'stranger',
+             fcFloor:'stranger', fcNoSignal:'blur',
              legRec:'rec', legBlur:'blur' };
 
 // Wire any element that resolves to a tip object via getData(el).
@@ -700,6 +881,7 @@ function wireDynamic(root){
 var elBest = document.getElementById('best'), elSecond = document.getElementById('second'),
     elStranger = document.getElementById('stranger'), elThreshold = document.getElementById('threshold'),
     elDelta = document.getElementById('delta'), elRatio = document.getElementById('ratio'),
+    elRc = document.getElementById('rc'),
     elGamma = document.getElementById('gamma'), elOne = document.getElementById('onePerson');
 var caption = document.getElementById('caption');
 
@@ -707,7 +889,7 @@ function readModel(){
   return {
     best: +elBest.value, second: +elSecond.value, stranger: +elStranger.value,
     threshold: +elThreshold.value, delta: +elDelta.value, ratio: +elRatio.value,
-    gamma: +elGamma.value, onePerson: elOne.checked
+    rc: +elRc.value, gamma: +elGamma.value, onePerson: elOne.checked
   };
 }
 
@@ -735,6 +917,7 @@ function draw(){
   document.getElementById('thresholdVal').textContent= f2(m.threshold);
   document.getElementById('deltaVal').textContent    = f2(m.delta);
   document.getElementById('ratioVal').textContent    = f2(m.ratio);
+  document.getElementById('rcVal').textContent       = f2(m.rc);
   document.getElementById('gammaVal').textContent    = f2(m.gamma);
   elSecond.disabled = m.onePerson;
 
@@ -745,18 +928,29 @@ function draw(){
   // break-even
   var beLead = document.getElementById('beLead');
   var beNote = document.getElementById('beNote');
+  var beFcEl = document.getElementById('beFcV');
   if(m.onePerson){
     document.getElementById('beAbsV').textContent = '—';
     document.getElementById('beRatV').textContent = '—';
-    beLead.innerHTML = 'There is <b>no runner-up</b> on a one-person roster, so neither runner-up margin has a break-even. Nothing here can catch a lookalike.';
+    beFcEl.className = 'v'; beFcEl.textContent = '—';
+    beLead.innerHTML = 'There is <b>no runner-up</b> on a one-person roster, so none of the three runner-up margins has a break-even. Nothing here can catch a lookalike.';
     beNote.innerHTML = 'The threshold and the stranger reference (&gamma;) are this family’s entire defence.';
   } else {
     document.getElementById('beAbsV').textContent = f3(Math.max(0, ev.beAbs));
     document.getElementById('beRatV').textContent = f3(Math.max(0, ev.beRat));
+    if(ev.fcNoSignal){
+      // No break-even exists: with best at or below the floor the gate fails for
+      // EVERY runner-up, so a number here would be a fiction.
+      beFcEl.className = 'v nosig'; beFcEl.textContent = 'no signal';
+    } else {
+      beFcEl.className = 'v'; beFcEl.textContent = f3(Math.max(0, ev.beFc));
+    }
     beLead.innerHTML = 'At best ' + f3(m.best) + ', <b>this face is only caught if its runner-up scores above:</b>';
+    var worst = Math.max(0, ev.beAbs, ev.beRat);
+    if(!ev.fcNoSignal){ worst = Math.max(worst, ev.beFc); }
     beNote.innerHTML = 'Anything above these blurs; landing exactly on one still recognises. '
       + 'For IMG_3260 this is the open bench question — <b>if her second-best score is well below '
-      + f3(Math.max(0, Math.max(ev.beAbs, ev.beRat))) + ', neither runner-up margin catches her</b>, and the fix has to come from the threshold and the stranger reference instead.';
+      + f3(worst) + ', no runner-up margin catches her</b>, and the fix has to come from the threshold and the stranger reference instead.';
   }
 
   // gates
@@ -765,8 +959,10 @@ function draw(){
   rows += gateRow('gG1', 'G1 · absolute threshold', f3(m.best) + ' ≥ ' + f2(m.threshold), ev.g1);
   rows += gateRow('gG2a', 'G2a · vs runner-up (absolute gap)',
     m.onePerson ? 'no runner-up' : (f3(ev.gap) + ' ≥ ' + f2(m.delta)), ev.g2a);
-  rows += gateRow('gG2b', 'G2b · vs runner-up (ratio test)',
+  rows += gateRow('gG2b', 'G2b · vs runner-up (raw ratio)',
     m.onePerson ? 'no runner-up' : ((ev.rat === null ? '—' : f3(ev.rat)) + ' ≤ ' + f2(m.ratio)), ev.g2b);
+  rows += gateRow('gG2c', 'G2c · vs runner-up (floor-corrected)',
+    m.onePerson ? 'no runner-up' : (ev.fcNoSignal ? 'best ≤ floor — no signal' : (f3(ev.fc) + ' ≤ ' + f2(m.rc))), ev.g2c);
   rows += gateRow('gG3', 'G3 · vs stranger reference', f3(ev.strangerGap) + ' ≥ ' + f2(m.gamma), ev.g3);
   tb.innerHTML = rows;
   wireDynamic(tb);
@@ -783,7 +979,8 @@ function draw(){
     if(k === 'p5' && m.onePerson){
       hit = Math.abs(p.best - m.best) <= 0.0051 && Math.abs(p.stranger - m.stranger) <= 0.0051 &&
             Math.abs(p.threshold - m.threshold) <= 0.0051 && Math.abs(p.delta - m.delta) <= 0.0051 &&
-            Math.abs(p.ratio - m.ratio) <= 0.0051 && Math.abs(p.gamma - m.gamma) <= 0.0051 && m.onePerson;
+            Math.abs(p.ratio - m.ratio) <= 0.0051 && Math.abs(p.rc - m.rc) <= 0.0051 &&
+            Math.abs(p.gamma - m.gamma) <= 0.0051 && m.onePerson;
     }
     document.getElementById(k).classList.toggle('active', hit);
     if(hit){ match = k; }
@@ -800,11 +997,12 @@ function loadPreset(k){
   elThreshold.value = p.threshold;
   elDelta.value   = p.delta;
   elRatio.value   = p.ratio;
+  elRc.value      = p.rc;
   elGamma.value   = p.gamma;
   draw();
 }
 
-[elBest, elSecond, elStranger, elThreshold, elDelta, elRatio, elGamma].forEach(function(el){
+[elBest, elSecond, elStranger, elThreshold, elDelta, elRatio, elRc, elGamma].forEach(function(el){
   el.addEventListener('input', draw);
 });
 elOne.addEventListener('change', draw);

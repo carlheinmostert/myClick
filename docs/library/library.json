@@ -215,7 +215,7 @@
         {
           "file": "docs/diagrams/recognition-margin.html",
           "title": "The recognition margin — what \"clearly winning\" means",
-          "desc": "Interactive design study for AI5, after a stranger child scored 0.456 against an enrolled person and cleared the shipped 0.40 bar. Compares the two candidate margins — absolute gap vs ratio test — live, side by side, with the stranger reference and the one-child roster that makes the runner-up gate degenerate. Every margin number is uncalibrated."
+          "desc": "Interactive design study for AI5, after a stranger child scored 0.456 against an enrolled person and cleared the shipped 0.40 bar. Compares the three candidate margins — absolute gap vs raw ratio vs floor-corrected ratio — live, side by side, with the stranger reference and the one-child roster that makes the runner-up gate degenerate. Shows why the raw ratio is systematically over-strict exactly where children score: cosine similarity has a non-zero floor (~0.32 on this model), so a ratio measured from zero mis-weights every near-floor match. Every margin number is uncalibrated."
         }
       ]
     },
