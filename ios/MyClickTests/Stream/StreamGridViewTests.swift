@@ -360,6 +360,62 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}
     }
 
+    /// An END-DISPLAY IS NOT PROOF THE PHOTO LEFT THE SCREEN, and an autoplay slot must survive one that isn't. The
+    /// beans-epoch re-apply above deletes + re-inserts every item at the SAME index path, so it fires an
+    /// end-display for cells that are still on screen and never moved; parking those dropped the id from the target
+    /// and the grace window released its player ~1.5 s later, MID-PLAYBACK — so a grid clip never survived long
+    /// enough to reach the end of itself and loop (build 1847: 75 of 96 grace-fires had no preceding reuse). The
+    /// decision is pure geometry against the laid-out frame, so pin BOTH directions: an on-screen cell keeps its
+    /// slot, a genuinely scrolled-off one still parks (the thermal contract — "pause anything scrolled off-screen").
+    func test_didEndDisplaying_keepsSlotForOnScreenCell_butParksAScrolledOffOne() async throws {
+        let click = UUID()
+        let now = Date()
+        let entries = (0..<8).map { entry(UUID(), click: click, at: now.addingTimeInterval(-Double($0) * 10)) }
+        let model = await loadedModel(entries)
+        model.setZoom(.feed)
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        coordinator.autoplay.model = model
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        cv.layoutIfNeeded()
+
+        // The fixture: the top item sits in the viewport, the last is far below it. Assert the GEOMETRY the
+        // decision reads before leaning on it, so a layout change surfaces here rather than as a silent pass.
+        let onScreenPath = IndexPath(item: 0, section: 0)
+        let offScreenPath = IndexPath(item: entries.count - 1, section: 0)
+        let viewport = CGRect(origin: cv.contentOffset, size: cv.bounds.size)
+        guard let onScreenID = coordinator.blobID(at: onScreenPath),
+              let offScreenID = coordinator.blobID(at: offScreenPath),
+              let onScreenFrame = cv.layoutAttributesForItem(at: onScreenPath)?.frame,
+              let offScreenFrame = cv.layoutAttributesForItem(at: offScreenPath)?.frame else {
+            return XCTFail("precondition: both items must be laid out and mapped to blob ids")
+        }
+        XCTAssertTrue(onScreenFrame.intersects(viewport), "precondition: item 0 is in the viewport")
+        XCTAssertFalse(offScreenFrame.intersects(viewport), "precondition: the last item is below the viewport")
+
+        // Seed BOTH as live slots (maxConcurrent is 2, so both resolve into the target).
+        coordinator.autoplay.updateCandidates([.init(id: onScreenID, visibility: 1, isVideo: true),
+                                               .init(id: offScreenID, visibility: 1, isVideo: true)],
+                                              zoneActive: true)
+        XCTAssertEqual(coordinator.autoplay.currentTarget, [onScreenID, offScreenID],
+                       "precondition: both clips hold an autoplay slot (Reduce Motion must be OFF on the sim)")
+
+        // THE BUG: an end-display for a cell that never left the screen (the beans re-apply's delete + re-insert at
+        // the same index path) must NOT park it.
+        coordinator.collectionView(cv, didEndDisplaying: UICollectionViewCell(), forItemAt: onScreenPath)
+        XCTAssertTrue(coordinator.autoplay.currentTarget.contains(onScreenID),
+                      "an end-display for a still-on-screen cell must keep its slot — parking it grace-releases the "
+                      + "player mid-playback, which is why grid clips never looped")
+
+        // THE CONTRACT IT MUST NOT COST US: a genuinely scrolled-off cell still parks.
+        coordinator.collectionView(cv, didEndDisplaying: UICollectionViewCell(), forItemAt: offScreenPath)
+        XCTAssertFalse(coordinator.autoplay.currentTarget.contains(offScreenID),
+                       "a cell scrolled off the viewport still drops its slot")
+        XCTAssertTrue(coordinator.autoplay.currentTarget.contains(onScreenID),
+                      "parking the off-screen cell left the on-screen slot alone")
+        withExtendedLifetime(cv) {}
+    }
+
     // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
 
     /// The CORE routing contract (peek/Focus re-host): with SELECT OFF a single tap on a cell PEEKS that photo

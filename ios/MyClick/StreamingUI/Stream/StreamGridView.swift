@@ -520,6 +520,19 @@ struct StreamGridView: UIViewRepresentable {
                 dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
                     guard let self, let cv = self.collectionView else { return }
                     cv.reloadData()
+                    // RE-TARGET the autoplay slots against the rebuilt cells. Every item was just deleted +
+                    // re-inserted and then torn down again by `reloadData()`; any id that churn still dropped from
+                    // the target is now sitting in its ~1.5 s grace window with a warm player. Re-resolving HERE —
+                    // inside the apply's completion, not on a guessed delay — lands well inside that window, so the
+                    // id is re-targeted and the reconcile CANCELS the grace and REUSES the player (`ap_reuse`)
+                    // instead of letting it fire and release a clip mid-playback. Nothing else would: this re-apply
+                    // moves neither the zoom rung, `autoplaySuppressed`, nor `rebuildSnapshot`'s BlobID-only
+                    // fingerprint, so every re-resolve gate in `updateUIView` reads false for a beans flip.
+                    // `layoutIfNeeded()` FIRST — the candidate walk reads `indexPathsForVisibleItems`, which
+                    // `reloadData()` leaves empty until the next layout pass; resolving against it unlaid would
+                    // target nothing and park the very players this is here to keep.
+                    cv.layoutIfNeeded()
+                    self.refreshAutoplay()
                 }
             }
         }
@@ -799,10 +812,28 @@ struct StreamGridView: UIViewRepresentable {
         func collectionView(_ collectionView: UICollectionView,
                             didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             guard let id = blobID(at: indexPath) else { return }
-            // Only pause it if it isn't STILL visible at another index path (a diffable move can fire an
-            // end-display for an id that remains on screen). Cheap membership check over the small visible set.
-            let stillVisible = collectionView.indexPathsForVisibleItems.contains { blobID(at: $0) == id && $0 != indexPath }
-            if !stillVisible { autoplay.cellWentOffScreen(id) }
+            // Only a LIVE slot can be parked at all (`cellWentOffScreen` no-ops for anything else), so gate the
+            // geometry read on the target: at most `StreamAutoplayPolicy.maxConcurrent` ids ever reach it, and a
+            // plain scroll's end-display storm stays O(1) per cell.
+            guard autoplay.currentTarget.contains(id) else { return }
+            // AN END-DISPLAY IS NOT PROOF THE PHOTO LEFT THE SCREEN. A `streamBeansHidden` flip — which the spine
+            // drives BY ITSELF (it expands on scroll, then idle-collapses ~1.5 s later, no touch required) — folds a
+            // new beans epoch into the diffable item id, so every item is DELETED + RE-INSERTED at the SAME index
+            // path (#589/#590 need that; it is not the thing to remove). That fires an end-display for a cell that is
+            // still on screen and whose frame never moved. Parking it there dropped the id from the target and the
+            // grace window released its player ~1.5 s later, MID-PLAYBACK — so a clip never survived long enough to
+            // reach the end of itself and loop (build 1847: 75 of 96 grace-fires had no preceding reuse; 1.5 s
+            // idle-collapse + 1.5 s grace ≈ the observed ~3 s cycle).
+            //
+            // So ask the LAYOUT, not the cell lifecycle: is this item's frame still inside the viewport? That is the
+            // SAME question `autoplayCandidates(in:)` asks of the same rect, which is the point — an end-display can
+            // no longer park an id that the very next resolve would immediately re-target. It is also independent of
+            // whether UIKit happens to re-insert the cell before or after firing this callback, which a visible-set
+            // membership check would be at the mercy of. FAIL-CLOSED: no attributes (the item genuinely left the
+            // feed) parks it, exactly as an off-screen frame does.
+            let stillOnScreen = collectionView.layoutAttributesForItem(at: indexPath)
+                .map { $0.frame.intersects(viewportRect(in: collectionView)) } ?? false
+            if !stillOnScreen { autoplay.cellWentOffScreen(id) }
         }
 
         // MARK: - Autoplay slot resolution (the ≤2 rolling cap driven by StreamAutoplayPolicy)
@@ -858,6 +889,13 @@ struct StreamGridView: UIViewRepresentable {
             lastAutoplayMotionEpoch != model.motionRecognitionEpoch
         }
 
+        /// The viewport in CONTENT coordinates — the ONE rect every autoplay visibility question is measured
+        /// against, so the `didEndDisplaying` park decision and the candidate walk cannot drift apart into
+        /// disagreeing about what is on screen (an id parked by one and re-targeted by the other churns its player).
+        private func viewportRect(in cv: UICollectionView) -> CGRect {
+            CGRect(origin: cv.contentOffset, size: cv.bounds.size)
+        }
+
         /// The current column count the layout + spine read — reported by the FIX 6b diagnostic so a device trace
         /// shows the grid level each resolve ran at. Reads the SAME `StreamLayoutEstimate.columns` the layout +
         /// spine read.
@@ -876,7 +914,7 @@ struct StreamGridView: UIViewRepresentable {
         /// an undecrypted clip read as `.photo`, never became a candidate, and its decrypt was never kicked by
         /// autoplay.
         private func autoplayCandidates(in cv: UICollectionView) -> [StreamAutoplayPolicy.Candidate<BlobID>] {
-            let visible = CGRect(origin: cv.contentOffset, size: cv.bounds.size)
+            let visible = viewportRect(in: cv)
             var out: [StreamAutoplayPolicy.Candidate<BlobID>] = []
             for ip in cv.indexPathsForVisibleItems.sorted() {
                 guard let id = blobID(at: ip) else { continue }
