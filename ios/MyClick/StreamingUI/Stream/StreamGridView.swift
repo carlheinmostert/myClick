@@ -4,10 +4,11 @@ import QuartzCore
 
 // MARK: - StreamGridView — the UICollectionView-backed Stream grid (Stream grid rebuild, Slices 0 + 1)
 //
-// A `UIViewRepresentable` hosting a `UICollectionView` that REPLACES the Stream's render, behind a DEV flag
-// (`StreamViewModel.useCollectionViewGrid`, default OFF). With the flag OFF the Stream behaves EXACTLY as the
-// wave ships today (peek / select / drag / spine / heart all unchanged — `StreamView` mounts the eager
-// `LazyVStack`). With it ON, `StreamView` mounts THIS for the WHOLE zoom range (Slice 1).
+// A `UIViewRepresentable` hosting a `UICollectionView`. It IS the Stream's render — `StreamView` mounts this for
+// the WHOLE zoom range, unconditionally, for every user with photos. The `useCollectionViewGrid` dev flag it was
+// once built behind is GONE (retired in `94194f6d`; see `StreamView.useGridFeed`), so there is no flag-OFF
+// behaviour to compare against: the eager `LazyVStack` in `StreamView` no longer renders any photo, it only draws
+// the entitlement-gate / heart-empty / constraint-empty screens.
 //
 // SLICE 0 proved: cell RECYCLING + our E2EE image supply feeding recycled cells + a FLICKER-FREE swap, at the
 // Feed level only. SLICE 1 (this) adds the rest of the zoom range — the slice that KILLS THE THERMAL BUG:
@@ -95,8 +96,8 @@ struct StreamGridView: UIViewRepresentable {
         context.coordinator.autoplay.model = model
 
         // PULL-TO-REFRESH — the eager path's SwiftUI `.refreshable` (a native spinning-wheel affordance) never
-        // carried over when the Stream re-hosted onto this `UICollectionView` (the dev flag became effectively
-        // always-on, so `.refreshable` on the now-dead `ScrollView` path stopped ever mounting). A
+        // carried over when the Stream re-hosted onto this `UICollectionView` (the grid became the only render
+        // path, so `.refreshable` on the now-dead `ScrollView` path stopped ever mounting). A
         // `UIRefreshControl` is the direct UIKit equivalent: same spinning-wheel affordance, same
         // `model.refresh()` call (fail-loud on error lives inside `refresh()` itself — a status flash, no
         // silent swallow), ended on the main actor once the async refresh completes.

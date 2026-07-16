@@ -428,11 +428,12 @@ struct StreamView: View {
                     .onChanged { value in
                         let factor = lastMagnification > 0 ? value / lastMagnification : 1
                         lastMagnification = value
-                        // GRID PATH (Stream grid rebuild, Slice 1) — when the `UICollectionView` grid is mounted it
-                        // owns the pinch via its OWN `UIPinchGestureRecognizer`; this SwiftUI gesture must NOT also
-                        // drive the model or the two double-apply the zoom. Bail the instant the grid is the
-                        // surface. (Flag OFF ⇒ `useGridFeed` is false ⇒ this guard is inert and the wave's pinch
-                        // path below is byte-for-byte unchanged.)
+                        // GRID PATH — the `UICollectionView` grid owns the pinch via its OWN
+                        // `UIPinchGestureRecognizer`; this SwiftUI gesture must NOT also drive the model or the two
+                        // double-apply the zoom. Bail the instant the grid is the surface. In practice that is
+                        // ALWAYS whenever there are photos to pinch: `useGridFeed` is false only in the three empty
+                        // states, so the pinch path below this line is effectively dead — it survives because the
+                        // gesture is attached above the branch, not because any user reaches it.
                         guard !useGridFeed else { return }
                         // PEEKING? The unified 1-up overlay owns the pinch — continuous zoom on the photo. Without
                         // this bail-out the same two-finger spread double-dispatches: this outer gesture would
@@ -621,14 +622,19 @@ struct StreamView: View {
         model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
     }
 
-    /// Whether to render the NEW `UICollectionView`-backed grid (Stream grid rebuild) in place of the eager
-    /// `LazyVStack` feed. Slice 1: ON across the WHOLE zoom range when the dev flag is set — the grid's own custom
-    /// layout + pinch now handle Feed AND the zoomed bucket sections, so it no longer drops back to the eager grid
-    /// above Feed (the Slice 0 `&& model.isFeedLevel` clause is gone). Default false (the flag defaults OFF), so
-    /// the wave's behaviour is untouched out of the box. Reads the model's `@Published` mirror so a flip + Stream
-    /// re-open re-renders the correct path. Still NOT entitlement/heart-empty gated here — those branches live
-    /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
-    /// so the eager feed's gates still show via the flag-OFF path.
+    /// Whether to render the `UICollectionView`-backed grid (`StreamGridView`) rather than the eager `LazyVStack`
+    /// feed. If you are reading this to work out which path a photo renders through: it is the CV grid, always.
+    ///
+    /// THERE IS NO FLAG. The `useCollectionViewGrid` dev toggle is GONE — `94194f6d` deleted the
+    /// `model.useCollectionViewGrid &&` clause from the expression below, and the property, its `AppSettings` key
+    /// and its Settings > Developer toggle were all retired with it (see the NOTEs in `StreamViewModel` and
+    /// `AppSettings`). The CV grid is the Stream's ONE live render path across the whole zoom range, and it cannot
+    /// be turned off. The eager branch is NOT a fallback anyone can select.
+    ///
+    /// This goes FALSE in exactly three states — entitlement-gated, heart-filter-empty, constraint-filter-empty —
+    /// and in all three `model.visible` is empty, so no photo grid would mount anyway. That is the whole job of
+    /// the eager branch now: it renders those three gate/empty screens, whose content lives inside the eager
+    /// feed's body. No photo cell ever renders through it.
     private var useGridFeed: Bool {
         !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty
     }
@@ -815,14 +821,14 @@ struct StreamView: View {
             // ONE floating pill (the overlay further below). No top app bar, no bottom action bar — all chrome
             // moved into the pill.
             //
-            // DEV GRID (Stream grid rebuild, Slice 1 + spine re-host). When the dev flag is ON the WHOLE zoom range
-            // renders through the `UICollectionView`-backed `StreamGridView`. The Timeline Spine + the ViewTime
-            // heatmap are NOW re-hosted onto the grid's own scroll (the prior slice left them inert): the grid's
+            // THE GRID (spine re-host). The WHOLE zoom range renders through the `UICollectionView`-backed
+            // `StreamGridView` — this is the live path, not a flagged option (see `useGridFeed`). The Timeline
+            // Spine + the ViewTime heatmap are re-hosted onto the grid's own scroll: the grid's
             // `scrollViewDidScroll` publishes the auto-track fraction + thumb proportion + the visible-block area
             // shares/heights through the model bridge, and the spine's drag / tap-to-jump scroll the collection
             // view through `model.gridRequestScroll`. So the SAME spine + edge-reveal overlays mount here, bound to
-            // the grid bridge instead of the eager `@State`. With the flag OFF this whole branch is dead and the
-            // eager path below is byte-for-byte the wave's behaviour.
+            // the grid bridge instead of the eager `@State`. The `else` arm below is reached ONLY by the three
+            // empty/gate states, where `model.visible` is empty — it renders those screens and nothing else.
             if useGridFeed {
                 StreamGridView(model: model,
                                onPeek: { enterPeek(on: $0) },

@@ -3,7 +3,8 @@ import QuartzCore
 
 // MARK: - StreamGridLayout — the custom UICollectionViewLayout that rides ONE scalar (Stream grid rebuild, Slice 1)
 //
-// The whole-zoom-range layout for the `UICollectionView`-backed Stream (behind the dev flag, default OFF). It is
+// The whole-zoom-range layout for the `UICollectionView`-backed Stream — which is the Stream's only render path
+// for photos (the dev flag it was built behind is gone; see `StreamView.useGridFeed`). It is
 // the slice that KILLS THE THERMAL BUG: a continuous pinch grows / shrinks the cells and re-flows the columns as
 // pure FRAME MATH, with the cell hosting ONE cached <=1024px bitmap that the GPU rescales — no SwiftUI grid
 // rebuild, no image re-decode, per pinch tick.
