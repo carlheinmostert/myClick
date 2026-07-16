@@ -1,6 +1,6 @@
 # ADR 0046 — A school Click's admin may read its members' verified account emails
 
-*Status: **Proposed** (2026-07-16) — **held for founder sign-off; this ADR is the sign-off artifact.**
+*Status: **Accepted** (2026-07-16) — **Carl signed off; this ADR is the sign-off artifact.**
 Records a deliberate, named exception to myClick's "we hold no contact PII" posture: the admin of a
 **school** Click may read each member's **verified account email** (read on demand from the auth
 layer), alongside the children that member guards in that Click, so the school can match those
