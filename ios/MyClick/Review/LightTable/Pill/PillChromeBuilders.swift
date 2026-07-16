@@ -586,15 +586,18 @@ enum PillChromeBuilders {
             isOn: i.selectOn
         )
         // AF18 — the per-Click display filter is nested UNDER Filters (mirroring AF6/Direction), so it is
-        // defined before `filters` and referenced in its children. multiSelectCloud: All (#71) slot 0 +
-        // per-Click chips, contrast-only On/Off.
+        // defined before `filters` and referenced in its children. AF40 — it now renders as the SAME
+        // caption-tile GRID (2-col Stream / 3-col Light Table, back cell 0) the Filter and Styles menus use,
+        // not the old wrapping chip cloud: All (#71) is slot 0, then a `person.2` tile per Click. The tile's
+        // white-disc fill carries the on/off state (contrast-only, no status text), matching the cloud it
+        // replaces.
         let allChip = PillNode(
             id: "pill.surface.stream.l1.clicks.all",
             kind: .toggle,
             label: "All",
-            glyph: .unset,
+            // AF40 — a select-all check reads as the master toggle; filled when every Click is shown.
+            glyph: .sfSymbol(on: "checkmark.circle.fill", off: "checkmark.circle"),
             statusKind: .contrastOnly,
-            l2Chrome: .multiSelectCloud,
             isOn: {
                 let chips = i.clickChips()
                 return !chips.isEmpty && chips.allSatisfy(\.on)
@@ -614,9 +617,9 @@ enum PillChromeBuilders {
                 id: "pill.surface.stream.l1.clicks.\(chip.id)",
                 kind: .toggle,
                 label: chip.name,
-                glyph: .unset,
+                // AF40 — a person-pair tile per Click; filled (white disc) when this Click is shown.
+                glyph: .sfSymbol(on: "person.2.fill", off: "person.2"),
                 statusKind: .contrastOnly,
-                l2Chrome: .multiSelectCloud,
                 isOn: {
                     i.clickChips().first(where: { $0.id == chip.id })?.on ?? chip.on
                 },
@@ -629,8 +632,19 @@ enum PillChromeBuilders {
             label: "Clicks",
             glyph: .sfSymbol(on: "person.2", off: nil),
             statusKind: .branch,
-            statusExample: "Wrapping cloud · All + per-Click",
-            l2Chrome: .multiSelectCloud,
+            // AF41 — the Clicks tile's status summarises the per-Click filter state (parallels its excluded
+            // badge), replacing the placeholder "Wrapping cloud …" render-hint that was leaking to the UI.
+            // Evaluated at build like Direction's `directionWord()`; `streamPillChrome` rebuilds each render.
+            statusExample: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return "No Clicks" }
+                let hidden = chips.filter { !$0.on }.count
+                return hidden == 0 ? "All shown" : "\(hidden) hidden"
+            }(),
+            // AF40 — the drilled Clicks menu renders as the shared caption-tile GRID (like Filter / Styles),
+            // NOT the old wrapping chip cloud. `FloatingToolPill.openBranchL2Chrome` reads this from the
+            // deepest drilled node, so drilling Filters → Clicks lays the All + per-Click tiles out in the grid.
+            l2Chrome: .captionStatus,
             // X20 Option A — badge = excluded Click count when not all selected.
             badge: {
                 let chips = i.clickChips()
@@ -695,9 +709,9 @@ enum PillChromeBuilders {
                     isOn: i.unseenOn,
                     activate: { i.setUnseen(!i.unseenOn()) }
                 ),
-                // AF18 — the per-Click display filter drills to the multiSelectCloud (All + per-Click chips),
-                // trailing the display-filter toggles. FloatingToolPill.openBranchL2Chrome resolves the L2
-                // chrome from the DEEPEST drilled node so this nested cloud still renders as a chip cloud.
+                // AF18/AF40 — the per-Click display filter drills to the caption-tile GRID (All + per-Click
+                // tiles, back cell 0), trailing the display-filter toggles. FloatingToolPill.openBranchL2Chrome
+                // resolves the L2 chrome from the DEEPEST drilled node so this nested branch renders as the grid.
                 clicks,
             ],
             isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() },

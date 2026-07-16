@@ -332,10 +332,10 @@ struct PillL2Row: View {
         let spacing: CGFloat = 6
         let contentWidth = max(0, maxWidth - 20)   // 20 = the .horizontal padding below (10 + 10)
         let columnCount = PillFloat.captionGridColumns(contentWidth: contentWidth, spacing: spacing)
-        // R6 — `.center` so the FIRST-CELL control (back chevron / "Clear") sits CENTRED both axes in its grid cell
-        // rather than pinned top-left with dead space below it (device feedback: R1C1 read empty next to R1C2). The
-        // option tiles are all equal height and fill their slots, so centring is a no-op for them — only the shorter
-        // control cell is re-centred.
+        // R6 — `.center` so the FIRST-CELL control sits CENTRED both axes in its grid cell rather than pinned
+        // top-left with dead space below it (device feedback: R1C1 read empty next to R1C2). AF45 — the "Clear"
+        // control is now a full `PillL2Tile` (disc + label + status), the same height as the option tiles, so
+        // centring is a no-op for it too; only the shorter drilled back-chevron cell is actually re-centred.
         let tracks = Array(
             repeating: GridItem(.flexible(), spacing: spacing, alignment: .center),
             count: columnCount)
@@ -379,23 +379,26 @@ struct PillL2Row: View {
         .accessibilityLabel("Back")
     }
 
-    /// AF23 / 2026-07-15 — the Filters-root "Clear all filters" control, now the grid's FIRST CELL and a TEXT
-    /// label ("Clear") rather than the old circular-arrow icon (which read as "reload" — the founder chose the
-    /// word for zero ambiguity). Fills its cell so it reads as a peer of the option tiles; the capsule hugs
-    /// the word and centres in the cell, sitting on the tiles' glyph line via the grid's `.top` alignment.
+    /// AF45 — the Filters-root "Clear all filters" control is now STRUCTURALLY IDENTICAL to an option tile
+    /// (e.g. Direction in R1C2): it reuses the shared `PillL2Tile`, so it renders a 46pt round icon disc with
+    /// the clear-all glyph (`arrow.counterclockwise`) and the word "Clear" as a LABEL BENEATH the circle, plus
+    /// a "filters" status line that keeps its cell height in lock-step with its neighbours. Reusing the tile
+    /// (rather than hand-rolling a disc) guarantees the diameter, weight, caption and baseline all match the
+    /// option tiles — R1C1 is now a peer of R1C2, superseding round-3's centre-only text pill. The word beneath
+    /// the disc resolves the old "reads as reload" ambiguity that made round-3 drop the icon. The a11y
+    /// identifier is inherited from the node id; the label is restored to the full "Clear all filters".
     private func clearCell(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text("Clear")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(Capsule().fill(.white.opacity(0.12)))
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("toolbar.l2.clearFilters")
-        .accessibilityLabel("Clear all filters")
+        let node = PillNode(
+            id: "clearFilters",
+            kind: .action,
+            label: "Clear",
+            glyph: .sfSymbol(on: "arrow.counterclockwise", off: nil),
+            statusKind: .action,
+            statusExample: "filters",
+            activate: action
+        )
+        return PillL2Tile(node: node, onTap: action)
+            .accessibilityLabel("Clear all filters")
     }
 }
 
