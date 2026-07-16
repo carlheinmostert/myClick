@@ -1893,11 +1893,11 @@ private struct BigPhotoRow: View {
     /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
     let index: Int
     @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer). A SINGLE tap
-    /// PEEKS (select OFF) or MULTI-SELECTS (select ON); the double-tap is registered at HIGHER priority so it is
-    /// never consumed as two single taps.
+    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer) — the only way a tap
+    /// opens a photo. A SINGLE tap toggles the single selection (select OFF) or the multi-selection (select ON);
+    /// the double-tap is registered at HIGHER priority so it is never consumed as two single taps.
     var onFocus: (BlobID) -> Void = { _ in }
-    /// SINGLE-TAP with select mode OFF (item 4) — PEEK this photo (the view raises the peek overlay).
+    /// Raise the peek overlay on this photo. Currently UNROUTED — no tap reaches it (a single tap only selects).
     var onPeek: (BlobID) -> Void = { _ in }
 
     /// Whether this row shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
@@ -1989,11 +1989,11 @@ private struct BigPhotoRow: View {
         // TAP ARBITRATION. SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles
         // selection), so we attach ONLY the single-tap; with no count:2 sibling to arbitrate against, SwiftUI
         // fires it IMMEDIATELY (no double-tap-detection delay) so selecting feels instant. SELECT MODE OFF: attach
-        // the count:2 (Focus) BEFORE count:1 (Peek) pair so the double-tap wins arbitration — SwiftUI resolves the
+        // the count:2 (Focus) BEFORE count:1 (select) pair so the double-tap wins arbitration — SwiftUI resolves the
         // higher-count tap when both are present (the single tap is then deliberately delayed to disambiguate).
         .modifier(StreamCellTapGesture(
             selectMode: model.selectMode,
-            onSingleTap: { model.selectMode ? model.toggleSelection(entry.id) : onPeek(entry.id) },
+            onSingleTap: { model.selectMode ? model.toggleSelection(entry.id) : model.select(entry.id) },
             onDoubleTap: { onFocus(entry.id) }))
         .onAppear {
             // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
@@ -2098,9 +2098,10 @@ private struct ClusterBlock: View {
     /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:rung:)` exactly (spine ⇄ block lock-step).
     let feedWidth: CGFloat
     @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo.
+    /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo — the only way
+    /// a tap opens a photo.
     var onFocus: (BlobID) -> Void = { _ in }
-    /// SINGLE-TAP a thumbnail with select mode OFF (item 4) — PEEK it (the view raises the peek overlay).
+    /// Raise the peek overlay on this thumbnail. Currently UNROUTED — no tap reaches it (a single tap only selects).
     var onPeek: (BlobID) -> Void = { _ in }
 
     /// The grid cell size — rides the CONTINUOUS pinch position (Item 3 — the single size axis), NOT the snapped
@@ -2196,10 +2197,10 @@ private struct ClusterBlock: View {
         .reportsCellFrame(p.id)
         // TAP ARBITRATION (see `StreamCellTapGesture`). SELECT MODE ON: only the single-tap is attached, so it
         // fires IMMEDIATELY (no double-tap-detection delay) — selecting feels instant. SELECT MODE OFF: count:2
-        // (Focus) before count:1 (Peek) so the double-tap wins arbitration.
+        // (Focus) before count:1 (select) so the double-tap wins arbitration.
         .modifier(StreamCellTapGesture(
             selectMode: model.selectMode,
-            onSingleTap: { model.selectMode ? model.toggleSelection(p.id) : onPeek(p.id) },
+            onSingleTap: { model.selectMode ? model.toggleSelection(p.id) : model.select(p.id) },
             onDoubleTap: { onFocus(p.id) }))
     }
 
@@ -2212,9 +2213,12 @@ private struct ClusterBlock: View {
 // MARK: - StreamCellTapGesture — the select-aware tap arbitration for a Stream cell (instant select tap)
 //
 // A photo cell wants two tap behaviours that arbitrate differently depending on select mode:
-//   - SELECT MODE OFF: a single tap PEEKS, a double tap falls into FOCUS. Both are present, so SwiftUI must
-//     wait out the double-tap window before firing the single tap (the unavoidable disambiguation delay) — that
-//     is correct here, peek-vs-focus genuinely needs it.
+//   - SELECT MODE OFF: a single tap TOGGLES the single selection, a double tap selects AND falls into FOCUS. Both
+//     are present, so SwiftUI must wait out the double-tap window before firing the single tap. The collection
+//     grid drops its `require(toFail:)` to kill exactly that delay, but SwiftUI has no equivalent — it offers no
+//     way to keep a count:2 recognizer AND fire count:1 eagerly — so this path keeps it. The VERBS are identical
+//     either way (only the timing differs), and `useGridFeed` is false only in states where `model.visible` is
+//     empty, so no photo cell ever renders here to feel the delay.
 //   - SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles selection). So we
 //     attach ONLY the single-tap. With no count:2 sibling to arbitrate against, SwiftUI fires it IMMEDIATELY,
 //     and selecting feels instant — no phantom double-tap delay on every pick.

@@ -65,6 +65,21 @@ final class StreamGridViewTests: XCTestCase {
     /// A tiny reference box so a value-typed closure capture can record routed ids the test reads back.
     private final class Box { var ids: [BlobID] = [] }
 
+    /// A coordinator wired the way `StreamView` wires it in production — `onFocus` is the real `enterPeek` verb,
+    /// i.e. `model.peek`, the call that force-sets `selectedID` and raises the 1-up. The double-tap ORDERING tests
+    /// need that real verb: a capturing stub records the routing but never opens a peek, so it could not exercise
+    /// the guard that keeps tap-2 off an open 1-up.
+    private func makePeekingCoordinator(_ model: StreamViewModel) -> StreamGridView.Coordinator {
+        let coordinator = StreamGridView.Coordinator(model: model,
+                                                     onPeek: { model.peek($0) },
+                                                     onFocus: { model.peek($0) })
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800),
+                                  collectionViewLayout: UICollectionViewFlowLayout())
+        coordinator.makeDataSource(for: cv)
+        coordinator.apply(model.visible, animatingDifferences: false)
+        return coordinator
+    }
+
     // MARK: Snapshot built from model.visible
 
     func test_snapshot_itemsMatchVisibleOrder() async throws {
@@ -416,12 +431,13 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}
     }
 
-    // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
+    // MARK: Tap routing — single tap = select, double-tap = select AND open, both gated on select mode
 
-    /// The CORE routing contract (peek/Focus re-host): with SELECT OFF a single tap on a cell PEEKS that photo
-    /// (raises the existing overlay via `onPeek`) and does NOT Focus, while a double-tap falls into Focus on that
-    /// photo via `onFocus`. The two are independent verbs over the same id.
-    func test_singleTapPeeks_doubleTapFocuses_selectOff() async throws {
+    /// The CORE routing contract: with SELECT OFF a single tap on a cell TOGGLES that photo's single selection and
+    /// NEVER opens it — the ONLY verb that opens a photo is the double tap, through `onFocus`. The lit border is
+    /// "last TAPPED", not "last opened". (That the double tap also SELECTS what it opens is `peek`'s force-set, so
+    /// it is pinned by the two ordering tests below, which run the real verb rather than a capturing stub.)
+    func test_singleTapSelects_doubleTapRoutesToFocus_selectOff() async throws {
         let click = UUID()
         let now = Date()
         let a = entry(UUID(), click: click, at: now)
@@ -430,15 +446,135 @@ final class StreamGridViewTests: XCTestCase {
         model.setSelectMode(false)
         let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
 
-        // SINGLE TAP on `a` -> PEEK a, no Focus.
+        // SINGLE TAP on `a` -> SELECT a. It must NOT open: no Focus, no peek, no 1-up.
         coordinator.routeSingleTap(a.id)
-        XCTAssertEqual(peeked.ids, [a.id], "a single tap (select off) peeks the tapped photo")
+        XCTAssertEqual(model.selectedID, a.id, "a single tap (select off) selects the tapped photo")
         XCTAssertTrue(focused.ids.isEmpty, "a single tap does NOT Focus")
+        XCTAssertTrue(peeked.ids.isEmpty, "a single tap does NOT peek")
+        XCTAssertNil(model.peekedID, "a single tap NEVER raises the 1-up")
 
-        // DOUBLE-TAP on `b` -> FOCUS b, no extra peek.
+        // DOUBLE-TAP on `b` -> the Focus verb, and only that verb.
         coordinator.routeDoubleTap(b.id)
         XCTAssertEqual(focused.ids, [b.id], "a double-tap (select off) falls into Focus on the tapped photo")
-        XCTAssertEqual(peeked.ids, [a.id], "the double-tap added no peek")
+        XCTAssertTrue(peeked.ids.isEmpty, "the double-tap routes through onFocus, not onPeek")
+    }
+
+    /// A single tap TOGGLES: tapping the already-lit cell clears the selection outright rather than re-opening it
+    /// (Carl: "which is fine"). This is the half of the contract that makes the border "last TAPPED" — under the
+    /// old "last OPENED" meaning a tap on the lit cell re-peeked it and the border never went out.
+    func test_singleTap_onSelectedCell_deselects_selectOff() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(false)
+        let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
+
+        // Tap `a` (lights), then tap `a` again WELL outside the double-tap window -> the border goes out.
+        coordinator.routeSingleTap(a.id, at: 100)
+        XCTAssertEqual(model.selectedID, a.id)
+        coordinator.routeSingleTap(a.id, at: 105)
+        XCTAssertNil(model.selectedID, "a tap on the lit cell clears the selection — nothing selected is fine")
+
+        // Tapping a DIFFERENT cell moves the border rather than clearing it.
+        coordinator.routeSingleTap(a.id, at: 110)
+        coordinator.routeSingleTap(b.id, at: 115)
+        XCTAssertEqual(model.selectedID, b.id, "a tap on another cell moves the selection to it")
+
+        XCTAssertTrue(focused.ids.isEmpty, "no single tap ever Focuses")
+        XCTAssertTrue(peeked.ids.isEmpty, "no single tap ever peeks")
+        XCTAssertNil(model.peekedID, "no single tap ever raises the 1-up")
+    }
+
+    /// THE DOUBLE-TAP ORDERING CONTRACT, order A — UIKit delivers tap-2's SINGLE-tap action BEFORE the double-tap
+    /// action. Dropping the single tap's `require(toFail:)` (the ~250ms latency on every tap in the grid) means a
+    /// double tap now delivers `tap1, tap2, double`, and UIKit does NOT contractually order tap-2's single-tap
+    /// action against the double-tap one. In THIS order tap-2's toggle runs first and clears the selection; the
+    /// double-tap's `peek()` must then force it back, so the photo the 1-up shows is the selected one. The
+    /// intervening nil never paints — both land in the same runloop turn, which SwiftUI coalesces into one render.
+    func test_doubleTap_singleTapActionFirst_endsSelectedAndOpen() async throws {
+        let click = UUID()
+        let a = entry(UUID(), click: click, at: Date())
+        let model = await loadedModel([a])
+        model.setSelectMode(false)
+        let coordinator = makePeekingCoordinator(model)
+
+        coordinator.routeSingleTap(a.id, at: 100)            // tap 1 — selects
+        XCTAssertEqual(model.selectedID, a.id)
+        coordinator.routeSingleTap(a.id, at: 100.15)         // tap 2 — toggles back off (inside the window)
+        XCTAssertNil(model.selectedID, "precondition: tap-2's toggle clears before the double-tap action lands")
+        coordinator.routeDoubleTap(a.id)                     // the double-tap action — re-selects AND opens
+
+        XCTAssertEqual(model.selectedID, a.id, "the double tap ends SELECTED even when tap-2's toggle ran first")
+        XCTAssertEqual(model.peekedID, a.id, "the double tap ends OPEN on the tapped photo")
+    }
+
+    /// THE DOUBLE-TAP ORDERING CONTRACT, order B — UIKit delivers the DOUBLE-tap action BEFORE tap-2's single-tap
+    /// action. Here `peek()` has already selected + opened the photo when tap-2's toggle arrives; left unguarded it
+    /// would clear the selection out from under the open 1-up. `model.select`'s peek guard ("the grid selection
+    /// doesn't move while the 1-up is up" — the `selectMode` didSet's twin) is what makes tap-2 bail.
+    func test_doubleTap_doubleTapActionFirst_tapTwoDoesNotClearSelection() async throws {
+        let click = UUID()
+        let a = entry(UUID(), click: click, at: Date())
+        let model = await loadedModel([a])
+        model.setSelectMode(false)
+        let coordinator = makePeekingCoordinator(model)
+
+        coordinator.routeSingleTap(a.id, at: 100)            // tap 1 — selects
+        coordinator.routeDoubleTap(a.id)                     // the double-tap action lands FIRST — selects + opens
+        XCTAssertEqual(model.peekedID, a.id, "precondition: the 1-up is open before tap-2's toggle arrives")
+        coordinator.routeSingleTap(a.id, at: 100.15)         // tap 2 — must bail on the peek guard
+
+        XCTAssertEqual(model.selectedID, a.id, "tap-2 must not clear the selection out from under the open 1-up")
+        XCTAssertEqual(model.peekedID, a.id, "tap-2 must not disturb the open 1-up")
+    }
+
+    /// THE PEEK GUARD, standing on its own: while the 1-up is up, a single tap cannot move the grid selection at
+    /// all — not even onto a DIFFERENT photo. `peek()` owns the anchor for as long as it is open (it force-sets the
+    /// id itself, so it is never fighting its own guard).
+    func test_selectIsInertWhileTheOneUpIsOpen() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(false)
+        let (coordinator, _, _) = makeRoutingCoordinator(model)
+
+        model.peek(a.id)
+        XCTAssertEqual(model.selectedID, a.id, "precondition: peek force-sets the anchor")
+        coordinator.routeSingleTap(b.id, at: 100)
+        XCTAssertEqual(model.selectedID, a.id, "a tap on another cell must not move the selection mid-peek")
+
+        // Close the 1-up and the toggle is live again.
+        model.endPeek()
+        coordinator.routeSingleTap(b.id, at: 105)
+        XCTAssertEqual(model.selectedID, b.id, "the toggle resumes once the 1-up is down")
+    }
+
+    /// THE HAPTIC WINDOW that keeps a double tap to exactly TWO buzzes. Tap-1's select buzz has already fired by
+    /// the time a second tap exists, and `peek()` adds the open buzz, so tap-2's toggle must be silent. The peek
+    /// guard covers the delivery order where the double-tap action lands first; this window covers the other one,
+    /// where tap-2's toggle runs BEFORE the peek exists and nothing else can distinguish it from a deliberate
+    /// deselect tap. Pin both sides of the rule — silence is only ever the same cell, only ever inside the window.
+    func test_doubleTapHapticWindow_silencesOnlyTapTwoOfADoubleTap() {
+        typealias Coordinator = StreamGridView.Coordinator
+        let a = UUID()
+        let b = UUID()
+
+        XCTAssertFalse(Coordinator.isSecondTap(of: nil, id: a, at: 100),
+                       "the very first tap has no predecessor — it buzzes")
+        XCTAssertTrue(Coordinator.isSecondTap(of: (id: a, at: 100), id: a, at: 100.15),
+                      "a quick second tap on the SAME cell is tap-2 of a double tap — it must not buzz")
+        // The window is measured tap-UP to tap-UP while UIKit's ~0.3s double-tap interval is tap-UP to tap-DOWN, so
+        // tap-2's own hold time lands on top of it. An unhurried double tap must still resolve as silent.
+        XCTAssertTrue(Coordinator.isSecondTap(of: (id: a, at: 100), id: a, at: 100.35),
+                      "an unhurried double tap still resolves as tap-2 — the window allows for tap-2's hold time")
+        XCTAssertFalse(Coordinator.isSecondTap(of: (id: a, at: 100), id: b, at: 100.15),
+                       "a quick tap on ANOTHER cell is a tap in its own right — it buzzes")
+        XCTAssertFalse(Coordinator.isSecondTap(of: (id: a, at: 100), id: a, at: 101),
+                       "a re-tap long after is a deliberate deselect, not tap-2 — it buzzes")
     }
 
     /// THE SELECT-MODE GATE on peek/Focus: with SELECT ON a single tap now TOGGLES selection (NOT peek), and a

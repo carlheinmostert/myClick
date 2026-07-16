@@ -2104,9 +2104,19 @@ final class StreamViewModel: ObservableObject {
 
     func isHidden(_ click: ClickID) -> Bool { hiddenClicks.contains(click) }
 
-    func select(_ id: BlobID) {
-        selectedID = id
-        Haptics.tap()
+    /// SINGLE-SELECT a photo — the select-OFF single tap. TOGGLES: a tap on an unselected photo lights its border,
+    /// a tap on the already-lit one clears the selection. The lit border means "last TAPPED"; opening the 1-up is
+    /// the DOUBLE tap's job (`peek`), never this verb's.
+    ///
+    /// COHERENCE (the `selectMode` didSet's twin): the grid selection never moves while the 1-up is up. `peek()`
+    /// owns `selectedID` for as long as it is open — it force-sets the id directly, bypassing this guard — so a tap
+    /// arriving mid-peek must not clear the very photo the 1-up is showing. That guard is also what makes a double
+    /// tap resolve correctly when UIKit delivers the double-tap action BEFORE tap-2's single-tap action: tap-2's
+    /// toggle bails here. `silent` covers the opposite delivery order — see the Coordinator's `routeSingleTap`.
+    func select(_ id: BlobID, silent: Bool = false) {
+        guard peekedID == nil else { return }
+        selectedID = (selectedID == id) ? nil : id
+        if !silent { Haptics.tap() }
     }
 
     // MARK: Direction cycle (item 5 — the tri-state button)

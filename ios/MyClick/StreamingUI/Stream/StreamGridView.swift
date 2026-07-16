@@ -24,13 +24,13 @@ import QuartzCore
 //      <=1024px bitmap, this is pure frame math + GPU rescale, NO re-decode. On lift-off it settles to the
 //      nearest rung with the wave's easing.
 //
-// PEEK / FOCUS / GATE (this slice): the grid's gestures now drive the SAME model verbs the eager grid uses — a
-// SINGLE TAP (select OFF) peeks via `onPeek` (the existing `StreamPeekOverlay`); a DOUBLE-TAP falls straight into
-// Focus via `onFocus` (a second `UITapGestureRecognizer` with `require(toFail:)` the single tap — clean UIKit
-// arbitration, no `.simultaneousGesture` starvation); and a SPREAD PAST THE FEED FLOOR crosses the guarded gate
-// (`FocusHandoff.streamPinch`) into Focus with the boundary haptic. The per-cell HEART keeps its own tap (the
-// single-tap recognizer yields over a `UIControl`); select mode suppresses peek/Focus (tap=select is the Select
-// slice's job). STILL OUT (later slices): select-paint wiring / the spine.
+// SELECT / FOCUS / GATE (this slice): the grid's gestures drive the SAME model verbs the eager grid uses — a
+// SINGLE TAP (select OFF) TOGGLES the single selection via `model.select`, so the lit border reads "last TAPPED"
+// and a single tap NEVER opens a photo; a DOUBLE-TAP selects AND falls into Focus via `onFocus` (a second
+// `UITapGestureRecognizer`, no failure requirement — see the tap-routing block in `makeUIView`); and a SPREAD PAST
+// THE FEED FLOOR crosses the guarded gate (`FocusHandoff.streamPinch`) into Focus with the boundary haptic. The
+// per-cell HEART keeps its own tap (the single-tap recognizer yields over a `UIControl`); select mode swaps the
+// single-tap verb for the multi-selection toggle. STILL OUT (later slices): select-paint wiring / the spine.
 //
 // PRIVACY — a pure on-device render surface. It reads the SAME in-memory decrypt supply the eager grid reads
 // (`StreamViewModel`); it never touches the protocol, an RPC, Supabase, or any persistence schema. Raw frames of
@@ -40,11 +40,13 @@ struct StreamGridView: UIViewRepresentable {
     /// to `model.visible` (or the zoom) re-runs `updateUIView`, which re-applies the snapshot + the layout scalar.
     @ObservedObject var model: StreamViewModel
 
-    /// SINGLE-TAP with select mode OFF — PEEK this photo (raises the existing `StreamPeekOverlay`). Also the
-    /// gate's Focus-crossing target id source. `StreamView` passes its real `enterPeek(on:)`.
+    /// Raise the 1-up on this photo as a plain PEEK (not a Focus fall-through). Currently UNROUTED — no grid
+    /// gesture reaches it, because a single tap only toggles the selection and the double tap goes to `onFocus`.
+    /// `StreamView` passes its real `enterPeek(on:)`.
     var onPeek: (BlobID) -> Void = { _ in }
     /// DOUBLE-TAP (or a spread past the Feed floor) — open the unified 1-up viewer on this photo (raises
-    /// `StreamPeekOverlay`). `StreamView` passes its real `enterPeek(on:)`.
+    /// `StreamPeekOverlay`). The ONLY way a grid gesture opens a photo. `StreamView` passes its real
+    /// `enterPeek(on:)`.
     var onFocus: (BlobID) -> Void = { _ in }
 
     // MARK: Diffable section / item
@@ -113,15 +115,18 @@ struct StreamGridView: UIViewRepresentable {
         pinch.delegate = context.coordinator
         collectionView.addGestureRecognizer(pinch)
 
-        // TAP ROUTING (peek / Focus re-host). Two `UITapGestureRecognizer`s, clean UIKit arbitration:
-        //   - DOUBLE-TAP (count: 2) -> Focus directly on the tapped cell (Carl's locked rule).
-        //   - SINGLE-TAP (count: 1) -> PEEK the tapped cell (select OFF), or SELECT it (select ON). It is told to
-        //     `require(toFail:)` the double-tap so a quick second tap resolves to Focus, never a stray peek-then-
-        //     Focus. This replaces SwiftUI's `.simultaneousGesture`, which the scroll/pinch kept STARVING — a
-        //     UIKit recognizer with a `require(toFail:)` ordering arbitrates deterministically here.
+        // TAP ROUTING (select / Focus re-host). Two `UITapGestureRecognizer`s:
+        //   - DOUBLE-TAP (count: 2) -> select the cell AND fall into Focus on it (Carl's locked rule: the double
+        //     tap is the ONLY way a grid gesture opens a photo).
+        //   - SINGLE-TAP (count: 1) -> TOGGLE the tapped cell's SINGLE selection (select OFF), or its multi-
+        //     selection membership (select ON). It carries NO `require(toFail:)` on the double-tap: both taps route
+        //     to the SAME surface (the grid, never an overlay), so holding every single tap for the ~250ms it takes
+        //     to rule out a second tap bought nothing and taxed every tap in the grid with that delay. Without the
+        //     edge a double tap delivers `tap1, tap2, double`, and the extra tap-2 delivery is absorbed downstream
+        //     (`routeSingleTap`) rather than by the recognizer graph — see there for why that is order-safe.
         // The per-cell HEART Button hosts its own SwiftUI tap inside the cell's `UIHostingConfiguration`; the
         // single-tap recognizer's delegate (`gestureRecognizer(_:shouldReceive:)`) bails over the heart so the
-        // heart keeps consuming its own tap (it must not peek/Focus when you tap the favourite).
+        // heart keeps consuming its own tap (it must not select/Focus when you tap the favourite).
         let doubleTap = UITapGestureRecognizer(target: context.coordinator,
                                                action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -131,7 +136,6 @@ struct StreamGridView: UIViewRepresentable {
         let singleTap = UITapGestureRecognizer(target: context.coordinator,
                                                action: #selector(Coordinator.handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
-        singleTap.require(toFail: doubleTap)
         singleTap.delegate = context.coordinator
         collectionView.addGestureRecognizer(singleTap)
         context.coordinator.heartTap = singleTap
@@ -1646,36 +1650,73 @@ struct StreamGridView: UIViewRepresentable {
         /// to receive everywhere; only the single tap must yield to the per-cell heart Button).
         weak var heartTap: UITapGestureRecognizer?
 
-        /// SINGLE TAP on a cell. SELECT OFF -> PEEK that photo (raise the existing `StreamPeekOverlay` via the
-        /// `onPeek` closure — the SAME overlay the eager grid uses); it does NOT select. SELECT ON -> TOGGLE that
-        /// photo's membership in the multi-selection (`model.toggleSelection`) — NOT peek; the cell's lit border +
-        /// checkmark (already driven off `model.isSelected`) flips reactively. A tap in a gap (no cell under the
-        /// point) is ignored. The `require(toFail:)` on the double-tap means this only fires once the system has
-        /// ruled out a second tap, so a double-tap never first flashes a peek/select.
+        /// How long after a single tap a second tap on the SAME cell is read as tap-2 of a double tap and toggles
+        /// SILENTLY. Deliberately looser than UIKit's ~0.3s double-tap interval: that interval is measured tap-1-UP
+        /// to tap-2-DOWN, whereas what we compare is tap-1-UP to tap-2-UP, so an unhurried double tap's second
+        /// action can land well past 0.3s. Erring loose costs at worst ONE missing buzz on a deliberate re-tap of
+        /// the same cell inside the window; erring tight would put a spurious third buzz on an ordinary double tap.
+        private static let doubleTapHapticWindow: TimeInterval = 0.4
+
+        /// The id + time of the last single tap that reached the single-select toggle. The only signal available
+        /// for spotting tap-2 of a double tap before the double-tap action has fired (see `routeSingleTap`).
+        private var lastSingleTap: (id: BlobID, at: TimeInterval)?
+
+        /// Whether a single tap on `id` at `now` is tap-2 of a double tap — the SAME cell tapped again inside the
+        /// window. PURE (the previous tap is passed in) so the window rule is unit-testable without a live
+        /// recognizer. Drives the HAPTIC only; see `routeSingleTap` for why it must never decide state.
+        static func isSecondTap(of previous: (id: BlobID, at: TimeInterval)?,
+                                id: BlobID, at now: TimeInterval) -> Bool {
+            guard let previous, previous.id == id else { return false }
+            return now - previous.at < doubleTapHapticWindow
+        }
+
+        /// SINGLE TAP on a cell. SELECT OFF -> TOGGLE that photo's SINGLE selection (`model.select`): a tap lights
+        /// an unselected cell's border, a tap on the lit one clears it. It does NOT open the photo — only the
+        /// double tap does. SELECT ON -> TOGGLE that photo's membership in the multi-selection
+        /// (`model.toggleSelection`); the cell's lit border + checkmark (already driven off `model.isSelected`)
+        /// flips reactively. A tap in a gap (no cell under the point) is ignored. With no `require(toFail:)` on the
+        /// double-tap this fires the instant a finger lifts, including for tap-2 of a double tap — `routeSingleTap`
+        /// absorbs that delivery.
         @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
             guard let id = cellID(under: recognizer) else { return }
             routeSingleTap(id)
         }
 
-        /// DOUBLE-TAP a cell -> Focus DIRECTLY on it (Carl's locked rule: a grid double-tap falls straight into
-        /// Focus, bypassing peek). Opens the unified 1-up overlay via the `onFocus` closure. Suppressed in
-        /// select mode (locked UX — a tap there only ever toggles selection, never opens Focus), matching the eager
-        /// grid's `StreamCellTapGesture`, which attaches no count:2 recognizer when select is on.
+        /// DOUBLE-TAP a cell -> Focus DIRECTLY on it (Carl's locked rule: the double tap is the only way a grid
+        /// gesture opens a photo). Opens the unified 1-up overlay via the `onFocus` closure, which selects the id
+        /// on the way through (`model.peek` force-sets `selectedID`). Suppressed in select mode (locked UX — a tap
+        /// there only ever toggles selection, never opens Focus), matching the eager grid's `StreamCellTapGesture`,
+        /// which attaches no count:2 recognizer when select is on.
         @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
             guard !model.selectMode else { return }
             guard let id = cellID(under: recognizer) else { return }
             routeDoubleTap(id)
         }
 
-        /// PURE single-tap routing (unit-tested): SELECT ON -> TOGGLE the id in the multi-selection
-        /// (`model.toggleSelection`, NOT peek); SELECT OFF -> PEEK the id through `onPeek`. Split from the recognizer
-        /// so the select-vs-peek branch is testable without a live `UITapGestureRecognizer` + hit-test.
-        func routeSingleTap(_ id: BlobID) {
+        /// Single-tap routing, split from the recognizer so the branch is testable without a live
+        /// `UITapGestureRecognizer` + hit-test (`at` is injectable for the same reason). SELECT ON -> TOGGLE the id
+        /// in the multi-selection (`model.toggleSelection`). SELECT OFF -> TOGGLE the SINGLE selection
+        /// (`model.select`); it never opens the 1-up.
+        ///
+        /// HAPTICS ACROSS A DOUBLE TAP. With no `require(toFail:)` edge UIKit delivers `tap1, tap2, double`, and it
+        /// does NOT contractually order tap-2's single-tap action against the double-tap action. A double tap must
+        /// buzz exactly twice: tap-1's select buzz is irreducible (it fired before a second tap existed) and
+        /// `peek()` adds the open buzz, so tap-2's is the one that has to go — under BOTH orders.
+        ///   - DOUBLE first: `model.select`'s peek guard makes tap-2 bail whole, state and buzz together.
+        ///   - SINGLE first: the guard cannot help (no peek is open yet), so we spot tap-2 here — a second tap on
+        ///     the SAME id inside `doubleTapHapticWindow` — and toggle it SILENTLY.
+        /// It still TOGGLES: the window is a haptic heuristic and must never decide state, so a mis-window costs a
+        /// buzz, never a wrong border. The transient it leaves in that order (tap-2 clears the selection, then
+        /// `peek()` re-sets it) never paints — both land in the SAME runloop turn, so SwiftUI coalesces them into
+        /// one render.
+        func routeSingleTap(_ id: BlobID, at now: TimeInterval = CACurrentMediaTime()) {
             if model.selectMode {
                 model.toggleSelection(id)
-            } else {
-                onPeek(id)
+                return
             }
+            let silent = Self.isSecondTap(of: lastSingleTap, id: id, at: now)
+            lastSingleTap = (id, now)
+            model.select(id, silent: silent)
         }
 
         /// PURE double-tap routing (unit-tested): suppressed in select mode (locked UX), else falls into Focus on
