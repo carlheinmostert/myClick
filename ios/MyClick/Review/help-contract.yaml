@@ -53,6 +53,21 @@ implemented:
       - ios/MyClick/Review/PhotoLibrarySaver.swift
       tests:
       - ios/MyClickTests/PhotoLibrarySaverTests.swift
+  - id: recognised-match-score
+    statement: On the Light Table, a recognised face's marker shows the match score (0 to 1) and a plain strength word after the person's name, and tapping it opens a short explanation of what the number means.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableFrame.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableFrameTests.swift
   honest_limits:
   - Publishing cannot retract copies already delivered to another person's Photos.
   failures: []

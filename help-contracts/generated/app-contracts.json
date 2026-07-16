@@ -302,6 +302,19 @@
           "statement": "Captured and imported items appear in a persistent Light Table backed by encrypted pocket storage."
         },
         {
+          "hash": "316c0eae9d0f76b533f9bdc4b5f505abbe9e995c83c1162661ca3231993597dc",
+          "id": "recognised-match-score",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "On the Light Table, a recognised face's marker shows the match score (0 to 1) and a plain strength word after the person's name, and tapping it opens a short explanation of what the number means."
+        },
+        {
           "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
           "id": "undo-and-burn",
           "load_bearing": true,

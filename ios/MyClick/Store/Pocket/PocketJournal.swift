@@ -59,6 +59,17 @@ struct FaceRecord: Codable, Equatable {
     /// publish MUST re-obscure these (Layer-2 distribution consent is hard — no person id to clear). OPTIONAL
     /// (`nil` = false) so legacy sidecars decode cleanly via `decodeIfPresent`.
     var editorialReveal: Bool? = nil
+
+    /// DEV DIAGNOSTIC (AI4): the cosine match score this recognised face matched at, so a developer build can
+    /// show it after the name on the Light Table marker (e.g. "mary anne (0.46)") and it survives reopen. The
+    /// bridge persists it only for a match (nil for a stranger / manual blur / head fallback), the same
+    /// idiom as `name`/`personID`. OPTIONAL/defaulted nil — the SAME shape those fields use — so legacy
+    /// sidecars written before this field decode cleanly via synthesized `decodeIfPresent` (a missing key is
+    /// a pre-AI4 record with no stored score, drawn as the name alone). Privacy-inert review-UX telemetry: a
+    /// single cosine float, no name, no biometric vector; it rides inside the already-encrypted per-item
+    /// sidecar, crosses no device boundary, and is never written into the saved photo (the caption reading it
+    /// is a dev-only SwiftUI overlay).
+    var similarity: Double? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record

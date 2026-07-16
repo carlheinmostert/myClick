@@ -110,7 +110,10 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 shape: "rect",
                 name: identified ? track.personName : nil,
                 personID: identified ? track.personID : nil,
-                editorialReveal: editorial ? true : nil)
+                editorialReveal: editorial ? true : nil,
+                // AI4 dev diagnostic: the track observation's cosine on this frame, match-gated like the name,
+                // so a video marker shows the score after the name in a developer build.
+                similarity: identified ? obs.similarity : nil)
         }
     }
 
