@@ -135,7 +135,11 @@ begin
     return query
         select
             m.account_id                                                             as account_id,
-            case when u.email_confirmed_at is not null then u.email else null end     as verified_email,
+            -- `auth.users.email` is `character varying`, but this function declares `verified_email text`,
+            -- and plpgsql type-checks RETURN QUERY strictly: without the cast EVERY authorized call raises
+            -- "structure of query does not match function result type". The refusal gates raise BEFORE this
+            -- query, so the refusal cases stay green while the allow path is dead — cast, don't drop it.
+            case when u.email_confirmed_at is not null then u.email::text else null end as verified_email,
             encode(m.member_name_ciphertext, 'base64')                               as member_name_ciphertext,
             m.member_name_version                                                    as member_name_version,
             (
