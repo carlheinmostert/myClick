@@ -777,9 +777,9 @@
       "summary": "One person equals one account. Roles live on memberships inside Clicks, not as separate logins.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "myClick uses an **account-as-principal** model: one human, one account. Always.\n\nThat account can wear different hats in different Clicks:\n\n- Biometrically enrolled in a family Click (your face is on the roster).\n- Authenticated-only in a class Click (you manage a child's membership without enrolling your own face).\n- Admin + photographer in a school marketing Click without being on the recognition roster yourself.\n\nSchools often use a shared Apple ID pattern for an institutional account (for example a marketing mailbox). That is still one account principal — treat shared credentials with the same care you would any school system login.\n\nYou do not create a separate \"parent account\" and \"school account\" as different product types. You join or create Clicks; membership attributes do the rest.",
-      "bodyHtml": "<p data-help-block-id=\"b-13d504ba6878\" data-help-content-hash=\"8b80e6cd90f0a6e9c0f1968eeda894a9b3d020ffcf913839248200b7a69611d7\">myClick uses an <strong>account-as-principal</strong> model: one human, one account. Always.</p>\n<p data-help-block-id=\"b-00f035861c15\" data-help-content-hash=\"4545c154920e6709a63f8a890d393394d4a8ee4393eb81bf6f117ea0807a6855\">That account can wear different hats in different <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>:</p>\n<ul>\n<li data-help-block-id=\"b-ff4a2f1d4c37\" data-help-content-hash=\"27ebf37fd81dc7ea17c4f0840736d3438c70741402ae0f7aa35f5097962e1db6\">Biometrically enrolled in a family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (your face is on the roster).</li>\n<li data-help-block-id=\"b-8e7393f27679\" data-help-content-hash=\"ef33d75a8af05a75fc3d1ab4c7fc111558b4bbc388009b1f7395b3b606cacfcb\">Authenticated-only in a class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (you manage a child&#x27;s membership without <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolling</span> your own face).</li>\n<li data-help-block-id=\"b-79bf7f0335cf\" data-help-content-hash=\"4936e245352da0129b0f9fd803b6f5e0d7dd398f39199c219991ce007839d00f\">Admin + <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> in a school marketing <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> without being on the recognition roster yourself.</li>\n</ul>\n<p data-help-block-id=\"b-143db4ce3c8d\" data-help-content-hash=\"88582bb7f988d5cc8a2641abe5b0a8cd817c974c696bfcdf7f61a1c2c2ec8123\">Schools often use a shared Apple ID pattern for an institutional account (for example a marketing mailbox). That is still one account principal — treat shared credentials with the same care you would any school system login.</p>\n<p data-help-block-id=\"b-17bdcf20fdd9\" data-help-content-hash=\"17820e787c866045b748d3e6c8cfa150f0d2ed38ed60b8ba60bc872edbbfd1c0\">You do not create a separate &quot;parent account&quot; and &quot;school account&quot; as different product types. You join or create <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>; membership attributes do the rest.</p>",
-      "contentHash": "ef1da41a6fa94efa289fc8095b1754769d6763308457be8403fb8ad5126d1cbb",
+      "bodyMarkdown": "myClick uses an **account-as-principal** model: one human, one account. Always.\n\nThat account can wear different hats in different Clicks:\n\n- Enrolled in your Family Click — your face is on the roster.\n- A member of an Organisation who opted a child in, without enrolling your own face.\n- An admin and photographer in an Organisation, without being on the recognition roster yourself.\n\nSchools often use a shared Apple ID pattern for an institutional account (for example a marketing mailbox). That is still one account principal — treat shared credentials with the same care you would any school system login.\n\nYou do not create a separate \"parent account\" and \"school account\" as different product types. You join or create Clicks; membership attributes do the rest.",
+      "bodyHtml": "<p data-help-block-id=\"b-13d504ba6878\" data-help-content-hash=\"8b80e6cd90f0a6e9c0f1968eeda894a9b3d020ffcf913839248200b7a69611d7\">myClick uses an <strong>account-as-principal</strong> model: one human, one account. Always.</p>\n<p data-help-block-id=\"b-00f035861c15\" data-help-content-hash=\"4545c154920e6709a63f8a890d393394d4a8ee4393eb81bf6f117ea0807a6855\">That account can wear different hats in different <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>:</p>\n<ul>\n<li data-help-block-id=\"b-ff4a2f1d4c37\" data-help-content-hash=\"625c7d5fa185239c67e70e8b469c3c61b2509063f8ff0bda842be77b3ac80f88\">Enrolled in your Family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> — your face is on the roster.</li>\n<li data-help-block-id=\"b-ac3c1588206f\" data-help-content-hash=\"45b1f7d9af56499029577e60a00dc8c17de47dd3566d50a37a706c6224c43a55\">A member of an Organisation who opted a child in, without <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolling</span> your own face.</li>\n<li data-help-block-id=\"b-79bf7f0335cf\" data-help-content-hash=\"9fea60f138ecd06af55fee52c146fc35e89fc06892df304dec089a2495f6299b\">An admin and <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> in an Organisation, without being on the recognition roster yourself.</li>\n</ul>\n<p data-help-block-id=\"b-143db4ce3c8d\" data-help-content-hash=\"88582bb7f988d5cc8a2641abe5b0a8cd817c974c696bfcdf7f61a1c2c2ec8123\">Schools often use a shared Apple ID pattern for an institutional account (for example a marketing mailbox). That is still one account principal — treat shared credentials with the same care you would any school system login.</p>\n<p data-help-block-id=\"b-17bdcf20fdd9\" data-help-content-hash=\"17820e787c866045b748d3e6c8cfa150f0d2ed38ed60b8ba60bc872edbbfd1c0\">You do not create a separate &quot;parent account&quot; and &quot;school account&quot; as different product types. You join or create <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>; membership attributes do the rest.</p>",
+      "contentHash": "4670c14bd4d1a6b58a512b0162858efc598bf85ea4531bc35e701c936d2d11dd",
       "blocks": [
         {
           "id": "b-13d504ba6878",
@@ -794,17 +794,17 @@
         {
           "id": "b-ff4a2f1d4c37",
           "tag": "li",
-          "contentHash": "27ebf37fd81dc7ea17c4f0840736d3438c70741402ae0f7aa35f5097962e1db6"
+          "contentHash": "625c7d5fa185239c67e70e8b469c3c61b2509063f8ff0bda842be77b3ac80f88"
         },
         {
-          "id": "b-8e7393f27679",
+          "id": "b-ac3c1588206f",
           "tag": "li",
-          "contentHash": "ef33d75a8af05a75fc3d1ab4c7fc111558b4bbc388009b1f7395b3b606cacfcb"
+          "contentHash": "45b1f7d9af56499029577e60a00dc8c17de47dd3566d50a37a706c6224c43a55"
         },
         {
           "id": "b-79bf7f0335cf",
           "tag": "li",
-          "contentHash": "4936e245352da0129b0f9fd803b6f5e0d7dd398f39199c219991ce007839d00f"
+          "contentHash": "9fea60f138ecd06af55fee52c146fc35e89fc06892df304dec089a2495f6299b"
         },
         {
           "id": "b-143db4ce3c8d",
@@ -843,9 +843,9 @@
       "summary": "Membership and biometric enrolment are different — a parent can join without putting their own face on the roster.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "**Adding / joining** makes an account a member of a Click (authenticated relationship).\n\n**Enrolling** puts a face on the recognition roster (`is_biometrically_enrolled` for that person record).\n\nA parent often joins a class Click to opt a child in without enrolling themselves. A marketing officer may administer and capture without ever enrolling their own face.\n\nDo not confuse \"they are in the member list\" with \"the camera will keep them clear.\" Only enrolment (for that person) does the second job.",
-      "bodyHtml": "<p data-help-block-id=\"b-12492199cc68\" data-help-content-hash=\"68e1d1e68d5aa6dbfa14d3cf20f235c617368dfa86821abd9faf65ddaa06a185\"><strong>Adding / joining</strong> makes an account a member of a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (authenticated relationship).</p>\n<p data-help-block-id=\"b-b08f6017184e\" data-help-content-hash=\"6120fd44eab99b71402b79b87ec9d56b763bf10234102845e5fc0bfa7be9cf07\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">Enrolling</span></strong> puts a face on the recognition roster (<code>is_biometrically_enrolled</code> for that person record).</p>\n<p data-help-block-id=\"b-84021fbca2b2\" data-help-content-hash=\"b4812cf7034f9badfc6d103f113bfa8562200d9e368c64dd9e66b2cdbfea6467\">A parent often joins a class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> to opt a child in without <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolling</span> themselves. A marketing officer may administer and capture without ever <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolling</span> their own face.</p>\n<p data-help-block-id=\"b-59162b445a5c\" data-help-content-hash=\"893d86c47c1bf9a9a1e3ac35b204792fbe3f60baebfc97399293e179fd84559d\">Do not confuse &quot;they are in the member list&quot; with &quot;the camera will keep them clear.&quot; Only <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolment</span> (for that person) does the second job.</p>",
-      "contentHash": "e54cdf248d59b48ab2a82d7a4b398daedf0e4a24141ea80ca5535374431cac38",
+      "bodyMarkdown": "**Adding / joining** makes an account a member of a Click (authenticated relationship).\n\n**Enrolling** puts a face on the recognition roster (`is_biometrically_enrolled` for that person record).\n\nA parent often joins an Organisation Click to opt a child in without enrolling themselves. A staff photographer may administer and take photos without ever enrolling their own face.\n\nDo not confuse \"they are in the member list\" with \"the camera will keep them clear.\" Only enrolment (for that person) does the second job.",
+      "bodyHtml": "<p data-help-block-id=\"b-12492199cc68\" data-help-content-hash=\"68e1d1e68d5aa6dbfa14d3cf20f235c617368dfa86821abd9faf65ddaa06a185\"><strong>Adding / joining</strong> makes an account a member of a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (authenticated relationship).</p>\n<p data-help-block-id=\"b-b08f6017184e\" data-help-content-hash=\"6120fd44eab99b71402b79b87ec9d56b763bf10234102845e5fc0bfa7be9cf07\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">Enrolling</span></strong> puts a face on the recognition roster (<code>is_biometrically_enrolled</code> for that person record).</p>\n<p data-help-block-id=\"b-84021fbca2b2\" data-help-content-hash=\"be6b12465c8bdba1bd1e58dc7816a25c59d6c72efac6f8511976a82876e5880c\">A parent often joins an Organisation <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> to opt a child in without <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolling</span> themselves. A staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> may administer and take photos without ever <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolling</span> their own face.</p>\n<p data-help-block-id=\"b-59162b445a5c\" data-help-content-hash=\"893d86c47c1bf9a9a1e3ac35b204792fbe3f60baebfc97399293e179fd84559d\">Do not confuse &quot;they are in the member list&quot; with &quot;the camera will keep them clear.&quot; Only <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolment</span> (for that person) does the second job.</p>",
+      "contentHash": "2bc25fb9e1239ccb0127d0727cdeb4a519dee659e585b6e3c4f65823ffe3c471",
       "blocks": [
         {
           "id": "b-12492199cc68",
@@ -860,7 +860,7 @@
         {
           "id": "b-84021fbca2b2",
           "tag": "p",
-          "contentHash": "b4812cf7034f9badfc6d103f113bfa8562200d9e368c64dd9e66b2cdbfea6467"
+          "contentHash": "be6b12465c8bdba1bd1e58dc7816a25c59d6c72efac6f8511976a82876e5880c"
         },
         {
           "id": "b-59162b445a5c",
@@ -954,7 +954,7 @@
     },
     {
       "id": "asymmetric-acl-staff",
-      "title": "Asymmetric ACL for staff",
+      "title": "Keeping photography with staff",
       "hubs": [
         "school",
         "running-a-click"
@@ -971,27 +971,27 @@
       "intents": [
         "asymmetric-acl-staff"
       ],
-      "summary": "Staff capture; parents generally do not — required pattern for large school Clicks.",
+      "summary": "Staff take the photos; parents generally do not — the safe pattern for a large Organisation.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "For institutional Clicks, set capturer ACL so **staff (and approved photographers)** capture, not the entire parent body.\n\nParents still matter: they join, enrol children, receive streams, and can be admins in some governance models — but \"800 parents may shutter\" is not the safe default.\n\nApprove photographer rights per person; require accept; remove capture when staff leave.",
-      "bodyHtml": "<p data-help-block-id=\"b-cf2ea00d5e7d\" data-help-content-hash=\"aae82e69d42ae24aa5bddd9313677f0d84fbaff97eeae0011e555d1716e721e9\">For institutional <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>, set <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">capturer ACL</span> so <strong>staff (and approved <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span>)</strong> capture, not the entire parent body.</p>\n<p data-help-block-id=\"b-47f68219f026\" data-help-content-hash=\"f08bbfbe6accbd68a4d0c788f66be44a2a2fccb1eb89899195e41b920adf0734\">Parents still matter: they join, enrol children, receive streams, and can be admins in some governance models — but &quot;800 parents may shutter&quot; is not the safe default.</p>\n<p data-help-block-id=\"b-730a78f0ed07\" data-help-content-hash=\"de288d46f0a3bdd4e27b2d2e2f95c57ab4b64d3b200977793c2712424e88d20c\">Approve <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights per person; require accept; remove capture when staff leave.</p>",
-      "contentHash": "6c6ccc32fc99f769b3292413175d345f07bffe86bbde4133100370fb7064aa1e",
+      "bodyMarkdown": "In a large Organisation, photography stays with **staff and the photographers they approve** — not the entire parent body.\n\nParents still matter: they join, enrol their children, receive shared photos, and some can be admins — but \"800 parents can all take photos\" is not a safe default.\n\nApprove the right to take photos one person at a time, have them accept it, and remove it when staff leave.",
+      "bodyHtml": "<p data-help-block-id=\"b-cf2ea00d5e7d\" data-help-content-hash=\"8c367e8e61e7f3f4717041123f7622e20d1933291f1ade1cdaa1db2dcf428aa1\">In a large Organisation, photography stays with <strong>staff and the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> they approve</strong> — not the entire parent body.</p>\n<p data-help-block-id=\"b-47f68219f026\" data-help-content-hash=\"6bfe8c10380bc55d1fa2608f5392910873914341857910691d97e866fd6bd956\">Parents still matter: they join, enrol their children, receive shared photos, and some can be admins — but &quot;800 parents can all take photos&quot; is not a safe default.</p>\n<p data-help-block-id=\"b-730a78f0ed07\" data-help-content-hash=\"47492f435350982b4aac0feded045f1156b8da839f8b2947e68eecc057f5ad45\">Approve the right to take photos one person at a time, have them accept it, and remove it when staff leave.</p>",
+      "contentHash": "17b839d404e3d041f0014e0369480ccfb28f18f97c8ce7d3354bd237e5cbd4e9",
       "blocks": [
         {
           "id": "b-cf2ea00d5e7d",
           "tag": "p",
-          "contentHash": "aae82e69d42ae24aa5bddd9313677f0d84fbaff97eeae0011e555d1716e721e9"
+          "contentHash": "8c367e8e61e7f3f4717041123f7622e20d1933291f1ade1cdaa1db2dcf428aa1"
         },
         {
           "id": "b-47f68219f026",
           "tag": "p",
-          "contentHash": "f08bbfbe6accbd68a4d0c788f66be44a2a2fccb1eb89899195e41b920adf0734"
+          "contentHash": "6bfe8c10380bc55d1fa2608f5392910873914341857910691d97e866fd6bd956"
         },
         {
           "id": "b-730a78f0ed07",
           "tag": "p",
-          "contentHash": "de288d46f0a3bdd4e27b2d2e2f95c57ab4b64d3b200977793c2712424e88d20c"
+          "contentHash": "47492f435350982b4aac0feded045f1156b8da839f8b2947e68eecc057f5ad45"
         }
       ]
     },
@@ -1037,7 +1037,7 @@
     },
     {
       "id": "capturer-acl-symmetric-vs-asymmetric",
-      "title": "Capturer ACL: symmetric vs asymmetric",
+      "title": "Who can take photos in a Click",
       "hubs": [
         "running-a-click",
         "school"
@@ -1054,70 +1054,32 @@
       "intents": [
         "capturer-acl-symmetric-vs-asymmetric"
       ],
-      "summary": "Peer cohorts share capture; institutional Clicks keep capture on staff — that is how large school Clicks stay safe.",
+      "summary": "In a small Peer Click every adult can take photos; in a larger Organisation only assigned photographers do — which is how big groups stay safe.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "**Symmetric ACL** — adult members (or a defined peer set) can capture. Typical for family and some class parent groups.\n\n**Asymmetric ACL** — only admin-selected staff capture; parents are receivers / guardians, not photographers. Typical for school marketing and large institutional Clicks.\n\nAsymmetric ACL plus an **opted-in children roster** is what makes an 800-parent school Click workable. If everyone can capture, you have not simplified consent — you have multiplied it.",
-      "bodyHtml": "<p data-help-block-id=\"b-109265eb5b36\" data-help-content-hash=\"c3328f159d56c246d706d746b68e1c0802ca9f5c9f011ee1e49117cbd155c82a\"><strong>Symmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span></strong> — adult members (or a defined peer set) can capture. Typical for family and some class parent groups.</p>\n<p data-help-block-id=\"b-0e26a4c52c24\" data-help-content-hash=\"fc642d503bf61fe5ad70ea62be1acabc503019c0314e9da3d66ec7f63d4567f4\"><strong>Asymmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span></strong> — only admin-selected staff capture; parents are receivers / guardians, not <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span>. Typical for school marketing and large institutional <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>.</p>\n<p data-help-block-id=\"b-b7238d0f2fe9\" data-help-content-hash=\"e7e8f142da1f37de9584dff7fc570c138f2117ddc3e49b833aa9f77274d96098\">Asymmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> plus an <strong>opted-in children roster</strong> is what makes an 800-parent school <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> workable. If everyone can capture, you have not simplified consent — you have multiplied it.</p>",
-      "contentHash": "3dfce5a73e7c0c2ab92635a0f869fa22f91e99c0dcaf9a02be432758a1817733",
+      "bodyMarkdown": "Who is expected to take photos is the main thing a Click's category sets.\n\n- **Peer** — a small group of equals, like a parents' group or a team. Every adult can take photos, and everyone shares.\n- **Organisation** — a larger group. Only admins and the photographers they assign take photos; everyone else opts their own people in and receives what is shared.\n\nThat difference is what makes a large group workable. In an 800-parent school, letting everyone take photos does not simplify consent — it multiplies it. Keeping photography with assigned photographers, alongside a roster of opted-in children, is what keeps a big Organisation safe.",
+      "bodyHtml": "<p data-help-block-id=\"b-d0e776ea7555\" data-help-content-hash=\"39e8b9b91e258fdcfdc6ca1e189420e02fc1eeb5ef00854a584ea064d43b275f\">Who is expected to take photos is the main thing a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>&#x27;s category sets.</p>\n<ul>\n<li data-help-block-id=\"b-0af53de47a2a\" data-help-content-hash=\"e5a9c1a4fb6054b6f56593cfef4fcf803de4eb2001eaca3f7a0ef60271687108\"><strong>Peer</strong> — a small group of equals, like a parents&#x27; group or a team. Every adult can take photos, and everyone shares.</li>\n<li data-help-block-id=\"b-bd29c208dfa6\" data-help-content-hash=\"e96fc05858b59c3a39dab6469b523301ba48bf1be52a1dee8f43eb0183946ae4\"><strong>Organisation</strong> — a larger group. Only admins and the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> they assign take photos; everyone else opts their own people in and receives what is shared.</li>\n</ul>\n<p data-help-block-id=\"b-5e5e2fb79474\" data-help-content-hash=\"96b70d2178f3b6b04e9bf72ed37994f157a40d4925ca94e60da7fbc08bdf7102\">That difference is what makes a large group workable. In an 800-parent school, letting everyone take photos does not simplify consent — it multiplies it. Keeping photography with assigned <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span>, alongside a roster of opted-in children, is what keeps a big Organisation safe.</p>",
+      "contentHash": "9f9c6d79cfe8aacf55d24da9777ed7fdda477b586f265656dcda081a097a7c88",
       "blocks": [
         {
-          "id": "b-109265eb5b36",
+          "id": "b-d0e776ea7555",
           "tag": "p",
-          "contentHash": "c3328f159d56c246d706d746b68e1c0802ca9f5c9f011ee1e49117cbd155c82a"
+          "contentHash": "39e8b9b91e258fdcfdc6ca1e189420e02fc1eeb5ef00854a584ea064d43b275f"
         },
         {
-          "id": "b-0e26a4c52c24",
-          "tag": "p",
-          "contentHash": "fc642d503bf61fe5ad70ea62be1acabc503019c0314e9da3d66ec7f63d4567f4"
+          "id": "b-0af53de47a2a",
+          "tag": "li",
+          "contentHash": "e5a9c1a4fb6054b6f56593cfef4fcf803de4eb2001eaca3f7a0ef60271687108"
         },
         {
-          "id": "b-b7238d0f2fe9",
-          "tag": "p",
-          "contentHash": "e7e8f142da1f37de9584dff7fc570c138f2117ddc3e49b833aa9f77274d96098"
-        }
-      ]
-    },
-    {
-      "id": "class-vs-marketing-click",
-      "title": "Class Click vs marketing Click",
-      "hubs": [
-        "school",
-        "running-a-click"
-      ],
-      "screens": [
-        "clicks-list",
-        "click-detail",
-        "help"
-      ],
-      "roles": [
-        "school-staff",
-        "admin"
-      ],
-      "intents": [
-        "class-vs-marketing-click"
-      ],
-      "summary": "Class Clicks serve a cohort; marketing Clicks serve school-wide storytelling — do not mash them without thought.",
-      "diagram": null,
-      "layout": null,
-      "bodyMarkdown": "**Class Click** — one class (or tight cohort). Guardians join to opt children in. Teachers capture. Streaming for class life works well.\n\n**Marketing / school photo Click** — wider roster of opted-in children for newsletters, admissions, social. Capture stays on staff (asymmetric). Premises on school grounds.\n\nYou can run both. What hurts is one mega-Click with unclear ACL and every parent as photographer. Separate purpose → separate Click when the audience and blast radius differ.",
-      "bodyHtml": "<p data-help-block-id=\"b-727273ca6232\" data-help-content-hash=\"f9d17e78f0bfaf772bedee53a7d3f35f53e24d9bea3ba9eea5217959be31e99f\"><strong>Class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span></strong> — one class (or tight cohort). Guardians join to opt children in. Teachers capture. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">Streaming</span> for class life works well.</p>\n<p data-help-block-id=\"b-b08864ce69ec\" data-help-content-hash=\"c9869932c2a954358504df6630e7bed64dc723cd5eb36f0dfa67ef7cbd83a1a5\"><strong>Marketing / school photo <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span></strong> — wider roster of opted-in children for newsletters, admissions, social. Capture stays on staff (asymmetric). <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span> on school grounds.</p>\n<p data-help-block-id=\"b-706cc4538147\" data-help-content-hash=\"a77e90f27f114f9caf86a2dd0253bdf3527cd41e13aad64de286564b9fcc6ce6\">You can run both. What hurts is one mega-<span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> with unclear <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> and every parent as <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>. Separate purpose → separate <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> when the audience and blast radius differ.</p>",
-      "contentHash": "c9668b542705305beb925961d1f8e10bdac37eb91ca285aa43fcc702bdef7671",
-      "blocks": [
-        {
-          "id": "b-727273ca6232",
-          "tag": "p",
-          "contentHash": "f9d17e78f0bfaf772bedee53a7d3f35f53e24d9bea3ba9eea5217959be31e99f"
+          "id": "b-bd29c208dfa6",
+          "tag": "li",
+          "contentHash": "e96fc05858b59c3a39dab6469b523301ba48bf1be52a1dee8f43eb0183946ae4"
         },
         {
-          "id": "b-b08864ce69ec",
+          "id": "b-5e5e2fb79474",
           "tag": "p",
-          "contentHash": "c9869932c2a954358504df6630e7bed64dc723cd5eb36f0dfa67ef7cbd83a1a5"
-        },
-        {
-          "id": "b-706cc4538147",
-          "tag": "p",
-          "contentHash": "a77e90f27f114f9caf86a2dd0253bdf3527cd41e13aad64de286564b9fcc6ce6"
+          "contentHash": "96b70d2178f3b6b04e9bf72ed37994f157a40d4925ca94e60da7fbc08bdf7102"
         }
       ]
     },
@@ -1141,37 +1103,42 @@
       "intents": [
         "click-categories"
       ],
-      "summary": "Same primitive, different shapes: family, class, marketing — ACL and roster patterns differ.",
+      "summary": "Every Click is one of three kinds — Family, Organisation, or Peer. Family stores your own people's faces; Organisation and Peer share photos and differ mainly by scale — and so by who takes them.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "Under the hood everything is a Click. In practice, shapes differ:\n\n- **Family** — small, often symmetric capture, unrestricted or home-centric premises.\n- **Class** — guardians opt children in; teachers may capture; streaming for events is common.\n- **School marketing / photo group** — asymmetric ACL (staff capture), large opted-in roster, premises on school grounds.\n\nPick the shape on purpose. A marketing Click with \"every parent can capture\" is usually the wrong blast radius. A family Click with school-grounds premises only may frustrate weekend photos.",
-      "bodyHtml": "<p data-help-block-id=\"b-c333415a3d82\" data-help-content-hash=\"fe51bcb1b7a6dac04902ee882c406a6f799b5574e99d226e30bd74de55bcf330\">Under the hood everything is a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. In practice, shapes differ:</p>\n<ul>\n<li data-help-block-id=\"b-d16a9627a973\" data-help-content-hash=\"674c84724da020a0dce927269412123606de2ae0a6d2be74138267537a4d0497\"><strong>Family</strong> — small, often symmetric capture, unrestricted or home-centric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>.</li>\n<li data-help-block-id=\"b-42d524a06733\" data-help-content-hash=\"cf4b5bf921f9a135545bf0639498e39fe8986f7a58516caef3d33e487b168966\"><strong>Class</strong> — guardians opt children in; teachers may capture; <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> for events is common.</li>\n<li data-help-block-id=\"b-1bfaefd68389\" data-help-content-hash=\"9c9f5dfa6d49847763967b55bb1b77e7b90980d299bc20da3f0b8e824aeec0b4\"><strong>School marketing / photo group</strong> — asymmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> (staff capture), large opted-in roster, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> on school grounds.</li>\n</ul>\n<p data-help-block-id=\"b-8e025f16e7ef\" data-help-content-hash=\"b0c1b4055041aad33193122224bf33fe847b1661ba9ad3d649f386f7b3e1fcb0\">Pick the shape on purpose. A marketing <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> with &quot;every parent can capture&quot; is usually the wrong blast radius. A family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> with school-grounds <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> only may frustrate weekend photos.</p>",
-      "contentHash": "c4304704dcff74b72510690dbb402df2a03ae9d13de1d1b0c49bfdf3567ec7d0",
+      "bodyMarkdown": "Every Click is one of three kinds — Family, Organisation, or Peer — and the kind mainly sets who takes photos and whether the Click can share.\n\n- **Family** — where your own family's faces live. It's the \"My family\" Click set up for you when you start, and its whole job is to hold your people's enrolments so the app can recognise them. It's private: nothing is ever streamed or shared to it.\n- **Organisation** — the shape for a larger group. Because it's big, not everyone takes photos: a few assigned photographers do, and everyone else just opts their own people in. Photos can be shared out to the group.\n- **Peer** — a smaller group of equals, like a parents' group or a team, where everyone shares. Every adult can take photos.\n\nWhen you create a Click you're choosing Organisation or Peer — Family is already yours. The real difference is scale: an Organisation is large, so photography sits with assigned photographers; a Peer Click is small enough that everyone shares the camera.\n\nBringing people in works the same either way — by invitation.",
+      "bodyHtml": "<p data-help-block-id=\"b-13acbeae54c0\" data-help-content-hash=\"823f13f7e0142cbce241dc88432467dae3e17b8f37742f1f06575ddfa5945cc1\">Every <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is one of three kinds — Family, Organisation, or Peer — and the kind mainly sets who takes photos and whether the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> can share.</p>\n<ul>\n<li data-help-block-id=\"b-9e17262a1af5\" data-help-content-hash=\"2359c84946ec55a5df02e57aa3fb183ff2a76e8c250665b5a133af99d5736f4c\"><strong>Family</strong> — where your own family&#x27;s faces live. It&#x27;s the &quot;My family&quot; <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> set up for you when you start, and its whole job is to hold your people&#x27;s enrolments so the app can recognise them. It&#x27;s private: nothing is ever streamed or shared to it.</li>\n<li data-help-block-id=\"b-c6d5b0be9ed6\" data-help-content-hash=\"093bbede73389854d1e286c97f230ca4901292b03fb717c3f38c9056aa7ba4d7\"><strong>Organisation</strong> — the shape for a larger group. Because it&#x27;s big, not everyone takes photos: a few assigned <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> do, and everyone else just opts their own people in. Photos can be shared out to the group.</li>\n<li data-help-block-id=\"b-cb3a571acab2\" data-help-content-hash=\"129ece5961153bae6f3fa2fa225b19463931fb2fa0dba879847192d8189bc4eb\"><strong>Peer</strong> — a smaller group of equals, like a parents&#x27; group or a team, where everyone shares. Every adult can take photos.</li>\n</ul>\n<p data-help-block-id=\"b-3e57ee6dd8d3\" data-help-content-hash=\"16f4d05bdcc95e233cf17c2d6d80f7fe87d36a9d8c9e0bbaa0cf90a6e2e09ebe\">When you create a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> you&#x27;re choosing Organisation or Peer — Family is already yours. The real difference is scale: an Organisation is large, so photography sits with assigned <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span>; a Peer <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is small enough that everyone shares the camera.</p>\n<p data-help-block-id=\"b-892f2098af49\" data-help-content-hash=\"f5554bac328aea909aee68f5ab08b1de918e568726dfdd06eb508317148c4947\">Bringing people in works the same either way — by invitation.</p>",
+      "contentHash": "abcf3b6d480ccfa705b1a6398875039dfd7ea2ee0277569f7ac3e8ce868d7027",
       "blocks": [
         {
-          "id": "b-c333415a3d82",
+          "id": "b-13acbeae54c0",
           "tag": "p",
-          "contentHash": "fe51bcb1b7a6dac04902ee882c406a6f799b5574e99d226e30bd74de55bcf330"
+          "contentHash": "823f13f7e0142cbce241dc88432467dae3e17b8f37742f1f06575ddfa5945cc1"
         },
         {
-          "id": "b-d16a9627a973",
+          "id": "b-9e17262a1af5",
           "tag": "li",
-          "contentHash": "674c84724da020a0dce927269412123606de2ae0a6d2be74138267537a4d0497"
+          "contentHash": "2359c84946ec55a5df02e57aa3fb183ff2a76e8c250665b5a133af99d5736f4c"
         },
         {
-          "id": "b-42d524a06733",
+          "id": "b-c6d5b0be9ed6",
           "tag": "li",
-          "contentHash": "cf4b5bf921f9a135545bf0639498e39fe8986f7a58516caef3d33e487b168966"
+          "contentHash": "093bbede73389854d1e286c97f230ca4901292b03fb717c3f38c9056aa7ba4d7"
         },
         {
-          "id": "b-1bfaefd68389",
+          "id": "b-cb3a571acab2",
           "tag": "li",
-          "contentHash": "9c9f5dfa6d49847763967b55bb1b77e7b90980d299bc20da3f0b8e824aeec0b4"
+          "contentHash": "129ece5961153bae6f3fa2fa225b19463931fb2fa0dba879847192d8189bc4eb"
         },
         {
-          "id": "b-8e025f16e7ef",
+          "id": "b-3e57ee6dd8d3",
           "tag": "p",
-          "contentHash": "b0c1b4055041aad33193122224bf33fe847b1661ba9ad3d649f386f7b3e1fcb0"
+          "contentHash": "16f4d05bdcc95e233cf17c2d6d80f7fe87d36a9d8c9e0bbaa0cf90a6e2e09ebe"
+        },
+        {
+          "id": "b-892f2098af49",
+          "tag": "p",
+          "contentHash": "f5554bac328aea909aee68f5ab08b1de918e568726dfdd06eb508317148c4947"
         }
       ]
     },
@@ -1313,9 +1280,9 @@
       "summary": "Mint with a default name, rename inline, then invite — no empty Create form ceremony.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "Create a Click from the Clicks list. The product should mint something like a default name immediately, show you the Click, and let you rename inline.\n\nNext steps that usually matter:\n\n1. Decide category / purpose (family, class, marketing — see click categories).\n2. Set premises or consciously choose unrestricted.\n3. Invite members.\n4. Decide capturer ACL pattern before fifty people join.\n5. Only enable streaming when you mean to distribute.\n\nDo not create five overlapping Clicks for the same class because naming was unclear. Rename the one you have.",
-      "bodyHtml": "<p data-help-block-id=\"b-c680abfa6d4c\" data-help-content-hash=\"6443c661f18b81ef5e19432be5517065ffcafc7856d7d0a8696fe5e25b2a5e4b\">Create a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> from the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> list. The product should mint something like a default name immediately, show you the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, and let you rename inline.</p>\n<p data-help-block-id=\"b-1a97aa94495a\" data-help-content-hash=\"3972db78ea2e63924e55554709bf6c4dc26b65969901dcbc4ef5851bae913aa2\">Next steps that usually matter:</p>\n<ol>\n<li data-help-block-id=\"b-8a9bcb8ccfbc\" data-help-content-hash=\"978877a709d14dff0a99237041518081aa01f1c31df1f3588058730d3bb7f21d\">Decide category / purpose (family, class, marketing — see click categories).</li>\n<li data-help-block-id=\"b-3eb21638dde6\" data-help-content-hash=\"617c887dc427250e7268ed46edfacaf69118e6d063a555326fc0bb6035d03aef\">Set <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> or consciously choose unrestricted.</li>\n<li data-help-block-id=\"b-987d84b975ef\" data-help-content-hash=\"4529d69eba49de92be869e196347c9ffb6fe4f89202c86914ce77ef02748cf09\">Invite members.</li>\n<li data-help-block-id=\"b-3896cf1df956\" data-help-content-hash=\"86a3afea968d578b3297c9c4c66dba96b32f01e39d5103274bd3cea9b171b66b\">Decide <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">capturer ACL</span> pattern before fifty people join.</li>\n<li data-help-block-id=\"b-00a7438223fc\" data-help-content-hash=\"2d79221fc529f177f0ff5f48441b1a9b4c32feabab4c18704a9773ce90beca1b\">Only enable <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> when you mean to distribute.</li>\n</ol>\n<p data-help-block-id=\"b-04489cb82828\" data-help-content-hash=\"b11504088e53360d427cebeccf2e4dffd7bdc34416e2012f04f6597b343a37b1\">Do not create five overlapping <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> for the same class because naming was unclear. Rename the one you have.</p>",
-      "contentHash": "08b05d3f50f503c115ca7570457fcd6e3793a5ed0b8bbcbb1e6fd119d42c4fd4",
+      "bodyMarkdown": "Create a Click from the Clicks list. The product should mint something like a default name immediately, show you the Click, and let you rename inline.\n\nNext steps that usually matter:\n\n1. Choose the category — Organisation or Peer (your Family Click already exists). The category sets who takes photos; see click categories.\n2. Set premises or consciously choose unrestricted.\n3. Invite members.\n4. Sort out who takes photos before many people join — assigned photographers for a larger Organisation, every adult for a small Peer.\n5. Only enable streaming when you mean to distribute.\n\nDo not create five overlapping Clicks for the same group because naming was unclear. Rename the one you have.",
+      "bodyHtml": "<p data-help-block-id=\"b-c680abfa6d4c\" data-help-content-hash=\"6443c661f18b81ef5e19432be5517065ffcafc7856d7d0a8696fe5e25b2a5e4b\">Create a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> from the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> list. The product should mint something like a default name immediately, show you the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, and let you rename inline.</p>\n<p data-help-block-id=\"b-1a97aa94495a\" data-help-content-hash=\"3972db78ea2e63924e55554709bf6c4dc26b65969901dcbc4ef5851bae913aa2\">Next steps that usually matter:</p>\n<ol>\n<li data-help-block-id=\"b-61b28d74064a\" data-help-content-hash=\"47e8ddbe003284731618393a6a675c13c1732d32137ae6bddd092cfae226fef7\">Choose the category — Organisation or Peer (your Family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> already exists). The category sets who takes photos; see click categories.</li>\n<li data-help-block-id=\"b-3eb21638dde6\" data-help-content-hash=\"617c887dc427250e7268ed46edfacaf69118e6d063a555326fc0bb6035d03aef\">Set <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> or consciously choose unrestricted.</li>\n<li data-help-block-id=\"b-987d84b975ef\" data-help-content-hash=\"4529d69eba49de92be869e196347c9ffb6fe4f89202c86914ce77ef02748cf09\">Invite members.</li>\n<li data-help-block-id=\"b-183c408e8152\" data-help-content-hash=\"88022312e5141ecc7d468ae2be98659232e833217380e10702eff98c1021dd36\">Sort out who takes photos before many people join — assigned <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> for a larger Organisation, every adult for a small Peer.</li>\n<li data-help-block-id=\"b-00a7438223fc\" data-help-content-hash=\"2d79221fc529f177f0ff5f48441b1a9b4c32feabab4c18704a9773ce90beca1b\">Only enable <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> when you mean to distribute.</li>\n</ol>\n<p data-help-block-id=\"b-04489cb82828\" data-help-content-hash=\"2b519ffd1fb29edb21bcfb1717864e98433bafa57bfc56680060a5785d22c528\">Do not create five overlapping <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> for the same group because naming was unclear. Rename the one you have.</p>",
+      "contentHash": "04597decccc83e50c2f607ab6e04ed5a4169eca0bd6ac8292c7f4a9b2c3f96b3",
       "blocks": [
         {
           "id": "b-c680abfa6d4c",
@@ -1328,9 +1295,9 @@
           "contentHash": "3972db78ea2e63924e55554709bf6c4dc26b65969901dcbc4ef5851bae913aa2"
         },
         {
-          "id": "b-8a9bcb8ccfbc",
+          "id": "b-61b28d74064a",
           "tag": "li",
-          "contentHash": "978877a709d14dff0a99237041518081aa01f1c31df1f3588058730d3bb7f21d"
+          "contentHash": "47e8ddbe003284731618393a6a675c13c1732d32137ae6bddd092cfae226fef7"
         },
         {
           "id": "b-3eb21638dde6",
@@ -1343,9 +1310,9 @@
           "contentHash": "4529d69eba49de92be869e196347c9ffb6fe4f89202c86914ce77ef02748cf09"
         },
         {
-          "id": "b-3896cf1df956",
+          "id": "b-183c408e8152",
           "tag": "li",
-          "contentHash": "86a3afea968d578b3297c9c4c66dba96b32f01e39d5103274bd3cea9b171b66b"
+          "contentHash": "88022312e5141ecc7d468ae2be98659232e833217380e10702eff98c1021dd36"
         },
         {
           "id": "b-00a7438223fc",
@@ -1355,7 +1322,7 @@
         {
           "id": "b-04489cb82828",
           "tag": "p",
-          "contentHash": "b11504088e53360d427cebeccf2e4dffd7bdc34416e2012f04f6597b343a37b1"
+          "contentHash": "2b519ffd1fb29edb21bcfb1717864e98433bafa57bfc56680060a5785d22c528"
         }
       ]
     },
@@ -1514,12 +1481,12 @@
       "intents": [
         "every-teacher-photograph-safely-stream-to-parents"
       ],
-      "summary": "Differentiator: staff capture under asymmetric school Clicks; guardians receive finished moments without a stranger-face lottery.",
+      "summary": "Differentiator: in a school Organisation, staff take the photos and guardians receive finished moments — without a stranger-face lottery.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "This is the school differentiator to say in one breath:\n\n**Any approved teacher (or staff photographer) can shoot or import under the school / class Click, keep opted-in children clear, obscure everyone else, and — when streaming is on — publish finished moments to guardians who chose to receive.**\n\nWhy that matters:\n\n- You are not limited to one official photographer who \"knows the spreadsheet.\"\n- Parents are not asked to trust an open shared album.\n- Consent lives in membership + enrolment, not in a race to blur before the newsletter deadline.\n\nWhat it is not: surveillance of classrooms for admin dashboards. Publishing is deliberate. Receiving is opted. Recognition is on-device.\n\nRoll this out with asymmetric ACL (staff capture), guardian opt-in for children, premises on school grounds, and a clear parent explanation of forward-only revocation.",
-      "bodyHtml": "<p data-help-block-id=\"b-fe44dd733447\" data-help-content-hash=\"063f6c51eaa87ae7e212e2c162139884a79b6a66993c545df40f17de67efc91d\">This is the school differentiator to say in one breath:</p>\n<p data-help-block-id=\"b-061d25f6d158\" data-help-content-hash=\"53d750cdab8a1eaa55aed64ec735401014d6d3d38968c36faa0d938c560ea3b8\"><strong>Any approved teacher (or staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>) can shoot or import under the school / class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, keep opted-in children clear, obscure everyone else, and — when <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> is on — publish finished moments to guardians who chose to receive.</strong></p>\n<p data-help-block-id=\"b-80a824f21be8\" data-help-content-hash=\"4d2d2fc3084d8efef66448d796b1ba19e37363252ddab11528341f94feef24d4\">Why that matters:</p>\n<ul>\n<li data-help-block-id=\"b-cec925ca07d2\" data-help-content-hash=\"a1c719ee565feafb1c0f9acb8c0e8021aaf28dc7e49b8901422b831c6dceb7c5\">You are not limited to one official <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> who &quot;knows the spreadsheet.&quot;</li>\n<li data-help-block-id=\"b-35ad7b9499a6\" data-help-content-hash=\"e9013c52db5de7919e6ead5c7905ccc70a3ee4cd8d262993c2df5f3f1211cc30\">Parents are not asked to trust an open shared album.</li>\n<li data-help-block-id=\"b-fa8094d489dc\" data-help-content-hash=\"a24c06e132c232e7f88e9a83720871cc9e870adc8e1e997d2e13cfdf3a42902b\">Consent lives in membership + <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolment</span>, not in a race to blur before the newsletter deadline.</li>\n</ul>\n<p data-help-block-id=\"b-0a2c0fdb2290\" data-help-content-hash=\"3d9c81cfa363f329fe871903b7271622749a5d468c8a40ba476479f97e56e23f\">What it is not: surveillance of classrooms for admin dashboards. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"publish\" data-icon-id=\"publish\">Publishing</span> is deliberate. Receiving is opted. Recognition is on-device.</p>\n<p data-help-block-id=\"b-dbbbc181665c\" data-help-content-hash=\"c77e84790fef838d4bcb1fe77e7c46269b82f68e918f375da6cb0d12a400bcbe\">Roll this out with asymmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> (staff capture), guardian opt-in for children, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> on school grounds, and a clear parent explanation of forward-only revocation.</p>",
-      "contentHash": "d06441f0d61f2da437a350e4d4f4ac49b9a6ccdbbafc319f043da624a0e81b84",
+      "bodyMarkdown": "This is the school differentiator to say in one breath:\n\n**Any approved teacher (or staff photographer) can shoot or import under the school's Click, keep opted-in children clear, obscure everyone else, and — when streaming is on — publish finished moments to guardians who chose to receive.**\n\nWhy that matters:\n\n- You are not limited to one official photographer who \"knows the spreadsheet.\"\n- Parents are not asked to trust an open shared album.\n- Consent lives in membership + enrolment, not in a race to blur before the newsletter deadline.\n\nWhat it is not: surveillance of classrooms for admin dashboards. Publishing is deliberate. Receiving is opted. Recognition is on-device.\n\nRoll this out as an Organisation (staff take the photos), with guardian opt-in for children, premises on school grounds, and a clear parent explanation of forward-only revocation.",
+      "bodyHtml": "<p data-help-block-id=\"b-fe44dd733447\" data-help-content-hash=\"063f6c51eaa87ae7e212e2c162139884a79b6a66993c545df40f17de67efc91d\">This is the school differentiator to say in one breath:</p>\n<p data-help-block-id=\"b-061d25f6d158\" data-help-content-hash=\"18903aedd2faf14543fcc4d5f9b9b230a8d146696426437dc514c1ffbac6f249\"><strong>Any approved teacher (or staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>) can shoot or import under the school&#x27;s <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, keep opted-in children clear, obscure everyone else, and — when <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> is on — publish finished moments to guardians who chose to receive.</strong></p>\n<p data-help-block-id=\"b-80a824f21be8\" data-help-content-hash=\"4d2d2fc3084d8efef66448d796b1ba19e37363252ddab11528341f94feef24d4\">Why that matters:</p>\n<ul>\n<li data-help-block-id=\"b-cec925ca07d2\" data-help-content-hash=\"a1c719ee565feafb1c0f9acb8c0e8021aaf28dc7e49b8901422b831c6dceb7c5\">You are not limited to one official <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> who &quot;knows the spreadsheet.&quot;</li>\n<li data-help-block-id=\"b-35ad7b9499a6\" data-help-content-hash=\"e9013c52db5de7919e6ead5c7905ccc70a3ee4cd8d262993c2df5f3f1211cc30\">Parents are not asked to trust an open shared album.</li>\n<li data-help-block-id=\"b-fa8094d489dc\" data-help-content-hash=\"a24c06e132c232e7f88e9a83720871cc9e870adc8e1e997d2e13cfdf3a42902b\">Consent lives in membership + <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolment</span>, not in a race to blur before the newsletter deadline.</li>\n</ul>\n<p data-help-block-id=\"b-0a2c0fdb2290\" data-help-content-hash=\"3d9c81cfa363f329fe871903b7271622749a5d468c8a40ba476479f97e56e23f\">What it is not: surveillance of classrooms for admin dashboards. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"publish\" data-icon-id=\"publish\">Publishing</span> is deliberate. Receiving is opted. Recognition is on-device.</p>\n<p data-help-block-id=\"b-dbbbc181665c\" data-help-content-hash=\"fc0fefd05ee52f5d1a0c38098bc21fdb2c257186bbbf5c8338e8f35dd234ec5b\">Roll this out as an Organisation (staff take the photos), with guardian opt-in for children, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> on school grounds, and a clear parent explanation of forward-only revocation.</p>",
+      "contentHash": "023f3921414cce79c01926d250071da8f21408382c206daeffa38280ad54a75a",
       "blocks": [
         {
           "id": "b-fe44dd733447",
@@ -1529,7 +1496,7 @@
         {
           "id": "b-061d25f6d158",
           "tag": "p",
-          "contentHash": "53d750cdab8a1eaa55aed64ec735401014d6d3d38968c36faa0d938c560ea3b8"
+          "contentHash": "18903aedd2faf14543fcc4d5f9b9b230a8d146696426437dc514c1ffbac6f249"
         },
         {
           "id": "b-80a824f21be8",
@@ -1559,7 +1526,7 @@
         {
           "id": "b-dbbbc181665c",
           "tag": "p",
-          "contentHash": "c77e84790fef838d4bcb1fe77e7c46269b82f68e918f375da6cb0d12a400bcbe"
+          "contentHash": "fc0fefd05ee52f5d1a0c38098bc21fdb2c257186bbbf5c8338e8f35dd234ec5b"
         }
       ]
     },
@@ -1753,9 +1720,9 @@
       "summary": "Sign in, land somewhere calm, then either join a Click you were invited to or create your first one.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "On first open you will sign in (passkey / passwordless flow as shipped) and land on a home surface that points you toward Clicks — not a blank form asking you to invent a life story.\n\nTypical first paths:\n\n1. **You were invited** — open the invite / join flow, accept membership, then follow whatever the admin asked (opt a child in, request photographer rights, set receive preferences).\n2. **You are starting fresh** — create a Click with a sensible default name, rename it inline, invite the people who belong there.\n3. **You are school staff onboarding** — join or create the school / class Click your lead described; do not invent a parallel Click \"just to try\" if your school already has one.\n\nYou will not be forced to enrol a face on day one. Enrolment is deliberate and consent-shaped. Photographer rights are two-sided: someone proposes, you accept.\n\nIf something feels missing, open Help from the app (or this site) and start with Getting oriented — that is what this hub is for.",
-      "bodyHtml": "<p data-help-block-id=\"b-2336efb3258a\" data-help-content-hash=\"a9a61425f2ae7451cc276fbb6ed9ff97641a01faba080360ef8ff5576587a188\">On first open you will sign in (passkey / passwordless flow as shipped) and land on a home surface that points you toward <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> — not a blank form asking you to invent a life story.</p>\n<p data-help-block-id=\"b-5003e25c8ce8\" data-help-content-hash=\"89dd83533d9d9244ce1cd376888a8a29110f951fd431bfb39719ec733a03d7e7\">Typical first paths:</p>\n<ol>\n<li data-help-block-id=\"b-d6388488bf79\" data-help-content-hash=\"ced6c76f3541155b00fa4a2b20237c0d0a2ce68b36b1633d25b8783ae9f65cd3\"><strong>You were invited</strong> — open the invite / join flow, accept membership, then follow whatever the admin asked (opt a child in, request <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights, set receive preferences).</li>\n<li data-help-block-id=\"b-0ac0f5e00ee2\" data-help-content-hash=\"357a290850b7a0a19660b48f29b73dd9d7866dd44b4ac1b157974ff9e78d85ae\"><strong>You are starting fresh</strong> — create a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> with a sensible default name, rename it inline, invite the people who belong there.</li>\n<li data-help-block-id=\"b-c45790fb05a1\" data-help-content-hash=\"d6f79cb6346111a994f638f3de1a28c5cbf8cbe3e707c564ede48579ad30701d\"><strong>You are school staff onboarding</strong> — join or create the school / class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> your lead described; do not invent a parallel <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> &quot;just to try&quot; if your school already has one.</li>\n</ol>\n<p data-help-block-id=\"b-c3336b8ca6a5\" data-help-content-hash=\"337e65f6cf7e319ea5a914efb8ae6bcd57d0bdfac86d16742095f995a419eab8\">You will not be forced to enrol a face on day one. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">Enrolment</span> is deliberate and consent-shaped. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">Photographer</span> rights are two-sided: someone proposes, you accept.</p>\n<p data-help-block-id=\"b-01362e62bc20\" data-help-content-hash=\"f57048dd9b00d85088da70bb5dc37e86033b8b00f865e40b8529c20648875b56\">If something feels missing, open Help from the app (or this site) and start with Getting oriented — that is what this hub is for.</p>",
-      "contentHash": "a236747fad87d4e48fe7fb009bc2c6eac3464c39dd32394bfede7bc74d913b4b",
+      "bodyMarkdown": "On first open you will sign in (passkey / passwordless flow as shipped) and land on a home surface that points you toward Clicks — not a blank form asking you to invent a life story.\n\nTypical first paths:\n\n1. **You were invited** — open the invite / join flow, accept membership, then follow whatever the admin asked (opt a child in, request photographer rights, set receive preferences).\n2. **You are starting fresh** — create a Click with a sensible default name, rename it inline, invite the people who belong there.\n3. **You are school staff onboarding** — join or create the school's Click your lead described; do not invent a parallel Click \"just to try\" if your school already has one.\n\nYou will not be forced to enrol a face on day one. Enrolment is deliberate and consent-shaped. Photographer rights are two-sided: someone proposes, you accept.\n\nIf something feels missing, open Help from the app (or this site) and start with Getting oriented — that is what this hub is for.",
+      "bodyHtml": "<p data-help-block-id=\"b-2336efb3258a\" data-help-content-hash=\"a9a61425f2ae7451cc276fbb6ed9ff97641a01faba080360ef8ff5576587a188\">On first open you will sign in (passkey / passwordless flow as shipped) and land on a home surface that points you toward <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> — not a blank form asking you to invent a life story.</p>\n<p data-help-block-id=\"b-5003e25c8ce8\" data-help-content-hash=\"89dd83533d9d9244ce1cd376888a8a29110f951fd431bfb39719ec733a03d7e7\">Typical first paths:</p>\n<ol>\n<li data-help-block-id=\"b-d6388488bf79\" data-help-content-hash=\"ced6c76f3541155b00fa4a2b20237c0d0a2ce68b36b1633d25b8783ae9f65cd3\"><strong>You were invited</strong> — open the invite / join flow, accept membership, then follow whatever the admin asked (opt a child in, request <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights, set receive preferences).</li>\n<li data-help-block-id=\"b-0ac0f5e00ee2\" data-help-content-hash=\"357a290850b7a0a19660b48f29b73dd9d7866dd44b4ac1b157974ff9e78d85ae\"><strong>You are starting fresh</strong> — create a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> with a sensible default name, rename it inline, invite the people who belong there.</li>\n<li data-help-block-id=\"b-c45790fb05a1\" data-help-content-hash=\"8fa38b960adce8805d88f7df182620721a081ec12bb83371c5e2cac10954668b\"><strong>You are school staff onboarding</strong> — join or create the school&#x27;s <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> your lead described; do not invent a parallel <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> &quot;just to try&quot; if your school already has one.</li>\n</ol>\n<p data-help-block-id=\"b-c3336b8ca6a5\" data-help-content-hash=\"337e65f6cf7e319ea5a914efb8ae6bcd57d0bdfac86d16742095f995a419eab8\">You will not be forced to enrol a face on day one. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">Enrolment</span> is deliberate and consent-shaped. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">Photographer</span> rights are two-sided: someone proposes, you accept.</p>\n<p data-help-block-id=\"b-01362e62bc20\" data-help-content-hash=\"f57048dd9b00d85088da70bb5dc37e86033b8b00f865e40b8529c20648875b56\">If something feels missing, open Help from the app (or this site) and start with Getting oriented — that is what this hub is for.</p>",
+      "contentHash": "6ee38c6348d50389011415dc78ece25065f0607c7e1421db205916c580b55a3a",
       "blocks": [
         {
           "id": "b-2336efb3258a",
@@ -1780,7 +1747,7 @@
         {
           "id": "b-c45790fb05a1",
           "tag": "li",
-          "contentHash": "d6f79cb6346111a994f638f3de1a28c5cbf8cbe3e707c564ede48579ad30701d"
+          "contentHash": "8fa38b960adce8805d88f7df182620721a081ec12bb83371c5e2cac10954668b"
         },
         {
           "id": "b-c3336b8ca6a5",
@@ -1936,19 +1903,19 @@
       "summary": "Parents join the Click, enrol the child, and usually stay authenticated-only themselves.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "Common school / class pattern:\n\n1. Guardian receives an invite to the class or school Click.\n2. Guardian joins (their own face not required).\n3. Guardian enrols the child who should be recognisable.\n4. Guardian sets receive preferences if the Click streams (sports day, concerts).\n\nAdmin curation may remove mistaken joins; opt-in is designed to be immediate for guardians with admin cleanup available — follow the flows your build ships rather than side-channel spreadsheets.",
-      "bodyHtml": "<p data-help-block-id=\"b-968206a0d090\" data-help-content-hash=\"9f020a1b80ea0bb16f7e2252fed579c929d1a91c905d21bb0d72cf652cd73514\">Common school / class pattern:</p>\n<ol>\n<li data-help-block-id=\"b-c23e5ab2147d\" data-help-content-hash=\"cb68dd48e7f23642258e186a6b5923b3f125c38ee0dbf83bf7f3a8f6d49299d0\">Guardian receives an invite to the class or school <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-6621ce2d8353\" data-help-content-hash=\"ecf6f5a658cb2d00200c1af5c0996ddc86114ed36cb14586f235252745c16cac\">Guardian joins (their own face not required).</li>\n<li data-help-block-id=\"b-84a507798334\" data-help-content-hash=\"7f04c9a148f34f6e3744cf47ff13bc24a5e80e7d5ce685c37237a709049bb8bb\">Guardian enrols the child who should be recognisable.</li>\n<li data-help-block-id=\"b-9e3460abe8a2\" data-help-content-hash=\"a42650f1272b2b38e005f4e4b8c0a2ba6de7613553e4103a35010ac7fd57191e\">Guardian sets receive preferences if the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> streams (sports day, concerts).</li>\n</ol>\n<p data-help-block-id=\"b-6fa62e328cc8\" data-help-content-hash=\"ecf63965970832392a8243cedf60a92f3e033ebc914d138cacd158019edd3268\">Admin curation may remove mistaken joins; opt-in is designed to be immediate for guardians with admin cleanup available — follow the flows your build ships rather than side-channel spreadsheets.</p>",
-      "contentHash": "43e18753070342165062874f50ce2ba59c44c326d8a34feb8113b58e5b760abd",
+      "bodyMarkdown": "Common school pattern:\n\n1. Guardian receives an invite to the school's Click.\n2. Guardian joins (their own face not required).\n3. Guardian enrols the child who should be recognisable.\n4. Guardian sets receive preferences if the Click streams (sports day, concerts).\n\nAdmin curation may remove mistaken joins; opt-in is designed to be immediate for guardians with admin cleanup available — follow the flows your build ships rather than side-channel spreadsheets.",
+      "bodyHtml": "<p data-help-block-id=\"b-968206a0d090\" data-help-content-hash=\"5e6eba49ee0a2e4a35262498acdecff31cdce8e86696a2652ab9f377a16abefd\">Common school pattern:</p>\n<ol>\n<li data-help-block-id=\"b-c23e5ab2147d\" data-help-content-hash=\"7b84773cd8b224455e5a9d2d414da3489482e09f6462cdbec843b5240c6f3f5f\">Guardian receives an invite to the school&#x27;s <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-6621ce2d8353\" data-help-content-hash=\"ecf6f5a658cb2d00200c1af5c0996ddc86114ed36cb14586f235252745c16cac\">Guardian joins (their own face not required).</li>\n<li data-help-block-id=\"b-84a507798334\" data-help-content-hash=\"7f04c9a148f34f6e3744cf47ff13bc24a5e80e7d5ce685c37237a709049bb8bb\">Guardian enrols the child who should be recognisable.</li>\n<li data-help-block-id=\"b-9e3460abe8a2\" data-help-content-hash=\"a42650f1272b2b38e005f4e4b8c0a2ba6de7613553e4103a35010ac7fd57191e\">Guardian sets receive preferences if the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> streams (sports day, concerts).</li>\n</ol>\n<p data-help-block-id=\"b-6fa62e328cc8\" data-help-content-hash=\"ecf63965970832392a8243cedf60a92f3e033ebc914d138cacd158019edd3268\">Admin curation may remove mistaken joins; opt-in is designed to be immediate for guardians with admin cleanup available — follow the flows your build ships rather than side-channel spreadsheets.</p>",
+      "contentHash": "09173a6e3a55f9b257e89a894dac90616ea686c4c0aa3415ed654133110ac9c4",
       "blocks": [
         {
           "id": "b-968206a0d090",
           "tag": "p",
-          "contentHash": "9f020a1b80ea0bb16f7e2252fed579c929d1a91c905d21bb0d72cf652cd73514"
+          "contentHash": "5e6eba49ee0a2e4a35262498acdecff31cdce8e86696a2652ab9f377a16abefd"
         },
         {
           "id": "b-c23e5ab2147d",
           "tag": "li",
-          "contentHash": "cb68dd48e7f23642258e186a6b5923b3f125c38ee0dbf83bf7f3a8f6d49299d0"
+          "contentHash": "7b84773cd8b224455e5a9d2d414da3489482e09f6462cdbec843b5240c6f3f5f"
         },
         {
           "id": "b-6621ce2d8353",
@@ -1969,6 +1936,48 @@
           "id": "b-6fa62e328cc8",
           "tag": "p",
           "contentHash": "ecf63965970832392a8243cedf60a92f3e033ebc914d138cacd158019edd3268"
+        }
+      ]
+    },
+    {
+      "id": "live-photos-in-streams",
+      "title": "Live Photos stay live through a Stream",
+      "hubs": [
+        "receiving-streams"
+      ],
+      "screens": [
+        "capture-review",
+        "home",
+        "help"
+      ],
+      "roles": [
+        "photographer",
+        "receiver"
+      ],
+      "intents": [
+        "live-photos-in-streams"
+      ],
+      "summary": "A Live Photo travels through a Stream in one piece — still and motion together — and arrives as a real press-and-hold Live Photo; if either half is missing, the whole item is refused rather than flattened to a still.",
+      "diagram": null,
+      "layout": null,
+      "bodyMarkdown": "When you publish a **Live Photo** (Apple's still-plus-motion), it travels through a Stream **in one piece**: the still frame and the short burst of motion stay together. It arrives as a real Live Photo you can press and hold, and it saves to your Apple Photos as a genuine Live Photo — not a flattened still.\n\nIf either half can't make it through, myClick **refuses the whole item** rather than quietly sending a plain photo instead. So a Live Photo you receive is the real thing, or nothing.\n\nOne limit worth knowing: someone whose app is older than Live sharing sees a \"can't display\" note for that item rather than a wrong or flattened version — the app won't fake it.",
+      "bodyHtml": "<p data-help-block-id=\"b-9caa37602a61\" data-help-content-hash=\"ab723b55d28405168ca8bd288ce3a161434e400ab37b4a6e85c766e3300b7a4b\">When you publish a <strong>Live Photo</strong> (Apple&#x27;s still-plus-motion), it travels through a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">Stream</span> <strong>in one piece</strong>: the still frame and the short burst of motion stay together. It arrives as a real Live Photo you can press and hold, and it saves to your Apple Photos as a genuine Live Photo — not a flattened still.</p>\n<p data-help-block-id=\"b-a81b90ac3b0c\" data-help-content-hash=\"bba8e81b83010a62abfad0c95ef59a684e521d4bdb5ef778306b117417510795\">If either half can&#x27;t make it through, myClick <strong>refuses the whole item</strong> rather than quietly sending a plain photo instead. So a Live Photo you receive is the real thing, or nothing.</p>\n<p data-help-block-id=\"b-dbd3740adf4b\" data-help-content-hash=\"88dac1510bc5e6a42d5a161563195561fa744e5bf2191fbb8f75bfd9ddc025c4\">One limit worth knowing: someone whose app is older than Live sharing sees a &quot;can&#x27;t display&quot; note for that item rather than a wrong or flattened version — the app won&#x27;t fake it.</p>",
+      "contentHash": "e071ffbcb4eb8b2e439362dab83cd78a15e4b75e346be4978e52a846875ca374",
+      "blocks": [
+        {
+          "id": "b-9caa37602a61",
+          "tag": "p",
+          "contentHash": "ab723b55d28405168ca8bd288ce3a161434e400ab37b4a6e85c766e3300b7a4b"
+        },
+        {
+          "id": "b-a81b90ac3b0c",
+          "tag": "p",
+          "contentHash": "bba8e81b83010a62abfad0c95ef59a684e521d4bdb5ef778306b117417510795"
+        },
+        {
+          "id": "b-dbd3740adf4b",
+          "tag": "p",
+          "contentHash": "88dac1510bc5e6a42d5a161563195561fa744e5bf2191fbb8f75bfd9ddc025c4"
         }
       ]
     },
@@ -2053,9 +2062,9 @@
       "summary": "Phone capture on grounds with the school Click active — chip check, then shoot.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "Mode A shines when staff already have a phone out on grounds: sideline moments, classroom celebrations, quick assemblies.\n\nChecklist:\n\n- Photographer grant accepted on the right Click.\n- Premises cover where you are standing.\n- Viewfinder chip shows the school / class Click.\n- Streaming publish is a separate deliberate step if parents should receive the moment.",
-      "bodyHtml": "<p data-help-block-id=\"b-63c3fb8e7692\" data-help-content-hash=\"c18ea3da8a94d029c33f285064f8421ece2a18f71e67c9798a94f98d8eed66f5\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\" data-icon-id=\"mode-a\">Mode A</span> shines when staff already have a phone out on grounds: sideline moments, classroom celebrations, quick assemblies.</p>\n<p data-help-block-id=\"b-63e920c1455d\" data-help-content-hash=\"7715d501d6e1e92d35ae1adc0c2f1e4cc47ffc60d6d23c8a5352e68879cea889\">Checklist:</p>\n<ul>\n<li data-help-block-id=\"b-31ff147bee86\" data-help-content-hash=\"4855a314ddc242970ca69a31c363fd13f28beb6a007f8f533f0500456dc71731\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">Photographer</span> grant accepted on the right <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-269a2d696133\" data-help-content-hash=\"980616add6069492f71a49ec2a8b5ab700a5703bf6431ea40190524f05641d69\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span> cover where you are standing.</li>\n<li data-help-block-id=\"b-25b02457044a\" data-help-content-hash=\"60384a038316eb87a3f1a13597a0513b4636c0455e64a16ca1bce0a2b5f37a24\">Viewfinder chip shows the school / class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-870d2b4ccd8a\" data-help-content-hash=\"9092072d13beeb31c8cbdb836a62d0fa93703395d29f49f1955f54d65a4825b7\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">Streaming</span> publish is a separate deliberate step if parents should receive the moment.</li>\n</ul>",
-      "contentHash": "2d75ccff25d2cad007792b3535626540cdce5794a7d2bbae85330dd42b23636d",
+      "bodyMarkdown": "Mode A shines when staff already have a phone out on grounds: sideline moments, classroom celebrations, quick assemblies.\n\nChecklist:\n\n- Photographer grant accepted on the right Click.\n- Premises cover where you are standing.\n- Viewfinder chip shows the school's Click.\n- Streaming publish is a separate deliberate step if parents should receive the moment.",
+      "bodyHtml": "<p data-help-block-id=\"b-63c3fb8e7692\" data-help-content-hash=\"c18ea3da8a94d029c33f285064f8421ece2a18f71e67c9798a94f98d8eed66f5\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\" data-icon-id=\"mode-a\">Mode A</span> shines when staff already have a phone out on grounds: sideline moments, classroom celebrations, quick assemblies.</p>\n<p data-help-block-id=\"b-63e920c1455d\" data-help-content-hash=\"7715d501d6e1e92d35ae1adc0c2f1e4cc47ffc60d6d23c8a5352e68879cea889\">Checklist:</p>\n<ul>\n<li data-help-block-id=\"b-31ff147bee86\" data-help-content-hash=\"4855a314ddc242970ca69a31c363fd13f28beb6a007f8f533f0500456dc71731\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">Photographer</span> grant accepted on the right <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-269a2d696133\" data-help-content-hash=\"980616add6069492f71a49ec2a8b5ab700a5703bf6431ea40190524f05641d69\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span> cover where you are standing.</li>\n<li data-help-block-id=\"b-25b02457044a\" data-help-content-hash=\"982863df976d54ee664c484babda31e4e56c55054ec9a2a2007395c646f6a19d\">Viewfinder chip shows the school&#x27;s <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-870d2b4ccd8a\" data-help-content-hash=\"9092072d13beeb31c8cbdb836a62d0fa93703395d29f49f1955f54d65a4825b7\"><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">Streaming</span> publish is a separate deliberate step if parents should receive the moment.</li>\n</ul>",
+      "contentHash": "eecee263d368e03d25aab00f26ed7f8f1b51f3d2a4b8a1ea5ddb86fa3136c407",
       "blocks": [
         {
           "id": "b-63c3fb8e7692",
@@ -2080,7 +2089,7 @@
         {
           "id": "b-25b02457044a",
           "tag": "li",
-          "contentHash": "60384a038316eb87a3f1a13597a0513b4636c0455e64a16ca1bce0a2b5f37a24"
+          "contentHash": "982863df976d54ee664c484babda31e4e56c55054ec9a2a2007395c646f6a19d"
         },
         {
           "id": "b-870d2b4ccd8a",
@@ -3023,9 +3032,9 @@
       "summary": "Capture rights are a membership attribute you accept — not a silent admin toggle.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "In myClick, **photographer** means you have `can_capture` on a Click: you may take Mode A photos or run Mode B import under that Click's recognition context.\n\nHow you get there:\n\n1. An admin proposes photographer rights (or you request them, depending on the flow shipped).\n2. **You explicitly accept.** Admins cannot drop people into biometric-processing capture roles without that accept step.\n3. Until then, you may still be a member, guardian, or receiver — just not a capturer.\n\nSchool pattern: staff are often photographers on an asymmetric ACL (staff capture; parents generally do not). Family / class peer groups are often symmetric (adults can capture).\n\nIf the shutter or import path refuses you, check membership and whether your photographer grant is accepted — not only whether you \"feel like\" the photographer.",
-      "bodyHtml": "<p data-help-block-id=\"b-bdc368d44f01\" data-help-content-hash=\"c7827d36e0538892897a803a8b63578f11df9987809b0d56ac9d9f7875f5bd86\">In myClick, <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span></strong> means you have <code>can_capture</code> on a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>: you may take <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\" data-icon-id=\"mode-a\">Mode A</span> photos or run <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\" data-icon-id=\"mode-b\">Mode B</span> import under that <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>&#x27;s recognition context.</p>\n<p data-help-block-id=\"b-7cd4d24d60fd\" data-help-content-hash=\"a30f6023ea4ced540355970897e57677a9806e397455c40dfaa8db2630c14a9e\">How you get there:</p>\n<ol>\n<li data-help-block-id=\"b-f68a139fdd33\" data-help-content-hash=\"4e491eecef184e46c98419ff2b062fc7ea1a1aad37c00b39e865a23cc563fff6\">An admin proposes <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights (or you request them, depending on the flow shipped).</li>\n<li data-help-block-id=\"b-050bd0279a28\" data-help-content-hash=\"72eadd37c63f4f2a27b00b0dce922c9fb451cb93d634a5912c13aa2b2f0401d8\"><strong>You explicitly accept.</strong> Admins cannot drop people into biometric-processing capture roles without that accept step.</li>\n<li data-help-block-id=\"b-925dd497dbd4\" data-help-content-hash=\"0ca34ee0863864a2589843b5572f18ea0f49cfd3421c08d62b2aa525aef42bba\">Until then, you may still be a member, guardian, or receiver — just not a capturer.</li>\n</ol>\n<p data-help-block-id=\"b-8b965e4081d6\" data-help-content-hash=\"44cfeed0e74f18c6f6f36823648f14f348032d6044be2fb53bcfa14aa5180932\">School pattern: staff are often <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> on an asymmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> (staff capture; parents generally do not). Family / class peer groups are often symmetric (adults can capture).</p>\n<p data-help-block-id=\"b-2c753c16d958\" data-help-content-hash=\"8173bad87f630f6f097aadc3ff910594dc68b24acd7fe9eb3aab7df34c13870b\">If the shutter or import path refuses you, check membership and whether your <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> grant is accepted — not only whether you &quot;feel like&quot; the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>.</p>",
-      "contentHash": "288914f25d800f0225b6c82eaa2484c9379e4b497cd3ee42274a8ed231ba3257",
+      "bodyMarkdown": "In myClick, **photographer** means you have `can_capture` on a Click: you may take Mode A photos or run Mode B import under that Click's recognition context.\n\nHow you get there:\n\n1. An admin proposes photographer rights (or you request them, depending on the flow shipped).\n2. **You explicitly accept.** Admins cannot drop people into biometric-processing capture roles without that accept step.\n3. Until then, you may still be a member, guardian, or receiver — just not a capturer.\n\nSchool pattern: in an Organisation, staff are the photographers and parents generally are not. In a small Peer group, every adult can take photos.\n\nIf the shutter or import path refuses you, check membership and whether your photographer grant is accepted — not only whether you \"feel like\" the photographer.",
+      "bodyHtml": "<p data-help-block-id=\"b-bdc368d44f01\" data-help-content-hash=\"c7827d36e0538892897a803a8b63578f11df9987809b0d56ac9d9f7875f5bd86\">In myClick, <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span></strong> means you have <code>can_capture</code> on a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>: you may take <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\" data-icon-id=\"mode-a\">Mode A</span> photos or run <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\" data-icon-id=\"mode-b\">Mode B</span> import under that <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>&#x27;s recognition context.</p>\n<p data-help-block-id=\"b-7cd4d24d60fd\" data-help-content-hash=\"a30f6023ea4ced540355970897e57677a9806e397455c40dfaa8db2630c14a9e\">How you get there:</p>\n<ol>\n<li data-help-block-id=\"b-f68a139fdd33\" data-help-content-hash=\"4e491eecef184e46c98419ff2b062fc7ea1a1aad37c00b39e865a23cc563fff6\">An admin proposes <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights (or you request them, depending on the flow shipped).</li>\n<li data-help-block-id=\"b-050bd0279a28\" data-help-content-hash=\"72eadd37c63f4f2a27b00b0dce922c9fb451cb93d634a5912c13aa2b2f0401d8\"><strong>You explicitly accept.</strong> Admins cannot drop people into biometric-processing capture roles without that accept step.</li>\n<li data-help-block-id=\"b-925dd497dbd4\" data-help-content-hash=\"0ca34ee0863864a2589843b5572f18ea0f49cfd3421c08d62b2aa525aef42bba\">Until then, you may still be a member, guardian, or receiver — just not a capturer.</li>\n</ol>\n<p data-help-block-id=\"b-8b965e4081d6\" data-help-content-hash=\"9c61207d1f4d37a3e55ff9587edf196a25f5e0c9d5a6d403a94df356805a8e9c\">School pattern: in an Organisation, staff are the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> and parents generally are not. In a small Peer group, every adult can take photos.</p>\n<p data-help-block-id=\"b-2c753c16d958\" data-help-content-hash=\"8173bad87f630f6f097aadc3ff910594dc68b24acd7fe9eb3aab7df34c13870b\">If the shutter or import path refuses you, check membership and whether your <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> grant is accepted — not only whether you &quot;feel like&quot; the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>.</p>",
+      "contentHash": "b935261dfa05222503c87d5342b718c15118ec5495072edcf63c939318458ccc",
       "blocks": [
         {
           "id": "b-bdc368d44f01",
@@ -3055,7 +3064,7 @@
         {
           "id": "b-8b965e4081d6",
           "tag": "p",
-          "contentHash": "44cfeed0e74f18c6f6f36823648f14f348032d6044be2fb53bcfa14aa5180932"
+          "contentHash": "9c61207d1f4d37a3e55ff9587edf196a25f5e0c9d5a6d403a94df356805a8e9c"
         },
         {
           "id": "b-2c753c16d958",
@@ -3327,9 +3336,9 @@
       "summary": "Premises scope when a Click contributes to recognition — unrestricted Clicks are allowed but warned.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "**Premises** are map polygons on a Click (school grounds, campus, a defined venue). They scope when that Click is active for capture-context union.\n\nIf you are a photographer and recognition seems empty outdoors, check:\n\n- Is the Click premises-bound while you are off grounds?\n- Is location permission available to the app when the build requires it for premises?\n- Are you relying on an unrestricted Click by mistake?\n\nUnrestricted (always-on, anywhere) Clicks exist for real family needs — and they carry a stark warning because the blast radius is larger. Admins should not make a whole school Click unrestricted \"for convenience.\"",
-      "bodyHtml": "<p data-help-block-id=\"b-530625a27acb\" data-help-content-hash=\"84845c52a907e0f4fcbebc08a0e5a869a072820c61d4aa88d58577c7a31843c1\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span></strong> are map polygons on a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (school grounds, campus, a defined venue). They scope when that <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is active for capture-context union.</p>\n<p data-help-block-id=\"b-8443f54532cf\" data-help-content-hash=\"10228d23829596ff5ad23e63b1be6e45ebdd824d3810a5a76e42c839fa610015\">If you are a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> and recognition seems empty outdoors, check:</p>\n<ul>\n<li data-help-block-id=\"b-9ef2f0466235\" data-help-content-hash=\"5ec56d78b51b69cd9859cb104fc971f270560e4b09588aa52a4a89bf50cb8aa8\">Is the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>-bound while you are off grounds?</li>\n<li data-help-block-id=\"b-c332cd11316e\" data-help-content-hash=\"26a4cb7ce47c81ff2e167611d1c267ad97e4b5fe1289c41ec31569ac52078380\">Is location permission available to the app when the build requires it for <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>?</li>\n<li data-help-block-id=\"b-2aafc5626e09\" data-help-content-hash=\"952a315ba5d0fa78ea7347a1cd381575e59da811f2f85af060d0a90c3ff08150\">Are you relying on an unrestricted <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> by mistake?</li>\n</ul>\n<p data-help-block-id=\"b-85c7607452a8\" data-help-content-hash=\"c934fcc1d702a9904a9ef2a4805d8c87dd3bd2ca343515f7e31241d86a17a06b\">Unrestricted (always-on, anywhere) <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> exist for real family needs — and they carry a stark warning because the blast radius is larger. Admins should not make a whole school <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> unrestricted &quot;for convenience.&quot;</p>",
-      "contentHash": "33fdf56dadbddd856f7008a3f3c17c8315245607b60767a006a0c91cd1a204a5",
+      "bodyMarkdown": "**Premises** are map polygons on a Click (school grounds, campus, a defined venue). They scope when that Click is active for capture-context union.\n\nIf you are a photographer and recognition seems empty outdoors, check:\n\n- Is the Click premises-bound while you are off grounds?\n- Is location permission available to the app when the build requires it for premises?\n- Are you relying on an unrestricted Click by mistake?\n\nUnrestricted (always-on, anywhere) Clicks exist for real family needs — and they carry a stark warning because they take in far more places and people. Admins should not make a whole school Click unrestricted \"for convenience.\"",
+      "bodyHtml": "<p data-help-block-id=\"b-530625a27acb\" data-help-content-hash=\"84845c52a907e0f4fcbebc08a0e5a869a072820c61d4aa88d58577c7a31843c1\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span></strong> are map polygons on a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (school grounds, campus, a defined venue). They scope when that <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is active for capture-context union.</p>\n<p data-help-block-id=\"b-8443f54532cf\" data-help-content-hash=\"10228d23829596ff5ad23e63b1be6e45ebdd824d3810a5a76e42c839fa610015\">If you are a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> and recognition seems empty outdoors, check:</p>\n<ul>\n<li data-help-block-id=\"b-9ef2f0466235\" data-help-content-hash=\"5ec56d78b51b69cd9859cb104fc971f270560e4b09588aa52a4a89bf50cb8aa8\">Is the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>-bound while you are off grounds?</li>\n<li data-help-block-id=\"b-c332cd11316e\" data-help-content-hash=\"26a4cb7ce47c81ff2e167611d1c267ad97e4b5fe1289c41ec31569ac52078380\">Is location permission available to the app when the build requires it for <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>?</li>\n<li data-help-block-id=\"b-2aafc5626e09\" data-help-content-hash=\"952a315ba5d0fa78ea7347a1cd381575e59da811f2f85af060d0a90c3ff08150\">Are you relying on an unrestricted <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> by mistake?</li>\n</ul>\n<p data-help-block-id=\"b-85c7607452a8\" data-help-content-hash=\"003bbce29c367bf0f8d7f874148675d15ad32ffdca230e8008f6f2a23d53b320\">Unrestricted (always-on, anywhere) <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> exist for real family needs — and they carry a stark warning because they take in far more places and people. Admins should not make a whole school <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> unrestricted &quot;for convenience.&quot;</p>",
+      "contentHash": "93b2c812b8440c751754a2dd4c1c4d80f62421a2cedd8348cf8c1f40ffaca5eb",
       "blocks": [
         {
           "id": "b-530625a27acb",
@@ -3359,7 +3368,7 @@
         {
           "id": "b-85c7607452a8",
           "tag": "p",
-          "contentHash": "c934fcc1d702a9904a9ef2a4805d8c87dd3bd2ca343515f7e31241d86a17a06b"
+          "contentHash": "003bbce29c367bf0f8d7f874148675d15ad32ffdca230e8008f6f2a23d53b320"
         }
       ]
     },
@@ -3899,9 +3908,9 @@
       "summary": "Membership attributes stack: enrolled, can capture, admin — independent switches, not one ladder.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "Inside a Click, three attributes matter most — and they are independent:\n\n| Attribute | Plain English |\n| --- | --- |\n| **Biometrically enrolled** | This person's face is on the recognition roster. |\n| **Can capture** | This person may take or process photos under this Click (photographer). Two-sided grant. |\n| **Admin** | This person can invite, remove, configure premises, manage capturer ACL, toggle streaming, and so on. |\n\nExamples:\n\n- A school marketing officer: can capture + admin, **not** enrolled.\n- A parent in a class Click: authenticated member, child enrolled, parent not enrolled, receive stream on.\n- A family peer: enrolled + can capture, maybe admin.\n\nHelp also uses soft role tags for ranking articles (`new`, `photographer`, `receiver`, `admin`, `guardian`, `school-staff`, `member`). Those tags do not lock you out of reading other hubs — they help surface the right starting points.",
-      "bodyHtml": "<p data-help-block-id=\"b-d3035e9c8689\" data-help-content-hash=\"ec06cf6398ae1ca79eadfabac524df2791612356c52b894b15d30cb465f5ebe9\">Inside a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, three attributes matter most — and they are independent:</p>\n<table class=\"help-table\" data-help-block-id=\"b-cc69992e6563\" data-help-content-hash=\"71ef8e8c2e7210d6b6a43adc6d17b472a2ed7dcce3f13ad23ae0496e0106c58b\">\n<tr><th>Attribute</th><th>Plain English</th></tr>\n<tr><td><strong>Biometrically enrolled</strong></td><td>This person&#x27;s face is on the recognition roster.</td></tr>\n<tr><td><strong>Can capture</strong></td><td>This person may take or process photos under this <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (<span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>). Two-sided grant.</td></tr>\n<tr><td><strong>Admin</strong></td><td>This person can invite, remove, configure <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, manage <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">capturer ACL</span>, toggle <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span>, and so on.</td></tr>\n</table>\n<p data-help-block-id=\"b-9b83737855bc\" data-help-content-hash=\"1889f03338b79bbad8bdcdc925ef5e83069569c17e433174ef9a49f62e7d5ee7\">Examples:</p>\n<ul>\n<li data-help-block-id=\"b-4f8b7e0f5249\" data-help-content-hash=\"0075ba3c2b1a4f14cee625e0dc2e2e151948c3a2eb02cee0046063c5a7632c60\">A school marketing officer: can capture + admin, <strong>not</strong> enrolled.</li>\n<li data-help-block-id=\"b-58f84f454167\" data-help-content-hash=\"1a049b50793ce0d4c9d2291b842c13542277495e43ef4bba86ea4302fe477861\">A parent in a class <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>: authenticated member, child enrolled, parent not enrolled, receive stream on.</li>\n<li data-help-block-id=\"b-67b9495c780b\" data-help-content-hash=\"5bfae6940374c6de2145c2c9da8432581a00dfbf9f470242f0aac7b73e1182fb\">A family peer: enrolled + can capture, maybe admin.</li>\n</ul>\n<p data-help-block-id=\"b-4b2659c50182\" data-help-content-hash=\"1b57c8f2f7fab5a5d07add71cf3b2ee856ba16039e0c0a16e2adf3adc732a5a4\">Help also uses soft role tags for ranking articles (<code>new</code>, <code>photographer</code>, <code>receiver</code>, <code>admin</code>, <code>guardian</code>, <code>school-staff</code>, <code>member</code>). Those tags do not lock you out of reading other hubs — they help surface the right starting points.</p>",
-      "contentHash": "eccca7b63bd09e8c1df51594ac85cad7db8157a83212c81d6229193accc23c73",
+      "bodyMarkdown": "Inside a Click, three attributes matter most — and they are independent:\n\n| Attribute | Plain English |\n| --- | --- |\n| **Biometrically enrolled** | This person's face is on the recognition roster. |\n| **Can capture** | This person may take or process photos under this Click (photographer). Two-sided grant. |\n| **Admin** | This person can invite, remove, configure premises, manage who can take photos, toggle streaming, and so on. |\n\nExamples:\n\n- A staff member in an Organisation: takes photos and is an admin, but **not** enrolled.\n- A parent in an Organisation: a member who opted a child in — the child is enrolled, the parent is not, and the stream is on.\n- An adult in a Peer group: enrolled, takes photos, and maybe an admin.\n\nHelp also uses soft role tags for ranking articles (`new`, `photographer`, `receiver`, `admin`, `guardian`, `school-staff`, `member`). Those tags do not lock you out of reading other hubs — they help surface the right starting points.",
+      "bodyHtml": "<p data-help-block-id=\"b-d3035e9c8689\" data-help-content-hash=\"ec06cf6398ae1ca79eadfabac524df2791612356c52b894b15d30cb465f5ebe9\">Inside a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, three attributes matter most — and they are independent:</p>\n<table class=\"help-table\" data-help-block-id=\"b-cc69992e6563\" data-help-content-hash=\"e8694c2cd46ad00800ab75d8a393d015fc225b46e858a612207ea0965fd39b2e\">\n<tr><th>Attribute</th><th>Plain English</th></tr>\n<tr><td><strong>Biometrically enrolled</strong></td><td>This person&#x27;s face is on the recognition roster.</td></tr>\n<tr><td><strong>Can capture</strong></td><td>This person may take or process photos under this <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (<span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span>). Two-sided grant.</td></tr>\n<tr><td><strong>Admin</strong></td><td>This person can invite, remove, configure <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, manage who can take photos, toggle <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span>, and so on.</td></tr>\n</table>\n<p data-help-block-id=\"b-9b83737855bc\" data-help-content-hash=\"1889f03338b79bbad8bdcdc925ef5e83069569c17e433174ef9a49f62e7d5ee7\">Examples:</p>\n<ul>\n<li data-help-block-id=\"b-7db90005cdeb\" data-help-content-hash=\"7b32eb03621a594f705e62948b119e323dc80e5aa7dd13e6db6ff07e035c027c\">A staff member in an Organisation: takes photos and is an admin, but <strong>not</strong> enrolled.</li>\n<li data-help-block-id=\"b-58f84f454167\" data-help-content-hash=\"cc31f0a82b7cee128ff85726c34e956e297eb6b8de61b93e0436bcac3852b28c\">A parent in an Organisation: a member who opted a child in — the child is enrolled, the parent is not, and the stream is on.</li>\n<li data-help-block-id=\"b-67b9495c780b\" data-help-content-hash=\"039f383db342d1c00d1e06e62e046e9935acc89cd147bfa98948b2a3524a0aab\">An adult in a Peer group: enrolled, takes photos, and maybe an admin.</li>\n</ul>\n<p data-help-block-id=\"b-4b2659c50182\" data-help-content-hash=\"1b57c8f2f7fab5a5d07add71cf3b2ee856ba16039e0c0a16e2adf3adc732a5a4\">Help also uses soft role tags for ranking articles (<code>new</code>, <code>photographer</code>, <code>receiver</code>, <code>admin</code>, <code>guardian</code>, <code>school-staff</code>, <code>member</code>). Those tags do not lock you out of reading other hubs — they help surface the right starting points.</p>",
+      "contentHash": "f3602cb1c30e20301b899e00f4a9b79c8d2277c2979925b8106aeed4035ab68e",
       "blocks": [
         {
           "id": "b-d3035e9c8689",
@@ -3911,7 +3920,7 @@
         {
           "id": "b-cc69992e6563",
           "tag": "table",
-          "contentHash": "71ef8e8c2e7210d6b6a43adc6d17b472a2ed7dcce3f13ad23ae0496e0106c58b"
+          "contentHash": "e8694c2cd46ad00800ab75d8a393d015fc225b46e858a612207ea0965fd39b2e"
         },
         {
           "id": "b-9b83737855bc",
@@ -3919,19 +3928,19 @@
           "contentHash": "1889f03338b79bbad8bdcdc925ef5e83069569c17e433174ef9a49f62e7d5ee7"
         },
         {
-          "id": "b-4f8b7e0f5249",
+          "id": "b-7db90005cdeb",
           "tag": "li",
-          "contentHash": "0075ba3c2b1a4f14cee625e0dc2e2e151948c3a2eb02cee0046063c5a7632c60"
+          "contentHash": "7b32eb03621a594f705e62948b119e323dc80e5aa7dd13e6db6ff07e035c027c"
         },
         {
           "id": "b-58f84f454167",
           "tag": "li",
-          "contentHash": "1a049b50793ce0d4c9d2291b842c13542277495e43ef4bba86ea4302fe477861"
+          "contentHash": "cc31f0a82b7cee128ff85726c34e956e297eb6b8de61b93e0436bcac3852b28c"
         },
         {
           "id": "b-67b9495c780b",
           "tag": "li",
-          "contentHash": "5bfae6940374c6de2145c2c9da8432581a00dfbf9f470242f0aac7b73e1182fb"
+          "contentHash": "039f383db342d1c00d1e06e62e046e9935acc89cd147bfa98948b2a3524a0aab"
         },
         {
           "id": "b-4b2659c50182",
@@ -4540,9 +4549,9 @@
       "summary": "Always-on anywhere Clicks are allowed with a stark warning — do not use them as a school default.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "An **unrestricted** Click is active without premises filtering. That is useful for a family that photographs everywhere they go together.\n\nIt is a bad default for a school marketing Click. The recognition universe should not follow a teacher to a weekend mall without a deliberate, warned choice.\n\nIf you enable unrestricted, read the warning. Tell members what you did. Prefer premises for institutional Clicks.",
-      "bodyHtml": "<p data-help-block-id=\"b-586803e5c832\" data-help-content-hash=\"932cf7265245fa0efe0ce8491c169c528a644cfa069a4fe87cf8014da04bf0e6\">An <strong>unrestricted</strong> <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is active without <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> filtering. That is useful for a family that photographs everywhere they go together.</p>\n<p data-help-block-id=\"b-828d68d1814b\" data-help-content-hash=\"867ed57d1db5aa8e32555472a53d195b51513a77e53c58a5a1ecec27d5f7de07\">It is a bad default for a school marketing <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. The recognition universe should not follow a teacher to a weekend mall without a deliberate, warned choice.</p>\n<p data-help-block-id=\"b-e561714c6298\" data-help-content-hash=\"42eb402e45d03bc879f2377c4097cea5f0e2478ceb256f4f6c069569b4437705\">If you enable unrestricted, read the warning. Tell members what you did. Prefer <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> for institutional <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>.</p>",
-      "contentHash": "1f2029e09c04391d9b64279c8abf67c509419ddf786dbea695e7982663bc0d25",
+      "bodyMarkdown": "An **unrestricted** Click is active without premises filtering. That is useful for a family that photographs everywhere they go together.\n\nIt is a bad default for a school Organisation. The recognition universe should not follow a teacher to a weekend mall without a deliberate, warned choice.\n\nIf you enable unrestricted, read the warning. Tell members what you did. Prefer premises for institutional Clicks.",
+      "bodyHtml": "<p data-help-block-id=\"b-586803e5c832\" data-help-content-hash=\"932cf7265245fa0efe0ce8491c169c528a644cfa069a4fe87cf8014da04bf0e6\">An <strong>unrestricted</strong> <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is active without <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> filtering. That is useful for a family that photographs everywhere they go together.</p>\n<p data-help-block-id=\"b-828d68d1814b\" data-help-content-hash=\"4bf84a15eeb082a90e38b605044758880a8dfda10ed368b9417f956256c958fa\">It is a bad default for a school Organisation. The recognition universe should not follow a teacher to a weekend mall without a deliberate, warned choice.</p>\n<p data-help-block-id=\"b-e561714c6298\" data-help-content-hash=\"42eb402e45d03bc879f2377c4097cea5f0e2478ceb256f4f6c069569b4437705\">If you enable unrestricted, read the warning. Tell members what you did. Prefer <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> for institutional <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>.</p>",
+      "contentHash": "f5aef2a29cf8f5602530ae06c0a3afc9b61d1aa8bb89a4951f63cb972f31adad",
       "blocks": [
         {
           "id": "b-586803e5c832",
@@ -4552,7 +4561,7 @@
         {
           "id": "b-828d68d1814b",
           "tag": "p",
-          "contentHash": "867ed57d1db5aa8e32555472a53d195b51513a77e53c58a5a1ecec27d5f7de07"
+          "contentHash": "4bf84a15eeb082a90e38b605044758880a8dfda10ed368b9417f956256c958fa"
         },
         {
           "id": "b-e561714c6298",
@@ -4638,9 +4647,9 @@
       "summary": "The chip shows which Clicks are contributing to recognition right now — glance before you shoot.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "While you are in the myClick camera, a **viewfinder chip** surfaces which Clicks are currently contributing to the recognition set.\n\nUse it as a sanity check:\n\n- Wrong Click active? Fix membership, premises, or which Clicks you are capturing under before you fill a roll.\n- Unexpectedly empty? You may be outside premises or missing accepted `can_capture`.\n- Multiple Clicks? That can be correct (family + class on the same grounds). Post-shutter review can exclude one if a particular shot should not use both.\n\nThe chip is orientation, not a deep settings panel. For premises and ACL changes, go to the Click.",
-      "bodyHtml": "<p data-help-block-id=\"b-92abfd04406c\" data-help-content-hash=\"b485f3c179acdcc18732e8850ca18da517592e213f04f663db2d12ad56d57e5e\">While you are in the myClick camera, a <strong>viewfinder chip</strong> surfaces which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are currently contributing to the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"recognition-set\" data-icon-id=\"recognition-set\">recognition set</span>.</p>\n<p data-help-block-id=\"b-3bf3bdfb3099\" data-help-content-hash=\"0fe352c6c4319da301a50cbd5cf6b51ff8383252a9db9a5d277ab8650f4f50ac\">Use it as a sanity check:</p>\n<ul>\n<li data-help-block-id=\"b-b3379fae4df7\" data-help-content-hash=\"c36cb48bcfd72dd8f2ef76c9b518df8effe646ea6a39c5411ca9e007d3ef95c0\">Wrong <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> active? Fix membership, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, or which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> you are capturing under before you fill a roll.</li>\n<li data-help-block-id=\"b-21c0cb48db14\" data-help-content-hash=\"d151826815978c3d6ef238ee37523250aacf622cd9e1dc1f0c214b38f61a2e00\">Unexpectedly empty? You may be outside <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> or missing accepted <code>can_capture</code>.</li>\n<li data-help-block-id=\"b-78cb65c28766\" data-help-content-hash=\"0f73e93d0c31fbdc6089f445156d8a59def79eb24696192c8dc6358a11983242\">Multiple <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>? That can be correct (family + class on the same grounds). Post-shutter review can exclude one if a particular shot should not use both.</li>\n</ul>\n<p data-help-block-id=\"b-213561cc09e8\" data-help-content-hash=\"2e9438cc917835e41b752616c9c81a507910e61a2c30fb735245ec8b0b5e8615\">The chip is orientation, not a deep settings panel. For <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> and <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> changes, go to the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</p>",
-      "contentHash": "eb1c0d53376b74d52febab0e7f7eceaafb0f30a9f0ebb28303a8f520e312f592",
+      "bodyMarkdown": "While you are in the myClick camera, a **viewfinder chip** surfaces which Clicks are currently contributing to the recognition set.\n\nUse it as a sanity check:\n\n- Wrong Click active? Fix membership, premises, or which Clicks you are capturing under before you fill a roll.\n- Unexpectedly empty? You may be outside premises or missing accepted `can_capture`.\n- Multiple Clicks? That can be correct (your Family Click and a school Click on the same grounds). Post-shutter review can exclude one if a particular shot should not use both.\n\nThe chip is orientation, not a deep settings panel. For premises and photographer changes, go to the Click.",
+      "bodyHtml": "<p data-help-block-id=\"b-92abfd04406c\" data-help-content-hash=\"b485f3c179acdcc18732e8850ca18da517592e213f04f663db2d12ad56d57e5e\">While you are in the myClick camera, a <strong>viewfinder chip</strong> surfaces which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are currently contributing to the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"recognition-set\" data-icon-id=\"recognition-set\">recognition set</span>.</p>\n<p data-help-block-id=\"b-3bf3bdfb3099\" data-help-content-hash=\"0fe352c6c4319da301a50cbd5cf6b51ff8383252a9db9a5d277ab8650f4f50ac\">Use it as a sanity check:</p>\n<ul>\n<li data-help-block-id=\"b-b3379fae4df7\" data-help-content-hash=\"c36cb48bcfd72dd8f2ef76c9b518df8effe646ea6a39c5411ca9e007d3ef95c0\">Wrong <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> active? Fix membership, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, or which <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> you are capturing under before you fill a roll.</li>\n<li data-help-block-id=\"b-21c0cb48db14\" data-help-content-hash=\"d151826815978c3d6ef238ee37523250aacf622cd9e1dc1f0c214b38f61a2e00\">Unexpectedly empty? You may be outside <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> or missing accepted <code>can_capture</code>.</li>\n<li data-help-block-id=\"b-78cb65c28766\" data-help-content-hash=\"9a3d1b3ba966faa2a7dfec657d8fe78d4b0915f2bc829633c9a8f7e685524102\">Multiple <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span>? That can be correct (your Family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> and a school <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> on the same grounds). Post-shutter review can exclude one if a particular shot should not use both.</li>\n</ul>\n<p data-help-block-id=\"b-213561cc09e8\" data-help-content-hash=\"7770444a36e68cd87d6031889d4ab88bf9bbe5bfbc09be3ac00d859171074716\">The chip is orientation, not a deep settings panel. For <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> and <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> changes, go to the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</p>",
+      "contentHash": "6d601f7e5bfad2f9f6865a35721ff400b9500fb4a02d1ea6a63419861ac07072",
       "blocks": [
         {
           "id": "b-92abfd04406c",
@@ -4665,12 +4674,12 @@
         {
           "id": "b-78cb65c28766",
           "tag": "li",
-          "contentHash": "0f73e93d0c31fbdc6089f445156d8a59def79eb24696192c8dc6358a11983242"
+          "contentHash": "9a3d1b3ba966faa2a7dfec657d8fe78d4b0915f2bc829633c9a8f7e685524102"
         },
         {
           "id": "b-213561cc09e8",
           "tag": "p",
-          "contentHash": "2e9438cc917835e41b752616c9c81a507910e61a2c30fb735245ec8b0b5e8615"
+          "contentHash": "7770444a36e68cd87d6031889d4ab88bf9bbe5bfbc09be3ac00d859171074716"
         }
       ]
     },
@@ -4738,12 +4747,12 @@
       "intents": [
         "what-admin-can-do"
       ],
-      "summary": "Invite, remove, configure premises, manage capturer ACL, toggle streaming — not silently enrol faces without process.",
+      "summary": "Invite, remove, configure premises, manage who can take photos, toggle streaming — not silently enrol faces without process.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "Admins govern a Click:\n\n- Invite and remove members.\n- Configure premises (or unrestricted, with warning).\n- Manage who may capture (symmetric vs asymmetric ACL patterns).\n- Approve photographer requests / grants (with member accept).\n- Toggle whether the Click is a streaming Click.\n- Point people at Help instead of inventing parallel PDF guides.\n\nAdmins are not above consent. Photographer grants are two-sided. Guardian opt-in still owns children's faces. Admin power is stewardship, not a back door past the privacy model.",
-      "bodyHtml": "<p data-help-block-id=\"b-d7e7a04a15d9\" data-help-content-hash=\"1a551c4a2196a9b4fb5a6fe2c3ace9cb53c890bb242681d1ae366a6ebd897047\">Admins govern a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>:</p>\n<ul>\n<li data-help-block-id=\"b-db91de8d1afa\" data-help-content-hash=\"675a3bad2d0d0f123f2af743e5c54fa80655da5079bcfc4fbbd2d3c824e9448f\">Invite and remove members.</li>\n<li data-help-block-id=\"b-ad84428b2c80\" data-help-content-hash=\"7b24f332bfbfb097511dcfed24c73b533e6f26678bda2140bda2925f9a5f965f\">Configure <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> (or unrestricted, with warning).</li>\n<li data-help-block-id=\"b-0863176c9da8\" data-help-content-hash=\"1c85c86f076d213a7d297161dda863aa8163adbcb32fc946a3ac7adcf6395b11\">Manage who may capture (symmetric vs asymmetric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span> patterns).</li>\n<li data-help-block-id=\"b-c9dea636e970\" data-help-content-hash=\"906397500afb3da229f3fb464bbb329ba892a14433504d634c9eba86461a14e4\">Approve <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> requests / grants (with member accept).</li>\n<li data-help-block-id=\"b-91b42dbbbf17\" data-help-content-hash=\"c5bd87eceeb9f70c331a4a88acff5b16ab450362e57ecdf9927df8ab8ee8fddf\">Toggle whether the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-54f9402b006a\" data-help-content-hash=\"c991a63d0185324f2e720c4217f3b2c26576231a8ec091c7ea684e2cb91f420d\">Point people at Help instead of inventing parallel PDF guides.</li>\n</ul>\n<p data-help-block-id=\"b-9c97cb2d5cd1\" data-help-content-hash=\"8446dc85babc7aa987c7635a7f9882b190f0cc0dce7c5e5dbedf2236cc375e1d\">Admins are not above consent. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">Photographer</span> grants are two-sided. Guardian opt-in still owns children&#x27;s faces. Admin power is stewardship, not a back door past the privacy model.</p>",
-      "contentHash": "879dc4f457d88b5f302e2be2e98e8b142d047a6a39f29bb5bef15085a8096f4b",
+      "bodyMarkdown": "Admins govern a Click:\n\n- Invite and remove members.\n- Configure premises (or unrestricted, with warning).\n- Manage who can take photos (everyone, or just assigned photographers).\n- Approve photographer requests / grants (with member accept).\n- Toggle whether the Click is a streaming Click.\n- Point people at Help instead of inventing parallel PDF guides.\n\nAdmins are not above consent. Photographer grants are two-sided. Guardian opt-in still owns children's faces. Admin power is stewardship, not a back door past the privacy model.",
+      "bodyHtml": "<p data-help-block-id=\"b-d7e7a04a15d9\" data-help-content-hash=\"1a551c4a2196a9b4fb5a6fe2c3ace9cb53c890bb242681d1ae366a6ebd897047\">Admins govern a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>:</p>\n<ul>\n<li data-help-block-id=\"b-db91de8d1afa\" data-help-content-hash=\"675a3bad2d0d0f123f2af743e5c54fa80655da5079bcfc4fbbd2d3c824e9448f\">Invite and remove members.</li>\n<li data-help-block-id=\"b-ad84428b2c80\" data-help-content-hash=\"7b24f332bfbfb097511dcfed24c73b533e6f26678bda2140bda2925f9a5f965f\">Configure <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> (or unrestricted, with warning).</li>\n<li data-help-block-id=\"b-9d85a4673724\" data-help-content-hash=\"c93578dccb2623df3b16a9ee09bb6d0857a62a9ff8d3511d80d65718a417b0bf\">Manage who can take photos (everyone, or just assigned <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span>).</li>\n<li data-help-block-id=\"b-c9dea636e970\" data-help-content-hash=\"906397500afb3da229f3fb464bbb329ba892a14433504d634c9eba86461a14e4\">Approve <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> requests / grants (with member accept).</li>\n<li data-help-block-id=\"b-91b42dbbbf17\" data-help-content-hash=\"c5bd87eceeb9f70c331a4a88acff5b16ab450362e57ecdf9927df8ab8ee8fddf\">Toggle whether the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-54f9402b006a\" data-help-content-hash=\"c991a63d0185324f2e720c4217f3b2c26576231a8ec091c7ea684e2cb91f420d\">Point people at Help instead of inventing parallel PDF guides.</li>\n</ul>\n<p data-help-block-id=\"b-9c97cb2d5cd1\" data-help-content-hash=\"8446dc85babc7aa987c7635a7f9882b190f0cc0dce7c5e5dbedf2236cc375e1d\">Admins are not above consent. <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">Photographer</span> grants are two-sided. Guardian opt-in still owns children&#x27;s faces. Admin power is stewardship, not a back door past the privacy model.</p>",
+      "contentHash": "a6c50fdcec203c7177bfcd4b6f350d98765dcb2081655b624144a3e4377bb9fc",
       "blocks": [
         {
           "id": "b-d7e7a04a15d9",
@@ -4761,9 +4770,9 @@
           "contentHash": "7b24f332bfbfb097511dcfed24c73b533e6f26678bda2140bda2925f9a5f965f"
         },
         {
-          "id": "b-0863176c9da8",
+          "id": "b-9d85a4673724",
           "tag": "li",
-          "contentHash": "1c85c86f076d213a7d297161dda863aa8163adbcb32fc946a3ac7adcf6395b11"
+          "contentHash": "c93578dccb2623df3b16a9ee09bb6d0857a62a9ff8d3511d80d65718a417b0bf"
         },
         {
           "id": "b-c9dea636e970",
@@ -4930,19 +4939,19 @@
       "summary": "A private circle of people who consent to recognise each other's children at specified places.",
       "diagram": "what-is-a-click",
       "layout": null,
-      "bodyMarkdown": "A **Click** is the universal grouping primitive in myClick. It is a private circle of people who consent to recognise each other's children at specified places (premises).\n\nYour family can be a Click. A class can be a Click. A school's marketing-photo group can be a Click. Same idea whether there are four members or four hundred.\n\nWhat a Click carries:\n\n- **Membership** — who is in, with roles (admin, photographer rights, biometric enrolment, and so on).\n- **Recognition roster** — whose faces the camera is allowed to keep clear when capturing under this Click.\n- **Premises** — optional map polygons that scope when the Click is \"active\" for capture. Some Clicks are unrestricted (anywhere); those come with a stark warning.\n- **Capturer ACL** — who may take or process photos under this Click (symmetric peer groups vs asymmetric staff-only patterns).\n- **Streaming** (when enabled) — whether finished photos can be published to members who chose to receive.\n\nThere is no separate \"Family\" entity under the hood. The first Click you create often *feels* like \"your family\" in the UI; structurally it is still a Click.\n\nTap the interactive diagram on this topic (web Help) for a whiteboard walkthrough of how people, premises, and recognition fit together.",
-      "bodyHtml": "<p data-help-block-id=\"b-c8445f46737a\" data-help-content-hash=\"13a0d3f5a8decebf285e6dca8da9e8467b0fbff707a7203983890bb4e1f136ca\">A <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span></strong> is the universal grouping primitive in myClick. It is a private circle of people who consent to recognise each other&#x27;s children at specified places (<span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>).</p>\n<p data-help-block-id=\"b-881ee2e52ce9\" data-help-content-hash=\"60f94767113d3bbb76eda182d16769a3507838d82af48f3da226c0eb19a26b9f\">Your family can be a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. A class can be a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. A school&#x27;s marketing-photo group can be a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. Same idea whether there are four members or four hundred.</p>\n<p data-help-block-id=\"b-e267ca7280df\" data-help-content-hash=\"8a3a9b0d0352f863633800b92278f2396dd13a2e789ae4fa9265ecbd6e083dff\">What a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> carries:</p>\n<ul>\n<li data-help-block-id=\"b-6fe8e66942b6\" data-help-content-hash=\"dc8d27ef357c0b6d50a4f48954af20eed2572677798a10ccadae2c699a75219a\"><strong>Membership</strong> — who is in, with roles (admin, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights, biometric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolment</span>, and so on).</li>\n<li data-help-block-id=\"b-63d2a2aa94b6\" data-help-content-hash=\"5a65e11261d8444ca2cd02bedb907a101725b44840d8dabd13e962c911eab8f5\"><strong>Recognition roster</strong> — whose faces the camera is allowed to keep clear when capturing under this <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-8f16e3e84186\" data-help-content-hash=\"23b5929f96c054df4e1420f9ad012e9f94da61f9358d8bbca2651c6041014fa3\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span></strong> — optional map polygons that scope when the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is &quot;active&quot; for capture. Some <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are unrestricted (anywhere); those come with a stark warning.</li>\n<li data-help-block-id=\"b-a180070ce6d6\" data-help-content-hash=\"dccdb44d4c3fb40060d99ef4022cedb74a2b79fd24aa2dadacd69c54fce61b02\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">Capturer ACL</span></strong> — who may take or process photos under this <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> (symmetric peer groups vs asymmetric staff-only patterns).</li>\n<li data-help-block-id=\"b-7f21327cb896\" data-help-content-hash=\"87c27191b89939cfd9f3e53f7f0067c2550347536ad6dcb7c932932010fd59b1\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">Streaming</span></strong> (when enabled) — whether finished photos can be published to members who chose to receive.</li>\n</ul>\n<p data-help-block-id=\"b-c2a8c1e23098\" data-help-content-hash=\"a19d988dd1bb9df8e1d5dd6cd5232b9d597ed0053e1c8f549c09a503323184d3\">There is no separate &quot;Family&quot; entity under the hood. The first <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> you create often *feels* like &quot;your family&quot; in the UI; structurally it is still a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</p>\n<p data-help-block-id=\"b-3d1aeb98f9b0\" data-help-content-hash=\"487ba70c0c242bd141d67ab09bae9ee8d3bece26c9fc9832cf173264ba4299cf\">Tap the interactive diagram on this topic (web Help) for a whiteboard walkthrough of how people, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, and recognition fit together.</p>",
-      "contentHash": "ec94197067cbdefec2fcd0c4fd692d552a4ed54509e2bfd7a52db0c334f06615",
+      "bodyMarkdown": "A **Click** is the single way myClick groups people. It is a private circle of people who consent to recognise each other's children at specified places (premises).\n\nYour family is a Click. A parents' group can be a Click. A whole school can be a Click. Same idea whether there are four members or four hundred.\n\nWhat a Click carries:\n\n- **Membership** — who is in, with roles (admin, photographer rights, biometric enrolment, and so on).\n- **Recognition roster** — whose faces the camera is allowed to keep clear when capturing under this Click.\n- **Premises** — optional map polygons that scope when the Click is \"active\" for capture. Some Clicks are unrestricted (anywhere); those come with a stark warning.\n- **Who can take photos** — every adult in a small Peer group, or just assigned photographers in a larger Organisation.\n- **Streaming** (when enabled) — whether finished photos can be published to members who chose to receive.\n\nA Family Click is not a separate kind of product — it is still a Click, in the **Family** category. The \"My family\" Click is set up for you when you start; it is private (nothing is streamed to it) and its job is to hold your own people's faces so the app can recognise them.\n\nTap the interactive diagram on this topic (web Help) for a whiteboard walkthrough of how people, premises, and recognition fit together.",
+      "bodyHtml": "<p data-help-block-id=\"b-c8445f46737a\" data-help-content-hash=\"345aacce415a8a5ef21f8c390119fc0c9b6d2b23f1ef0f29e170091d0f4a6dcf\">A <strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span></strong> is the single way myClick groups people. It is a private circle of people who consent to recognise each other&#x27;s children at specified places (<span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>).</p>\n<p data-help-block-id=\"b-881ee2e52ce9\" data-help-content-hash=\"08b1dff4c658d9adf66229aa6848627d4dba521dd19ad7ed867e441bf956b6db\">Your family is a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. A parents&#x27; group can be a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. A whole school can be a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>. Same idea whether there are four members or four hundred.</p>\n<p data-help-block-id=\"b-e267ca7280df\" data-help-content-hash=\"8a3a9b0d0352f863633800b92278f2396dd13a2e789ae4fa9265ecbd6e083dff\">What a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> carries:</p>\n<ul>\n<li data-help-block-id=\"b-6fe8e66942b6\" data-help-content-hash=\"dc8d27ef357c0b6d50a4f48954af20eed2572677798a10ccadae2c699a75219a\"><strong>Membership</strong> — who is in, with roles (admin, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> rights, biometric <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"enrolment\" data-icon-id=\"enrolment\">enrolment</span>, and so on).</li>\n<li data-help-block-id=\"b-63d2a2aa94b6\" data-help-content-hash=\"5a65e11261d8444ca2cd02bedb907a101725b44840d8dabd13e962c911eab8f5\"><strong>Recognition roster</strong> — whose faces the camera is allowed to keep clear when capturing under this <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>.</li>\n<li data-help-block-id=\"b-8f16e3e84186\" data-help-content-hash=\"23b5929f96c054df4e1420f9ad012e9f94da61f9358d8bbca2651c6041014fa3\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">Premises</span></strong> — optional map polygons that scope when the <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is &quot;active&quot; for capture. Some <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Clicks</span> are unrestricted (anywhere); those come with a stark warning.</li>\n<li data-help-block-id=\"b-99e5a9eaa708\" data-help-content-hash=\"b22bd527859f78e9eb818cd9965b07390f617bbefc66cf17e89ce41a646cfdaa\"><strong>Who can take photos</strong> — every adult in a small Peer group, or just assigned <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span> in a larger Organisation.</li>\n<li data-help-block-id=\"b-7f21327cb896\" data-help-content-hash=\"87c27191b89939cfd9f3e53f7f0067c2550347536ad6dcb7c932932010fd59b1\"><strong><span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">Streaming</span></strong> (when enabled) — whether finished photos can be published to members who chose to receive.</li>\n</ul>\n<p data-help-block-id=\"b-a14aa7f6ca75\" data-help-content-hash=\"9485127a0f3d500f61750530fe4bdcf05ba56e240507d958f4953955912b1c8a\">A Family <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is not a separate kind of product — it is still a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span>, in the <strong>Family</strong> category. The &quot;My family&quot; <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> is set up for you when you start; it is private (nothing is streamed to it) and its job is to hold your own people&#x27;s faces so the app can recognise them.</p>\n<p data-help-block-id=\"b-3d1aeb98f9b0\" data-help-content-hash=\"487ba70c0c242bd141d67ab09bae9ee8d3bece26c9fc9832cf173264ba4299cf\">Tap the interactive diagram on this topic (web Help) for a whiteboard walkthrough of how people, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, and recognition fit together.</p>",
+      "contentHash": "49027ebeaca333dd3c84914987ceae8498712201a84417ac2d855cd2d861e294",
       "blocks": [
         {
           "id": "b-c8445f46737a",
           "tag": "p",
-          "contentHash": "13a0d3f5a8decebf285e6dca8da9e8467b0fbff707a7203983890bb4e1f136ca"
+          "contentHash": "345aacce415a8a5ef21f8c390119fc0c9b6d2b23f1ef0f29e170091d0f4a6dcf"
         },
         {
           "id": "b-881ee2e52ce9",
           "tag": "p",
-          "contentHash": "60f94767113d3bbb76eda182d16769a3507838d82af48f3da226c0eb19a26b9f"
+          "contentHash": "08b1dff4c658d9adf66229aa6848627d4dba521dd19ad7ed867e441bf956b6db"
         },
         {
           "id": "b-e267ca7280df",
@@ -4965,9 +4974,9 @@
           "contentHash": "23b5929f96c054df4e1420f9ad012e9f94da61f9358d8bbca2651c6041014fa3"
         },
         {
-          "id": "b-a180070ce6d6",
+          "id": "b-99e5a9eaa708",
           "tag": "li",
-          "contentHash": "dccdb44d4c3fb40060d99ef4022cedb74a2b79fd24aa2dadacd69c54fce61b02"
+          "contentHash": "b22bd527859f78e9eb818cd9965b07390f617bbefc66cf17e89ce41a646cfdaa"
         },
         {
           "id": "b-7f21327cb896",
@@ -4975,9 +4984,9 @@
           "contentHash": "87c27191b89939cfd9f3e53f7f0067c2550347536ad6dcb7c932932010fd59b1"
         },
         {
-          "id": "b-c2a8c1e23098",
+          "id": "b-a14aa7f6ca75",
           "tag": "p",
-          "contentHash": "a19d988dd1bb9df8e1d5dd6cd5232b9d597ed0053e1c8f549c09a503323184d3"
+          "contentHash": "9485127a0f3d500f61750530fe4bdcf05ba56e240507d958f4953955912b1c8a"
         },
         {
           "id": "b-3d1aeb98f9b0",
@@ -5650,9 +5659,9 @@
       "summary": "Admins own Click configuration; guardians own child enrolment; staff photographers own capture quality; Help owns how-to.",
       "diagram": null,
       "layout": null,
-      "bodyMarkdown": "RACI in plain English:\n\n- **School admin / Click admin** — premises, ACL, streaming toggle, invites, staff photographer grants.\n- **Guardians** — join, enrol dependents, receive dial, questions about their child.\n- **Staff photographers** — Mode A/B practice, review before publish.\n- **myClick Help** — product how-to (this site).\n- **Legal / Information Officer** — DPA, Privacy Policy, formal POPIA basis — not replaced by Help.\n\nWhen parents ask legal questions, do not invent answers from a Help atom. Escalate inside the school.",
-      "bodyHtml": "<p data-help-block-id=\"b-c64461e5fbfc\" data-help-content-hash=\"3de54eea78da16a021f3a33a83435281cc5fe0f71cbe5c06575099f89e0b54a5\">RACI in plain English:</p>\n<ul>\n<li data-help-block-id=\"b-b4841d8e8425\" data-help-content-hash=\"759e7d60ef85eb27caca82a413bd00dfdc763d688939abc7a0693cf14a53431b\"><strong>School admin / <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> admin</strong> — <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span>, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> toggle, invites, staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> grants.</li>\n<li data-help-block-id=\"b-25ba3ae4afa6\" data-help-content-hash=\"2f068c44dedd4204b3ad9c269f11203f3c16f0653e31145060b29d367a27b380\"><strong>Guardians</strong> — join, enrol dependents, receive dial, questions about their child.</li>\n<li data-help-block-id=\"b-a8554937eec1\" data-help-content-hash=\"3ceab39a7a72e76d3574d86d7581bc25e76e4f27fee51dca1eb048b1a37b6861\"><strong>Staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span></strong> — <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\" data-icon-id=\"mode-a\">Mode A</span>/B practice, review before publish.</li>\n<li data-help-block-id=\"b-1aac42f91df1\" data-help-content-hash=\"6090f50bbc10ba3809b486732260cea1f6748fde936056cede541bcc594575a0\"><strong>myClick Help</strong> — product how-to (this site).</li>\n<li data-help-block-id=\"b-c384cdf7f9ca\" data-help-content-hash=\"d8880167608257c8c5132011e341fcf36f7225985faa295b90f3b3b7bae8d843\"><strong>Legal / <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"information-officer\">Information Officer</span></strong> — <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"dpa\">DPA</span>, Privacy Policy, formal <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"popia\">POPIA</span> basis — not replaced by Help.</li>\n</ul>\n<p data-help-block-id=\"b-0e1ea7d9003d\" data-help-content-hash=\"10e8edd49a4c3e1c8c772a58c625362527f594f6781f9429da5a9c93bee2563c\">When parents ask legal questions, do not invent answers from a Help atom. Escalate inside the school.</p>",
-      "contentHash": "5e126bf6641d91ae7c3ef26d04ee5bbe08b09060fb19166259ce4b57cd0939e6",
+      "bodyMarkdown": "RACI in plain English:\n\n- **School admin / Click admin** — premises, who can take photos, streaming toggle, invites, staff photographer grants.\n- **Guardians** — join, enrol dependents, receive dial, questions about their child.\n- **Staff photographers** — Mode A/B practice, review before publish.\n- **myClick Help** — product how-to (this site).\n- **Legal / Information Officer** — DPA, Privacy Policy, formal POPIA basis — not replaced by Help.\n\nWhen parents ask legal questions, do not invent answers from a Help atom. Escalate inside the school.",
+      "bodyHtml": "<p data-help-block-id=\"b-c64461e5fbfc\" data-help-content-hash=\"3de54eea78da16a021f3a33a83435281cc5fe0f71cbe5c06575099f89e0b54a5\">RACI in plain English:</p>\n<ul>\n<li data-help-block-id=\"b-b4841d8e8425\" data-help-content-hash=\"e38b0d4c937c832d3a0b03e8c35fd0f177540fbedb59cd2bb1b128698ba5c732\"><strong>School admin / <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span> admin</strong> — <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, who can take photos, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> toggle, invites, staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> grants.</li>\n<li data-help-block-id=\"b-25ba3ae4afa6\" data-help-content-hash=\"2f068c44dedd4204b3ad9c269f11203f3c16f0653e31145060b29d367a27b380\"><strong>Guardians</strong> — join, enrol dependents, receive dial, questions about their child.</li>\n<li data-help-block-id=\"b-a8554937eec1\" data-help-content-hash=\"3ceab39a7a72e76d3574d86d7581bc25e76e4f27fee51dca1eb048b1a37b6861\"><strong>Staff <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographers</span></strong> — <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-a\" data-icon-id=\"mode-a\">Mode A</span>/B practice, review before publish.</li>\n<li data-help-block-id=\"b-1aac42f91df1\" data-help-content-hash=\"6090f50bbc10ba3809b486732260cea1f6748fde936056cede541bcc594575a0\"><strong>myClick Help</strong> — product how-to (this site).</li>\n<li data-help-block-id=\"b-c384cdf7f9ca\" data-help-content-hash=\"d8880167608257c8c5132011e341fcf36f7225985faa295b90f3b3b7bae8d843\"><strong>Legal / <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"information-officer\">Information Officer</span></strong> — <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"dpa\">DPA</span>, Privacy Policy, formal <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"popia\">POPIA</span> basis — not replaced by Help.</li>\n</ul>\n<p data-help-block-id=\"b-0e1ea7d9003d\" data-help-content-hash=\"10e8edd49a4c3e1c8c772a58c625362527f594f6781f9429da5a9c93bee2563c\">When parents ask legal questions, do not invent answers from a Help atom. Escalate inside the school.</p>",
+      "contentHash": "9de7df226b188dffe02f9af46868fc6cc8815f7dd50806d12b1e81b2ff105718",
       "blocks": [
         {
           "id": "b-c64461e5fbfc",
@@ -5662,7 +5671,7 @@
         {
           "id": "b-b4841d8e8425",
           "tag": "li",
-          "contentHash": "759e7d60ef85eb27caca82a413bd00dfdc763d688939abc7a0693cf14a53431b"
+          "contentHash": "e38b0d4c937c832d3a0b03e8c35fd0f177540fbedb59cd2bb1b128698ba5c732"
         },
         {
           "id": "b-25ba3ae4afa6",
@@ -5892,14 +5901,14 @@
     {
       "id": "running-a-click",
       "title": "Running a Click",
-      "introMarkdown": "Admin stewardship: create, invite, ACL, premises, streaming toggle, remove, point people at Help.",
-      "introHtml": "<p data-help-block-id=\"b-918f8e811ac5\" data-help-content-hash=\"c22bb05436b19e5f044f6865ba40da2d08d01c3051c3f6afac0f6b05d60a19bf\">Admin stewardship: create, invite, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span>, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> toggle, remove, point people at Help.</p>",
-      "contentHash": "5a251138f409c8e6fb7f673e71063f03c7d4e1ad4cb711c36201c1ba153064d0",
+      "introMarkdown": "Admin stewardship: create, invite, decide who can take photos, premises, streaming toggle, remove, point people at Help.",
+      "introHtml": "<p data-help-block-id=\"b-918f8e811ac5\" data-help-content-hash=\"cb7b6b358c265aa2d48ae9b8e48c3896ee3b0c712a456e084aacde5def4ce1aa\">Admin stewardship: create, invite, decide who can take photos, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span>, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"streaming\" data-icon-id=\"streaming\">streaming</span> toggle, remove, point people at Help.</p>",
+      "contentHash": "93c174884a1f27da6dcb8ce3b9acced9cb65b533f011e044dd492c404465f719",
       "blocks": [
         {
           "id": "b-918f8e811ac5",
           "tag": "p",
-          "contentHash": "c22bb05436b19e5f044f6865ba40da2d08d01c3051c3f6afac0f6b05d60a19bf"
+          "contentHash": "cb7b6b358c265aa2d48ae9b8e48c3896ee3b0c712a456e084aacde5def4ce1aa"
         }
       ],
       "atomIds": [
@@ -5949,20 +5958,20 @@
     {
       "id": "school",
       "title": "School / institutional",
-      "introMarkdown": "School overlay: why schools use myClick, the teacher→parents differentiator, ACL, Mode B, rollout, beta framing.",
-      "introHtml": "<p data-help-block-id=\"b-a71c68bd6022\" data-help-content-hash=\"42ad8914d7b7091ecf8f5b3253190afc592587820ae5f802e85f049fde882956\">School overlay: why schools use myClick, the teacher→parents differentiator, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span>, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\" data-icon-id=\"mode-b\">Mode B</span>, rollout, beta framing.</p>",
-      "contentHash": "28e3430e56b0eab39be441dfb825f0c2844384ed6e6c69309cad765ac9edb353",
+      "introMarkdown": "School overlay: why schools use myClick, the teacher→parents differentiator, who can take photos, Mode B, rollout, beta framing.",
+      "introHtml": "<p data-help-block-id=\"b-a71c68bd6022\" data-help-content-hash=\"03c0f0cf5380352050aca5e95cc0ba5574fd089c51617ea685dff4081cae3193\">School overlay: why schools use myClick, the teacher→parents differentiator, who can take photos, <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"mode-b\" data-icon-id=\"mode-b\">Mode B</span>, rollout, beta framing.</p>",
+      "contentHash": "e887bf0c72af6db2dc30216ce9c568928eae52257338b24c0ef8fbf2834d66ce",
       "blocks": [
         {
           "id": "b-a71c68bd6022",
           "tag": "p",
-          "contentHash": "42ad8914d7b7091ecf8f5b3253190afc592587820ae5f802e85f049fde882956"
+          "contentHash": "03c0f0cf5380352050aca5e95cc0ba5574fd089c51617ea685dff4081cae3193"
         }
       ],
       "atomIds": [
         "why-schools-use-myclick",
         "every-teacher-photograph-safely-stream-to-parents",
-        "class-vs-marketing-click",
+        "click-categories",
         "asymmetric-acl-staff",
         "opt-in-children-roster",
         "mode-b-school-workhorse",
@@ -6080,7 +6089,7 @@
     {
       "id": "school-walkthrough",
       "title": "School walkthrough (sales and beta)",
-      "summary": "Institutional reading path — differentiator, Click shapes, Mode B, streaming sports day, promises, rollout, beta framing.",
+      "summary": "Institutional reading path — differentiator, Click categories, Mode B, streaming sports day, promises, rollout, beta framing.",
       "hubs": [
         "school"
       ],
@@ -6091,7 +6100,7 @@
       "atomIds": [
         "why-schools-use-myclick",
         "every-teacher-photograph-safely-stream-to-parents",
-        "class-vs-marketing-click",
+        "click-categories",
         "asymmetric-acl-staff",
         "opt-in-children-roster",
         "mode-b-school-workhorse",
@@ -6106,9 +6115,9 @@
         "what-myclick-is-not-for-schools",
         "beta-offer"
       ],
-      "bodyMarkdown": "# School walkthrough\n\nUse this path when talking to a school lead or onboarding a closed-beta campus. Lead with the differentiator atom; close with honest promises and soft beta framing.\n\nPair with **Running a Click** for ACL/premises detail and **Receiving streams** for parent dial questions.",
-      "bodyHtml": "<h1 data-help-block-id=\"b-7c01bcc0ec5b\" data-help-content-hash=\"0a2c3770b80d7b612517ab48dae94dac5a83f36f07e0f6bdfe0aa430e7ba6d0d\">School walkthrough</h1>\n<p data-help-block-id=\"b-a03af5ae6bc4\" data-help-content-hash=\"ee0d860d77d7302cc6142c5275e61246e47fda5aa1a42989901fd54d8acfaa71\">Use this path when talking to a school lead or onboarding a closed-beta campus. Lead with the differentiator atom; close with honest promises and soft beta framing.</p>\n<p data-help-block-id=\"b-ab0868e9972f\" data-help-content-hash=\"7bbdb852d69de8405c20805be7a3fd9b2b1f8662094a229b8e6648a677f9f26f\">Pair with <strong>Running a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span></strong> for <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"acl\" data-icon-id=\"acl\">ACL</span>/<span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> detail and <strong>Receiving streams</strong> for parent dial questions.</p>",
-      "contentHash": "6495e458e3a8dae326c94fbd162bb9f989455b1700f9c01c0a0e7406842e08b2",
+      "bodyMarkdown": "# School walkthrough\n\nUse this path when talking to a school lead or onboarding a closed-beta campus. Lead with the differentiator atom; close with honest promises and soft beta framing.\n\nPair with **Running a Click** for photographer and premises detail, and **Receiving streams** for parent dial questions.",
+      "bodyHtml": "<h1 data-help-block-id=\"b-7c01bcc0ec5b\" data-help-content-hash=\"0a2c3770b80d7b612517ab48dae94dac5a83f36f07e0f6bdfe0aa430e7ba6d0d\">School walkthrough</h1>\n<p data-help-block-id=\"b-a03af5ae6bc4\" data-help-content-hash=\"ee0d860d77d7302cc6142c5275e61246e47fda5aa1a42989901fd54d8acfaa71\">Use this path when talking to a school lead or onboarding a closed-beta campus. Lead with the differentiator atom; close with honest promises and soft beta framing.</p>\n<p data-help-block-id=\"b-ab0868e9972f\" data-help-content-hash=\"a6f2787cb0db7faa59f6e5e65e411941a53a1ecf1f4a2bc18d667ab8ba6a1da1\">Pair with <strong>Running a <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"click\" data-icon-id=\"click\">Click</span></strong> for <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"photographer\" data-icon-id=\"photographer\">photographer</span> and <span class=\"glossary-term\" tabindex=\"0\" role=\"button\" data-glossary-id=\"premises\" data-icon-id=\"premises\">premises</span> detail, and <strong>Receiving streams</strong> for parent dial questions.</p>",
+      "contentHash": "824d8f996d44f085f4c82c48e17e69a706aaf0ec2a4ee8c4984c60026c520765",
       "blocks": [
         {
           "id": "b-7c01bcc0ec5b",
@@ -6123,7 +6132,7 @@
         {
           "id": "b-ab0868e9972f",
           "tag": "p",
-          "contentHash": "7bbdb852d69de8405c20805be7a3fd9b2b1f8662094a229b8e6648a677f9f26f"
+          "contentHash": "a6f2787cb0db7faa59f6e5e65e411941a53a1ecf1f4a2bc18d667ab8ba6a1da1"
         }
       ]
     }
