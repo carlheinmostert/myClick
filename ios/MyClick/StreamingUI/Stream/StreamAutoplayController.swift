@@ -45,8 +45,11 @@ final class StreamAutoplayController: ObservableObject {
     /// still decrypting stays targeted and attaches the instant its stream lands, without re-running the policy.
     private(set) var currentTarget: Set<BlobID> = []
 
-    /// The live players, keyed by blob id. Only ids in `currentTarget` ever have an entry; a reconcile tears down
-    /// any player whose id left the target. At most `maxConcurrent` entries.
+    /// The live players, keyed by blob id. An entry is either TARGETED (its id is in `currentTarget`) or GRACE-KEPT
+    /// (its id just left the target and is being held warm in `pendingTeardown` for the grace window). A reconcile
+    /// reuses targeted players, grace-parks de-targeted ones, and evicts a grace player before creating a new one at
+    /// the cap — so there are at most `maxConcurrent` entries (targeted + grace-kept combined), preserving the hard
+    /// decoder ceiling.
     private var players: [BlobID: LoopingMoviePlayer] = [:]
 
     /// The last candidate set (on-screen media cells + visibility) the Coordinator published — cached so a
@@ -61,7 +64,25 @@ final class StreamAutoplayController: ObservableObject {
     /// `streamBeansHidden`) oscillates ~1 Hz off peek/Focus/spine recomputes even when the columns are stable, so a
     /// transient inactive must NOT tear the players down: it schedules this instead, and a zone-active resolve
     /// arriving first cancels it. Only a zone that STAYS inactive past the debounce actually clears the slots.
+    /// This covers the zone-went-inactive→EMPTY path; per-id transient target loss (a cols 1↔2 flap or candidate
+    /// churn that drops then re-adds one id) is covered by the parallel per-id GRACE map below.
     private var zoneInactiveTeardown: Task<Void, Never>?
+
+    /// R4 — per-id GRACE-PERIOD teardowns. A video needs ~1–2 s to buffer to `.playing`, but the cols count and the
+    /// candidate visibility flap sub-second (cols 1↔2 resizes cells → different visibility bands → a different
+    /// resolve → the id drops out of `currentTarget` then returns a beat later). Tearing its player down the instant
+    /// it leaves the target — then recreating from scratch when it returns — resets the readiness clock every time,
+    /// so the player almost never survives long enough to reach `.playing` (the "7 creates for 3 ids, only 2 ever
+    /// played" trace). Instead, an id that leaves the target is parked here for a grace window with its LIVE player
+    /// (its `isReady` + buffered track) kept warm; a return inside the window CANCELS the task and REUSES the player
+    /// (instant reveal), and only a window that elapses with the id still gone actually tears it down + releases it.
+    /// A grace-kept player still counts against the `maxConcurrent` decoder cap — `evictGraceIfAtCap()` releases the
+    /// oldest warm one before a genuinely-new decoder is created, so the hard ceiling is never exceeded.
+    private var pendingTeardown: [BlobID: Task<Void, Never>] = [:]
+
+    /// The per-id grace window: long enough to outlast a sub-second cols/candidate flap AND a ~1–2 s video buffer,
+    /// short enough that a genuinely-gone id is released promptly.
+    private static let graceTeardownNanos: UInt64 = 1_500_000_000
 
     /// A cell the user TAPPED to play whose stream is still decrypting — kept pinned across the decrypt latency so
     /// the tap "sticks" and the cell plays the moment its URL lands (cleared once attached or scrolled off).
@@ -157,8 +178,10 @@ final class StreamAutoplayController: ObservableObject {
         setTarget(target)
     }
 
-    /// A cell scrolled off-screen (the collection view stopped displaying it). Drop it from the target so its
-    /// player tears down immediately — "pause anything scrolled off-screen".
+    /// A cell scrolled off-screen (the collection view stopped displaying it). Drop it from the target — the
+    /// reconcile then grace-parks its player ("pause anything scrolled off-screen", now with a short grace window so
+    /// a scroll-back-in inside ~1.5 s reuses the warm player instantly; a cell that stays gone is released when the
+    /// window elapses, and the decoder cap still evicts it early if a new slot needs the room).
     func cellWentOffScreen(_ id: BlobID) {
         guard currentTarget.contains(id) else { return }
         if pendingForced == id { pendingForced = nil }
@@ -173,6 +196,7 @@ final class StreamAutoplayController: ObservableObject {
     /// Tear everything down (grid dismantled / surface left). Idempotent.
     func teardown() {
         cancelZoneInactiveTeardown()
+        cancelAllGraceTeardowns()
         pendingForced = nil
         currentTarget = []
         for (_, lp) in players { lp.teardown() }
@@ -204,6 +228,73 @@ final class StreamAutoplayController: ObservableObject {
         zoneInactiveTeardown = nil
     }
 
+    /// R4 — park `id`'s live player for the grace window instead of tearing it down the instant it left the target.
+    /// Idempotent: an id already counting down keeps its ORIGINAL deadline (a busy reconcile loop must not extend a
+    /// warm player's life indefinitely). When the window elapses with the id STILL gone the warm player is released;
+    /// a `cancelGraceTeardown` (the id returned, or an evict/full teardown) stops it first.
+    private func scheduleGraceTeardown(_ id: BlobID) {
+        guard pendingTeardown[id] == nil else { return }   // already counting down — keep its original deadline
+        guard players[id] != nil else { return }           // no warm player to keep → nothing to grace
+        #if DEBUG || MYCLICK_DEVELOPER
+        StreamAutoplayDiagnostic.event("ap_grace",
+                                       ["id=\(Self.diagPfx(id))", "kind=\(diagKind(id))", "action=park"])
+        #endif
+        pendingTeardown[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.graceTeardownNanos)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingTeardown[id] = nil
+            // Defensive: never release a player that got re-targeted without going through cancel (should not
+            // happen — a re-target always cancels us first — but the cap invariant must not tear a live target down).
+            guard !self.currentTarget.contains(id) else { return }
+            if let lp = self.players[id] {
+                lp.teardown()
+                self.players[id] = nil
+                #if DEBUG || MYCLICK_DEVELOPER
+                StreamAutoplayDiagnostic.event("ap_gracefire",
+                                               ["id=\(Self.diagPfx(id))", "kind=\(self.diagKind(id))", "action=release"])
+                #endif
+                self.publishPlaying()
+            }
+        }
+    }
+
+    /// R4 — cancel `id`'s pending grace teardown. `reused: true` means the id came BACK into the target and its warm
+    /// player is being kept (the reveal-instantly path — logged as such); `false` means the player is being released
+    /// by another path (evict-at-cap / full teardown) so no reuse event is emitted.
+    private func cancelGraceTeardown(_ id: BlobID, reused: Bool) {
+        guard let task = pendingTeardown[id] else { return }
+        task.cancel()
+        pendingTeardown[id] = nil
+        #if DEBUG || MYCLICK_DEVELOPER
+        if reused {
+            StreamAutoplayDiagnostic.event("ap_reuse",
+                                           ["id=\(Self.diagPfx(id))", "kind=\(diagKind(id))", "action=cancel-grace"])
+        }
+        #endif
+    }
+
+    /// R4 — cancel every pending grace teardown (a full teardown / memory-warning purge is releasing all players, so
+    /// the grace tasks must not fire against a now-empty `players`).
+    private func cancelAllGraceTeardowns() {
+        for (_, task) in pendingTeardown { task.cancel() }
+        pendingTeardown.removeAll()
+    }
+
+    /// R4 — preserve the hard `maxConcurrent` decoder cap when a genuinely-new player must be created while the
+    /// controller is at the ceiling: release a warm grace player first (it is by definition non-targeted, so tearing
+    /// it down can never drop a live target). Loops defensively but in practice evicts exactly one.
+    private func evictGraceIfAtCap() {
+        while players.count >= StreamAutoplayPolicy.maxConcurrent, let victim = pendingTeardown.keys.first {
+            cancelGraceTeardown(victim, reused: false)
+            players[victim]?.teardown()
+            players[victim] = nil
+            #if DEBUG || MYCLICK_DEVELOPER
+            StreamAutoplayDiagnostic.event("ap_evict",
+                                           ["id=\(Self.diagPfx(victim))", "kind=\(diagKind(victim))", "action=cap"])
+            #endif
+        }
+    }
+
     private func setTarget(_ target: Set<BlobID>) {
         // Cap defensively — the policy already bounds it, but the reconcile must never exceed the decoder cap.
         currentTarget = target.count > StreamAutoplayPolicy.maxConcurrent
@@ -212,17 +303,27 @@ final class StreamAutoplayController: ObservableObject {
         reconcile()
     }
 
-    /// Drive the live players toward `currentTarget`: tear down what left, attach what joined (when it has a
-    /// stream + memory allows), and republish `playing` = the attached subset.
+    /// Drive the live players toward `currentTarget`: REUSE what stays, GRACE-PARK what left (keep it warm for the
+    /// window so a flap re-adds it instantly), attach what genuinely joined (when it has a stream + memory allows),
+    /// and republish `playing` = the READY subset.
     private func reconcile() {
         guard let model else { teardown(); return }
-        // Tear down players no longer targeted (evicted, off-screen, or zone left). Snapshot the keys first —
-        // never mutate `players` while iterating it.
-        for id in Array(players.keys) where !currentTarget.contains(id) {
-            players[id]?.teardown()
-            players[id] = nil
+        // R4 REUSE — an id that is (back) in the target cancels any pending grace teardown and KEEPS its live
+        // player as-is (no teardown, no recreate). This is what stops the "7 creates for 3 ids" thrash: a cols /
+        // candidate flap that dropped then re-added the id here just cancels its in-flight grace and reveals it
+        // instantly, instead of resetting its readiness clock with a fresh player.
+        for id in currentTarget where pendingTeardown[id] != nil {
+            cancelGraceTeardown(id, reused: true)
         }
-        // Attach targeted ids that don't yet have a player.
+        // R4 GRACE — an id that LEFT the target is NOT torn down now. It enters a grace window with its player kept
+        // warm (its `isReady` + buffered track intact). Snapshot the keys first — never mutate `players` while
+        // iterating it. `scheduleGraceTeardown` is idempotent (an already-counting-down id is left on its original
+        // deadline, so a busy reconcile loop can't extend a warm player's life forever).
+        for id in Array(players.keys) where !currentTarget.contains(id) {
+            scheduleGraceTeardown(id)
+        }
+        // Attach targeted ids that don't yet have a player. (A still-targeted id that already has one is REUSED —
+        // this loop only fires for genuinely-new targets.)
         for id in currentTarget where players[id] == nil {
             // Fail-closed memory guard — refuse another decoder when allocatable memory is low; the cell keeps
             // its static thumbnail.
@@ -233,6 +334,11 @@ final class StreamAutoplayController: ObservableObject {
                 model.ensureDecryptedForDisplay(id)
                 continue
             }
+            // A grace-kept warm player still occupies a decoder slot, so preserve the hard `maxConcurrent` ceiling:
+            // release the oldest warm grace player BEFORE creating this genuinely-new decoder. There is always one
+            // to evict here when at the cap (currentTarget ≤ maxConcurrent, so if `players` is full and this
+            // targeted id has no player yet, a NON-targeted grace player must be present).
+            evictGraceIfAtCap()
             // A2 — kick a real POSTER FRAME the moment a video is TARGETED (not only via the non-playing poster's
             // `.onAppear`), so a real frame sits beneath the movie layer instead of `Color.black` while the player
             // prepares. Idempotent + de-duped in the model; a no-op for a Live (its still already IS its poster).
@@ -263,6 +369,11 @@ final class StreamAutoplayController: ObservableObject {
     /// (`timeControlStatus == .playing`, fired via `LoopingMoviePlayer.onReady`); until then the cell shows its
     /// poster. This is what makes a plain video behave like a Live (never a black reveal): a targeted-but-still-
     /// preparing player is deliberately absent from `playing`. Fail-closed by construction.
+    ///
+    /// R4 — this reads ALL `players`, which during a grace window includes an id that just left `currentTarget` but
+    /// is being kept warm. That is DELIBERATE: a flapped-out cell that is still on screen stays revealed (no blink),
+    /// and if the id returns inside the window it was never dropped from `playing` at all. A grace player that is NOT
+    /// re-targeted is released when its window elapses, and drops out of `playing` then.
     private func publishPlaying() {
         var ready: Set<BlobID> = []
         for (id, lp) in players where lp.isReady { ready.insert(id) }
@@ -280,6 +391,9 @@ final class StreamAutoplayController: ObservableObject {
     private func teardownForMemoryWarning() {
         guard !players.isEmpty else { return }
         Self.log.notice("stream autoplay: memory warning — tearing down \(self.players.count, privacy: .public) player(s)")
+        // Cancel every pending grace teardown too — its warm player is being purged now, so the task must not fire
+        // later against an already-empty `players` (and its deadline is moot once memory forced the teardown).
+        cancelAllGraceTeardowns()
         for (_, lp) in players { lp.teardown() }
         players.removeAll()
         // Keep `currentTarget` (the intent) so autoplay resumes on the next settle if memory recovers, but drop
