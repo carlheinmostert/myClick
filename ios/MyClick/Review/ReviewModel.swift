@@ -54,12 +54,21 @@ struct ReviewFace: Identifiable {
     /// identity. Stream publish re-obscures (Layer-2 consent hard). Cleared when re-blurred via `setHidden`.
     var editorialReveal: Bool = false
 
+    /// DEV DIAGNOSTIC (AI4): the cosine match score this face matched at, carried straight from the pipeline's
+    /// `RecognizedFace.similarity`, so a developer build can show it after the recognised name on the Light
+    /// Table marker (e.g. "mary anne (0.46)"). `nil` for a stranger / manual blur / head fallback / a face
+    /// reopened from a legacy sidecar, or a video track with no per-observation score — those draw the name
+    /// alone (graceful absence). Purely review-UX telemetry; never written into the saved photo, and the
+    /// caption reads it only under `#if MYCLICK_DEVELOPER`.
+    var similarity: Double? = nil
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
-    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25).
+    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25). `similarity`
+    /// likewise has a default (nil) so no existing call site needs the dev-diagnostic score.
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
          id: UUID = UUID(), personID: UUID? = nil, isRemoved: Bool = false,
-         editorialReveal: Bool = false) {
+         editorialReveal: Bool = false, similarity: Double? = nil) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -70,6 +79,7 @@ struct ReviewFace: Identifiable {
         self.personID = personID
         self.isRemoved = isRemoved
         self.editorialReveal = editorialReveal
+        self.similarity = similarity
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.

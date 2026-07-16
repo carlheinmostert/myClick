@@ -676,7 +676,10 @@ final class LightTableSession: ObservableObject {
                                   isHidden: false, source: "detected", shape: "rect",
                                   name: editorial ? nil : track.personName,
                                   personID: editorial ? nil : track.personID,
-                                  editorialReveal: editorial ? true : nil)
+                                  editorialReveal: editorial ? true : nil,
+                                  // AI4 dev diagnostic: the track's cosine, match-gated like the name/personID,
+                                  // so a reopened video marker shows the score after the name in a dev build.
+                                  similarity: (!editorial && track.verdict == .keep) ? obs.similarity : nil)
             }
             // Merge: replace matching track faces, keep others.
             var byID = Dictionary(uniqueKeysWithValues: frames[i].faces.compactMap { f -> (UUID, FaceRecord)? in

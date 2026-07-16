@@ -132,7 +132,11 @@ enum FaceBridge {
                    // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
                    // them (Obscure Styles spec section 4.2).
                    isRemoved: f.isRemoved ? true : nil,
-                   editorialReveal: f.editorialReveal ? true : nil)
+                   editorialReveal: f.editorialReveal ? true : nil,
+                   // AI4 dev diagnostic: persist the cosine match score only for a match (nil for a stranger /
+                   // manual blur / head fallback), the same match-gated idiom as name/personID, so the reopened
+                   // marker can show it after the name in a developer build. Privacy-inert; never in the photo.
+                   similarity: f.isMatch ? f.similarity : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -149,7 +153,54 @@ enum FaceBridge {
                    personID: r.personID,
                    // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
                    isRemoved: r.isRemoved ?? false,
-                   editorialReveal: r.editorialReveal == true)
+                   editorialReveal: r.editorialReveal == true,
+                   // AI4 dev diagnostic: restore the cosine match score (legacy nil stays nil → the name alone)
+                   // so the loupe caption can show it after the name in a developer build.
+                   similarity: r.similarity)
+    }
+}
+
+/// AI4 — the plain-English STRENGTH WORD that follows the cosine match score in a face marker's caption (the
+/// word in "mary anne (0.66) · very strong"). A single source of truth for the score -> word banding, so the
+/// strip and the loupe (and any future surface) can never disagree on where a band edge sits.
+///
+/// These thresholds are a PRESENTATION aid only — they do NOT gate recognition. The recognise/blur decision
+/// stays `Matcher.defaultThreshold` inside RecognitionKit; this just translates a raw cosine into a word a
+/// parent can read at a glance. The bands (cosine similarity; higher = more certain):
+///   - score < 0.50           -> "likely"
+///   - 0.50 <= score < 0.62   -> "strong"
+///   - score >= 0.62          -> "very strong"
+enum RecognitionStrength {
+    static func word(forCosine score: Double) -> String {
+        if score < 0.50 { return "likely" }
+        if score < 0.62 { return "strong" }
+        return "very strong"
+    }
+}
+
+/// AI4 — composes a face marker's caption from the recognised name plus, when a cosine match score is present,
+/// the score in brackets to 2 decimal places AND its plain-English strength word (e.g. "mary anne (0.46) ·
+/// likely"). Shared by both photo surfaces — the strip (`StripMarkerLayer`) and the loupe (`caption(for:)`) — so
+/// the format lives in exactly one place and the two can never drift. The score is a PRODUCTION readout now
+/// (un-gated from the old developer-only build flag); it remains purely a SwiftUI overlay and is NEVER written
+/// into the saved photo. A face with no stored score (a stranger, a manual blur, a video / legacy face) draws
+/// the name alone — graceful absence, never a "(nil)".
+enum RecognitionMarkerCaption {
+    static func compose(name: String, score: Double?) -> String {
+        guard !name.isEmpty, let score else { return name }
+        return "\(name) (\(String(format: "%.2f", score))) · \(RecognitionStrength.word(forCosine: score))"
+    }
+}
+
+/// AI4 — the founder-approved copy for the tap-to-explain popup that a face marker's match score presents. Held
+/// in one place so the strip and the loupe show identical wording. `{name}` is filled with the recognised
+/// person's name, or "this person" when a name isn't known (graceful fallback, never an empty subject).
+enum RecognitionScoreExplanation {
+    static let title = "What the number means"
+    static func message(forName name: String?) -> String {
+        let subject = (name?.isEmpty == false) ? name! : "this person"
+        return "How sure myClick is this is \(subject), from 0 to 1. Higher = more certain. "
+            + "Recognised faces clear a set bar; below it, a face is blurred."
     }
 }
 
