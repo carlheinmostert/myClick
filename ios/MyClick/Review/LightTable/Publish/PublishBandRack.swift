@@ -422,10 +422,10 @@ private struct StreamSelection: View {
 // ONE rounded rect per destination, split by a hairline into two sections (founder-approved mockup:
 // chip-two-section-2):
 //
-//   - LENS section (left, 2/3): Click name + recognised-count + a small eye glyph while this lens is
-//     active. Tap toggles the ACTIVE LENS (radio — same semantics as before).
-//   - LIVE section (right, 1/3, FULL chip height — not a pill): the arm toggle. Tap arms/disarms
-//     (unchanged semantics; arming stays sticky, INV-1).
+//   - LENS section (left, the variable one): Click name + recognised-count + a small eye glyph while this
+//     lens is active. Tap toggles the ACTIVE LENS (radio — same semantics as before).
+//   - LIVE section (right, a standard fixed width, FULL chip height — not a pill): the arm toggle. Tap
+//     arms/disarms (unchanged semantics; arming stays sticky, INV-1).
 //
 // ALL STATE LIVES IN THE SECTION BACKGROUNDS (`DestinationChipState`): armed LIVE = RED fill (the single
 // deliberate colour exception alongside blue = action — red = live); active lens = the eye glyph + a
@@ -435,8 +435,13 @@ private struct StreamSelection: View {
 // borders-as-state, no glass, no blue anywhere on the chip. (The active section was briefly LIQUID GLASS —
 // superseded 2026-07-08 on device feedback: no refractive content on the flat dark panel.)
 //
-// The 2/3 : 1/3 split: the lens section keeps its natural content width (eye space always reserved so
-// activation never re-wraps the row) and the LIVE section is sized to half of it.
+// WIDTH (AF50). The chip is VARIABLE, hugging its content: `ExposurePillWrap` measures every chip at
+// `sizeThatFits(.unspecified)` and places it at exactly that width, so the natural width of the two sections IS
+// the pill's width — every point of slack inside is a point of pill. The LENS hugs `name · count · face` with the
+// name capped at `nameMaxWidth`, past which it truncates rather than growing the pill toward the row width; the
+// LIVE section is a fixed `liveSectionWidth` and never derives from the lens. Deliberately NOT
+// `.fixedSize(horizontal:)`: that proposes nil width down the whole subtree, which would hand the name its
+// untruncated ideal and defeat the cap — the wrap's measure-then-place-at-that-size pass is what makes it hug.
 private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
@@ -453,14 +458,17 @@ private struct StreamChip: View {
     let onViewToggle: () -> Void
 
     @State private var pulse: CGFloat = 1
-    /// The lens section's measured natural width — the LIVE section is half of it (2/3 : 1/3 split).
-    @State private var lensSectionWidth: CGFloat = 0
 
     private static let neutralFill = Color(white: 0.11)
     /// The active lens section's SUBTLE brightened fill — quiet on purpose; the loud signal is on the photo.
     private static let lensBrightFill = Color(white: 0.24)
     /// Red = live (mockup #d3453b) — the deliberate colour exception.
     private static let liveRed = Color(red: 0.827, green: 0.271, blue: 0.231)
+    /// The LIVE section's STANDARD width — a constant, never derived from the lens (AF50). See `liveSection`.
+    private static let liveSectionWidth: CGFloat = 50
+    /// The lens name's ceiling — past it the name truncates rather than growing the pill (AF50). ~23 characters
+    /// at 12pt semibold, so ordinary Click names still read in full and only a rambling one is cut.
+    private static let nameMaxWidth: CGFloat = 140
 
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
     private var state: DestinationChipState { DestinationChipState(lensActive: isViewing, armed: band.armed) }
@@ -484,7 +492,6 @@ private struct StreamChip: View {
             liveSection
         }
         .frame(height: chipHeight)
-        .fixedSize(horizontal: true, vertical: false)
         .clipShape(RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous))
         // STATIC perimeter hairline — shape only, NEVER state.
         .overlay(
@@ -507,14 +514,16 @@ private struct StreamChip: View {
     // MARK: lens section (B) — name + count + eye; glass when this lens is active
 
     private var lensSection: some View {
-        // AF46 — spacing tightened (6 → 5) so the name · count · face · eye group packs closer, shaving
-        // width off every pill after AF28 widened it with the face glyph + count. Combined with the trailing
-        // padding + LIVE-width tightening below, pills get narrow enough to reliably PAIR two-across again.
+        // AF46 — spacing tightened (6 → 5) so the name · count · face group packs closer, shaving width off
+        // every pill after AF28 widened it with the face glyph + count.
         HStack(spacing: 5) {
+            // The ONE elastic child: capped so a rambling Click name truncates (tail ellipsis) instead of
+            // growing the pill, while a normal name still reports its natural width and the section hugs it.
+            // No `.fixedSize` here — that would force the ideal width and the cap could never bite.
             Text(laneName)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: Self.nameMaxWidth, alignment: .leading)
             if !band.isMyPhotos {
                 // Coverage count + face glyph — the restored functional-colour surface (INV-2). The inner
                 // `.foregroundStyle(coverageColour)` overrides the parent HStack's lens grey/white for JUST
@@ -528,12 +537,19 @@ private struct StreamChip: View {
                     IconFaceGlyph()
                         .frame(width: 12, height: 12)
                 }
+                // Rigid, so the row's only give is the name — the count + face never squeeze to buy it width.
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(coverageColour)
             }
-            // The eye marks the active lens; its space is ALWAYS reserved so activation never re-wraps the row.
-            Image(systemName: "eye")
-                .font(.system(size: 10, weight: .semibold))
-                .opacity(state.showsEyeGlyph ? 1 : 0)
+            // The eye marks the active lens. AF46 kept its slot reserved while hidden so activation could never
+            // re-wrap the row; AF50 drops the reserve — an always-empty ~19pt after the face was the bulk of the
+            // "large gap" Carl reads on every inactive pill, and the reflow it guarded against is both rare (the
+            // lens is a radio: one chip gains the slot exactly as another gives it back) and already animated,
+            // since `onViewToggle` fires inside `withAnimation`.
+            if state.showsEyeGlyph {
+                Image(systemName: "eye")
+                    .font(.system(size: 10, weight: .semibold))
+            }
         }
         .foregroundStyle(state.lensActive ? Color.white : StreamingTheme.Palette.inkFaint)
         // AF46 — asymmetric inset (was `.horizontal, 12`): the TRAILING gap after the face glyph / eye was the
@@ -547,7 +563,6 @@ private struct StreamChip: View {
             Haptics.lensFlip()
             onViewToggle()
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lensSectionWidth = $0 }
         .accessibilityLabel("\(laneName) lens")
         .accessibilityValue(state.lensActive ? "active" : "off")
         .accessibilityAddTraits(state.lensActive ? .isSelected : [])
@@ -626,12 +641,13 @@ private struct StreamChip: View {
                 .tracking(1.0)
         }
         .foregroundStyle(state.armed ? Color.white : StreamingTheme.Palette.inkFaint)
-        // ~1/3 of the chip. AF46 — was strictly HALF the lens (`lensSectionWidth / 2`), which meant the "· N"
-        // + face glyph AF28 added to the lens ALSO inflated the LIVE section, so pills ballooned past the
-        // two-across pairing width. The LIVE content ("● LIVE") is fixed and does not need to grow with the
-        // lens, so it now tracks 0.44 of the lens (still visually ~1/3 of the whole chip) with a 50pt floor —
-        // trimming the trailing slack the task called out while keeping a comfortable tap target.
-        .frame(width: max(50, lensSectionWidth * 0.44))
+        // STANDARDISED — the same control is the same size on every pill, so it never resizes. It used to be
+        // measured off the lens (AF46: `max(50, lensSectionWidth * 0.44)`), which coupled a fixed piece of
+        // content ("● LIVE") to a variable one: a long Click name inflated the lens, the lens inflated LIVE, and
+        // the LIVE areas came out visibly bigger on some pills than others. 50pt is the width the short-named
+        // pills already settled at under AF46's floor — i.e. the size the standard pills read as — and it stays
+        // a comfortable tap target at the chip's full height.
+        .frame(width: Self.liveSectionWidth)
         .frame(maxHeight: .infinity)
         .background(state.liveSectionFill == .liveRed ? Self.liveRed : Self.neutralFill)
         .contentShape(Rectangle())
