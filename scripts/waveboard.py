@@ -34,7 +34,7 @@ Design contract (locked — see docs/engineering/integration-wave-board.md):
 Everything fails loud: a load-bearing step that cannot complete raises with an
 actionable message rather than degrading silently.
 
-Stdlib only (argparse, json, subprocess, pathlib, os, sys, string, datetime).
+Stdlib only (argparse, json, re, subprocess, pathlib, os, sys, string, datetime).
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -857,6 +858,26 @@ def cmd_register(args) -> int:
     return 0
 
 
+TEST_ID_RE = re.compile(r"^[A-Za-z]{1,4}-T\d{1,3}$")
+
+
+def _check_test_id(tid: str) -> None:
+    """Reject anything that isn't `<label>-T<n>` (AF-T1).
+
+    Two jobs. It keeps test ids out of the stack's `<label><n>` namespace, where `AF1` would
+    name a test and a stack item at once. And it catches a shell that mangled the id before
+    the value ever arrived: `"AF-T$i:Pending"` under zsh expands `$i:P` as the realpath
+    MODIFIER, silently yielding ids like `AF-T/Users/.../1ending`. That mistake reached the
+    board, and the board pushes to main, so a bad id is committed history before anyone sees
+    it. Fail loud here rather than write it.
+    """
+    if not TEST_ID_RE.match(tid):
+        die(
+            f"bad test id {tid!r} — must be <label>-T<n>, e.g. AF-T1. "
+            "(zsh eats `$i:P` as a modifier; use \"${i}\" or a literal id.)"
+        )
+
+
 def _apply_row_updates(row: dict, args) -> None:
     if args.status is not None:
         row["intoInteg"] = args.status
@@ -897,6 +918,34 @@ def _apply_row_updates(row: dict, args) -> None:
         existing["status"] = status
         if notes is not None:
             existing["notes"] = notes
+
+    if args.test_text is not None:
+        # Format: "ID:<the test's wording>" — the acceptance statement the confidence gate
+        # authored, carried onto the board verbatim. `--test` can only ever set status/notes,
+        # so without this there is no sanctioned way to give a test its words and they end up
+        # hand-edited into the board JSON, which is exactly what the helper exists to prevent.
+        tid, sep, text = args.test_text.partition(":")
+        tid, text = tid.strip(), text.strip()
+        if not sep or not tid or not text:
+            die('--test-text must be "ID:<text>"')
+        _check_test_id(tid)
+        tests = row.setdefault("tests", [])
+        existing = next((t for t in tests if t.get("id") == tid), None)
+        if existing is None:
+            # Pending, not Pass: a test with no verdict has not been run, and defaulting it to
+            # anything else would silently assert a result Carl never gave.
+            existing = {"id": tid, "text": text, "status": "Pending"}
+            tests.append(existing)
+        else:
+            existing["text"] = text
+
+    if args.test_remove is not None:
+        tid = args.test_remove.strip()
+        tests = row.setdefault("tests", [])
+        before = len(tests)
+        row["tests"] = [t for t in tests if t.get("id") != tid]
+        if len(row["tests"]) == before:
+            die(f"no test with id '{tid}' on this row")
 
 
 def cmd_update_row(args) -> int:
@@ -1109,6 +1158,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--stack-count", dest="stack_count", type=int, default=None)
     sp.add_argument("--stack-building", dest="stack_building", type=int, default=None)
     sp.add_argument("--test", default=None, help='"ID:STATUS[:notes]"')
+    sp.add_argument(
+        "--test-text",
+        default=None,
+        help='"ID:<text>" — the test\'s wording (the gate\'s acceptance statement). '
+        "Creates the test as Pending if it does not exist yet.",
+    )
+    sp.add_argument(
+        "--test-remove", default=None, help="remove a test by ID (for a mis-authored row)"
+    )
     sp.add_argument("--worktree", default=None)
     sp.set_defaults(func=cmd_update_row)
 

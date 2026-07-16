@@ -138,6 +138,32 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 Hand the item to the normal build flow, then reflect the stack.
 
+The analysis's **`acceptance` is authored once, and it lands on the board** as
+that row's test. Never retype it as a markdown table in chat: a table typed into
+chat evaporates with the session, and Carl's verdicts have to survive — they are
+what he signs off, they render in the wave-board viewer, and they carry a
+per-build trail ("still narrow on build 1140. Pass on build 1142") that the stack
+has nowhere to hold. The stack is local scratch and never commits; the board is
+committed at `docs/engineering/integration-wave-board.json`.
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
+  --test-text "<label>-T<n>:<the acceptance statement> [<stack id>]"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
+  --test "<label>-T<n>:Pending:build <N>"
+```
+
+- **Test ids are `<label>-T<n>`** — `AF-T1`, never `AF1`. Stack items already own
+  bare `<label><n>`, so an unprefixed test id collides with a stack item of the
+  same name meaning something else entirely.
+- **Tests are finer-grained than stack items.** One item routinely yields several:
+  the fix, plus a regression check on the working behaviour it sits next to (AF52
+  shipped "drag is smooth" *and* "double-tap still resets"). A regression row has
+  no stack item and never will — tag its parent in `[…]` and move on.
+- Each call runs a `git fetch`, so authoring a batch of tests is slow. Run it in
+  the background rather than blocking on it.
+- The table shown to Carl is a **render of the board**, not a fresh composition.
+
 ### 3. Below 95% — DO NOT BUILD
 
 **Even if Carl said "build it".** A build instruction does not clear the gate;
