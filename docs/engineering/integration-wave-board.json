@@ -1455,7 +1455,7 @@
           "featureBranch": "feat/polish-light-table",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Handover",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-polish-light-table",
           "tests": [],
           "stack": {
@@ -1556,7 +1556,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9992a742",
+      "tip": "1b786f58",
       "deviceBuild": null
     }
   ],
