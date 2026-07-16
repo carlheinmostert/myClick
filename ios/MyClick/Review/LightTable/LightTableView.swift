@@ -1653,28 +1653,7 @@ var body: some View {
                 // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
                 // X38 — gate on `roomLit` so Matrix TimelineViews / TeleportGeometry preferences do not
                 // mount (even at opacity 0) on the dark first paint. Opacity-0 still schedules work.
-                if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
-                    let boxH = geo.size.height
-                    let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
-                    let gapBelowPx = refH * LightTableBands.gapBelowShare    // b1 (2%) — strip bottom → Streams top
-                    let gapAbovePx = refH * LightTableBands.gapAboveShare    // B1 (7%) — for the diag's No Man's Land reconstruction
-                    let streamsTopLocal = stripRenderedBottom + gapBelowPx
-                    PublishBandRackMount(model: publishModel,
-                                         frame: current,
-                                         refH: refH,
-                                         boxH: boxH,
-                                         streamsTopLocal: streamsTopLocal,
-                                         gapPx: gapBelowPx,
-                                         gapAbovePx: gapAbovePx,
-                                         plateHeight: plateSize.height,
-                                         roomLit: roomLit,
-                                         width: geo.size.width,
-                                         frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
-                                         thumbnail: { session.thumbnail(of: $0) },
-                                         // AF47 — glaze the STREAMS band while the floating toolbar is expanded.
-                                         dimmed: toolbarExpanded)
-                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
-                }
+                streamsBandOverlayContent(geo: geo, centreOffset: centreOffset, refH: refH)
             }
             // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
             // captured on-screen rect, in `teleportSpace`) so the actual negative appears to dissolve out of
@@ -1847,6 +1826,36 @@ var body: some View {
     /// Redesigned Light Table pill tree — AF27 consolidation: Misc · Faces (Blur · Markers · Styles) ·
     /// Edit (Remove · Focus) · Undo. Styles folds under Faces (families kept, variants one level deeper);
     /// Remove + Focus group under a new Edit branch. (No StyleRack cascade — styles drill in L2.)
+    /// Build-fix — extracted from `body` so the STREAMS-band overlay (a PublishBandRackMount with ~14 args plus
+    /// two trailing closures) type-checks as its own expression. Inlined it, on top of AF47's `dimmed:` arg,
+    /// pushed the already-huge body past the compiler's "unable to type-check in reasonable time" budget.
+    /// `centreOffset` / `refH` are body-locals so they're passed in; everything else is a view property.
+    @ViewBuilder
+    private func streamsBandOverlayContent(geo: GeometryProxy, centreOffset: CGFloat, refH: CGFloat) -> some View {
+        if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
+            let boxH = geo.size.height
+            let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
+            let gapBelowPx = refH * LightTableBands.gapBelowShare    // b1 (2%) — strip bottom → Streams top
+            let gapAbovePx = refH * LightTableBands.gapAboveShare    // B1 (7%) — for the diag's No Man's Land reconstruction
+            let streamsTopLocal = stripRenderedBottom + gapBelowPx
+            PublishBandRackMount(model: publishModel,
+                                 frame: current,
+                                 refH: refH,
+                                 boxH: boxH,
+                                 streamsTopLocal: streamsTopLocal,
+                                 gapPx: gapBelowPx,
+                                 gapAbovePx: gapAbovePx,
+                                 plateHeight: plateSize.height,
+                                 roomLit: roomLit,
+                                 width: geo.size.width,
+                                 frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
+                                 thumbnail: { session.thumbnail(of: $0) },
+                                 // AF47 — glaze the STREAMS band while the floating toolbar is expanded.
+                                 dimmed: toolbarExpanded)
+                .allowsHitTesting(!overlayBlocksUnderlyingHits)
+        }
+    }
+
     private var lightTablePillChrome: PillChrome {
         withToolbarExpansionTracking(PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { session.manualObscureMode },
