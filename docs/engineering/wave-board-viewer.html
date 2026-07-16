@@ -1648,9 +1648,9 @@
           "tests": [],
           "stack": {
             "count": 29,
-            "building": 5
+            "building": 0
           },
-          "notes": "Build 1837 on iPhone CHM; tip ccf1d44f pushed, NOT merged to integ. Base 5 commits stale vs integ (AI3/AI4 + PR #811), merges clean; Carl 2026-07-16: carry on, sync later. AUTONOMOUS ROUND IN FLIGHT (Carl stepped out, authorised autoplay + polish batch; NO merge-to-integ, NO install - both still need his explicit go). 3 parallel agents on disjoint file domains: (A) AF55+AF56 autoplay zone/chrome decouple + all-grid-levels, keep maxConcurrent=2 - in main worktree, StreamGridView/StreamViewModel/StreamAutoplayPolicy. (B) AF50+AF51 pill widths + real STREAMS blur - worktree myclick-af-band, branch af/band-polish, PublishBandRack only. (C) AF52 bean drag @GestureState - worktree myclick-af-bean, branch af/bean-drag, RingNavShell only. HELD until A lands (file conflict on StreamViewModel/StreamView): AF48 spine mark balloon + AF49 per-Click count badge - these two also conflict with each other, so run as ONE agent. Side branches build NOTHING; consolidated build runs centrally in main worktree after merge. Salvage checked: af/autoplay-zone had no commits.",
+          "notes": "AUTONOMOUS ROUND COMPLETE 2026-07-16 (Carl stepped out; authorised autoplay + polish batch). Tip 173d10a4 pushed. NOT merged to integ, NOT installed - both still need Carl's explicit go. LANDED (7): AF55+AF56 autoplay zone decoupled from spine chrome + runs at all grid levels (maxConcurrent=2 untouched); AF52 bean drag on @GestureState (only the tab re-renders); AF50 pills hug content + LIVE fixed 50pt (the gap was the hidden eye's reserved slot); AF51 STREAMS glaze = real blur(8); AF48 Feed floor folds one block per photo (root cause: per-SECTION fold stopped being per-photo when the feed became ONE section); AF49 per-Click count badges; + LensChrome stale-comment fix. STACK NOW EMPTY (0 open). VERIFIED: full merge compiles clean; suite run with CI's exact flags = ZERO regressions vs the pre-work baseline ccf1d44f (13 distinct failing tests before AND after, identical set). WARNING: those 13 failures are PRE-EXISTING on this branch and predate the handover - they will block the CI gate on promotion (ViewTime/spine/grid-layout heavy). Localizing vs integ tip. 4 agents ran on disjoint file domains, zero merge conflicts. NOTE: the AF55 build agent SILENTLY STALLED on xcodebuild (no notification) - work was complete, committed by hand. OPEN FOR CARL: (1) device install + test table; (2) AF50 pill pairing vs full names - nameMaxWidth 140 (~23 chars) sized as an absurdity guard; pairing needs ~78; (3) filed #823 bean single-tap ~0.25s latency (distinct, device-verify needed).",
           "onDeviceBuild": "Not merged",
           "build": "1837",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_polish-light-table.md"
@@ -1744,7 +1744,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cb61881e",
+      "tip": "028f3ccd",
       "deviceBuild": null
     }
   ],
