@@ -232,6 +232,15 @@ struct RingNavShell: View {
     /// offset so the panels track the finger. Zeroed (animated) when the drag ends. Same role as CameraStreamShell.
     @State private var dragTranslation: CGFloat = 0
 
+    /// BEAN-HANDLE VERTICAL DRAG (docs/design/bean-handle-placement.md). Which handle is currently being dragged
+    /// up/down its edge (its `beanKey`, nil when none), and the live vertical translation in points. Only ONE
+    /// handle is ever touched at a time (they sit on one surface), so a single key + translation drives the live
+    /// tracking; every other handle reads its own persisted height and ignores this. The resting positions live
+    /// in `AppSettings.beanHandlePositions` (per surface+edge, independent, durable); this pair is transient
+    /// finger-tracking only, committed to the store on release.
+    @State private var beanDragKey: String? = nil
+    @State private var beanDragTranslation: CGFloat = 0
+
     /// The cross animation — a smooth horizontal move so it reads as "crossing to the next room" (~0.3s). Same
     /// spring CameraStreamShell uses; also drives the WRAP cross-fade.
     private let crossAnimation: Animation = .spring(response: 0.34, dampingFraction: 0.86)
@@ -659,66 +668,74 @@ struct RingNavShell: View {
     @ViewBuilder
     private var edgeAffordances: some View {
         ZStack {
-            // D4 — tabs only: peanut handles tap to cross/wrap; edge cross-drag strips removed.
+            // D4 — tabs only: peanut handles tap to cross/wrap; edge cross-drag strips removed. Each handle also
+            // slides vertically along its edge (drag) and remembers its own height PER surface+edge, defaulting to
+            // 30%-up-from-the-bottom (bean-handle placement — `ringHandle` wires the offset/drag/reset).
             handleOnly(
-                PeanutHandle(edge: .leading, destination: .stream,
-                             count: inboundUnseenCount,
-                             label: "Open the Stream",
-                             identifier: "ring-handle-camera-to-stream",
-                             active: cameraPeanutHandlesVisible) { cross(to: .stream) },
+                ringHandle(surface: .camera, edge: .leading, destination: .stream,
+                           count: inboundUnseenCount,
+                           label: "Open the Stream",
+                           identifier: "ring-handle-camera-to-stream",
+                           active: cameraPeanutHandlesVisible,
+                           onTap: { cross(to: .stream) }),
                 alignment: .leading,
                 visible: cameraPeanutHandlesVisible
             )
             handleOnly(
-                PeanutHandle(edge: .trailing, destination: .lightTable,
-                             count: lightTableReviewCount,
-                             label: "Open the Light Table",
-                             identifier: "ring-handle-camera-to-lighttable",
-                             active: cameraPeanutHandlesVisible) {
-                                 // X38 — FIRST line of the bean tap, before any navigation.
-                                 LightTableOpenTrace.tapFired("ring-handle-camera-to-lighttable")
-                                 cross(to: .lightTable)
-                             },
+                ringHandle(surface: .camera, edge: .trailing, destination: .lightTable,
+                           count: lightTableReviewCount,
+                           label: "Open the Light Table",
+                           identifier: "ring-handle-camera-to-lighttable",
+                           active: cameraPeanutHandlesVisible,
+                           onTap: {
+                               // X38 — FIRST line of the bean tap, before any navigation.
+                               LightTableOpenTrace.tapFired("ring-handle-camera-to-lighttable")
+                               cross(to: .lightTable)
+                           }),
                 alignment: .trailing,
                 visible: cameraPeanutHandlesVisible
             )
 
             handleOnly(
-                PeanutHandle(edge: .trailing, destination: .camera, count: 0,
-                             label: "Back to the camera",
-                             identifier: "ring-handle-stream-to-camera",
-                             active: streamPeanutHandlesVisible) { cross(to: .camera) },
+                ringHandle(surface: .stream, edge: .trailing, destination: .camera, count: 0,
+                           label: "Back to the camera",
+                           identifier: "ring-handle-stream-to-camera",
+                           active: streamPeanutHandlesVisible,
+                           onTap: { cross(to: .camera) }),
                 alignment: .trailing,
                 visible: streamPeanutHandlesVisible
             )
             handleOnly(
-                PeanutHandle(edge: .leading, destination: .lightTable,
-                             count: lightTableReviewCount,
-                             label: "Wrap to the Light Table",
-                             identifier: "ring-handle-stream-to-lighttable",
-                             active: streamPeanutHandlesVisible) {
-                                 LightTableOpenTrace.tapFired("ring-handle-stream-to-lighttable")
-                                 wrap(to: .lightTable)
-                             },
+                ringHandle(surface: .stream, edge: .leading, destination: .lightTable,
+                           count: lightTableReviewCount,
+                           label: "Wrap to the Light Table",
+                           identifier: "ring-handle-stream-to-lighttable",
+                           active: streamPeanutHandlesVisible,
+                           onTap: {
+                               LightTableOpenTrace.tapFired("ring-handle-stream-to-lighttable")
+                               wrap(to: .lightTable)
+                           }),
                 alignment: .leading,
                 visible: streamPeanutHandlesVisible,
                 edgeInset: streamWrapHandleLeadingInset
             )
 
             handleOnly(
-                PeanutHandle(edge: .leading, destination: .camera, count: 0,
-                             label: "Back to the camera",
-                             identifier: "ring-handle-lighttable-to-camera",
-                             active: surface == .lightTable) { cross(to: .camera) },
+                ringHandle(surface: .lightTable, edge: .leading, destination: .camera, count: 0,
+                           label: "Back to the camera",
+                           identifier: "ring-handle-lighttable-to-camera",
+                           active: surface == .lightTable,
+                           onTap: { cross(to: .camera) }),
                 alignment: .leading,
                 visible: surface == .lightTable
             )
             handleOnly(
-                PeanutHandle(edge: .trailing, destination: .stream,
-                             count: inboundUnseenCount,
-                             label: "Wrap to the Stream",
-                             identifier: "ring-handle-lighttable-to-stream",
-                             active: surface == .lightTable) { wrap(to: .stream) },
+                ringHandle(surface: .lightTable, edge: .trailing, destination: .stream,
+                           count: inboundUnseenCount,
+                           label: "Wrap to the Stream",
+                           identifier: "ring-handle-lighttable-to-stream",
+                           active: surface == .lightTable,
+                           onTap: { wrap(to: .stream) }),
                 alignment: .trailing,
                 visible: surface == .lightTable
             )
@@ -775,6 +792,95 @@ struct RingNavShell: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
+    }
+
+    // MARK: - Bean-handle placement (docs/design/bean-handle-placement.md)
+    //
+    // Each of the six ring bean handles defaults to 30%-up-from-the-bottom, slides FREELY up/down along its own
+    // edge (a vertical drag; horizontal stays pinned to the edge), remembers its height PER surface+edge in
+    // `AppSettings.beanHandlePositions` (independent + durable), and double-taps back to the 30% baseline. The
+    // maths lives here so the store only ever sees a clamped, normalised value; `PeanutHandle` renders the
+    // offset and reports the raw gestures. `handleOnly` keeps owning the visible/hide gate, so a repositioned
+    // handle still hides on peek / Focus / expanded-spine (`streamBeansHidden` and peers) — untouched.
+
+    /// Persistence key for one bean handle's remembered height — "<surface>|<edge>" (e.g. "stream|leading").
+    private func beanKey(_ surface: Surface, _ edge: PeanutHandle.Edge) -> String {
+        let s: String
+        switch surface {
+        case .stream:     s = "stream"
+        case .camera:     s = "camera"
+        case .lightTable: s = "lightTable"
+        }
+        return "\(s)|\(edge == .leading ? "leading" : "trailing")"
+    }
+
+    /// Clamp a handle's CENTRE (measured from the TOP of the layer) into the on-screen band, so no drag can tuck
+    /// the tab under the notch / home indicator or run it off either end: the glass height minus the safe-area
+    /// insets, half the tab's own height, and a small margin. A degenerate height falls back to centre.
+    private func beanClampCenterY(_ centreFromTop: CGFloat, height: CGFloat) -> CGFloat {
+        let halfHandle = PeanutHandle.R * PeanutHandle.heightFactor / 2
+        let margin: CGFloat = 8
+        let lo = model.deviceSafeArea.top + halfHandle + margin
+        let hi = height - model.deviceSafeArea.bottom - halfHandle - margin
+        guard lo < hi else { return height / 2 }
+        return min(max(centreFromTop, lo), hi)
+    }
+
+    /// The concrete vertical offset (points, from the layer's vertical CENTRE) for one handle: its persisted
+    /// normalised height resolved against the true glass height, plus the live drag while THIS handle is the one
+    /// being dragged, clamped on-screen. Fed to `PeanutHandle.verticalOffsetFromCenter`.
+    private func beanVerticalOffset(key: String) -> CGFloat {
+        let height = ringScreenSize.height
+        guard height > 1 else { return 0 }
+        let norm = CGFloat(settings.beanHandlePosition(key: key))   // fraction UP FROM THE BOTTOM
+        var centreFromTop = height * (1 - norm)                      // 0.30 up ⇒ 0.70 down from the top
+        if key == beanDragKey { centreFromTop += beanDragTranslation }
+        return beanClampCenterY(centreFromTop, height: height) - height / 2
+    }
+
+    /// Live vertical-drag tracking — record which handle is moving and by how much, so its offset tracks the
+    /// finger 1:1 (no animation) while every other handle stays put.
+    private func beanDragChanged(key: String, translation: CGFloat) {
+        beanDragKey = key
+        beanDragTranslation = translation
+    }
+
+    /// Commit a finished vertical drag: convert the clamped on-screen centre back into a normalised height and
+    /// persist it (per surface+edge, durable), then clear the transient tracking.
+    private func beanDragEnded(key: String, translation: CGFloat) {
+        let height = ringScreenSize.height
+        if height > 1 {
+            let centreFromTop = beanClampCenterY(
+                height * (1 - CGFloat(settings.beanHandlePosition(key: key))) + translation,
+                height: height)
+            settings.setBeanHandlePosition(Double(1 - centreFromTop / height), key: key)
+        }
+        beanDragKey = nil
+        beanDragTranslation = 0
+    }
+
+    /// Double-tap reset — snap one handle back to the 30% baseline. Spring-animated, since the rendered offset is
+    /// derived from the now-cleared stored value.
+    private func beanReset(key: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            settings.resetBeanHandlePosition(key: key)
+        }
+    }
+
+    /// Build a ring `PeanutHandle` fully wired for bean placement: its resting vertical offset (persisted per
+    /// surface+edge, 30%-up default), the vertical-drag callbacks, and the double-tap reset. The tap action
+    /// (cross/wrap) and the visible/hide gate are unchanged.
+    private func ringHandle(surface: Surface, edge: PeanutHandle.Edge, destination: PeanutHandle.Destination,
+                            count: Int, label: String, identifier: String, active: Bool,
+                            onTap: @escaping () -> Void) -> PeanutHandle {
+        let key = beanKey(surface, edge)
+        return PeanutHandle(
+            edge: edge, destination: destination, count: count,
+            label: label, identifier: identifier, onTap: onTap, active: active,
+            verticalOffsetFromCenter: beanVerticalOffset(key: key),
+            onDragChanged: { beanDragChanged(key: key, translation: $0) },
+            onDragEnded: { beanDragEnded(key: key, translation: $0) },
+            onReset: { beanReset(key: key) })
     }
 
     // MARK: - Crossing + wrapping
@@ -928,6 +1034,24 @@ struct PeanutHandle: View {
     /// existing test harnesses keep compiling unchanged.
     var active: Bool = true
 
+    // MARK: Bean-handle placement (docs/design/bean-handle-placement.md)
+    //
+    // Supplied ONLY by the ring composition (`RingNavShell.ringHandle`). Every legacy call site (the DEBUG glyph
+    // rig, unit tests) omits them and keeps the historic vertical-CENTRE, tap-only handle.
+
+    /// The concrete vertical offset (points, from the layer's vertical centre) at which to render this handle.
+    /// `nil` ⇒ the legacy vertical-centre placement (and no drag / reset). The ring passes the resolved offset
+    /// for this handle's persisted position (30%-up-from-the-bottom by default).
+    var verticalOffsetFromCenter: CGFloat? = nil
+    /// Live vertical-drag callback — the vertical translation in points, reported continuously so the ring can
+    /// track the finger. `nil` at legacy call sites (a plain tap tab).
+    var onDragChanged: ((CGFloat) -> Void)? = nil
+    /// Vertical-drag-ended callback — the final vertical translation in points, so the ring can commit + persist.
+    var onDragEnded: ((CGFloat) -> Void)? = nil
+    /// Double-tap RESET callback — the ring snaps this handle back to the 30% baseline. When `nil`, the handle
+    /// keeps an instant single tap (no double-tap disambiguation delay) for legacy tap-only call sites.
+    var onReset: (() -> Void)? = nil
+
     // MARK: Tunable geometry (Carl tunes on glass)
     //
     // The mockup basis the founder tuned against: W = 2·R (peanut width), H = 3.2·R (height), the TOP lobe
@@ -1071,47 +1195,77 @@ struct PeanutHandle: View {
     }
 
     var body: some View {
-        Button(action: onTap) {
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                    .frame(width: shapeWidth, height: shapeHeight)
-                    .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
+        // The tab FACE — glass chrome + destination glyph + count numeral, pushed 45% off the screen edge.
+        // Unchanged from before; only the interaction wrapper (was a `Button`) moved out, to compose the
+        // vertical reposition drag + the double-tap reset alongside the cross/wrap tap (`interactiveTab`).
+        let tab = ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: shapeWidth, height: shapeHeight)
+                .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
 
-                // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
-                // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
-                // destination draws the bespoke matrix-waterfall glyph (#F11); every other destination uses
-                // its SF Symbol.
-                destinationGlyph
-                    .position(x: contentX, y: glyphY)
-                Text(countText)
-                    .font(.system(size: Self.countPointSize, weight: .bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-                    // RED numeral only when there's something to see; muted white at zero. No red background.
-                    .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
-                    .position(x: contentX, y: countY)
-            }
-            .frame(width: shapeWidth, height: shapeHeight)
-            // Push 45% of the handle off the screen edge — static, no dynamic glide.
-            .offset(x: offEdgeShift)
-            // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide.
-            .contentShape(tabShape().offset(x: offEdgeShift))
+            // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
+            // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
+            // destination draws the bespoke matrix-waterfall glyph (#F11); every other destination uses
+            // its SF Symbol.
+            destinationGlyph
+                .position(x: contentX, y: glyphY)
+            Text(countText)
+                .font(.system(size: Self.countPointSize, weight: .bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+                // RED numeral only when there's something to see; muted white at zero. No red background.
+                .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
+                .position(x: contentX, y: countY)
         }
-        .buttonStyle(.plain)
-        // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle. The
-        // root frame is exactly the shape width and pinned hard to the matching screen edge, so the off-edge
-        // reveal is the SOLE source of how far the peanut tucks — identical on both sides.
-        //
-        // #F14: FIXED width (`width:`, not `maxWidth:`). When a camera-side handle is mounted inside the
-        // `edgeWithDrag` composition its container is the 32pt drag strip; a FLEXIBLE `maxWidth` let the tab
-        // collapse to that 32pt strip instead of holding its full 60pt (`shapeWidth`), narrowing the handle.
-        // A hard `width` keeps the tab its true width regardless of the container it rides in. The drag zone
-        // (`edgeWithDrag`'s own 32pt strip) is untouched.
-        .frame(maxHeight: .infinity, alignment: .center)
-        .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
+        .frame(width: shapeWidth, height: shapeHeight)
+        // Push 45% of the handle off the screen edge — static, no dynamic glide.
+        .offset(x: offEdgeShift)
+        // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide, and make the
+        // VISIBLE tab (not its full 60pt frame) the tap + drag target.
+        .contentShape(tabShape().offset(x: offEdgeShift))
+
+        return interactiveTab(tab)
+            // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle,
+            // then apply the bean-placement vertical offset (nil ⇒ the historic centre). The root frame is
+            // exactly the shape width and pinned hard to the matching screen edge, so the off-edge reveal is the
+            // SOLE source of how far the peanut tucks — identical on both sides.
+            //
+            // #F14: FIXED width (`width:`, not `maxWidth:`). When a handle is mounted inside a narrower container
+            // a FLEXIBLE `maxWidth` let the tab collapse to that container instead of holding its full 60pt
+            // (`shapeWidth`); a hard `width` keeps the tab its true width regardless of the container it rides in.
+            .frame(maxHeight: .infinity, alignment: .center)
+            .offset(y: verticalOffsetFromCenter ?? 0)
+            .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+            // Replaces the former `Button`'s implicit button semantics now that the tap is gesture-driven, so
+            // VoiceOver still announces one activatable button labelled `label` and UI tests keep resolving by id.
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAction { onTap() }
+    }
+
+    /// Attach the handle's gestures: the cross/wrap TAP always, plus — for ring handles (an `onReset` was
+    /// supplied) — the double-tap RESET and the vertical reposition DRAG. Legacy call sites (no `onReset`) keep
+    /// an instant single tap with no double-tap disambiguation delay. The drag uses an 8pt activation threshold
+    /// so a stationary tap always reads as a tap; only its VERTICAL translation is used (X stays pinned to the
+    /// edge by the caller, so the handle can never be pulled inward off its edge).
+    @ViewBuilder
+    private func interactiveTab<T: View>(_ tab: T) -> some View {
+        let dragged = tab.gesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { onDragChanged?($0.translation.height) }
+                .onEnded { onDragEnded?($0.translation.height) }
+        )
+        if let onReset {
+            dragged
+                .onTapGesture(count: 2) { onReset() }
+                .onTapGesture(count: 1) { onTap() }
+        } else {
+            dragged
+                .onTapGesture { onTap() }
+        }
     }
 }
 
@@ -1635,12 +1789,14 @@ struct StreamGlyphRig: View {
                     .background(Color.black.opacity(0.5))
                     .border(Color.white.opacity(0.15), width: 0.5)
 
-                // The full handle, exactly as the ring mounts it for a `.stream` destination.
+                // The full handle, exactly as the ring mounts it for a `.stream` destination. Labeled `onTap:`
+                // (not a trailing closure) so it binds to `onTap` now that the handle has trailing placement
+                // closures; this rig omits the bean-placement params, so the handle stays a centred tap tab.
                 PeanutHandle(edge: .leading, destination: .stream,
                              count: 3,
                              label: "Open the Stream",
                              identifier: "stream-glyph-rig-handle",
-                             active: active) { }
+                             onTap: { }, active: active)
                     .frame(width: 200, height: 140)
 
                 Toggle("active (clock runs)", isOn: $active)
