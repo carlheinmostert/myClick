@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import hashlib
 import json
 import os
@@ -12,6 +11,7 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +89,49 @@ def load_contracts() -> list[tuple[Path, dict[str, Any]]]:
     if not loaded:
         raise ContractError("no help-contract.yaml files found")
     return loaded
+
+
+_GLOB_TOKEN = re.compile(r"\*\*/|\*\*|\*|\?|\[!?]?[^]]*]")
+
+
+@lru_cache(maxsize=None)
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    parts: list[str] = []
+    index = 0
+    for token in _GLOB_TOKEN.finditer(pattern):
+        parts.append(re.escape(pattern[index:token.start()]))
+        text = token.group()
+        if text == "**/":
+            parts.append(r"(?:[^/]+/)*")
+        elif text == "**":
+            parts.append(r".*")
+        elif text == "*":
+            parts.append(r"[^/]*")
+        elif text == "?":
+            parts.append(r"[^/]")
+        else:
+            body = text[1:-1]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            parts.append("[" + body.replace("\\", "\\\\") + "]")
+        index = token.end()
+    parts.append(re.escape(pattern[index:]))
+    return re.compile("".join(parts))
+
+
+def glob_matches(pattern: str, path: str) -> bool:
+    """Report whether `path` falls under `pattern`.
+
+    This is the pure-path reading of the one glob dialect this tool uses, and it must
+    stay identical to `expand_glob`, which enumerates the same globs with `Path.glob`:
+    `*` and `?` stop at a `/`, and only `**/` spans directories. `owner_for` cannot call
+    `expand_glob` because it has to answer for changed paths that no longer exist on
+    disk, such as deletions; matching with `fnmatch` instead let `*` cross a `/`, so the
+    root-level `ios/MyClick/*.swift` claim owned every nested module file and named
+    app-shell on every app PR. `test_owner_for_agrees_with_inventory_expansion` pins the
+    two readings together against the real contracts.
+    """
+    return _glob_regex(pattern).fullmatch(path) is not None
 
 
 def expand_glob(pattern: str) -> set[str]:
@@ -227,16 +270,10 @@ def changed_files(base_ref: str) -> set[str]:
 
 
 def owner_for(path: str, contracts: list[tuple[Path, dict[str, Any]]]) -> list[tuple[Path, dict[str, Any]]]:
-    def matches(pattern: str) -> bool:
-        candidates = [pattern]
-        while "**/" in candidates[-1]:
-            candidates.append(candidates[-1].replace("**/", "", 1))
-        return any(fnmatch.fnmatch(path, candidate) for candidate in candidates)
-
     return [
         (contract_path, contract)
         for contract_path, contract in contracts
-        if any(matches(pattern) for pattern in contract["owns"])
+        if any(glob_matches(pattern, path) for pattern in contract["owns"])
     ]
 
 

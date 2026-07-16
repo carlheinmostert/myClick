@@ -52,7 +52,9 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
     /// Click, so these methods are never called in these tests.
     private final class FakeClickApi: ClickProvisioningApi {
         @discardableResult
-        func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID { UUID() }
+        func createClick(
+            nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+        ) async throws -> UUID { UUID() }
         func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {}
         func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws {}
     }

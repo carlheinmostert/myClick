@@ -27,6 +27,38 @@ implemented:
       tests:
       - ios/MyClickTests/Backend/RosterUnionTests.swift
       - ios/MyClickTests/Backend/PremisesEvaluatorTests.swift
+  - id: family-captured-name
+    statement: A person's first name and surname are recorded once on the family record and read by every
+      other Click through that same record, so a correction reaches them all with nothing copied and nothing
+      to drift.
+    load_bearing: true
+    roles:
+    - guardian
+    - admin
+    screens:
+    - roster
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Backend/EnrolmentBackendWriter.swift
+      - ios/MyClick/Backend/ApiClient.swift
+      tests:
+      - supabase/tests/0079_structured_person_name.test.sql
+      - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
+  - id: legacy-name-heal
+    statement: A person recorded before names were held as a first name and surname is re-sealed once from
+      the owner's own device; a person whose key this device does not hold is skipped rather than healed,
+      and no readable name is ever sent.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Backend/EnrolmentBackendWriter.swift
+      tests:
+      - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
   - id: premises-read-failure
     statement: If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable
       state.
@@ -45,8 +77,12 @@ implemented:
   failures:
   - A premises read failure cannot be treated as an unrestricted Click.
 planned:
-  status: none
-  references: []
+  status: accepted-not-shipped
+  references:
+  - 'issue #818 / ADR-0046 (Accepted, on main): a school Click admin can read member accounts'' verified
+    email addresses. The data-access call and its row types are implemented and the SQL is proven, but no
+    surface reads them, so there is no user-visible behavior to record yet.'
+  - 'issue #819: the school-admin match surface that consumes the verified-email read. Not shipped.'
 help:
   atoms:
   - recognition-set-from-identity

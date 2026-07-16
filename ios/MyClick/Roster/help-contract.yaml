@@ -25,6 +25,22 @@ implemented:
       tests:
       - ios/MyClickTests/PersonCardModelTests.swift
       - ios/MyClickTests/RosterStoreTests.swift
+  - id: person-surname
+    statement: A person's card carries a first name and an optional surname as two separate inline fields
+      that save when the field is left; a person with no surname is a complete record, and both names are
+      stored only as ciphertext.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Roster/PersonDetailView.swift
+      - ios/MyClick/Roster/RosterListView.swift
+      tests:
+      - supabase/tests/0079_structured_person_name.test.sql
+      - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
   - id: responsibility-gate
     statement: Creating or materially changing a managed person's biometric requires an explicit responsibility
       acknowledgement.
@@ -41,12 +57,14 @@ implemented:
       - ios/MyClickTests/RosterAuthorityTests.swift
   honest_limits:
   - Co-guardian authorization is separate from simply sharing a Click.
+  - A surname can be added or corrected, but a surname already recorded cannot yet be cleared.
   failures: []
 planned:
   status: none
   references: []
 help:
   atoms:
+  - person-surname
   - privacy-for-dependents
   - re-enrol-when-appearance-changes
   - co-guardians-honest

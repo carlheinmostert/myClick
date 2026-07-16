@@ -26,7 +26,14 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         /// The display name now crosses as BASE64 CIPHERTEXT (E2EE at rest, migration 0020), never
         /// plaintext — the test asserts the param is not the plaintext name and decrypts back to it.
         struct CreateCall: Equatable { let id: UUID; let displayNameCiphertextBase64: String; let isSelf: Bool; let ageBandCiphertextBase64: String? }
-        struct UpdateCall: Equatable { let personID: UUID; let displayNameCiphertextBase64: String }
+        /// #813 — the update seam now also carries the STRUCTURED name (migration 0079). Recorded here so a
+        /// test can assert a rename sends the first name + surname as ciphertext, never plaintext.
+        struct UpdateCall: Equatable {
+            let personID: UUID
+            let displayNameCiphertextBase64: String
+            var firstNameCiphertextBase64: String? = nil
+            var surnameCiphertextBase64: String? = nil
+        }
         private(set) var calls: [CreateCall] = []
         /// Records every name sync (the `update_person` seam), so a test can assert a rename reaches
         /// the backend as CIPHERTEXT. Primable to throw (fail-soft path).
@@ -39,15 +46,20 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         var reenrollErrorToThrow: Error?
 
         @discardableResult
-        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID {
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?,
+                          firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             calls.append(CreateCall(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64))
             return id   // idempotent RPC: the returned id is always the client-supplied id.
         }
 
-        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String,
+                               firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws {
             if let updateErrorToThrow { throw updateErrorToThrow }
-            updateCalls.append(UpdateCall(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64))
+            updateCalls.append(UpdateCall(personID: personID,
+                                          displayNameCiphertextBase64: displayNameCiphertextBase64,
+                                          firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                          surnameCiphertextBase64: surnameCiphertextBase64))
         }
 
         func reenroll(personID: UUID) async throws {
@@ -101,6 +113,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             let clickID: UUID
             let groupKeyVersionID: UUID
             let embeddingCount: Int
+            /// #813 — the STRUCTURED name captured at the family (migration 0079), recorded so a test can
+            /// assert the enrol sends first name + surname as ciphertext. Defaulted so existing
+            /// construction sites in the tests keep compiling.
+            var firstNameCiphertextBase64: String? = nil
+            var surnameCiphertextBase64: String? = nil
         }
         private let api: StatefulKeyDistributionApi
         private(set) var calls: [EnrolCall] = []
@@ -119,7 +136,9 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             embeddings: [EnrolEmbedding],
             vaultWrappedContentKeyBase64: String,
             groupWrappedContentKeyBase64: String,
-            modelVersion: String
+            modelVersion: String,
+            firstNameCiphertextBase64: String?,
+            surnameCiphertextBase64: String?
         ) async throws -> UUID {
             // Atomic: a throw applies NOTHING (the all-or-nothing transaction, modelled).
             if let errorToThrow { throw errorToThrow }
@@ -127,7 +146,9 @@ final class EnrolmentBackendWriterTests: XCTestCase {
                 id: id, displayNameCiphertextBase64: displayNameCiphertextBase64,
                 ageBandCiphertextBase64: ageBandCiphertextBase64, isSelf: isSelf,
                 clickID: clickID, groupKeyVersionID: groupKeyVersionID,
-                embeddingCount: embeddings.count))
+                embeddingCount: embeddings.count,
+                firstNameCiphertextBase64: firstNameCiphertextBase64,
+                surnameCiphertextBase64: surnameCiphertextBase64))
             // Apply the same effect the real RPC has on the DB, so the round-trip works:
             for e in embeddings {
                 _ = try await api.storeEmbedding(
@@ -166,16 +187,23 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         }
     }
 
-    /// Build a `MyPersonRow` the way `fetch_my_persons` would return it for the name backfill — only
-    /// the fields the backfill reads (`personID`, `nameNeedsBackfill`) vary; the rest are inert.
-    private func myPersonRow(personID: UUID, nameNeedsBackfill: Bool) -> MyPersonRow {
+    /// Build a `MyPersonRow` the way `fetch_my_persons` would return it for the name backfill. The pass
+    /// reads THREE derived fields, and each is modelled here: `personID`, `nameNeedsBackfill` (the
+    /// pre-0020 display-name gap) and — since #813 — `structuredNameNeedsBackfill`, which the row derives
+    /// from `firstNameCiphertextBase64`. `structuredNameSealed` defaults to `true` so a row reads as
+    /// FULLY sealed unless a test deliberately models the pre-0079 structured-name gap; "already sealed"
+    /// now means BOTH names. The rest of the fields are inert.
+    private func myPersonRow(personID: UUID,
+                             nameNeedsBackfill: Bool,
+                             structuredNameSealed: Bool = true) -> MyPersonRow {
         MyPersonRow(personID: personID,
                     displayNameCiphertextBase64: nameNeedsBackfill ? nil : "Y2lwaGVy",
                     isSelf: false,
                     ageBandCiphertextBase64: nil,
                     ageBandLegacy: nil,
                     nameNeedsBackfill: nameNeedsBackfill,
-                    ageBandNeedsBackfill: false)
+                    ageBandNeedsBackfill: false,
+                    firstNameCiphertextBase64: structuredNameSealed ? "Zmlyc3Q=" : nil)
     }
 
     private struct CreatePersonFailed: Error, Equatable {}
@@ -667,8 +695,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         XCTAssertEqual(recovered, "Lauren", "the backfilled name decrypts back under the person's content key")
     }
 
-    /// A person whose server name is ALREADY encrypted (`nameNeedsBackfill == false`) is SKIPPED —
-    /// the pass is idempotent and never re-seals a name that's already sealed. No `update_person`.
+    /// A person whose server names are ALREADY encrypted is SKIPPED — the pass is idempotent and never
+    /// re-seals a name that's already sealed. No `update_person`. Since #813, "already encrypted" means
+    /// BOTH the display name and the structured name; the fixture's `structuredNameSealed` default models
+    /// that, and the pre-0079 half of the contract is covered by the test below.
     func test_backfill_skips_anAlreadyEncryptedPerson() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
@@ -695,6 +725,66 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         XCTAssertEqual(myPersons.fetchCount, 1)
         XCTAssertTrue(personApi.updateCalls.isEmpty, "an already-encrypted person is never re-sealed (idempotent)")
+    }
+
+    /// #813 — the other half of the idempotency contract above. A PRE-0079 person (display name already
+    /// sealed, but NO structured name) IS healed: the widened pass fires on `structuredNameNeedsBackfill`
+    /// alone. The guardian stays in the loop by construction — this enumerates only the account's OWN
+    /// persons, and the heal can seed ONLY from this device's local plaintext, which the guardian typed.
+    /// Nothing is guessed or split. And it heals exactly ONCE: detection is the server's truth, so once
+    /// the first name is sealed the condition cannot re-fire on a later launch.
+    func test_backfill_healsAPre0079StructuredName_exactlyOnce() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let myPersons = MockMyPersonsApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp, myPersonsApi: myPersons)
+
+        // WRITE the person first so its content key exists in the Click roster for the heal to recover.
+        let p = person(name: "Mara", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]
+
+        // The display name is sealed, but the row predates 0079: no structured name. The guardian's own
+        // device holds the plaintext, so the heal has something to seed from.
+        myPersons.rows = [myPersonRow(personID: p.id, nameNeedsBackfill: false, structuredNameSealed: false)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID,
+            localName: { $0 == p.id ? "Mara" : nil },
+            localSurname: { $0 == p.id ? "Delport" : nil })
+
+        XCTAssertEqual(personApi.updateCalls.count, 1, "a pre-0079 row is healed on the first pass")
+        // The heal must actually CLOSE the 0079 gap, not merely fire: a pass that re-sealed only the
+        // display name would satisfy the count above while leaving the row structured-name-less — and
+        // would then re-fire on every launch, forever. Asserting the structured pair rode along is also
+        // what earns the second pass below: it is the first pass that produces the sealed state the
+        // server then reports, so without this the "exactly once" claim would rest on the fixture alone.
+        let heal = try XCTUnwrap(personApi.updateCalls.first)
+        XCTAssertEqual(heal.personID, p.id, "the healed row is the pre-0079 person")
+        let firstCt = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(
+            heal.firstNameCiphertextBase64,
+            "the heal sealed the STRUCTURED first name — the gap #813 widened the pass to close")))
+        XCTAssertNil(firstCt.range(of: Data("Mara".utf8)),
+                     "the plaintext first name never appears in the ciphertext")
+        XCTAssertNotNil(heal.surnameCiphertextBase64,
+                        "the guardian's own local surname rides along on the same heal")
+
+        // Next launch: the server now reports the structured name sealed. The pass must not re-fire.
+        myPersons.rows = [myPersonRow(personID: p.id, nameNeedsBackfill: false)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID,
+            localName: { $0 == p.id ? "Mara" : nil },
+            localSurname: { $0 == p.id ? "Delport" : nil })
+
+        XCTAssertEqual(personApi.updateCalls.count, 1, "healed once, never re-sealed on a later launch")
     }
 
     /// A person whose CONTENT KEY this account does NOT hold (not in any roster version the account
@@ -776,8 +866,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             private(set) var succeededUpdates: [UUID] = []
             init(failForPersonID: UUID) { self.failForPersonID = failForPersonID }
             @discardableResult
-            func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
-            func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
+            func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?,
+                              firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws -> UUID { id }
+            func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String,
+                                   firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws {
                 if personID == failForPersonID { throw OptInFailed() }   // first person's store throws
                 succeededUpdates.append(personID)
             }
@@ -827,8 +919,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         private(set) var reenrollCalls: [UUID] = []
         init(api: StatefulKeyDistributionApi) { self.api = api }
         @discardableResult
-        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
-        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {}
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?,
+                          firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws -> UUID { id }
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String,
+                               firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws {}
         func reenroll(personID: UUID) async throws {
             reenrollCalls.append(personID)
             api.clearEmbeddings(personID: personID)   // the server clears the rows the re-store refills

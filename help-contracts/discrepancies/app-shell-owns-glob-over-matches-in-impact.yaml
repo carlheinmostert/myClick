@@ -1,0 +1,47 @@
+schema_version: 1
+id: app-shell-owns-glob-over-matches-in-impact
+contract: app-shell
+fact: none - the contract's ownership mapping is in dispute, not any single fact
+load_bearing: false
+state: resolved
+summary: >-
+  The impact check names app-shell as needing a contract update for the GDPR/POPI Wave-1 PR (#829), but
+  nothing app-shell owns changed in that PR. Its `owns` globs cover the root-level shell files plus Shared
+  and Support; the wave changed only nested module files. The two readings of the same glob disagree. The
+  inventory check expands `ios/MyClick/*.swift` with real glob semantics (one directory level, which is why
+  it reports zero ownership overlaps), while the impact check matches it with fnmatch, whose star crosses a
+  slash and therefore makes app-shell the owner of every file under ios/MyClick. Consequence: as written,
+  app-shell's contract must be edited by every app pull request that touches any module, and would have to
+  record behavior that pull request did not change. No user-visible behavior of the app shell changed in
+  #829, so no claim was added to its contract and none was invented to clear the check. Recorded rather than
+  decided silently, because each way out changes what the enforcement gate does, and that is a human decision.
+code_behavior_evidence:
+- scripts/help_contracts.py
+- ios/MyClick/help-contract.yaml
+- help-contracts/inventory.yaml
+tests:
+- tests/test_help_contracts.py
+claims:
+- source: ios/MyClick/help-contract.yaml
+  claim: app-shell owns the root-level shell files, Shared and Support - not the whole app.
+  observed_ref: feat/gdpr-popi-wave-1 at 59f741b6
+- source: help-contracts/inventory.yaml
+  claim: Expanding the same globs with real glob semantics yields zero ownership overlaps, so every module
+    file has exactly one owner and app-shell owns only the root level.
+  observed_ref: feat/gdpr-popi-wave-1 at 59f741b6
+- source: scripts/help_contracts.py
+  claim: owner_for matches `ios/MyClick/*.swift` with fnmatch, so app-shell is reported as an owner of every
+    nested module file and is named on every app change.
+  observed_ref: feat/gdpr-popi-wave-1 at 59f741b6
+resolution:
+  decision: >-
+    Carl chose option 1 on 2026-07-16: owner_for now reads `owns` globs with the same semantics the inventory
+    check already uses, so a star stops crossing a slash and the two checks agree. This matches the evident
+    intent of the mapping - app-shell owns the root-level shell files plus Shared and Support, not the whole
+    app - so app-shell is no longer named on every app pull request, and #829 clears it without an invented
+    claim or a PR-body exemption. Carl accepted the stated trade-off knowingly: this narrows what the
+    enforcement gate catches, because an `owns` glob can no longer claim files below its own directory level.
+    Because the narrowing was chosen rather than incurred, it is pinned by tests: one proves a star does not
+    cross a slash in owner_for, and one pins owner_for and the inventory expansion to a single reading of
+    every real `owns` glob, so the two can neither drift apart again nor silently widen.
+  linked_commit: myClick feat/gdpr-popi-wave-1 dbf333f7

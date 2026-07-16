@@ -490,7 +490,12 @@ struct RosterListView: View {
                 // its fire-once write, so a name edited on the review screen after the first save
                 // would otherwise never reach the backend. This is idempotent and runs on each
                 // auto-save. Fail-soft + logged inside `syncDisplayName` — never blocks enrolment.
-                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
+                // #813 — carry the SURNAME too, so a surname typed/edited on the review screen after the
+                // fire-once enrol write reaches the family record (and, from there, every inheriting Click).
+                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID,
+                                                      displayName: person.name,
+                                                      accountID: accountID,
+                                                      surname: person.surname)
                 await MainActor.run {
                     reload()
                     // Confirm ONCE per session: only the call that actually wrote shows the banner,

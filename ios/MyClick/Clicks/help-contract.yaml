@@ -94,8 +94,19 @@ implemented:
   - Member removal and opt-out are forward-only for copies already exported.
   failures: []
 planned:
-  status: none
-  references: []
+  status: accepted-not-shipped
+  references:
+  - 'issue #812 / slice 780-1: a Click''s immutable purpose set. The store and the create call accept a
+    purpose set, but every Click is created with an empty one, no surface offers a choice, and nothing reads
+    a purpose. No user-visible behavior, so no claim is recorded here.'
+  - 'issue #817: the purposes screen that would let an admin declare a purpose set at creation. Not shipped.
+    Purposes are write-once at creation, so this is the only moment that could ever set them.'
+  - 'issue #814 / ADR-0045 (Accepted, on main): on-device biometric identity verification. The comparison
+    runs on-device and files a metadata-only record, but nothing calls it — no surface starts a verification.
+    No user-visible behavior, so no claim is recorded here.'
+  - 'issues #819 / #822: the surfaces that would start a verification and show a verified marker. Not shipped.'
+  - 'The 0.55 verification confidence threshold is a bench-gated placeholder, not a calibrated number. It
+    must not be described to anyone as final until a bench run has calibrated it.'
 help:
   atoms:
   - what-is-a-click
