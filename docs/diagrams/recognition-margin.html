@@ -1,0 +1,818 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — the recognition margin: what "clearly winning" means</title>
+<style>
+  :root{
+    /* ===== shared neutral chrome (canonical, copied from post-shutter-pipeline) ===== */
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --node:#1b212b; --node-stroke:#3a4452;
+    /* ===== instructive colour layer =====
+       Colour encodes ONE axis: WHOSE score this is, then WHAT the verdict is.
+       Greyscale-safe — every bar is labelled, every verdict carries a word. */
+    --accent:#e6b34d;   /* gold   — the BEST match (top roster score) */
+    --async:#5aa9e6;    /* blue   — the RUNNER-UP (second-best roster score) */
+    --queue:#b08ad9;    /* violet — the STRANGER reference */
+    --ram:#5fbf8f;      /* green  — verdict RECOGNISE (face kept sharp) */
+    --disk:#d9654f;     /* red    — verdict BLUR (fail-closed) */
+    --accent-soft:#1c1a12;
+    --warn-bg:#241512; --warn-line:#5c2f26;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+  header{padding:24px 28px 8px}
+  h1{font-size:21px;margin:0 0 4px;font-weight:650}
+  h2{font-size:15px;margin:22px 0 6px;letter-spacing:.01em;font-weight:650}
+  h3{font-size:14px;margin:0 0 8px;font-weight:650}
+  .sub{color:var(--dim);max-width:74ch}
+  .sub b{color:var(--ink)}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  .wrap{display:flex;gap:24px;align-items:flex-start;padding:8px 28px 8px;flex-wrap:wrap}
+  .stage{flex:1 1 560px;min-width:330px;max-width:660px}
+  .side{flex:1 1 350px;min-width:320px;max-width:520px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+  svg#scene{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line);background:#0c0e12}
+
+  /* controls */
+  .controls label{display:block;font-weight:600;margin:13px 0 4px;color:var(--ink);font-size:13.5px}
+  .controls label:first-of-type{margin-top:2px}
+  .controls .val{font-weight:400;color:var(--accent);font-variant-numeric:tabular-nums}
+  .controls .uncal{font-weight:400;font-size:11px;color:var(--disk);letter-spacing:.03em;margin-left:6px}
+  input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
+  input[type=range]:disabled{opacity:.35;cursor:not-allowed}
+  input[type=range].c-second{accent-color:var(--async)}
+  input[type=range].c-stranger{accent-color:var(--queue)}
+  .grp{border-top:1px solid var(--line);margin-top:16px;padding-top:6px}
+  .grp-h{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:700;margin:8px 0 0}
+  .toggle{display:flex;align-items:center;gap:9px;margin-top:14px;font-size:13.5px;font-weight:600;cursor:pointer}
+  .toggle input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;margin:0;flex:0 0 auto}
+  .presets{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  button{font:inherit;font-size:13px;color:var(--ink);border:1px solid var(--node-stroke);background:#1b212b;
+    border-radius:8px;padding:7px 11px;cursor:pointer;transition:background .12s ease,border-color .12s ease;text-align:left}
+  button:hover{background:#232c39;border-color:var(--accent)}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button.active{background:var(--accent);color:#0f1115;border-color:var(--accent);font-weight:650}
+  .note{font-size:12.5px;color:var(--dim);margin-top:6px}
+  .note b{color:var(--ink)}
+  .caption{background:var(--accent-soft);border:1px solid #4a4326;border-radius:9px;padding:11px 13px;
+    font-size:12.5px;line-height:1.55;color:#e7ebf0;margin-top:12px}
+  .caption b{color:var(--ink)}
+
+  /* break-even */
+  .be{display:flex;gap:12px;flex-wrap:wrap;margin-top:4px}
+  .be-card{flex:1 1 150px;background:#0c0e12;border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+  .be-card .k{font-size:11px;letter-spacing:.04em;color:var(--dim);text-transform:uppercase;font-weight:700}
+  .be-card .v{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums;margin:3px 0 1px}
+  .be-abs .v{color:var(--accent)} .be-rat .v{color:var(--async)}
+  .be-card .u{font-size:11.5px;color:var(--dim)}
+  .be-lead{font-size:13px;color:var(--ink);margin:0 0 10px}
+
+  /* gate table */
+  table{border-collapse:collapse;width:100%;font-size:12.5px;margin-top:4px}
+  th,td{text-align:left;padding:6px 7px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:600;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+  td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr[data-tip]{cursor:default}
+  tbody tr[data-tip]:hover{background:#1b212b}
+  .vd{font-weight:750;font-size:11px;letter-spacing:.05em;white-space:nowrap}
+  .vd-pass{color:var(--ram)} .vd-fail{color:var(--disk)} .vd-skip{color:var(--dim)}
+
+  /* legend */
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--dim)}
+  .legend span{cursor:default}
+  .legend i{display:inline-block;width:20px;height:12px;vertical-align:-1px;margin-right:6px;border-radius:3px}
+  .sw-best{background:var(--accent)}
+  .sw-second{background:var(--async)}
+  .sw-stranger{background:var(--queue)}
+  .sw-rec{background:var(--ram)}
+  .sw-blur{background:var(--disk)}
+
+  /* prose */
+  .prose{padding:8px 28px 48px;max-width:80ch}
+  .prose h2{font-size:16px;margin:26px 0 7px}
+  .prose p{color:#cfd6df;max-width:74ch}
+  .prose p b{color:var(--ink)}
+  .prose ul{color:#cfd6df;max-width:74ch;padding-left:20px}
+  .prose li{margin:4px 0}
+  code{background:#1b212b;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:13px;color:#cdd5e0}
+  .formula{background:#0c0e12;border:1px solid var(--line);border-left:3px solid var(--accent);
+    border-radius:8px;padding:11px 14px;margin:10px 0;font-size:14px;color:var(--ink)}
+  .formula .lbl{color:var(--dim);font-size:12px;display:block;margin-bottom:3px}
+  .alarm{background:var(--warn-bg);border:1px solid var(--warn-line);border-left:3px solid var(--disk);
+    border-radius:9px;padding:13px 15px;margin:12px 0;color:#e7ebf0;max-width:74ch}
+  .alarm b{color:#fff}
+  .hist{border-collapse:collapse;width:100%;max-width:74ch;font-size:13px;margin-top:8px}
+  .hist td{padding:8px 10px;border-bottom:1px solid var(--line);color:#cfd6df}
+  .hist td.d{white-space:nowrap;color:var(--accent);font-variant-numeric:tabular-nums;font-weight:600;width:1%}
+
+  /* hover/keyboard affordance for tooltip-bearing elements */
+  [data-tip]{cursor:default}
+  .legend [data-tip]:focus-visible,.presets [data-tip]:focus-visible,
+  tbody [data-tip]:focus-visible,.be [data-tip]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #scene [data-tip]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+  /* ===== house tooltip (copied from the canonical post-shutter-pipeline) ===== */
+  #tip{
+    position:fixed;z-index:50;max-width:352px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-best{border-left-color:var(--accent)}
+  #tip.kind-second{border-left-color:var(--async)}
+  #tip.kind-stranger{border-left-color:var(--queue)}
+  #tip.kind-rec{border-left-color:var(--ram)}
+  #tip.kind-blur{border-left-color:var(--disk)}
+</style>
+</head>
+<body>
+
+<h2 class="sr-only">This interactive design study explores the recognition margin proposed as stack item AI5, after a stranger child in bench photo IMG_3260 scored 0.456 cosine similarity against enrolled roster person "mary anne" and cleared the then-shipped absolute bar of 0.40 — a false-accept, the exact error myClick exists to prevent. It compares two candidate definitions of "clearly winning" against the runner-up: an absolute gap, which requires best minus second to be at least delta, and a ratio test, which requires second divided by best to be at most r. A third gate compares the best score against a generic stranger reference and requires a gap of at least gamma. Seven sliders drive the model live — best, runner-up, stranger, threshold, delta, ratio and gamma — and two verdicts are shown side by side, one under each margin definition, each reading either RECOGNISE or BLUR, fail-closed, so anything that does not pass every applicable gate blurs. A toggle for a single-person roster makes the runner-up gate degenerate, because a roster of one has no second place, leaving only the threshold and the stranger reference to protect that family. Five presets load the real collision, a genuine match, a high-score case where the ratio is stricter than the absolute gap, a low-score case where the absolute gap is stricter than the ratio, and the one-child family. Colour marks whose score is whose — gold for the best match, blue for the runner-up, violet for the stranger reference — and green or red for the verdict, but every bar is labelled and every verdict carries a word, so the meaning survives in greyscale. Every margin number on this page is uncalibrated: delta, ratio and gamma are placeholders for exploration, the real values must be measured under stack item AI2, and AI5 is not built.</h2>
+
+<header>
+  <h1>The recognition margin — what "clearly winning" means</h1>
+  <p class="sub">myClick recognises a face if its score clears an absolute bar. On 2026-07-15 a <b>stranger child scored 0.456 against an enrolled person</b> and cleared the 0.40 bar we shipped. This is the design study for the fix: recognise only if one person <i>clearly wins</i>. Drag the sliders and watch the two candidate margins disagree. <b>Every margin number here is uncalibrated</b> — this is a thinking tool, not shipped behaviour. Hover any slider, gate, verdict, swatch or mark for the detail.</p>
+</header>
+
+<div class="wrap">
+  <div class="stage">
+    <svg id="scene" viewBox="0 0 600 470" role="img" aria-label="Live chart of the recognition margin model: a cosine similarity axis with the stranger, runner-up and best scores, the absolute gap test, the ratio test, and the two verdicts. Updates as the sliders change."></svg>
+    <div class="legend">
+      <span data-tip="legBest" tabindex="0"><i class="sw-best"></i>best match</span>
+      <span data-tip="legSecond" tabindex="0"><i class="sw-second"></i>runner-up</span>
+      <span data-tip="legStranger" tabindex="0"><i class="sw-stranger"></i>stranger reference</span>
+      <span data-tip="legRec" tabindex="0"><i class="sw-rec"></i>RECOGNISE (kept)</span>
+      <span data-tip="legBlur" tabindex="0"><i class="sw-blur"></i>BLUR (fail-closed)</span>
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="panel controls">
+      <p class="grp-h" style="margin-top:0">The scores — what the matcher measured</p>
+
+      <!-- step 0.001, not 0.01: the measured incident score is 0.456, which is a step
+           MISMATCH on a 0.01 grid and would be silently snapped to 0.46 by the browser.
+           The runner-up shares the step because the clamp assigns best's value to it. -->
+      <label for="best">Best match <span class="val" id="bestVal">0.456</span></label>
+      <input type="range" id="best" min="0" max="1" step="0.001" value="0.456"
+             data-tip="best" aria-label="Best match: the top roster cosine similarity score, 0 to 1">
+
+      <label for="second">Runner-up <span class="val" id="secondVal">0.440</span></label>
+      <input type="range" id="second" class="c-second" min="0" max="1" step="0.001" value="0.44"
+             data-tip="second" aria-label="Runner-up: the second-best roster cosine similarity score, 0 to 1, never above the best match">
+
+      <label for="stranger">Stranger reference <span class="val" id="strangerVal">0.32</span></label>
+      <input type="range" id="stranger" class="c-stranger" min="0" max="1" step="0.01" value="0.32"
+             data-tip="stranger" aria-label="Stranger reference: the generic stranger score, 0 to 1">
+
+      <label class="toggle" for="onePerson" data-tip="onePerson">
+        <input type="checkbox" id="onePerson" aria-label="Roster has only one person: removes the runner-up, so the runner-up gate cannot fire">
+        <span>Roster has only one person</span>
+      </label>
+
+      <div class="grp">
+        <p class="grp-h">The dials — what we would ship</p>
+
+        <label for="threshold">Threshold — the absolute bar <span class="val" id="thresholdVal">0.50</span></label>
+        <input type="range" id="threshold" min="0.20" max="0.70" step="0.01" value="0.50"
+               data-tip="threshold" aria-label="Threshold: the absolute bar the best match must clear, 0.20 to 0.70">
+
+        <label for="delta">Absolute gap — &delta; <span class="val" id="deltaVal">0.05</span><span class="uncal">UNCALIBRATED</span></label>
+        <input type="range" id="delta" min="0" max="0.30" step="0.01" value="0.05"
+               data-tip="delta" aria-label="Delta: the absolute gap the best match must beat the runner-up by, 0 to 0.30. Uncalibrated placeholder">
+
+        <label for="ratio">Ratio test — r <span class="val" id="ratioVal">0.85</span><span class="uncal">UNCALIBRATED</span></label>
+        <input type="range" id="ratio" min="0.50" max="1" step="0.01" value="0.85"
+               data-tip="ratio" aria-label="r: the largest share of the best score the runner-up may reach, 0.50 to 1. Uncalibrated placeholder">
+
+        <label for="gamma">Stranger gap — &gamma; <span class="val" id="gammaVal">0.10</span><span class="uncal">UNCALIBRATED</span></label>
+        <input type="range" id="gamma" min="0" max="0.40" step="0.01" value="0.10"
+               data-tip="gamma" aria-label="Gamma: the gap the best match must beat the stranger reference by, 0 to 0.40. Uncalibrated placeholder">
+      </div>
+
+      <div class="presets">
+        <button id="p1" data-tip="p1">IMG_3260 — the collision</button>
+        <button id="p2" data-tip="p2">A genuine match</button>
+        <button id="p3" data-tip="p3">High scores — ratio is stricter</button>
+        <button id="p4" data-tip="p4">Low scores — absolute is stricter</button>
+        <button id="p5" data-tip="p5">Family with one child</button>
+      </div>
+      <div class="caption" id="caption" aria-live="polite"></div>
+    </div>
+
+    <div class="panel">
+      <h3>Break-even — how close is close enough?</h3>
+      <p class="be-lead" id="beLead"></p>
+      <div class="be">
+        <div class="be-card be-abs" data-tip="beAbs" tabindex="0">
+          <div class="k">absolute gap</div>
+          <div class="v" id="beAbsV">0.406</div>
+          <div class="u">best &minus; &delta;</div>
+        </div>
+        <div class="be-card be-rat" data-tip="beRat" tabindex="0">
+          <div class="k">ratio test</div>
+          <div class="v" id="beRatV">0.388</div>
+          <div class="u">best &times; r</div>
+        </div>
+      </div>
+      <p class="note" id="beNote"></p>
+    </div>
+
+    <div class="panel">
+      <h3>The gates, evaluated live</h3>
+      <table id="gates"><thead><tr>
+        <th>gate</th><th class="num">computed</th><th>result</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="note"><b>Fail-closed:</b> a face is recognised only if every gate that <i>can</i> fire passes. A gate that cannot fire &mdash; the runner-up test on a one-person roster &mdash; is skipped, not failed.</p>
+    </div>
+  </div>
+</div>
+
+<div class="prose">
+
+  <h2>1 &middot; Why this exists</h2>
+  <p>On 2026-07-15 the bench threw up a result that should stop you cold. A stranger child &mdash; <code>IMG_3260</code>, a face that has never been enrolled and belongs to nobody on the roster &mdash; scored <b>0.456</b> against enrolled "mary anne". The bar we shipped at the time was <b>0.40</b>. She cleared it. myClick would have looked at a child it had never seen, decided it knew her, and left her face sharp in the photo.</p>
+  <p>That is a <b>false-accept</b>: a stranger wrongly recognised, so not blurred. It is the one error this product exists to prevent. Most things we get wrong are an inconvenience. This is the one that ends the company.</p>
+  <p>An absolute threshold on its own is <b>fail-open by construction</b>. It asks exactly one question &mdash; "is this score big enough?" &mdash; and a stranger who happens to look a bit like someone on your roster can answer yes. It never asks the question a human would ask first: <i>big enough compared to what?</i></p>
+  <p>AI5 adds that second question. Recognise a face only if one person <b>clearly wins</b>.</p>
+
+  <h2>2 &middot; The two margins</h2>
+  <p>"Clearly wins" needs a definition, and there are two obvious ones. Both compare the best match against its <b>runner-up</b> &mdash; the second-highest score in the same roster.</p>
+  <div class="formula"><span class="lbl">G2a &mdash; absolute gap: require a fixed distance between first and second place</span>best &minus; second &nbsp;&ge;&nbsp; &delta;</div>
+  <div class="formula"><span class="lbl">G2b &mdash; ratio test: require the runner-up to stay under a fixed share of the winner</span>second &divide; best &nbsp;&le;&nbsp; r</div>
+  <p>Both sit alongside two gates that need no runner-up at all &mdash; the absolute bar itself, and the <b>stranger reference</b>, which asks whether the best match beats a generic stranger by enough to mean anything:</p>
+  <div class="formula"><span class="lbl">G1 &mdash; absolute threshold &nbsp;&middot;&nbsp; G3 &mdash; stranger reference</span>best &nbsp;&ge;&nbsp; threshold &nbsp;&nbsp;&nbsp;&nbsp; best &minus; stranger &nbsp;&ge;&nbsp; &gamma;</div>
+  <p>The gates are ANDed, and the whole thing is <b>fail-closed</b>: a face is recognised only if every applicable gate passes. Anything else blurs. The choice in front of us is not whether to have a margin &mdash; it is which of G2a and G2b to build.</p>
+
+  <h2>3 &middot; Where they disagree</h2>
+  <p>The two margins are not the same shape, and the difference shows up at the ends of the scale.</p>
+  <p>A fixed absolute gap is <b>a small relative difference at high scores and a large one at low scores</b>. At best 0.90, a gap of 0.05 puts the runner-up at 0.85 &mdash; within six per cent of the winner. That is not a clear win by any reading, but &delta;&nbsp;=&nbsp;0.05 waves it through. At best 0.20, that same 0.05 gap puts the runner-up at 0.15 &mdash; twenty-five per cent behind. The absolute test calls that too close to call; the ratio test calls it a comfortable win.</p>
+  <p>The ratio normalises for exactly that. It asks the same question at every point on the scale: <i>how far behind is second place, as a share of first?</i> Load <b>High scores</b> and <b>Low scores</b> and watch the two runner-up gates disagree in opposite directions.</p>
+  <p>You do not need the synthetic cases to see it, either. Load <b>IMG_3260 &mdash; the collision</b> and drag the runner-up down to <b>0.40</b>. The gap is now 0.056, so the absolute test calls it a clear win and <b>recognises her</b>. The ratio is 0.877, still over r&nbsp;=&nbsp;0.85, so the ratio test calls it too close and <b>blurs her</b>. Same numbers, same incident, opposite answers.</p>
+  <p>None of which tells us which one is right. It tells us they are genuinely different, and that picking one is a decision, not a detail.</p>
+
+  <h2>4 &middot; The stranger reference, and the one-child roster</h2>
+  <p>Turn on <b>Roster has only one person</b> and watch the runner-up gate go dark.</p>
+  <p>There is no second place. The gate has nothing to compare against, so it cannot fire &mdash; and <b>a gate that cannot fire is skipped, not failed</b>. If we failed it instead, a family with one enrolled child would never have a single photo recognised. That is not a safety property, that is a broken product.</p>
+  <p>So for that family &mdash; and one child is the common case, not the edge case &mdash; the runner-up margin contributes <b>nothing at all</b>. Whichever of G2a and G2b we pick, these users get neither. The threshold and the stranger reference are their entire defence. That is why &gamma; is in the model: it is the only margin that works on a roster of one.</p>
+  <p>Load <b>Family with one child</b>. It is the IMG_3260 collision again, on a one-child roster. The runner-up gate that caught her in the first preset is gone. At &gamma;&nbsp;=&nbsp;0.10 she clears the stranger reference too, and she is <b>recognised</b>. Fail-open, again. Drag &gamma; up to 0.14 and she blurs.</p>
+  <p>So which is it &mdash; 0.10 or 0.14? We do not know. That is section six.</p>
+
+  <h2>5 &middot; The asymmetric tradeoff</h2>
+  <p>The two ways to be wrong here are not the same size, and it matters that we say so out loud.</p>
+  <p>A margin that is <b>too big blurs your own children</b>. You get a photo of your daughter with her face melted, you swear at the app, you take it again. It is annoying. It is recoverable. Nothing left the device wrong.</p>
+  <p>A margin that is <b>too small lets a stranger's child through sharp</b>. That photo goes to Apple Photos, and from there to iCloud, and from there wherever it goes. There is no reaching into it afterwards. We say this plainly everywhere else and it applies here too: revocation is forward-only.</p>
+  <p>Fail-closed says: when in doubt, err bigger. That is a <b>direction</b>. It is not a number. You cannot ship a direction.</p>
+
+  <h2>6 &middot; Status: every number here is UNCALIBRATED</h2>
+  <div class="alarm">
+    <b>&delta;, r and &gamma; are placeholders.</b> They were picked to make this page explorable, not because anything measured them. 0.05, 0.85 and 0.10 are round numbers somebody typed. Do not read them as shipped behaviour &mdash; <b>AI5 is not built</b>, and no value on this page has survived contact with data.
+  </div>
+  <p>The value has to be <b>measured</b>. That is stack item <b>AI2</b>: a child-heavy synthetic impostor set, swept for the margin that separates real matches from collisions like IMG_3260 with room to spare. That work is blocked on HDA permission, which is pending.</p>
+  <p>Shipping a guessed margin would repeat exactly the mistake 0.40 made. 0.40 was also a reasonable-sounding number. It was also picked before the data existed. And it also held up right until a real stranger child walked into a real photo and cleared it by 0.056.</p>
+  <p>The <b>form</b> of the margin &mdash; absolute or ratio &mdash; can be argued from first principles, and that is what this page is for. The <b>value</b> cannot. It gets measured or it does not ship.</p>
+
+  <h2>7 &middot; Decision history</h2>
+  <table class="hist"><tbody>
+    <tr>
+      <td class="d">2026-07-16</td>
+      <td>AI5 specced; margin form (absolute vs ratio) undecided. The cheapest next datapoint is IMG_3260's per-person roster scores from the bench &mdash; does she have a close runner-up? If she does not, the runner-up gate never fires on the very case that motivated it, and the stranger reference is carrying the fix alone. Calibration of &delta;, r and &gamma; blocked on AI2 (child-heavy synthetic impostor set; HDA permission pending).</td>
+    </tr>
+  </tbody></table>
+  <p class="note">Append a dated row here as the decision moves. This table is the record.</p>
+</div>
+
+<div id="tip" role="status" aria-live="polite" aria-hidden="true"></div>
+
+<script>
+// ============================================================
+// Model
+// ------------------------------------------------------------
+// A face is recognised only if EVERY gate that can fire passes (fail-closed):
+//   G1  absolute threshold      best >= threshold
+//   G2a margin vs runner-up     (best - second) >= delta      [absolute gap]
+//   G2b margin vs runner-up     (second / best) <= ratio      [ratio test]
+//   G3  margin vs stranger      (best - stranger) >= gamma
+// The two verdicts differ ONLY in which runner-up gate they use.
+//
+// Float note: the sliders step by 0.01, and IEEE754 makes exact boundaries
+// unreliable (0.30 - 0.25 === 0.04999999999999999, which naively FAILS a
+// ">= 0.05" test). Every comparison goes through gte/lte with an epsilon so
+// the boundary behaves as specified: at exactly the boundary the gate PASSES.
+// ============================================================
+var EPS = 1e-9;
+function gte(a, b){ return a >= b - EPS; }
+function lte(a, b){ return a <= b + EPS; }
+function f2(v){ return v.toFixed(2); }
+function f3(v){ return v.toFixed(3); }
+
+function evaluate(m){
+  var g1  = gte(m.best, m.threshold);
+  var gap = m.best - m.second;
+  var rat = m.best > EPS ? (m.second / m.best) : null;
+
+  // null = the gate CANNOT fire (no runner-up on a one-person roster) -> skipped.
+  // false = the gate fired and failed.
+  var g2a = m.onePerson ? null : gte(gap, m.delta);
+  var g2b = m.onePerson ? null : (rat === null ? false : lte(rat, m.ratio));
+  var g3  = gte(m.best - m.stranger, m.gamma);
+
+  return {
+    g1:g1, g2a:g2a, g2b:g2b, g3:g3,
+    gap:gap, rat:rat,
+    strangerGap: m.best - m.stranger,
+    // fail-closed; a skipped gate contributes nothing rather than failing the face
+    vAbs: g1 && (g2a === null ? true : g2a) && g3,
+    vRat: g1 && (g2b === null ? true : g2b) && g3,
+    // break-even: the runner-up score ABOVE which each margin blurs this face
+    beAbs: m.best - m.delta,
+    beRat: m.best * m.ratio
+  };
+}
+
+var PRESETS = {
+  p1:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
+  p2:{best:0.62,  second:0.30, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
+  p3:{best:0.90,  second:0.85, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
+  p4:{best:0.20,  second:0.17, stranger:0.32, threshold:0.20, delta:0.05, ratio:0.85, gamma:0.10, onePerson:false},
+  p5:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, gamma:0.10, onePerson:true}
+};
+
+var CAPTIONS = {
+  p1:"<b>The real collision, 2026-07-15.</b> A stranger child scored 0.456 against enrolled \"mary anne\" and cleared the 0.40 bar we shipped. Both margins blur her — the bare threshold did not. <b>But her runner-up is NOT yet measured:</b> 0.44 is an assumption, invented for this page. Nobody has pulled her per-person roster scores off the bench, and that readout is the next thing to fetch. Sweep the <b>runner-up</b> slider to find where each verdict flips — and stop at 0.40, where the absolute gap already says RECOGNISE while the ratio still says BLUR.",
+  p2:"<b>A clear win.</b> The best match is far above the bar, the runner-up is nowhere near it, and the stranger reference is well behind. Every gate passes under both margins, so both recognise. This is what the common case is supposed to look like — the margin should be invisible here, and it is.",
+  p3:"<b>High scores — the ratio is stricter.</b> The gap is 0.05, so the absolute test passes at δ = 0.05. But the runner-up is at 0.94 of the winner, so the ratio test fails at r = 0.85. The verdicts split: absolute-gap RECOGNISES, ratio BLURS. At high scores a fixed gap is a tiny relative difference, and calling that a clear win is generous.",
+  p4:"<b>Low scores — the absolute gap is stricter.</b> The gap is 0.03, so the absolute test fails at δ = 0.05, while the runner-up sits at exactly 0.85 of the winner, so the ratio test passes at r = 0.85. The runner-up gates disagree — that is the lesson. <b>Both verdicts still land on BLUR</b>, and honestly so: a best score of 0.20 is below the stranger band of 0.32, so the stranger reference kills it. Three independent gates, and here the third one catches what the ratio waved through.",
+  p5:"<b>A family with one child — and this one is sobering.</b> Same collision as the first preset, but the roster has one person, so there is no second place and the runner-up gate cannot fire. The gate that caught her is <b>gone</b>. At γ = 0.10 she clears the stranger reference too, and she is RECOGNISED — fail-open, on the exact case the margin was built for. Drag <b>γ</b> up to 0.14 and she blurs. Which is right? Nobody has measured it.",
+  custom:"<b>Custom settings.</b> The two verdicts differ only in which runner-up gate they use — the absolute gap (δ) or the ratio test (r). Everything else is shared. Load a preset for a worked scenario, or keep sweeping. Remember that δ, r and γ are placeholders, not measured values."
+};
+
+// ============================================================
+// Render — house dark palette, INSTRUCTIVE colour:
+//   gold = best match, blue = runner-up, violet = stranger reference,
+//   green = RECOGNISE, red = BLUR. Every bar is labelled and every verdict
+//   carries a word, so the chart still reads with no colour at all.
+// ============================================================
+var scene = document.getElementById('scene');
+var VBW = 600, PL = 92, PR = 566, PWID = PR - PL;
+function X(v){ return PL + Math.max(0, Math.min(1, v)) * PWID; }
+
+function bar(y, h, v, colour, label, key, opts){
+  opts = opts || {};
+  var x2 = X(v), s = '';
+  s += '<text x="' + (PL - 8) + '" y="' + (y + h/2 + 3.5) + '" class="blab">' + label + '</text>';
+  if(opts.ghost){
+    s += '<rect x="' + PL + '" y="' + y + '" width="' + PWID + '" height="' + h + '" rx="3" '
+       + 'fill="none" stroke="' + colour + '" stroke-opacity="0.35" stroke-dasharray="4 4"/>';
+    s += '<text x="' + (PL + 10) + '" y="' + (y + h/2 + 3.5) + '" class="ghost">N/A — no runner-up on this roster</text>';
+    return '<g data-tip="' + key + '" tabindex="0" role="img">' + s + '</g>';
+  }
+  s += '<rect x="' + PL + '" y="' + y + '" width="' + Math.max(0.5, x2 - PL) + '" height="' + h + '" rx="2.5" '
+     + 'fill="' + colour + '" fill-opacity="' + opts.op + '" stroke="' + colour + '" stroke-width="1.4"'
+     + (opts.dash ? ' stroke-dasharray="4 3"' : '') + '/>';
+  // tip cap + value, flipped to stay inside the plot
+  s += '<line x1="' + x2 + '" y1="' + (y - 3) + '" x2="' + x2 + '" y2="' + (y + h + 3) + '" stroke="' + colour + '" stroke-width="1.6"/>';
+  var flip = x2 > PR - 46;
+  s += '<text x="' + (x2 + (flip ? -7 : 7)) + '" y="' + (y + h/2 + 4) + '" class="bval" '
+     + 'text-anchor="' + (flip ? 'end' : 'start') + '" fill="' + colour + '">'
+     + (opts.prec === 3 ? f3(v) : f2(v)) + '</text>';
+  // generous invisible hit area for hover/focus
+  s += '<rect x="' + PL + '" y="' + (y - 4) + '" width="' + PWID + '" height="' + (h + 8) + '" fill="transparent"/>';
+  return '<g data-tip="' + key + '" tabindex="0" role="img">' + s + '</g>';
+}
+
+function verdictBadge(x, w, y, ok, label, key){
+  var col = ok ? 'var(--ram)' : 'var(--disk)';
+  var word = ok ? 'RECOGNISE' : 'BLUR';
+  var s = '';
+  s += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="46" rx="8" fill="' + col
+     + '" fill-opacity="0.14" stroke="' + col + '" stroke-width="1.6"/>';
+  s += '<text x="' + (x + w/2) + '" y="' + (y + 17) + '" class="vlab">' + label + '</text>';
+  s += '<text x="' + (x + w/2) + '" y="' + (y + 37) + '" class="vword" fill="' + col + '">' + word + '</text>';
+  return '<g data-tip="' + key + '" tabindex="0" role="img">' + s + '</g>';
+}
+
+function buildSVG(m, ev){
+  var s = '';
+
+  // ---------- SECTION 1 — the scores ----------
+  s += '<text x="10" y="24" class="sec">1 · The scores — one cosine-similarity axis, 0 → 1</text>';
+  for(var t = 0; t <= 10; t++){
+    var v = t/10, x = X(v), major = (t % 2 === 0);
+    s += '<line x1="' + x + '" y1="54" x2="' + x + '" y2="' + (major ? 60 : 57.5) + '" class="tick"/>';
+    if(major) s += '<text x="' + x + '" y="46" class="tk">' + v.toFixed(1) + '</text>';
+  }
+  s += '<line x1="' + PL + '" y1="54" x2="' + PR + '" y2="54" class="axis"/>';
+
+  // threshold — structural, so neutral ink (never one of the identity colours)
+  var xt = X(m.threshold);
+  s += '<g data-tip="mThreshold" tabindex="0" role="img">'
+     + '<line x1="' + xt + '" y1="54" x2="' + xt + '" y2="164" class="thr"/>'
+     + '<text x="' + xt + '" y="180" class="thrlab">threshold ' + f2(m.threshold) + '</text>'
+     + '<rect x="' + (xt - 9) + '" y="54" width="18" height="126" fill="transparent"/>'
+     + '</g>';
+
+  // vertical guides tying the runner-up and best scores down through the margin sections
+  if(!m.onePerson){
+    s += '<line x1="' + X(m.second) + '" y1="118" x2="' + X(m.second) + '" y2="330" class="guide" stroke="var(--async)"/>';
+  }
+  s += '<line x1="' + X(m.best) + '" y1="148" x2="' + X(m.best) + '" y2="262" class="guide" stroke="var(--accent)"/>';
+
+  s += bar(72,  13, m.stranger, 'var(--queue)',  'stranger',   'mStranger', {op:0.35, dash:true, prec:2});
+  s += bar(102, 15, m.second,   'var(--async)',  'runner-up',  'mSecond',   {op:0.6, ghost:m.onePerson, prec:3});
+  s += bar(130, 18, m.best,     'var(--accent)', 'best match', 'mBest',     {op:0.9, prec:3});
+
+  // ---------- SECTION 2 — absolute gap ----------
+  s += '<text x="10" y="212" class="sec">2 · Margin A — absolute gap</text>';
+  s += '<text x="' + PR + '" y="212" class="secf" text-anchor="end">best − second ≥ δ</text>';
+
+  if(m.onePerson){
+    s += '<rect x="' + PL + '" y="222" width="' + PWID + '" height="34" rx="6" class="dead"/>';
+    s += '<text x="' + (PL + PWID/2) + '" y="243" class="deadt">no runner-up — this gate cannot fire</text>';
+    s += '<g data-tip="gapZone" tabindex="0" role="img"><rect x="' + PL + '" y="222" width="' + PWID + '" height="34" fill="transparent"/></g>';
+  } else {
+    var gcol = ev.g2a ? 'var(--ram)' : 'var(--disk)';
+    var zL = X(Math.max(0, ev.beAbs)), zR = X(m.best);
+    // the forbidden zone: a runner-up landing in here is "too close to call"
+    s += '<g data-tip="gapZone" tabindex="0" role="img">';
+    s += '<rect x="' + zL + '" y="222" width="' + Math.max(1, zR - zL) + '" height="26" rx="3" fill="' + gcol
+       + '" fill-opacity="0.15" stroke="' + gcol + '" stroke-width="1.2" stroke-dasharray="3 2"/>';
+    s += '<text x="' + ((zL + zR)/2) + '" y="217" class="zlab" fill="' + gcol + '">δ ' + f2(m.delta) + '</text>';
+    s += '</g>';
+    // where the runner-up actually sits, on the same row
+    var xs = X(m.second);
+    s += '<g data-tip="gapMark" tabindex="0" role="img">';
+    s += '<line x1="' + xs + '" y1="218" x2="' + xs + '" y2="252" stroke="var(--async)" stroke-width="2"/>';
+    s += '<circle cx="' + xs + '" cy="235" r="4" fill="var(--async)"/>';
+    s += '<rect x="' + (xs - 8) + '" y="218" width="16" height="34" fill="transparent"/>';
+    s += '</g>';
+    // measured gap bracket
+    var xb = X(m.best), bl = Math.min(xs, xb), br = Math.max(xs, xb);
+    s += '<g data-tip="gapBracket" tabindex="0" role="img">';
+    s += '<path d="M' + bl + ' 262 L' + bl + ' 268 L' + br + ' 268 L' + br + ' 262" fill="none" stroke="#77818f" stroke-width="1.2"/>';
+    s += '<text x="' + ((bl + br)/2) + '" y="283" class="gval" fill="' + gcol + '">gap ' + f3(ev.gap)
+       + (ev.g2a ? ' ≥ ' : ' < ') + f2(m.delta) + ' — ' + (ev.g2a ? 'PASS' : 'FAIL') + '</text>';
+    s += '<rect x="' + bl + '" y="258" width="' + Math.max(14, br - bl) + '" height="28" fill="transparent"/>';
+    s += '</g>';
+  }
+
+  // ---------- SECTION 3 — ratio test ----------
+  s += '<text x="10" y="316" class="sec">3 · Margin B — ratio test</text>';
+  s += '<text x="' + PR + '" y="316" class="secf" text-anchor="end">second ÷ best ≤ r</text>';
+
+  if(m.onePerson){
+    s += '<rect x="' + PL + '" y="326" width="' + PWID + '" height="34" rx="6" class="dead"/>';
+    s += '<text x="' + (PL + PWID/2) + '" y="347" class="deadt">no runner-up — this gate cannot fire</text>';
+    s += '<g data-tip="ratBar" tabindex="0" role="img"><rect x="' + PL + '" y="326" width="' + PWID + '" height="34" fill="transparent"/></g>';
+  } else {
+    var rcol = ev.g2b ? 'var(--ram)' : 'var(--disk)';
+    // proportion bar: the whole bar IS the best score (100%); fill = the runner-up's share of it
+    for(var q = 0; q <= 4; q++){
+      var fx = PL + (q/4)*PWID;
+      s += '<text x="' + fx + '" y="330" class="tk">' + (q*25) + '%</text>';
+    }
+    var share = ev.rat === null ? 0 : Math.max(0, Math.min(1, ev.rat));
+    s += '<g data-tip="ratBar" tabindex="0" role="img">';
+    s += '<rect x="' + PL + '" y="338" width="' + PWID + '" height="22" rx="3" fill="var(--accent)" fill-opacity="0.1" stroke="var(--accent)" stroke-width="1.3"/>';
+    s += '<rect x="' + PL + '" y="338" width="' + Math.max(0.5, share*PWID) + '" height="22" rx="3" fill="var(--async)" fill-opacity="0.65" stroke="var(--async)" stroke-width="1.3"/>';
+    s += '<text x="' + (PR - 6) + '" y="373" class="bval" style="text-anchor:end" fill="var(--accent)">bar = best match (100%)</text>';
+    s += '<rect x="' + PL + '" y="334" width="' + PWID + '" height="30" fill="transparent"/>';
+    s += '</g>';
+    // the r line: the runner-up must not reach it
+    var xr = PL + m.ratio*PWID;
+    s += '<g data-tip="ratLine" tabindex="0" role="img">';
+    s += '<rect x="' + xr + '" y="338" width="' + Math.max(1, PR - xr) + '" height="22" fill="' + rcol + '" fill-opacity="0.12"/>';
+    s += '<line x1="' + xr + '" y1="332" x2="' + xr + '" y2="366" stroke="' + rcol + '" stroke-width="1.8" stroke-dasharray="3 2"/>';
+    // inline style, not a text-anchor attribute: the .zlab CSS rule sets text-anchor:middle
+    // and a class rule always beats a presentation attribute.
+    s += '<text x="' + (xr + 5) + '" y="330" class="zlab" style="text-anchor:start" fill="' + rcol + '">r ' + f2(m.ratio) + '</text>';
+    s += '<rect x="' + (xr - 8) + '" y="332" width="16" height="34" fill="transparent"/>';
+    s += '</g>';
+    s += '<text x="' + PL + '" y="373" class="gval" style="text-anchor:start" fill="' + rcol + '">runner-up = '
+       + (ev.rat === null ? '—' : f3(ev.rat)) + ' of best' + (ev.g2b ? ' ≤ ' : ' > ') + f2(m.ratio)
+       + ' — ' + (ev.g2b ? 'PASS' : 'FAIL') + '</text>';
+  }
+
+  // ---------- verdicts ----------
+  s += '<line x1="10" y1="392" x2="' + (VBW - 10) + '" y2="392" class="rule"/>';
+  s += '<text x="10" y="412" class="sec">4 · The verdict — fail-closed, so anything not passing blurs</text>';
+  var half = (PR - 10 - 10 - 14) / 2;
+  s += verdictBadge(10, half, 420, ev.vAbs, 'under absolute-gap (δ)', 'vAbs');
+  s += verdictBadge(10 + half + 14, half, 420, ev.vRat, 'under ratio test (r)', 'vRat');
+
+  return '<style>'
+    + '.sec{fill:var(--dim);font:700 11.5px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.04em}'
+    + '.secf{fill:var(--dim);font:600 11px ui-monospace,Menlo,monospace}'
+    + '.tk{fill:#77818f;font:9.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
+    + '.axis{stroke:#3a4452;stroke-width:1.2}'
+    + '.tick{stroke:#3a4452;stroke-width:1}'
+    + '.rule{stroke:#2a313c;stroke-width:1}'
+    + '.thr{stroke:#c3ccd8;stroke-width:1.5;stroke-dasharray:5 4}'
+    + '.thrlab{fill:#c3ccd8;font:600 10.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle;'
+      + 'paint-order:stroke;stroke:#0c0e12;stroke-width:3.5;stroke-linejoin:round}'
+    + '.guide{stroke-width:1;stroke-dasharray:2 4;stroke-opacity:.4}'
+    + '.blab{fill:#aab2bf;font:600 11px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:end}'
+    + '.bval{font:700 11px ui-monospace,Menlo,monospace;paint-order:stroke;stroke:#0c0e12;stroke-width:3.5;stroke-linejoin:round}'
+    + '.ghost{fill:#77818f;font:italic 10.5px -apple-system,Segoe UI,Roboto,sans-serif}'
+    + '.zlab{font:700 10px ui-monospace,Menlo,monospace;text-anchor:middle;paint-order:stroke;stroke:#0c0e12;stroke-width:3.5;stroke-linejoin:round}'
+    + '.gval{font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle;paint-order:stroke;stroke:#0c0e12;stroke-width:3.5;stroke-linejoin:round}'
+    + '.dead{fill:#161a21;stroke:#2a313c;stroke-width:1.2;stroke-dasharray:5 4}'
+    + '.deadt{fill:#77818f;font:italic 11.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
+    + '.vlab{fill:var(--dim);font:600 10.5px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle}'
+    + '.vword{font:800 17px -apple-system,Segoe UI,Roboto,sans-serif;text-anchor:middle;letter-spacing:.06em}'
+    + '</style>' + s;
+}
+
+// ============================================================
+// House tooltip system — fixed-position HTML <div id="tip"> (NOT the SVG <title>).
+// Each tooltip is SELF-CONTAINED: every acronym/jargon term is expanded inline
+// the first time it appears in THAT tooltip.
+// ============================================================
+var tip = document.getElementById('tip');
+var current = null;
+
+var TIPS = {
+  // ---- score sliders ----
+  best: { title:"Best match — the top roster score", body:
+    "The highest cosine similarity (a 0-to-1 score for how alike two face templates are, where 1 is identical) between the face in the photo and anyone on the roster (the set of people enrolled in the Clicks — myClick's private circles of consenting families — that this photographer can shoot under). This is the score an absolute threshold looks at, and the only score it looks at. On 2026-07-15 a stranger child scored 0.456 here against enrolled \"mary anne\" and was wrongly recognised." },
+  second: { title:"Runner-up — the second-best roster score", body:
+    "The second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). It is clamped so it can never exceed the best match — a runner-up that outranked the winner would be the winner. This slider is the whole argument: a genuine match leaves its runner-up far behind, while a false-accept (a stranger wrongly recognised, so not blurred) often has several roster people bunched up near the top." },
+  stranger: { title:"Stranger reference — the generic stranger score", body:
+    "What a face that belongs to nobody typically scores against a roster person. The bench measures this band at roughly 0.32. It is the baseline for \"this means nothing\": if the best match barely beats it, the match is noise. This is the only margin available on a one-person roster, where there is no runner-up to compare against. Defaults to the bench-measured 0.32." },
+  onePerson: { title:"Roster has only one person", body:
+    "Models a real and common myClick user: a family with one enrolled child. With one person on the roster (the set of enrolled people this photographer can shoot under) there IS no second place, so both runner-up gates have nothing to compare against and cannot fire. A gate that cannot fire is skipped, not failed — failing it would mean this family never gets a photo recognised at all, which is a broken product rather than a safety property. What is left is the absolute threshold and the stranger reference (what a face belonging to nobody typically scores), and that is why gamma exists." },
+
+  // ---- dials ----
+  threshold: { title:"Threshold — the absolute bar", body:
+    "The minimum cosine similarity (a 0-to-1 score for how alike two face templates are) the best match must clear to be considered at all. This is the whole of the currently-shipped test, and on its own it is fail-open (it lets errors through rather than blocking them): it asks only \"is this score big enough?\", never \"big enough compared to what?\". 0.40 was the bar the stranger child cleared on 2026-07-15. 0.50 is the current dev default. Raising it alone does not fix the problem — it just moves it." },
+  delta: { title:"δ (delta) — the absolute-gap margin · UNCALIBRATED", body:
+    "How far ahead of the runner-up (the second-best roster score) the best match must be, measured as a plain subtraction: best minus second must be at least δ. A fixed distance, applied identically at every point on the scale — which is exactly its weakness, since 0.05 is a huge lead at low scores and a rounding error at high ones. 0.05 is a PLACEHOLDER. Nothing measured it. The real value has to come from stack item AI2 (a child-heavy synthetic impostor set), which is blocked on HDA permission." },
+  ratio: { title:"r — the ratio-test margin · UNCALIBRATED", body:
+    "The largest share of the best score the runner-up (the second-best roster score) is allowed to reach: second divided by best must be at most r. Because it is a proportion rather than a distance, it asks the same question at every point on the scale — 0.85 means \"second place must stay under 85% of first place\" whether the winner scored 0.90 or 0.20. This is what normalises away the magnitude problem δ has. 0.85 is a PLACEHOLDER. Nothing measured it; stack item AI2 must (blocked on HDA permission)." },
+  gamma: { title:"γ (gamma) — the stranger-reference margin · UNCALIBRATED", body:
+    "How far the best match must beat the stranger reference (what a face belonging to nobody typically scores against a roster person, measured on the bench at about 0.32) before we believe the match means anything. Best minus stranger must be at least γ. This is the ONLY margin that works on a one-person roster, where there is no runner-up to compare against — so for a family with one child, γ is the entire defence. 0.10 is a PLACEHOLDER. Nothing measured it; stack item AI2 must (blocked on HDA permission)." },
+
+  // ---- presets ----
+  p1: { title:"Preset — IMG_3260, the collision", body:
+    "Loads the real bench incident of 2026-07-15: a stranger child scored 0.456 against enrolled \"mary anne\", clearing the 0.40 bar we shipped — a false-accept (a stranger wrongly recognised, so left unblurred), the exact error the product exists to prevent. The runner-up (second-best roster score) of 0.44 is an ASSUMPTION, not a measurement: nobody has pulled her per-person roster scores off the bench yet, and that readout is the cheapest next datapoint. Sweep the runner-up slider to find where each verdict flips." },
+  p2: { title:"Preset — a genuine match", body:
+    "Best 0.62 against a runner-up (second-best roster score) of 0.30, with the bar at 0.50. Every gate passes under both margin definitions, so both verdicts read RECOGNISE. This is what the ordinary case looks like: one person clearly wins, and the margin never has to intervene. If a margin blurs cases like this one, it is too big." },
+  p3: { title:"Preset — high scores, the ratio is stricter", body:
+    "Best 0.90 against a runner-up (second-best roster score) of 0.85. The gap is 0.05, so the absolute-gap test passes at δ (delta) = 0.05 — but the runner-up sits at 94% of the winner, so the ratio test fails at r = 0.85. The verdicts split. At high scores a fixed absolute distance is a tiny relative difference, and calling that a clear win is generous. Half of the teaching core, with the low-scores preset." },
+  p4: { title:"Preset — low scores, the absolute gap is stricter", body:
+    "Best 0.20 against a runner-up (second-best roster score) of 0.17. The gap is 0.03, so the absolute-gap test fails at δ (delta) = 0.05 — but the runner-up is at exactly 85% of the winner, so the ratio test passes at r = 0.85. The runner-up gates disagree, which is the lesson. Both final verdicts still read BLUR, correctly: 0.20 is below the stranger band of 0.32, so the stranger-reference gate kills it regardless. Three independent gates, and here the third catches what the ratio waved through." },
+  p5: { title:"Preset — family with one child", body:
+    "The same collision as the first preset, but on a one-person roster (the set of enrolled people this photographer can shoot under). There is no second place, so both runner-up gates go dark — they cannot fire, and a gate that cannot fire is skipped, not failed. The gate that caught her is gone. At γ (gamma) = 0.10 she also clears the stranger reference (what a face belonging to nobody typically scores, about 0.32 on the bench), so she is RECOGNISED: fail-open, on the very case the margin was designed for. Drag γ up to 0.14 and she blurs. Nobody has measured which is right." },
+
+  // ---- break-even ----
+  beAbs: { title:"Break-even — absolute gap", body:
+    "The runner-up score (the second-best roster score) at which this face stops being recognised under the absolute-gap margin. It is simply best minus δ (delta, the required gap). Any runner-up ABOVE this number means the race is too close to call and the face blurs; at exactly this number the gap is precisely δ, so it still passes and the face is recognised. For the IMG_3260 collision this frames the open bench question: we do not know whether she has a runner-up that high." },
+  beRat: { title:"Break-even — ratio test", body:
+    "The runner-up score (the second-best roster score) at which this face stops being recognised under the ratio-test margin. It is best multiplied by r (the largest share of the winner the runner-up may reach). Any runner-up ABOVE this number blurs the face; at exactly this number the ratio is precisely r, so it still passes. Note it moves with the best score — that proportionality is the whole difference from the absolute gap, whose break-even sits a fixed distance below the best score no matter what." },
+
+  // ---- gate rows ----
+  gG1: { title:"G1 — absolute threshold", body:
+    "Passes if the best match is at least the threshold: best ≥ threshold. This is the entire currently-shipped test, and on its own it is fail-open (it lets errors through rather than blocking them). It cannot tell a genuine match from a stranger who happens to score well — on 2026-07-15 a stranger child scored 0.456 and cleared the shipped bar of 0.40. Necessary but nowhere near sufficient; every margin on this page exists because this gate is not enough." },
+  gG2a: { title:"G2a — margin vs runner-up, absolute gap", body:
+    "Passes if the best match beats the runner-up (the second-best roster score) by a fixed distance: (best − second) ≥ δ (delta). A plain subtraction, applied identically at every point on the scale. Its weakness is magnitude: the same δ is a commanding lead at low scores and a rounding error at high ones. On a one-person roster there is no runner-up, so this gate cannot fire and is skipped rather than failed." },
+  gG2b: { title:"G2b — margin vs runner-up, ratio test", body:
+    "Passes if the runner-up (the second-best roster score) stays under a fixed share of the best match: (second ÷ best) ≤ r. Because it is a proportion rather than a distance, it asks the same question at every score — which is exactly what the absolute gap cannot do. This is the classic ratio test used in feature matching, and the reason it is a candidate here. On a one-person roster there is no runner-up, so this gate cannot fire and is skipped rather than failed." },
+  gG3: { title:"G3 — margin vs stranger reference", body:
+    "Passes if the best match beats the stranger reference by γ (gamma): (best − stranger) ≥ γ. The stranger reference is what a face belonging to nobody typically scores against a roster person — the bench measures that band at roughly 0.32. This gate needs no runner-up, which makes it the ONLY margin that protects a family with one enrolled child. It is also the gate that correctly kills nonsense the ratio test waves through, such as a best score of 0.20 sitting below the stranger band." },
+
+  // ---- verdicts ----
+  vAbs: { title:"Verdict under the absolute-gap margin", body:
+    "The outcome if we build the margin as an absolute gap: RECOGNISE (the face is kept sharp) only if G1 (the best match clears the absolute bar) AND G2a (best minus the runner-up is at least δ) AND G3 (best beats the stranger reference by at least γ) all pass. Fail-closed: anything else BLURS. A gate that cannot fire — the runner-up test on a one-person roster — is skipped, not failed, so it does not by itself blur the face." },
+  vRat: { title:"Verdict under the ratio-test margin", body:
+    "The outcome if we build the margin as a ratio test: RECOGNISE (the face is kept sharp) only if G1 (the best match clears the absolute bar) AND G2b (the runner-up stays under share r of the best) AND G3 (best beats the stranger reference by at least γ) all pass. Fail-closed: anything else BLURS. This differs from the absolute-gap verdict in exactly one gate — everything else is shared, so any disagreement between the two is entirely down to the margin's form." },
+
+  // ---- marks ----
+  mBest: { title:"Best match — the top roster score", body:
+    "The gold bar: the highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Its tip is the number every gate is measured from — the threshold compares against it, both runner-up margins measure back from it, and the stranger reference subtracts from it. Drawn thickest and most solid because it is the anchor of the whole picture." },
+  mSecond: { title:"Runner-up — the second-best roster score", body:
+    "The blue bar: the second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster (the enrolled people this photographer can shoot under). It can never pass the gold best-match bar. How close it creeps to gold is the entire question this page asks — and the two candidate margins measure that closeness in two different ways, one by subtraction and one by proportion. On a one-person roster this bar is replaced by a dashed empty outline, because there is no second place." },
+  mStranger: { title:"Stranger reference — the generic stranger score", body:
+    "The violet bar, drawn quietly and dashed because it is a reference line rather than a measurement of this particular face. It is what a face belonging to nobody typically scores against a roster person — the bench measures that band at about 0.32. If the gold best-match bar barely clears it, the match means nothing. On a one-person roster, where there is no runner-up, this is the only margin left." },
+  mThreshold: { title:"Threshold — the absolute bar", body:
+    "The dashed white line: the minimum cosine similarity (a 0-to-1 score for how alike two face templates are) the best match must clear. Drawn in neutral ink rather than one of the identity colours because it is a setting, not somebody's score. The gold best-match bar must reach past this line, but reaching past it is not enough — that is the lesson of 2026-07-15, when a stranger child's 0.456 cleared the shipped 0.40 bar and she was wrongly recognised." },
+  gapZone: { title:"The δ zone — where the runner-up must not land", body:
+    "The band stretching back from the best match by δ (delta, the required absolute gap). If the runner-up (the second-best roster score) lands inside this band, first and second place are too close to call and the face blurs. Its left edge is the break-even score, and the band's width never changes with the best score — that fixed width is precisely why the absolute gap is generous at high scores and harsh at low ones. Green when the runner-up stays out, red when it lands inside." },
+  gapMark: { title:"Where the runner-up actually sits", body:
+    "The blue mark: the runner-up (the second-best roster score) plotted on the same axis as the δ zone above it, so you can see at a glance whether it has landed inside the forbidden band. Inside the band means too close to call, so the face blurs; outside means the best match is a clear enough winner for this gate. The dashed guide line ties it back up to the blue runner-up bar in section 1." },
+  gapBracket: { title:"The measured gap", body:
+    "The bracket spans the actual distance between the runner-up (the second-best roster score) and the best match: best minus second. Compare it against δ (delta, the gap this margin requires). Note how small the gap looks on the real IMG_3260 collision — 0.016, barely a few pixels wide — which is exactly the point: the two faces scored almost identically, so calling either of them a winner is a coin flip, and a coin flip must fail closed." },
+  ratBar: { title:"The proportion bar — the runner-up's share of the winner", body:
+    "The whole bar is the best match, treated as 100%. The blue fill is the runner-up (the second-best roster score) as a share of it: second divided by best. This is the ratio test's natural coordinate system — it deliberately throws away the absolute scores and asks only how far behind second place is, proportionally. A short fill means a clear win; a fill that stretches nearly the whole bar means two roster people scored almost the same, which is not recognition, it is a guess." },
+  ratLine: { title:"The r line — the runner-up must not reach it", body:
+    "The dashed line at r, the largest share of the best match the runner-up (the second-best roster score) is allowed to reach. If the blue fill crosses into the shaded zone beyond it, the runner-up is too close and the face blurs. Unlike the δ (delta) band in the section above, this line's position in real score terms moves with the best match — at best 0.90 it sits at 0.765, at best 0.20 it sits at 0.17. That proportionality is the whole difference between the two margins." },
+
+  // ---- legend ----
+  legBest: { title:"Gold — the best match", body:
+    "The top cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Colour only reinforces the label: the gold bar is also the thickest, is always the longest of the three, and is labelled \"best match\", so the chart still reads with no colour at all." },
+  legSecond: { title:"Blue — the runner-up", body:
+    "The second-best cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster. Both candidate margins are definitions of how far behind this has to be. Colour only reinforces the label — the bar is labelled \"runner-up\" and always sits between the stranger reference and the best match, so the meaning survives in greyscale." },
+  legStranger: { title:"Violet — the stranger reference", body:
+    "What a face belonging to nobody typically scores against a roster person; the bench measures that band at roughly 0.32. Drawn quietly and dashed because it is a reference rather than a measurement of this face. It is the only margin that works on a one-person roster, where there is no runner-up to compare against." },
+  legRec: { title:"Green — RECOGNISE (the face is kept)", body:
+    "Every gate that could fire passed, so the face is treated as a known person on the roster and is kept sharp in the photo. Colour is never the only channel: the verdict badge also carries the word RECOGNISE, and each gate row spells out PASS, so the outcome reads without colour. Green marks the outcome we want ONLY when it is correct — a wrongly green stranger is the failure this whole page is about." },
+  legBlur: { title:"Red — BLUR (fail-closed)", body:
+    "At least one gate that could fire failed, so the face is obscured. Fail-closed is myClick's rule: when the pipeline cannot decide whether a face is recognised or a stranger, it obscures. Blurring your own child is annoying and recoverable; letting a stranger's child through sharp is not, because the photo reaches Apple Photos and revocation is forward-only. Colour is never the only channel — the badge also carries the word BLUR." }
+};
+
+function showTip(data, clientX, clientY, kind){
+  if(!data){ return; }
+  tip.className = 'show' + (kind ? ' kind-' + kind : '');
+  tip.innerHTML =
+    '<div class="tt-title">' + escapeHtml(data.title) + '</div>' +
+    '<div class="tt-body">' + escapeHtml(data.body) + '</div>';
+  tip.setAttribute('aria-hidden', 'false');
+  positionTip(clientX, clientY);
+}
+function hideTip(){
+  tip.className = '';
+  tip.setAttribute('aria-hidden', 'true');
+  current = null;
+}
+function positionTip(clientX, clientY){
+  var pad = 16;
+  var tw = tip.offsetWidth, th = tip.offsetHeight;
+  var x = clientX + 18;
+  var y = clientY + 18;
+  if(x + tw + pad > window.innerWidth){ x = clientX - tw - 18; }
+  if(x < pad){ x = pad; }
+  if(y + th + pad > window.innerHeight){ y = clientY - th - 18; }
+  if(y < pad){ y = pad; }
+  tip.style.left = x + 'px';
+  tip.style.top  = y + 'px';
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, function(c){
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+  });
+}
+var KIND = { mBest:'best', legBest:'best', best:'best', mSecond:'second', legSecond:'second', second:'second',
+             gapMark:'second', mStranger:'stranger', legStranger:'stranger', stranger:'stranger',
+             legRec:'rec', legBlur:'blur' };
+
+// Wire any element that resolves to a tip object via getData(el).
+function wireTip(el, getData, kindKey){
+  function dataFor(){ return getData(el); }
+  el.addEventListener('mouseenter', function(e){ current = el; showTip(dataFor(), e.clientX, e.clientY, KIND[kindKey]); });
+  el.addEventListener('mousemove',  function(e){ if(current === el){ positionTip(e.clientX, e.clientY); } });
+  el.addEventListener('mouseleave', hideTip);
+  el.addEventListener('focus', function(){
+    var r = el.getBoundingClientRect();
+    current = el;
+    showTip(dataFor(), r.left + r.width/2, r.top + r.height/2, KIND[kindKey]);
+  });
+  el.addEventListener('blur', hideTip);
+  var d = dataFor();
+  if(d && !el.hasAttribute('aria-label')){ el.setAttribute('aria-label', d.title + '. ' + d.body); }
+}
+
+// Static tooltip targets outside the live SVG (controls, presets, legend, break-even).
+Array.prototype.forEach.call(document.querySelectorAll('[data-tip]'), function(el){
+  var key = el.getAttribute('data-tip');
+  if(key && TIPS[key]){ wireTip(el, function(){ return TIPS[key]; }, key); }
+});
+
+// SVG marks and gate rows are re-wired on every draw() because innerHTML replaces them.
+function wireDynamic(root){
+  Array.prototype.forEach.call(root.querySelectorAll('[data-tip]'), function(el){
+    var key = el.getAttribute('data-tip');
+    if(key && TIPS[key]){ wireTip(el, function(){ return TIPS[key]; }, key); }
+  });
+}
+
+// ============================================================
+// Controls + draw
+// ============================================================
+var elBest = document.getElementById('best'), elSecond = document.getElementById('second'),
+    elStranger = document.getElementById('stranger'), elThreshold = document.getElementById('threshold'),
+    elDelta = document.getElementById('delta'), elRatio = document.getElementById('ratio'),
+    elGamma = document.getElementById('gamma'), elOne = document.getElementById('onePerson');
+var caption = document.getElementById('caption');
+
+function readModel(){
+  return {
+    best: +elBest.value, second: +elSecond.value, stranger: +elStranger.value,
+    threshold: +elThreshold.value, delta: +elDelta.value, ratio: +elRatio.value,
+    gamma: +elGamma.value, onePerson: elOne.checked
+  };
+}
+
+function gateRow(key, name, computed, state){
+  // state: true = PASS, false = FAIL, null = SKIPPED (cannot fire)
+  var cls = state === null ? 'vd-skip' : (state ? 'vd-pass' : 'vd-fail');
+  var word = state === null ? 'SKIPPED' : (state ? 'PASS' : 'FAIL');
+  return '<tr data-tip="' + key + '" tabindex="0"><td>' + name + '</td>'
+       + '<td class="num">' + computed + '</td>'
+       + '<td><span class="vd ' + cls + '">' + word + '</span></td></tr>';
+}
+
+var activePreset = null;
+
+function draw(){
+  // clamp: a runner-up can never outrank the best match
+  if(+elSecond.value > +elBest.value){ elSecond.value = elBest.value; }
+
+  var m = readModel(), ev = evaluate(m);
+
+  // slider readouts
+  document.getElementById('bestVal').textContent     = f3(m.best);
+  document.getElementById('secondVal').textContent   = m.onePerson ? 'N/A' : f3(m.second);
+  document.getElementById('strangerVal').textContent = f2(m.stranger);
+  document.getElementById('thresholdVal').textContent= f2(m.threshold);
+  document.getElementById('deltaVal').textContent    = f2(m.delta);
+  document.getElementById('ratioVal').textContent    = f2(m.ratio);
+  document.getElementById('gammaVal').textContent    = f2(m.gamma);
+  elSecond.disabled = m.onePerson;
+
+  // the picture
+  scene.innerHTML = buildSVG(m, ev);
+  wireDynamic(scene);
+
+  // break-even
+  var beLead = document.getElementById('beLead');
+  var beNote = document.getElementById('beNote');
+  if(m.onePerson){
+    document.getElementById('beAbsV').textContent = '—';
+    document.getElementById('beRatV').textContent = '—';
+    beLead.innerHTML = 'There is <b>no runner-up</b> on a one-person roster, so neither runner-up margin has a break-even. Nothing here can catch a lookalike.';
+    beNote.innerHTML = 'The threshold and the stranger reference (&gamma;) are this family’s entire defence.';
+  } else {
+    document.getElementById('beAbsV').textContent = f3(Math.max(0, ev.beAbs));
+    document.getElementById('beRatV').textContent = f3(Math.max(0, ev.beRat));
+    beLead.innerHTML = 'At best ' + f3(m.best) + ', <b>this face is only caught if its runner-up scores above:</b>';
+    beNote.innerHTML = 'Anything above these blurs; landing exactly on one still recognises. '
+      + 'For IMG_3260 this is the open bench question — <b>if her second-best score is well below '
+      + f3(Math.max(0, Math.max(ev.beAbs, ev.beRat))) + ', neither runner-up margin catches her</b>, and the fix has to come from the threshold and the stranger reference instead.';
+  }
+
+  // gates
+  var tb = document.querySelector('#gates tbody');
+  var rows = '';
+  rows += gateRow('gG1', 'G1 · absolute threshold', f3(m.best) + ' ≥ ' + f2(m.threshold), ev.g1);
+  rows += gateRow('gG2a', 'G2a · vs runner-up (absolute gap)',
+    m.onePerson ? 'no runner-up' : (f3(ev.gap) + ' ≥ ' + f2(m.delta)), ev.g2a);
+  rows += gateRow('gG2b', 'G2b · vs runner-up (ratio test)',
+    m.onePerson ? 'no runner-up' : ((ev.rat === null ? '—' : f3(ev.rat)) + ' ≤ ' + f2(m.ratio)), ev.g2b);
+  rows += gateRow('gG3', 'G3 · vs stranger reference', f3(ev.strangerGap) + ' ≥ ' + f2(m.gamma), ev.g3);
+  tb.innerHTML = rows;
+  wireDynamic(tb);
+
+  // presets: highlight whichever matches exactly, and caption accordingly
+  var match = null;
+  Object.keys(PRESETS).forEach(function(k){
+    var p = PRESETS[k], hit = true;
+    Object.keys(p).forEach(function(f){
+      if(f === 'onePerson'){ if(p[f] !== m[f]) hit = false; }
+      else if(Math.abs(p[f] - m[f]) > 0.0051){ hit = false; }
+    });
+    // the runner-up is irrelevant to a one-person roster, so ignore it there
+    if(k === 'p5' && m.onePerson){
+      hit = Math.abs(p.best - m.best) <= 0.0051 && Math.abs(p.stranger - m.stranger) <= 0.0051 &&
+            Math.abs(p.threshold - m.threshold) <= 0.0051 && Math.abs(p.delta - m.delta) <= 0.0051 &&
+            Math.abs(p.ratio - m.ratio) <= 0.0051 && Math.abs(p.gamma - m.gamma) <= 0.0051 && m.onePerson;
+    }
+    document.getElementById(k).classList.toggle('active', hit);
+    if(hit){ match = k; }
+  });
+  caption.innerHTML = CAPTIONS[match || 'custom'];
+}
+
+function loadPreset(k){
+  var p = PRESETS[k];
+  elOne.checked   = p.onePerson;
+  elBest.value    = p.best;
+  elSecond.value  = p.second;
+  elStranger.value= p.stranger;
+  elThreshold.value = p.threshold;
+  elDelta.value   = p.delta;
+  elRatio.value   = p.ratio;
+  elGamma.value   = p.gamma;
+  draw();
+}
+
+[elBest, elSecond, elStranger, elThreshold, elDelta, elRatio, elGamma].forEach(function(el){
+  el.addEventListener('input', draw);
+});
+elOne.addEventListener('change', draw);
+Object.keys(PRESETS).forEach(function(k){
+  document.getElementById(k).addEventListener('click', function(){ loadPreset(k); });
+});
+
+draw();
+</script>
+</body>
+</html>
