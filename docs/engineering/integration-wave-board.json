@@ -1542,6 +1542,11 @@
               "text": "Stream at 2-across: unheart BOTH photos in a row — the spine mark beside that row goes BLACK. Unheart only ONE of two — it drops to a visibly dimmer red (~a third down), not gone. Pinch 2 -> 3 -> 4 — the number of marks DROPS each step, re-flowing to match the rows on screen. [AF59]",
               "status": "Pass",
               "notes": "build 1850 — Carl 2026-07-16"
+            },
+            {
+              "id": "AF-T16",
+              "text": "In the Stream grid, DOUBLE-TAP a video that is actively looping. It opens already moving — no extra tap, no stall. Let it run to the end: it LOOPS. Same on a Live Photo. Double-tap a video that is sitting still (not one of the 2 playing): it still opens playing. THE TRAP CHECK: with the 1-up open, look at the sliver cards tucked above and below — they must be STILL and SILENT; only the big centre clip moves. Swipe to the next clip: the new one plays, the one you left stops. Sound: it opens MUTED; the sound control unmutes. The transport button must never be dead — tap it after the clip has looped a few times and it still responds. [AF62]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1647,7 +1652,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f1f29f14",
+      "tip": "419b34f6",
       "deviceBuild": null
     }
   ],
