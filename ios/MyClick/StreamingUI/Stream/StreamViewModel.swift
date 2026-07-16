@@ -2362,11 +2362,13 @@ final class StreamViewModel: ObservableObject {
         return cols <= 1 ? "1 across" : "\(cols) across"
     }
 
-    /// The column count the grid actually PACKS at the current zoom (#607 — the readout must describe the
-    /// rendered grid, not a formula the renderer doesn't use). The >=3-column justified zone packs
-    /// `max(3, round(continuousColumns))` (`StreamGridLayout.prepareInterpolatedSquareZone`); the <=2-column
-    /// masonry zone packs the floor. Without this, a 402pt phone at rung 1 flashes "4 across" while the grid
-    /// renders 5 — an oracle lie that broke F10 verification.
+    /// The column count the zoom readout reports (#607 — the readout must describe the rendered grid, not a
+    /// formula the renderer doesn't use). It models the PRE-X59 layout: `max(3, round(continuousColumns))` for the
+    /// old justified square zone, the floor for the old <=2-column masonry. Both of those blocks are GONE — X59
+    /// replaced them with one flow-in that wraps at `StreamLayoutEstimate.itemsPerRow`, so this no longer reads the
+    /// renderer's own rule and can disagree with it mid-pinch (`itemsPerRow` deliberately exceeds `columns()`
+    /// between whole-column stops — see `test_itemsPerRow_exceedsColumns_midPinch`). Left as-is rather than
+    /// repointed at `itemsPerRow`: that changes what the pill reads out and wants a device check first.
     func renderedColumns(feedWidth: CGFloat) -> Int {
         let floorCols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
         guard floorCols >= 3 else { return floorCols }
