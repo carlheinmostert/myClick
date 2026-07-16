@@ -17,6 +17,11 @@ struct StreamProtectedMediaContent: View {
     /// explicit play tap) through `StreamProtectedVideoSurface` — instead of a motionless still. Left false
     /// everywhere the still is the right poster (the grid handles Live motion via its autoplay surface).
     var livePrefersMotion: Bool = false
+    /// AF62 — whether a movie shown here starts PLAYING on mount instead of waiting for a tap. Threaded exactly like
+    /// `livePrefersMotion` above, and set by the ONE-UP alone (`StreamPeekOverlay.photoLayer`). Default false keeps
+    /// every other call site inert BY CONSTRUCTION — see `StreamProtectedVideoSurface.autoplays` for why that default
+    /// is load-bearing rather than merely tidy.
+    var autoplays: Bool = false
 
     var body: some View {
         Group {
@@ -24,13 +29,15 @@ struct StreamProtectedMediaContent: View {
                 // LIVE in one-up — the same play/pause affordance a video gets (audio only on the explicit play).
                 StreamProtectedVideoSurface(url: movieURL, big: big,
                                             opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
-                                            onOpenOneUp: onOpenOneUp)
+                                            onOpenOneUp: onOpenOneUp,
+                                            autoplays: autoplays)
             } else if let image = model.decryptedImage(id) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let movieURL = model.decryptedVideoURL(id) {
                 StreamProtectedVideoSurface(url: movieURL, big: big,
                                             opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
-                                            onOpenOneUp: onOpenOneUp)
+                                            onOpenOneUp: onOpenOneUp,
+                                            autoplays: autoplays)
             } else if model.bytesEncrypted {
                 EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
                                           failed: model.displayDecryptDidFail(id),
@@ -41,13 +48,33 @@ struct StreamProtectedMediaContent: View {
 }
 
 /// Local-only video playback for an already recipient-masked, protected temporary movie.
+///
+/// PLAYBACK IS FRAMEWORK-FIRST — `LoopingMoviePlayer` (`AVQueuePlayer` + `AVPlayerLooper`), the SAME idiom the grid's
+/// `StreamAutoplayController` presses, rather than a second hand-rolled end-observer. Looping is not decoration here:
+/// a plain `AVPlayer` parked at its item end makes the next `play()` a NO-OP, so the transport glyph read "pause"
+/// forever and did nothing until the surface was dismissed and re-opened. A looper never reaches an item end, so the
+/// control can never die.
 private struct StreamProtectedVideoSurface: View {
     let url: URL
     let big: Bool
     var opensOneUpOnBackgroundTap: Bool = false
     var onOpenOneUp: (() -> Void)? = nil
-    @State private var player: AVPlayer?
+    /// AF62 — whether this surface starts PLAYING the moment it mounts. Set by the ONE-UP alone
+    /// (`StreamPeekOverlay.photoLayer`): opening a clip — often one already looping in the grid you opened it from —
+    /// must not stop it dead.
+    ///
+    /// The default MUST stay false, and not merely for tidiness: `StreamPeekOverlay.fivePhotoWheel` mounts four
+    /// sidecar cards through `adjacentCard` → `StreamProtectedMediaContent`, a plain video has no stills entry so it
+    /// falls through to THIS surface, and `warmWheelNeighbours()` has already decrypted their URLs. An unconditional
+    /// mount-time `play()` would therefore run five clips at once, four of them behind `.allowsHitTesting(false)`
+    /// with no way to stop them. Default-false is what makes every non-one-up call site silent by construction.
+    ///
+    /// Autoplay is always MUTED — audio still only ever arrives on an explicit tap of the sound control.
+    var autoplays: Bool = false
+
+    @State private var loop: LoopingMoviePlayer?
     @State private var playing = false
+    @State private var muted = true
 
     var body: some View {
         ZStack {
@@ -58,39 +85,67 @@ private struct StreamProtectedVideoSurface: View {
                     guard opensOneUpOnBackgroundTap else { return }
                     onOpenOneUp?()
                 }
-            if let player {
-                EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspectFill)
-                    .allowsHitTesting(false)
-            }
-            Button {
-                guard let player else { return }
-                if playing {
-                    player.pause()
-                } else {
-                    player.play()
-                }
-                playing.toggle()
-            } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: big ? 22 : 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(big ? 12 : 7)
-                    .background(.black.opacity(0.55), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playing ? "Pause video" : "Play video")
+            // Mounted PERMANENTLY with an OPTIONAL player — never a late `if let player { … }` branch, which did not
+            // realize on device (#591/#592; see `EmbeddedRenderMovieLayer`). A nil-player layer draws nothing, so the
+            // black backing shows through until `onAppear` builds the loop and `updateUIView` swaps it in. That
+            // matters more now than it did: an autoplaying surface has no tap to rescue a layer that never realized.
+            EmbeddedRenderMovieLayer(player: loop?.player, videoGravity: .resizeAspectFill)
+                .allowsHitTesting(false)
+            controls
         }
         .onAppear {
-            guard player == nil else { return }
-            let item = AVPlayerItem(url: url)
-            let player = AVPlayer(playerItem: item)
-            player.allowsExternalPlayback = false
-            self.player = player
+            guard loop == nil else { return }
+            let loop = LoopingMoviePlayer(url: url)   // muted + gap-free looping by construction
+            self.loop = loop
+            guard autoplays else { return }
+            loop.play()
+            playing = true
         }
         .onDisappear {
-            player?.pause()
+            loop?.teardown()
+            loop = nil
             playing = false
+            muted = true
         }
+    }
+
+    /// The transport + sound controls. On an AUTOPLAYING surface "play" is meaningless — it already is — so SOUND
+    /// leads (the clip opens muted, and in the wheel every clip swiped past would otherwise sound off) with the
+    /// transport beside it. They are kept as two controls because they are two orthogonal states: folding them into
+    /// one glyph always loses a transition, and re-muting a looping clip without pausing it is a real one.
+    /// A non-autoplaying surface keeps the single play/pause control it has always had.
+    private var controls: some View {
+        HStack(spacing: big ? 14 : 8) {
+            if autoplays {
+                glyphButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            label: muted ? "Unmute video" : "Mute video") { loop in
+                    muted.toggle()
+                    loop.isMuted = muted
+                }
+            }
+            glyphButton(playing ? "pause.fill" : "play.fill",
+                        label: playing ? "Pause video" : "Play video") { loop in
+                if playing { loop.pause() } else { loop.play() }
+                playing.toggle()
+            }
+        }
+    }
+
+    /// One circular glyph control, styled exactly as this surface's long-standing play button.
+    private func glyphButton(_ systemName: String, label: String,
+                             action: @escaping (LoopingMoviePlayer) -> Void) -> some View {
+        Button {
+            guard let loop else { return }
+            action(loop)
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: big ? 22 : 13, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(big ? 12 : 7)
+                .background(.black.opacity(0.55), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -2481,7 +2536,12 @@ private struct StreamPeekOverlay: View {
         if model.decryptedImage(liveID) != nil || model.decryptedVideoURL(liveID) != nil {
             // ONE-UP — a Live Photo gets the same play affordance as a video (`livePrefersMotion`), so its
             // paired movie is playable here (audio on the explicit play), not just a motionless still.
-            StreamProtectedMediaContent(model: model, id: liveID, big: true, livePrefersMotion: true)
+            // AF62 — and it OPENS PLAYING (`autoplays`): the grid you double-tapped from is already looping this
+            // clip, so a static one-up would visibly stop it. This is the ONLY site that sets it — `adjacentCard`
+            // must not, or the wheel's four sidecars all play at once. The `.id(liveID)` on this layer means a
+            // wheel-browse remounts the surface and re-fires the trigger for free.
+            StreamProtectedMediaContent(model: model, id: liveID, big: true, livePrefersMotion: true,
+                                        autoplays: true)
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)

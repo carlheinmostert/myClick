@@ -56,9 +56,16 @@ final class StreamAutoplayController: ObservableObject {
     /// tap-driven `requestPlay` can resolve the eviction against the current visibility without a fresh walk.
     private var lastCandidates: [StreamAutoplayPolicy.Candidate<BlobID>] = []
 
-    /// Whether the grid currently owns playback — false while a 1-up peek / Focus overlay is up (that surface has
-    /// its own player). Set by the Coordinator; when false the controller pauses everything. NOT a zoom-rung
-    /// question: autoplay runs at every grid level, and `StreamAutoplayPolicy.maxConcurrent` bounds the decoders.
+    /// Whether the grid currently owns playback — false while a 1-up peek / Focus overlay is up (that surface runs its
+    /// OWN autoplaying looping player: `StreamProtectedVideoSurface.autoplays`). Set by the Coordinator.
+    ///
+    /// When false the controller does NOT pause: it schedules a DEBOUNCED TEARDOWN (`scheduleZoneInactiveTeardown` →
+    /// `setTarget([])` → per-id grace → `teardown()`), so a zone that stays inactive RELEASES its decoders outright
+    /// and a returning zone rebuilds them from scratch. Nothing is ever handed between the two surfaces — they are
+    /// independent players, and only one is alive at a time.
+    ///
+    /// NOT a zoom-rung question: autoplay runs at every grid level, and `StreamAutoplayPolicy.maxConcurrent` bounds
+    /// the decoders.
     private var zoneActive = false
 
     /// R3b — a pending DEBOUNCED teardown, scheduled when the zone reports INACTIVE. A transient inactive must NOT
@@ -448,9 +455,14 @@ final class StreamAutoplayController: ObservableObject {
 
 // MARK: - LoopingMoviePlayer — one muted, gap-free looping AVPlayer (framework-first)
 
-/// A single muted, seamless-looping movie player for a grid slot. `AVQueuePlayer` + `AVPlayerLooper` is Apple's
-/// own gap-free loop primitive (no hand-rolled `AVPlayerItemDidPlayToEndTime` seek). The looper MUST be retained
-/// or looping stops, so it is held here alongside the queue player.
+/// A single seamless-looping movie player, muted at init. `AVQueuePlayer` + `AVPlayerLooper` is Apple's own gap-free
+/// loop primitive (no hand-rolled `AVPlayerItemDidPlayToEndTime` seek). The looper MUST be retained or looping stops,
+/// so it is held here alongside the queue player.
+///
+/// Shared by BOTH playback surfaces — the grid's autoplay slots (via `StreamAutoplayController`) and the one-up
+/// (`StreamProtectedVideoSurface`). The one-up adopted it for the loop AND for what a looper rules out: a plain
+/// `AVPlayer` sitting at its item end swallows the next `play()`, which is how the one-up's transport control used to
+/// go dead. Reach for this before hand-rolling a second end-observer.
 ///
 /// A2 READINESS GATE — the controller must NOT reveal this player's layer (flip the cell to opacity 1) until the
 /// looping item can actually render a frame. A Live Photo's tiny paired movie is ready almost instantly, but a
@@ -551,6 +563,15 @@ final class LoopingMoviePlayer {
             }
         }
         #endif
+    }
+
+    /// Whether this player is SILENT. Muted at init, and the grid NEVER unmutes. The one-up starts muted too — it
+    /// autoplays (`StreamProtectedVideoSurface.autoplays`), and a clip that opens playing must not blast audio,
+    /// least of all in the peek wheel where every clip swiped past would sound off — and flips this only when the
+    /// viewer explicitly taps its sound control. So audio still never arrives unasked, in the grid or on open.
+    var isMuted: Bool {
+        get { player.isMuted }
+        set { player.isMuted = newValue }
     }
 
     func play() { player.play() }

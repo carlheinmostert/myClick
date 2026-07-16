@@ -288,8 +288,11 @@ struct StreamGridView: UIViewRepresentable {
         private var lastAutoplayRung: CGFloat = .nan
 
         /// The `autoplaySuppressed` state `refreshAutoplay` last resolved at. A flip (a one-up peek / Focus opening
-        /// or closing) re-runs the full resolve, so grid autoplay PAUSES while a full-screen overlay is up (it has
-        /// its own player) and RESUMES on return. `nil` until the first resolve.
+        /// or closing) re-runs the full resolve, so grid autoplay STANDS DOWN while a full-screen overlay is up and
+        /// REBUILDS on return. Standing down is a debounced TEARDOWN, not a pause — see
+        /// `StreamAutoplayController.zoneActive`. The overlay runs its OWN autoplaying looping player
+        /// (`StreamProtectedVideoSurface.autoplays`), so nothing is handed over: two independent players, only one
+        /// alive at a time. `nil` until the first resolve.
         private var lastAutoplaySuppressed: Bool?
 
         /// The `motionRecognitionEpoch` `refreshAutoplay` last resolved at (FIX 6a). A move means a visible clip
@@ -880,7 +883,8 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// True once a one-up peek / Focus flip happened since the last resolve — so the full resolve re-runs and
-        /// grid autoplay pauses (overlay up) or resumes (overlay down).
+        /// grid autoplay stands down (overlay up) or rebuilds (overlay down). Standing down tears the players down on
+        /// a debounce; it does not pause them (`StreamAutoplayController.zoneActive`).
         func autoplaySuppressionChangedSinceLastResolve() -> Bool {
             lastAutoplaySuppressed != model.autoplaySuppressed
         }
