@@ -232,15 +232,6 @@ struct RingNavShell: View {
     /// offset so the panels track the finger. Zeroed (animated) when the drag ends. Same role as CameraStreamShell.
     @State private var dragTranslation: CGFloat = 0
 
-    /// BEAN-HANDLE VERTICAL DRAG (docs/design/bean-handle-placement.md). Which handle is currently being dragged
-    /// up/down its edge (its `beanKey`, nil when none), and the live vertical translation in points. Only ONE
-    /// handle is ever touched at a time (they sit on one surface), so a single key + translation drives the live
-    /// tracking; every other handle reads its own persisted height and ignores this. The resting positions live
-    /// in `AppSettings.beanHandlePositions` (per surface+edge, independent, durable); this pair is transient
-    /// finger-tracking only, committed to the store on release.
-    @State private var beanDragKey: String? = nil
-    @State private var beanDragTranslation: CGFloat = 0
-
     /// The cross animation — a smooth horizontal move so it reads as "crossing to the next room" (~0.3s). Same
     /// spring CameraStreamShell uses; also drives the WRAP cross-fade.
     private let crossAnimation: Animation = .spring(response: 0.34, dampingFraction: 0.86)
@@ -799,9 +790,11 @@ struct RingNavShell: View {
     // Each of the six ring bean handles defaults to 30%-up-from-the-bottom, slides FREELY up/down along its own
     // edge (a vertical drag; horizontal stays pinned to the edge), remembers its height PER surface+edge in
     // `AppSettings.beanHandlePositions` (independent + durable), and double-taps back to the 30% baseline. The
-    // maths lives here so the store only ever sees a clamped, normalised value; `PeanutHandle` renders the
-    // offset and reports the raw gestures. `handleOnly` keeps owning the visible/hide gate, so a repositioned
-    // handle still hides on peek / Focus / expanded-spine (`streamBeansHidden` and peers) — untouched.
+    // maths lives here so the store only ever sees a clamped, normalised value; `PeanutHandle` owns the live
+    // finger-tracking (its own `@GestureState`), resolves each tick through this maths, and reports only the
+    // RELEASE back for persisting — no shell state moves mid-drag. `handleOnly` keeps owning the visible/hide
+    // gate, so a repositioned handle still hides on peek / Focus / expanded-spine (`streamBeansHidden` and
+    // peers) — untouched.
 
     /// Persistence key for one bean handle's remembered height — "<surface>|<edge>" (e.g. "stream|leading").
     private func beanKey(_ surface: Surface, _ edge: PeanutHandle.Edge) -> String {
@@ -826,37 +819,35 @@ struct RingNavShell: View {
         return min(max(centreFromTop, lo), hi)
     }
 
-    /// The concrete vertical offset (points, from the layer's vertical CENTRE) for one handle: its persisted
-    /// normalised height resolved against the true glass height, plus the live drag while THIS handle is the one
-    /// being dragged, clamped on-screen. Fed to `PeanutHandle.verticalOffsetFromCenter`.
-    private func beanVerticalOffset(key: String) -> CGFloat {
-        let height = ringScreenSize.height
-        guard height > 1 else { return 0 }
+    /// The CLAMPED on-screen centre (from the TOP of the layer) for one handle displaced by a live drag: its
+    /// persisted normalised height resolved against the true glass height, moved by the finger, clamped into the
+    /// band. The SINGLE maths path behind both the live render and the release commit, so the height the finger
+    /// lands on is exactly the height that persists.
+    private func beanCentreFromTop(key: String, translation: CGFloat, height: CGFloat) -> CGFloat {
         let norm = CGFloat(settings.beanHandlePosition(key: key))   // fraction UP FROM THE BOTTOM
-        var centreFromTop = height * (1 - norm)                      // 0.30 up ⇒ 0.70 down from the top
-        if key == beanDragKey { centreFromTop += beanDragTranslation }
-        return beanClampCenterY(centreFromTop, height: height) - height / 2
+        let centreFromTop = height * (1 - norm) + translation        // 0.30 up ⇒ 0.70 down from the top
+        return beanClampCenterY(centreFromTop, height: height)
     }
 
-    /// Live vertical-drag tracking — record which handle is moving and by how much, so its offset tracks the
-    /// finger 1:1 (no animation) while every other handle stays put.
-    private func beanDragChanged(key: String, translation: CGFloat) {
-        beanDragKey = key
-        beanDragTranslation = translation
+    /// The concrete vertical offset (points, from the layer's vertical CENTRE) for one handle, at rest or at a
+    /// given live drag translation. PURE — reads only, writes nothing. The handle resolves each drag tick through
+    /// this off its own `@GestureState`, so tracking the finger never invalidates this shell's body (the camera
+    /// plus both overlay surfaces); that whole-shell re-render per tick is what made the drag stutter instead of
+    /// track. Fed to `PeanutHandle.verticalOffsetFromCenter` (at rest) and `.liveOffsetForDrag` (mid-drag).
+    private func beanVerticalOffset(key: String, translation: CGFloat = 0) -> CGFloat {
+        let height = ringScreenSize.height
+        guard height > 1 else { return 0 }
+        return beanCentreFromTop(key: key, translation: translation, height: height) - height / 2
     }
 
     /// Commit a finished vertical drag: convert the clamped on-screen centre back into a normalised height and
-    /// persist it (per surface+edge, durable), then clear the transient tracking.
+    /// persist it (per surface+edge, durable). The handle's own `@GestureState` zeroes itself on the same turn,
+    /// so it lands on this newly-persisted position without a jump.
     private func beanDragEnded(key: String, translation: CGFloat) {
         let height = ringScreenSize.height
-        if height > 1 {
-            let centreFromTop = beanClampCenterY(
-                height * (1 - CGFloat(settings.beanHandlePosition(key: key))) + translation,
-                height: height)
-            settings.setBeanHandlePosition(Double(1 - centreFromTop / height), key: key)
-        }
-        beanDragKey = nil
-        beanDragTranslation = 0
+        guard height > 1 else { return }
+        let centreFromTop = beanCentreFromTop(key: key, translation: translation, height: height)
+        settings.setBeanHandlePosition(Double(1 - centreFromTop / height), key: key)
     }
 
     /// Double-tap reset — snap one handle back to the 30% baseline. Spring-animated, since the rendered offset is
@@ -878,7 +869,7 @@ struct RingNavShell: View {
             edge: edge, destination: destination, count: count,
             label: label, identifier: identifier, onTap: onTap, active: active,
             verticalOffsetFromCenter: beanVerticalOffset(key: key),
-            onDragChanged: { beanDragChanged(key: key, translation: $0) },
+            liveOffsetForDrag: { beanVerticalOffset(key: key, translation: $0) },
             onDragEnded: { beanDragEnded(key: key, translation: $0) },
             onReset: { beanReset(key: key) })
     }
@@ -1043,14 +1034,22 @@ struct PeanutHandle: View {
     /// `nil` ⇒ the legacy vertical-centre placement (and no drag / reset). The ring passes the resolved offset
     /// for this handle's persisted position (30%-up-from-the-bottom by default).
     var verticalOffsetFromCenter: CGFloat? = nil
-    /// Live vertical-drag callback — the vertical translation in points, reported continuously so the ring can
-    /// track the finger. `nil` at legacy call sites (a plain tap tab).
-    var onDragChanged: ((CGFloat) -> Void)? = nil
+    /// Resolves a live vertical drag translation (points) to the clamped offset this handle should render at.
+    /// PURE — the ring hands over the maths, not a place to write to, so a drag tick costs one handle re-render
+    /// rather than a whole-shell one. `nil` at legacy call sites (a plain tap tab).
+    var liveOffsetForDrag: ((CGFloat) -> CGFloat)? = nil
     /// Vertical-drag-ended callback — the final vertical translation in points, so the ring can commit + persist.
     var onDragEnded: ((CGFloat) -> Void)? = nil
     /// Double-tap RESET callback — the ring snaps this handle back to the 30% baseline. When `nil`, the handle
     /// keeps an instant single tap (no double-tap disambiguation delay) for legacy tap-only call sites.
     var onReset: (() -> Void)? = nil
+
+    /// The live vertical drag in points, owned BY THE HANDLE. `@GestureState` so the finger-tracking stays local
+    /// (only this ~60x96pt tab redraws per tick) and auto-zeroes the instant the gesture ends — pairing with
+    /// `onDragEnded`'s persist, which lands on the same turn. It was previously a `@State` pair on the shell,
+    /// which invalidated the shell's whole body — the live camera and both overlay surfaces — on every tick of
+    /// every drag: the handle jumped between repaints instead of tracking the finger.
+    @GestureState private var liveDragTranslation: CGFloat = 0
 
     // MARK: Tunable geometry (Carl tunes on glass)
     //
@@ -1235,7 +1234,7 @@ struct PeanutHandle: View {
             // a FLEXIBLE `maxWidth` let the tab collapse to that container instead of holding its full 60pt
             // (`shapeWidth`); a hard `width` keeps the tab its true width regardless of the container it rides in.
             .frame(maxHeight: .infinity, alignment: .center)
-            .offset(y: verticalOffsetFromCenter ?? 0)
+            .offset(y: placementOffsetY)
             .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
             // Replaces the former `Button`'s implicit button semantics now that the tap is gesture-driven, so
             // VoiceOver still announces one activatable button labelled `label` and UI tests keep resolving by id.
@@ -1246,16 +1245,27 @@ struct PeanutHandle: View {
             .accessibilityAction { onTap() }
     }
 
+    /// Where the handle renders vertically: its persisted resting offset, or — while a finger is on it — the live
+    /// offset resolved from `@GestureState` through the ring's own maths, so the drag lands exactly where the
+    /// release persists. Kept as a property rather than inlined into the body: this body already sits near the
+    /// type-checker's budget. `nil` `verticalOffsetFromCenter` ⇒ the legacy vertical-CENTRE tap tab, which has no
+    /// `liveOffsetForDrag` either and so never moves.
+    private var placementOffsetY: CGFloat {
+        guard liveDragTranslation != 0, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
+        return liveOffsetForDrag(liveDragTranslation)
+    }
+
     /// Attach the handle's gestures: the cross/wrap TAP always, plus — for ring handles (an `onReset` was
     /// supplied) — the double-tap RESET and the vertical reposition DRAG. Legacy call sites (no `onReset`) keep
     /// an instant single tap with no double-tap disambiguation delay. The drag uses an 8pt activation threshold
     /// so a stationary tap always reads as a tap; only its VERTICAL translation is used (X stays pinned to the
-    /// edge by the caller, so the handle can never be pulled inward off its edge).
+    /// edge by the caller, so the handle can never be pulled inward off its edge). `updating` (not `onChanged`)
+    /// keeps every tick inside this handle's own gesture state — see `liveDragTranslation`.
     @ViewBuilder
     private func interactiveTab<T: View>(_ tab: T) -> some View {
         let dragged = tab.gesture(
             DragGesture(minimumDistance: 8)
-                .onChanged { onDragChanged?($0.translation.height) }
+                .updating($liveDragTranslation) { value, state, _ in state = value.translation.height }
                 .onEnded { onDragEnded?($0.translation.height) }
         )
         if let onReset {
