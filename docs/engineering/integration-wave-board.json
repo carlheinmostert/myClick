@@ -1497,6 +1497,11 @@
               "id": "AF-T8",
               "text": "Stream at 1-column, look at the timeline spine — the newest (top) photo's mark is a normal tick, not a giant block; marks now vary with photo shape (portrait taller than landscape) [AF48]",
               "status": "Pending"
+            },
+            {
+              "id": "AF-T9",
+              "text": "Open the Clicks filter — each Click tile carries a photo count badge, and a Click you have toggled OFF still shows its count [AF49]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1597,7 +1602,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "21a9604f",
+      "tip": "2a2f75e4",
       "deviceBuild": null
     }
   ],
