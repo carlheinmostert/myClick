@@ -1472,6 +1472,11 @@
               "id": "AF-T3",
               "text": "Open a photo 1-up (peek) or Focus while a video plays in the grid — grid autoplay stops; close it and autoplay resumes [AF55]",
               "status": "Pending"
+            },
+            {
+              "id": "AF-T4",
+              "text": "Drag the bean/peanut handle up and down — it tracks the finger smoothly, no stutter (before: jerky) [AF52]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1572,7 +1577,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2ea00177",
+      "tip": "668ca629",
       "deviceBuild": null
     }
   ],
