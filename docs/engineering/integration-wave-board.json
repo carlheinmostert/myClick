@@ -1509,7 +1509,7 @@
           "mergedAtSha": "45ad3f2f"
         },
         {
-          "label": "waveboard:nofreesingle-letterworklinelabelremainsinthiswave/lane(A-Zexhausted)",
+          "label": "AI",
           "featureBranch": "feat/recognition-fail-closed",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
@@ -1540,7 +1540,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c70d73b6",
+      "tip": "7f472f4e",
       "deviceBuild": null
     }
   ],
