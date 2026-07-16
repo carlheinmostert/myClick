@@ -1492,6 +1492,11 @@
               "id": "AF-T7",
               "text": "Open any toolbar level over the STREAMS band — the band goes properly fuzzy, near unreadable but still visibly there (before: only dimmed) [AF51]",
               "status": "Pending"
+            },
+            {
+              "id": "AF-T8",
+              "text": "Stream at 1-column, look at the timeline spine — the newest (top) photo's mark is a normal tick, not a giant block; marks now vary with photo shape (portrait taller than landscape) [AF48]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1592,7 +1597,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bba934a5",
+      "tip": "21a9604f",
       "deviceBuild": null
     }
   ],
