@@ -1661,8 +1661,8 @@
             {
               "id": "AF-T3",
               "text": "Stream at 2-column: let a video start, DOUBLE-TAP it to open 1-up, then close it. Within a second or two the grid's videos are playing again. (Only the RESUME half is testable by eye — the 'grid stands down while the 1-up is open' half is invisible by design, since the grid is covered by the matrix rain; that half is verified from the ap_* device trace, not by looking.) [AF55]",
-              "status": "Pending",
-              "notes": "build 1849"
+              "status": "Pass",
+              "notes": "build 1849 — Carl 2026-07-16. Grid autoplay resumes on closing the 1-up. (Suppression-while-open half is invisible by design; trace-verified only.) Carl found a NEW defect in the same pass — see AF62."
             },
             {
               "id": "AF-T4",
@@ -1829,7 +1829,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dca858df",
+      "tip": "fee0c051",
       "deviceBuild": null
     }
   ],
