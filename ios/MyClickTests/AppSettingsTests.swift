@@ -163,12 +163,26 @@ final class AppSettingsTests: XCTestCase {
     }
 
     #if MYCLICK_DEVELOPER
-    // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
-    // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.
-    func test_matchThresholdOverrideDefaultsToConstant() {
+    // AI3 (fail-closed): the dev-only threshold override seeds from the 0.50 fail-closed dev STOPGAP
+    // (`matchThresholdDevDefault`), NOT the 0.40 constant, on first run — an absent key must NOT read back
+    // as 0.0 (a nonsense threshold), AND a fresh developer build must run stricter after the IMG_3260
+    // stranger-child false-accept (cosine 0.456 > 0.40). `effectiveMatchThreshold` mirrors it.
+    func test_matchThresholdOverrideDefaultsToDevStopgap() {
         let s = AppSettings(defaults: suite())
-        XCTAssertEqual(s.matchThresholdOverride, Matcher.defaultThreshold, accuracy: 1e-9)
-        XCTAssertEqual(s.effectiveMatchThreshold, Matcher.defaultThreshold, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.matchThresholdDevDefault, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(s.matchThresholdOverride, AppSettings.matchThresholdDevDefault, accuracy: 1e-9)
+        XCTAssertEqual(s.effectiveMatchThreshold, AppSettings.matchThresholdDevDefault, accuracy: 1e-9)
+    }
+
+    // AI3: the dev stopgap moves only the DEV seed — the canonical calibrated constant the release/production
+    // path reads (`Matcher.defaultThreshold`) is untouched at 0.40, and the two are deliberately DIFFERENT
+    // numbers with the dev seed STRICTER (higher). If they ever coincide again, either the stopgap was
+    // silently reverted or the production constant was moved — both are changes that must be deliberate.
+    func test_devStopgapDivergesFromReleaseConstantWhichStays040() {
+        XCTAssertEqual(Matcher.defaultThreshold, 0.40, accuracy: 1e-9,
+                       "the release/production match constant must stay the calibrated 0.40")
+        XCTAssertGreaterThan(AppSettings.matchThresholdDevDefault, Matcher.defaultThreshold,
+                             "the dev stopgap must be STRICTER (higher) than the shipped 0.40 constant — fail-closed")
     }
 
     func test_matchThresholdOverridePersistsAndStaticReaderMatches() {
@@ -181,9 +195,11 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: d), 0.55, accuracy: 1e-9)
     }
 
-    func test_storedEffectiveMatchThresholdDefaultsToConstantWhenUnset() {
+    // AI3: the construction-time static reader also falls back to the 0.50 dev stopgap when unset (the
+    // pipeline built before an AppSettings instance exists must run at the same stricter dev seed).
+    func test_storedEffectiveMatchThresholdDefaultsToDevStopgapWhenUnset() {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: suite()),
-                       Matcher.defaultThreshold, accuracy: 1e-9)
+                       AppSettings.matchThresholdDevDefault, accuracy: 1e-9)
     }
 
     // The dev-only tiled-detector floor override (#130 / closing #51) seeds from the calibrated 0.06
