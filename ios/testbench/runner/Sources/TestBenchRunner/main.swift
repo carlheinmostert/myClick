@@ -9,13 +9,14 @@ import AppKit
 
 let args = CommandLine.arguments
 guard args.count >= 2 else {
-    fputs("Usage: TestBenchRunner <testbench-root> [--server] [--serve-only] [--ci] [--inpaint] [--inpaint-dilate <px-at-512>] [--inpaint-compute all|cpugpu]\n", stderr)
+    fputs("Usage: TestBenchRunner <testbench-root> [--server] [--serve-only] [--ci] [--probe <photo>] [--inpaint] [--inpaint-dilate <px-at-512>] [--inpaint-compute all|cpugpu]\n", stderr)
     exit(1)
 }
 
 let testbenchRoot = URL(fileURLWithPath: args[1]).standardizedFileURL
 let runServer = args.contains("--server")
 let runCI = args.contains("--ci")
+let probeIndex = args.firstIndex(of: "--probe")
 
 /// The value following a `--flag`, if present.
 func flagValue(_ flag: String) -> String? {
@@ -46,7 +47,15 @@ if args.contains("--inpaint") {
     inpaintOptions = nil
 }
 
-if runCI {
+if let probeIndex {
+    // Read-only per-person score readout for ONE photo. Writes nothing (no run folder, no sidecar,
+    // no testcases.json registration) — checked first so a diagnostic can never trigger a batch.
+    guard probeIndex + 1 < args.count else {
+        fputs("Usage: TestBenchRunner <testbench-root> --probe <photo-filename>\n", stderr)
+        exit(1)
+    }
+    ProbeDiagnostic(testbenchRoot: testbenchRoot).run(photoName: args[probeIndex + 1])
+} else if runCI {
     let reporter = CIReporter(testbenchRoot: testbenchRoot)
     let passed = reporter.run()
     exit(passed ? 0 : 1)
