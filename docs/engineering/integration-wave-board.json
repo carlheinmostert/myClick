@@ -1504,11 +1504,6 @@
               "status": "Pending"
             },
             {
-              "id": "AF-T/Users/chm/dev/myClick/.claude/worktrees/wb-test-text/1ending",
-              "text": "",
-              "status": "build 1847"
-            },
-            {
               "id": "AF-T/Users/chm/dev/myClick/.claude/worktrees/wb-test-text/2ending",
               "text": "",
               "status": "build 1847"
@@ -1647,7 +1642,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "673c0733",
+      "tip": "13cf15de",
       "deviceBuild": null
     }
   ],
