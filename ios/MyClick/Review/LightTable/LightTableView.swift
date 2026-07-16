@@ -211,6 +211,11 @@ struct LightTableView: View {
     @State private var inspecting: LightTableFrame?
     /// Whether the STYLE RACK (Obscure Styles v2) is open — flipped by the pill's Styles toggle.
     @State private var stylesRackOpen = false
+    /// AF47 — mirrors "the floating toolbar has a menu open (any level)", derived from the toolbar's per-branch
+    /// open/close callbacks (`withToolbarExpansionTracking`). Drives the STREAMS-band GLAZE so the backdrop dims
+    /// while the toolbar is expanded and restores on collapse. Reset on every pill remint (surface change) so a
+    /// loupe round-trip cannot leave it stuck true.
+    @State private var toolbarExpanded = false
     /// Build 901/902/908: frames flicked-to-publish, awaiting the delivery outcome. Build 908 SYNTHESIS: the
     /// frame STAYS in `negativeFrames` for the whole drain (the slot is held + the cover-flow stays centred — no
     /// removal-at-flick), the drain dissolves IN PLACE at the held cell's LIVE rect, and the strip heals only at
@@ -1665,7 +1670,9 @@ var body: some View {
                                          roomLit: roomLit,
                                          width: geo.size.width,
                                          frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
-                                         thumbnail: { session.thumbnail(of: $0) })
+                                         thumbnail: { session.thumbnail(of: $0) },
+                                         // AF47 — glaze the STREAMS band while the floating toolbar is expanded.
+                                         dimmed: toolbarExpanded)
                         .allowsHitTesting(!overlayBlocksUnderlyingHits)
                 }
             }
@@ -1818,6 +1825,12 @@ var body: some View {
             }
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
             .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
+            // AF47 — the pill is `.id(currentPillSurface)` and reminits (fresh `openBranchID == nil`) on every
+            // surface change; resync the host glaze flag so a branch left open before a loupe round-trip cannot
+            // strand the STREAMS band dimmed after the pill has silently reset.
+            .onChange(of: currentPillSurface) { _, _ in
+                if toolbarExpanded { toolbarExpanded = false }
+            }
         }
     }
 
@@ -1835,7 +1848,7 @@ var body: some View {
     /// Edit (Remove · Focus) · Undo. Styles folds under Faces (families kept, variants one level deeper);
     /// Remove + Focus group under a new Edit branch. (No StyleRack cascade — styles drill in L2.)
     private var lightTablePillChrome: PillChrome {
-        PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+        withToolbarExpansionTracking(PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { session.manualObscureMode },
             toggleManualObscure: { session.manualObscureMode.toggle() },
             markersOn: { session.showMarkers },
@@ -1910,7 +1923,32 @@ var body: some View {
             onShred: { shredTable() },
             onImport: { showingImportSource = true },
             nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
-        ))
+        )))
+    }
+
+    /// AF47 — mirror the toolbar's "a menu is open (any level)" state into `toolbarExpanded`, which glazes the
+    /// STREAMS band. There is NO published expansion flag on `FloatingToolPill` (its `openBranchID` is private
+    /// `@State`, and that file is owned elsewhere this wave), so the host derives the signal from the ONE public
+    /// seam it already controls: each TOP-LEVEL branch node's `onBranchOpen` / `onBranchClose`. The pill fires
+    /// `onBranchOpen` when a branch opens and `onBranchClose` when it closes (resolved via the passed tree), and
+    /// drilling into L2/L3 keeps the SAME L1 branch open — so wrapping just the top-level branches captures
+    /// "expanded at ANY level". `PillComposition.visible()` copies nodes by value, so these wrapped closures
+    /// survive composition. One benign gap: arming a DoF/erase plate brush retracts the menu WITHOUT firing
+    /// `onBranchClose` (FloatingToolPill's keep-mode path), so the glaze lingers until the next branch tap — which
+    /// is acceptable, since the band is meant to recede while you edit the plate; the surface-change reset and the
+    /// next open/close resync it.
+    private func withToolbarExpansionTracking(_ chrome: PillChrome) -> PillChrome {
+        var chrome = chrome
+        chrome.nodes = chrome.nodes.map { node in
+            guard node.kind == .branch else { return node }
+            var node = node
+            let originalOpen = node.onBranchOpen
+            let originalClose = node.onBranchClose
+            node.onBranchOpen = { originalOpen?(); toolbarExpanded = true }
+            node.onBranchClose = { originalClose?(); toolbarExpanded = false }
+            return node
+        }
+        return chrome
     }
 
     /// THE STYLE CASCADE — RETIRED as pill chrome (styles drill in L2). Kept for any harness that still
@@ -5437,6 +5475,8 @@ private struct PublishBandRackMount: View {
     let width: CGFloat
     let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
+    /// AF47 — GLAZE the STREAMS band while the floating toolbar is expanded (threaded to `PublishBandRack.dimmed`).
+    var dimmed: Bool = false
 
     var body: some View {
         // Fill the host `.overlay(alignment: .top)` region (the whole overlay box) with a top-leading GeometryReader
@@ -5452,7 +5492,8 @@ private struct PublishBandRackMount: View {
                             frame: frame,
                             bandHeight: rackHeight,
                             frameLookup: frameLookup,
-                            thumbnail: thumbnail)
+                            thumbnail: thumbnail,
+                            dimmed: dimmed)
                 .frame(width: width, height: rackHeight, alignment: .top)
                 // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
                 .offset(y: streamsTopLocal)
