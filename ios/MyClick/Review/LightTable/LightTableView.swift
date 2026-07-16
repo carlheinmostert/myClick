@@ -1559,6 +1559,10 @@ var body: some View {
             .onChange(of: inspecting?.id) { _, _ in
                 syncStripEmbeddedVideo()
                 syncStripLiveAperture()
+                // AF47 — a loupe round-trip reminits the pill (openBranchID -> nil) WITHOUT firing onBranchClose,
+                // which could strand the STREAMS-band glaze on. Resync here (folded into this existing handler
+                // rather than a separate .onChange, to keep the LightTableView body under the type-checker budget).
+                if toolbarExpanded { toolbarExpanded = false }
             }
             .onChange(of: publishHost.model?.viewingDestinationID) { _, _ in
                 // A Click lens may add recipient-specific obscuring that the local movie does not contain.
@@ -1804,12 +1808,6 @@ var body: some View {
             }
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
             .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
-            // AF47 — the pill is `.id(currentPillSurface)` and reminits (fresh `openBranchID == nil`) on every
-            // surface change; resync the host glaze flag so a branch left open before a loupe round-trip cannot
-            // strand the STREAMS band dimmed after the pill has silently reset.
-            .onChange(of: currentPillSurface) { _, _ in
-                if toolbarExpanded { toolbarExpanded = false }
-            }
         }
     }
 
