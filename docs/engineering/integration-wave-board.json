@@ -1462,7 +1462,7 @@
               "id": "AF-T1",
               "text": "Open the Stream with a video on screen, then TAKE YOUR HANDS OFF THE PHONE and watch it for 15 seconds. It plays and keeps replaying from the start, over and over — no pause, no reverting to a still — INCLUDING through the moment ~1.5s after you stop scrolling when the spine slims back down by itself. FAIL = plays once (or a couple of seconds) then freezes or drops to a static picture. [AF55]",
               "status": "Pass",
-              "notes": "build 1849 — Carl 2026-07-16. Hands-off 15s, video loops. AF57's fix (cellWentOffScreen robust to in-place re-insert + re-resolve after the beans apply) confirmed on device."
+              "notes": "build 1849 — Carl 2026-07-16: hands-off 15s, video loops. AF57 confirmed on device."
             },
             {
               "id": "AF-T2",
@@ -1641,7 +1641,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d905afa9",
+      "tip": "f09d0f14",
       "deviceBuild": null
     }
   ],
