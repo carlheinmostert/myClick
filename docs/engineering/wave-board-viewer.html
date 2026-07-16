@@ -1661,7 +1661,8 @@
             {
               "id": "AF-T3",
               "text": "Open a photo 1-up (peek) or Focus while a video plays in the grid — grid autoplay stops; close it and autoplay resumes [AF55]",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "blocked on AF-T1 (build 1847). Unrunnable while playback dies after one pass: a suspended video and a finished video look identical, so 'did the grid stand down' and 'did it resume' cannot be judged. Retest once AF-T1 passes."
             },
             {
               "id": "AF-T4",
@@ -1816,7 +1817,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6954797f",
+      "tip": "87bd28fc",
       "deviceBuild": null
     }
   ],
