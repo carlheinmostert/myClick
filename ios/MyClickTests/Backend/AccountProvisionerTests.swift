@@ -63,11 +63,20 @@ final class AccountProvisionerTests: XCTestCase {
         private(set) var memberNameCalls: [(clickID: UUID, nameCiphertextBase64: String)] = []
         private(set) var streamingEnabledCalls: [(clickID: UUID, enabled: Bool)] = []
 
+        /// The purpose set each `createClick` was handed (migration 0078 / slice 812), recorded
+        /// SEPARATELY from `CreateCall` so the existing `CreateCall` equality assertions keep their
+        /// shape. Lets a test assert the family auto-create declares NO purposes
+        /// (consent-purposes-spec §5.4) — i.e. `createPurposes == [[]]` after `ensureFirstClick`.
+        private(set) var createPurposes: [[ClickPurpose]] = []
+
         @discardableResult
-        func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
+        func createClick(
+            nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+        ) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             if artificialDelayNanos > 0 { try? await Task.sleep(nanoseconds: artificialDelayNanos) }
             calls.append(CreateCall(nameCiphertextBase64: nameCiphertextBase64, category: category))
+            createPurposes.append(purposes)
             return returnedClickID
         }
 

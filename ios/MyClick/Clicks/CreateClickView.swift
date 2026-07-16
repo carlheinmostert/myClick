@@ -145,8 +145,14 @@ struct CreateClickView: View {
                     // #endregion
                     return
                 }
+                // The Click's IMMUTABLE purpose set (migration 0078 / consent-purposes-spec §5.3).
+                // EMPTY for now — the purposes screen (which sits after the type step and is where the
+                // admin actually picks them) is a later slice, #817. Threaded explicitly so that slice
+                // has exactly one line to change: pass the picked set here. Note this is the ONLY
+                // moment a Click can acquire purposes — the set is write-once, so #817 must supply
+                // them at creation, not afterwards.
                 let clickID = try await Backend.provisioner.createClickEstablishingGroupKey(
-                    name: defaultName, category: category, accountID: accountID)
+                    name: defaultName, category: category, accountID: accountID, purposes: [])
                 // #region agent log
                 // LT3-H1 + F6-H5: the create RPC SUCCEEDED. Stamp the new Click id so the
                 // refreshRoster + validBands instrumentation can answer "is the new Click in the
