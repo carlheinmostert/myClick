@@ -37,6 +37,13 @@ final class AuthSessionModel: ObservableObject {
     /// sign-out so it can never bleed across accounts.
     @Published private(set) var provisioning: ProvisioningState = .idle
 
+    /// The outcome of the local-roster → family-Click reconciliation (item 7), published so the
+    /// account screen can show it. This used to be discarded outright (`_ = await importer.run(...)`),
+    /// which is why the founder's family never reaching the cloud was invisible for so long: a roster
+    /// that failed to migrate looked exactly like one that had nothing to migrate. Reset on sign-out so
+    /// a prior account's line can't linger.
+    @Published private(set) var rosterBackfill: RosterCloudBackfill.State = .idle
+
     /// The ROOT-LEVEL sign-in gate state (#14). Distinct from `provisioning`, which is the
     /// fine-grained Slice-0/Slice-1 readout the Settings screen shows. The gate is the coarse,
     /// app-wide "can the user touch the app yet?" verdict the app root branches on:
@@ -109,21 +116,26 @@ final class AuthSessionModel: ObservableObject {
 
     private let auth: AuthService
     private let provisioner: AccountProvisioner
-    /// The idempotent enrolment writer the sign-in back-fill (item 7) reuses to opt locally-enrolled
-    /// people into the family Click — the SAME writer the per-person enrolment dual-write uses, so the
-    /// back-fill rides the proven write path rather than a parallel one. Already-present people return
-    /// `newlyWritten == false` (a no-op), so the back-fill is safe to run on every sign-in.
-    private let enrolmentWriter: EnrolmentWriting
-    /// Reads the device's locally-enrolled people — the back-fill SOURCE. Returns `[]` when there are
-    /// none (nothing to back-fill). Injectable so a test passes a deterministic roster.
-    private let localRoster: @Sendable () -> [EnrolledPerson]
-    /// The embedder model version stamped on a back-filled person's templates (matches the live writer).
-    private let modelVersion: String
+    /// Pushes locally-enrolled people UP into the family Click (item 7) — the idempotent
+    /// reconciliation that migrates anyone enrolled before cloud storage of Clicks shipped, or while
+    /// signed out. Owns its own roster source, writer, guard, and loud surfacing; see
+    /// `RosterCloudBackfill`.
+    ///
+    /// `nil` means NOT WIRED, and that is a defect, not a mode. It exists only so the DEBUG rigs
+    /// (which build a bare `AuthSessionModel()`, never sign in, and never reach the back-fill step)
+    /// don't each have to hand in a store. A real provision that reaches the back-fill step with this
+    /// nil publishes `.notWired` and logs at `.fault` — loud, because the previous shape of this seam
+    /// (a `localRoster` closure defaulting to a FRESH `RosterStore.production()`) is exactly how the
+    /// founder's family silently never reached the cloud: the default read a different store from the
+    /// one the app enrols into, found it empty, and no-op'd in silence. There is deliberately no
+    /// default that can invent a roster.
+    private let backfill: RosterCloudBackfill?
     /// Heal the LOCAL roster from the server on sign-in (Phase 1 RosterAuthority, #473) — the seam the app
     /// root wires to `RosterAuthority.rehydrateFromServerIfNeeded(accountID:)`. Fired ONCE on sign-in,
-    /// account-scoped, right next to `backfillLocalRosterIntoFamilyClick` (after `.clickReady`). Defaults to
-    /// a no-op so a test / preview without an authority is unaffected, and so this stays additive: it never
-    /// throws into the provisioning flow and never blocks sign-in.
+    /// account-scoped, right next to the `backfill` above (after `.clickReady`) — that one pushes local →
+    /// server, this one pulls server → local, and the app root points both at the same one store. Defaults
+    /// to a no-op so a test / preview without an authority is unaffected, and so this stays additive: it
+    /// never throws into the provisioning flow and never blocks sign-in.
     private let rehydrateRoster: @MainActor (UUID) async -> Void
 
     /// Offline-mode entry seam (Feature K14). When a cold-launch restore has a SAVED session but the
@@ -135,41 +147,51 @@ final class AuthSessionModel: ObservableObject {
     /// behaviour (this is purely additive). See docs/engineering/offline-mode-design.md.
     private let engageOfflineIfPossible: @MainActor () -> Bool
 
-    /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the back-fill
-    /// collaborators, item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit
-    /// collaborators are injectable for tests.
+    /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the roster back-fill,
+    /// item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit collaborators are
+    /// injectable for tests. `backfill` has NO production default on purpose — see its property doc.
     init(auth: AuthService = Backend.auth,
          provisioner: AccountProvisioner = Backend.provisioner,
-         enrolmentWriter: EnrolmentWriting = Backend.enrolmentWriter,
-         localRoster: @escaping @Sendable () -> [EnrolledPerson] = { RosterStore.production().all() },
-         modelVersion: String = Backend.embedderModelVersion,
+         backfill: RosterCloudBackfill? = nil,
          rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in },
          engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false }) {
         self.auth = auth
         self.provisioner = provisioner
-        self.enrolmentWriter = enrolmentWriter
-        self.localRoster = localRoster
-        self.modelVersion = modelVersion
+        self.backfill = backfill
         self.rehydrateRoster = rehydrateRoster
         self.engageOfflineIfPossible = engageOfflineIfPossible
     }
 
-    /// Opt every locally-enrolled person not yet on the family Click into it (item 7) — the idempotent
-    /// back-fill that replaces the old manual one-time import. Reuses the same `LocalRosterImporter` the
-    /// removed button used (the writer is idempotent on `person.id`, so already-present people are no-ops),
-    /// but runs it AUTOMATICALLY on sign-in once the home Click is ensured. FAIL-SOFT by construction: the
-    /// importer never throws (it aggregates per-person failures into a summary), and nothing here surfaces
-    /// or stamps anything — a failed person simply retries on the next sign-in. A no-op when the local
-    /// roster is empty.
-    private func backfillLocalRosterIntoFamilyClick(accountID: UUID) async {
-        let people = localRoster()
-        guard !people.isEmpty else { return }
-        let importer = LocalRosterImporter(
-            writer: enrolmentWriter,
-            // Curated public-facing reason (never the raw error) — only used inside the aggregated summary,
-            // which we don't surface here; the full technical error is logged privately by AuthDiagnostics.
-            reason: { AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning) })
-        _ = await importer.run(people: people, accountID: accountID, modelVersion: modelVersion)
+    /// Run the local-roster → family-Click reconciliation and PUBLISH its outcome (item 7).
+    ///
+    /// Idempotent and cheap to repeat: `RosterCloudBackfill` short-circuits when the same account's
+    /// same set of people already landed, so this is safe on every "signed in and online" seam. Never
+    /// throws — a back-fill blip must not block sign-in — but nothing is swallowed either: the outcome
+    /// lands in `rosterBackfill` for the UI and is logged loudly by the back-fill itself.
+    private func reconcileRoster(accountID: UUID, trigger: RosterCloudBackfill.Trigger) async {
+        guard let backfill else {
+            // A WIRING DEFECT, surfaced rather than silently skipped — the entire point of this fix.
+            // A real provision reached the back-fill step with no shared roster store injected, so
+            // nobody's local roster can ever migrate. See the `backfill` property doc.
+            rosterBackfill = .notWired
+            AuthDiagnostics.log.fault("roster back-fill: no RosterCloudBackfill wired into AuthSessionModel — locally-enrolled people can never reach the cloud on this build")
+            return
+        }
+        rosterBackfill = await backfill.run(accountID: accountID, trigger: trigger)
+    }
+
+    /// Re-run the roster reconciliation on a "we are signed in and online" seam — app foreground, or a
+    /// reconnect that came back fresh (item 3).
+    ///
+    /// The reconciliation used to fire ONLY inside the sign-in provision, so a roster that had not
+    /// migrated (because the source was wrong, or because the write failed) stayed un-migrated until
+    /// the user happened to sign in again. Cloud storage of Clicks is RECENT: anyone enrolled before it
+    /// shipped exists only in the local store, and this is the seam that heals them without asking the
+    /// user to do anything. A no-op when signed out, and free when nothing has changed (the back-fill's
+    /// own settle-stamp short-circuits it without touching the network).
+    func reconcileRosterIfNeeded() async {
+        guard let accountID else { return }
+        await reconcileRoster(accountID: accountID, trigger: .reconcile)
     }
 
     /// Re-read the current session from `AuthService` and publish it. Idempotent and
@@ -181,7 +203,13 @@ final class AuthSessionModel: ObservableObject {
     func refresh() async {
         accountID = await auth.currentAccountID()
         email = await auth.currentSession()?.user.email
-        if accountID == nil { provisioning = .idle }
+        if accountID == nil {
+            provisioning = .idle
+            // Drop the back-fill's settle-stamp too, so the NEXT account genuinely re-reads the roster
+            // rather than inheriting a previous account's "already migrated" verdict.
+            rosterBackfill = .idle
+            backfill?.reset()
+        }
     }
 
     // MARK: - Root sign-in gate (#14)
@@ -337,15 +365,19 @@ final class AuthSessionModel: ObservableObject {
             // Issue #609: fan the stored display name into every active Click (idempotent, fail-soft).
             await ProfileNameModel.reconcileMemberName(accountID: accountID)
 
-            // Item 7: idempotent local-roster back-fill. Enrolment already auto-opts each person into the
-            // family Click as it is enrolled, so the only gap is people enrolled while SIGNED OUT (no
-            // account to opt under at the time). Now that the home (family) Click is ensured, opt any
-            // locally-enrolled person not yet on the family Click into it — replacing the old manual
-            // one-time "Add to my Click" import button. FAIL-SOFT: this runs AFTER the terminal
-            // `.clickReady` and never throws into the provisioning flow, so a back-fill blip can't block
-            // sign-in; the idempotent writer makes a retry cheap on the next sign-in. The local roster is
-            // NOT retired — it stays the source the camera-side recognition reads names from.
-            await backfillLocalRosterIntoFamilyClick(accountID: accountID)
+            // Item 7: idempotent local-roster back-fill. The gap it closes is anyone enrolled while
+            // SIGNED OUT (no account to opt under at the time) or BEFORE cloud storage of Clicks
+            // shipped — a recent feature, so a long-standing local roster can predate it entirely.
+            // Now that the home (family) Click is ensured, opt any locally-enrolled person not yet on
+            // the family Click into it. FAIL-SOFT: this runs AFTER the terminal `.clickReady` and never
+            // throws into the provisioning flow, so a back-fill blip can't block sign-in; the idempotent
+            // writer makes a retry cheap. The local roster is NOT retired — it stays the source the
+            // camera-side recognition reads names from.
+            //
+            // NOT the only seam any more (item 3): `reconcileRosterIfNeeded()` re-runs this whenever we
+            // are signed in and online, so a roster that didn't migrate here self-heals on a later
+            // foreground instead of waiting for the next sign-in.
+            await reconcileRoster(accountID: accountID, trigger: .provision)
 
             // Phase 1 RosterAuthority (#473): heal the LOCAL roster FROM the server on sign-in and persist
             // what we could genuinely rebuild — so a reinstall (or a first sign-in on a new device) no
