@@ -112,6 +112,61 @@
   .hist{border-collapse:collapse;width:100%;max-width:74ch;font-size:13px;margin-top:8px}
   .hist td{padding:8px 10px;border-bottom:1px solid var(--line);color:#cfd6df}
   .hist td.d{white-space:nowrap;color:var(--accent);font-variant-numeric:tabular-nums;font-weight:600;width:1%}
+  .hist td.d .dl{display:block;color:var(--dim);font-weight:400;font-size:11px;letter-spacing:.03em}
+  /* the live entry — warm tint marks "this is where the record currently stands" */
+  .hist tr.now td{background:#1a1310}
+  .hist tr.now td.d{color:var(--disk)}
+
+  /* ===== the disconfirmation banner =====
+     The page's own thesis, falsified by measurement. Sits ABOVE the simulator on
+     purpose: nobody should reach the sliders still believing margins are the fix.
+     Warm frame = editorial alarm (the same convention .alarm already establishes).
+     The badges inside are GREEN/RECOGNISE — which is the disaster, and the legend
+     has already warned the reader that a wrongly-green stranger is the whole point. */
+  .verdict{margin:16px 28px 2px;background:var(--warn-bg);border:1px solid var(--warn-line);
+    border-left:4px solid var(--disk);border-radius:11px;padding:15px 18px}
+  .verdict .vh{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:9px}
+  .verdict .stamp{font-size:10px;letter-spacing:.09em;text-transform:uppercase;font-weight:800;
+    color:#f0a596;background:#3a1c16;border:1px solid var(--warn-line);border-radius:5px;
+    padding:3px 7px;white-space:nowrap}
+  .verdict h2{font-size:16.5px;margin:0;font-weight:750;color:#fff;letter-spacing:0}
+  .verdict p{margin:8px 0;color:#e2e7ee;max-width:92ch;font-size:13.5px;line-height:1.55}
+  .verdict p:last-child{margin-bottom:0}
+  .verdict b{color:#fff}
+  .vcards{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0}
+  .vcard{flex:1 1 180px;background:#0c0e12;border:1px solid var(--line);border-radius:9px;padding:9px 11px}
+  .vcard .k{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;font-weight:700}
+  .vcard .m{font-size:12.5px;color:var(--dim);font-variant-numeric:tabular-nums;margin:4px 0 5px}
+  .vcard .w{font-size:13px;font-weight:800;letter-spacing:.05em;color:var(--ram)}
+  /* rule tint matches the break-even cards and the verdict badges: A gold, B blue, C violet */
+  .vc-a .k{color:var(--accent)} .vc-b .k{color:var(--async)} .vc-c .k{color:var(--queue)}
+  /* the confound, nested inside the alarm it undercuts. Neutral-cool against the warm
+     banner: this is not a second alarm, it is the brake ON the alarm. */
+  .verdict .caveat{background:#0e1319;border:1px solid var(--node-stroke);border-left:3px solid var(--async);
+    border-radius:9px;padding:11px 14px;margin:12px 0}
+  .verdict .caveat .ch{margin:0 0 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;
+    font-weight:800;color:var(--async)}
+  .verdict .caveat p{font-size:13px;margin:7px 0}
+  .verdict .caveat p:last-child{margin-bottom:0}
+
+  /* prose data tables (the roster readout, the per-capture sweep) */
+  .data{border-collapse:collapse;width:100%;max-width:60ch;font-size:13px;margin:10px 0 4px}
+  .data th{color:var(--dim);font-weight:600;font-size:11px;letter-spacing:.04em;text-transform:uppercase;
+    text-align:left;padding:6px 9px;border-bottom:1px solid var(--node-stroke)}
+  .data td{padding:6px 9px;border-bottom:1px solid var(--line);color:#cfd6df}
+  .data td.num{text-align:right;font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
+  .data td.hit{color:var(--disk);font-weight:650;font-size:12px;white-space:nowrap}
+  .data td.neg{color:#77818f}
+  .data tr.mark td{background:#12171f}
+  .data tr.mark td.num{color:var(--accent)}
+  .data caption{caption-side:bottom;text-align:left;color:var(--dim);font-size:12.5px;padding-top:8px}
+  .data caption b{color:var(--ink)}
+
+  /* marks the preserved design-record sections as what they are */
+  .record-note{background:#12171f;border:1px solid var(--line);border-left:3px solid var(--node-stroke);
+    border-radius:9px;padding:11px 13px;font-size:12.5px;line-height:1.55;color:var(--dim);
+    max-width:74ch;margin:10px 0}
+  .record-note b{color:var(--ink)}
 
   /* hover/keyboard affordance for tooltip-bearing elements */
   [data-tip]{cursor:default}
@@ -139,12 +194,34 @@
 </head>
 <body>
 
-<h2 class="sr-only">This interactive design study explores the recognition margin proposed as stack item AI5, after a stranger child in bench photo IMG_3260 scored 0.456 cosine similarity against enrolled roster person "mary anne" and cleared the then-shipped absolute bar of 0.40 — a false-accept, the exact error myClick exists to prevent. It compares three candidate definitions of "clearly winning" against the runner-up: an absolute gap, which requires best minus second to be at least delta; a raw ratio, which requires second divided by best to be at most r; and a floor-corrected ratio, which requires second minus the floor, divided by best minus the floor, to be at most r sub c. The floor is the stranger reference itself, because cosine similarity has a non-zero floor — a stranger scores about 0.32 on this model, so 0.32 is the no-information point and not zero. The raw ratio implicitly measures from zero, which makes it systematically over-strict near the floor, and near the floor is exactly where children score. A further gate compares the best score against the stranger reference and requires a gap of at least gamma. Eight sliders drive the model live — best, runner-up, stranger, threshold, delta, r, r sub c and gamma — and three verdicts are shown side by side, one under each margin definition, each reading either RECOGNISE or BLUR, fail-closed, so anything that does not pass every applicable gate blurs. Two edge cases are handled explicitly: a runner-up at or below the floor reads as a corrected ratio of zero, meaning the runner-up is pure noise, while a best match at or below the floor reports no signal and fails rather than reporting the misleading zero the bare formula would produce. A toggle for a single-person roster makes all three runner-up gates degenerate, because a roster of one has no second place, leaving only the threshold and the stranger reference to protect that family. Seven presets load the real collision, a genuine match, a high-score case where the ratio is stricter than the absolute gap, a low-score case where the absolute gap is stricter than the ratio, the one-child family, and a pair of cases that return the identical raw ratio of 0.889 while deserving opposite answers, which the floor-corrected ratio tells apart. Colour marks whose score is whose — gold for the best match, blue for the runner-up, violet for the stranger reference which doubles as the floor — and green or red for the verdict, but every bar is labelled and every verdict carries both a margin letter and a word, so the meaning survives in greyscale. Every margin number on this page is uncalibrated: delta, r, r sub c and gamma are placeholders for exploration, the real values must be measured under stack item AI2, and AI5 is not built.</h2>
+<h2 class="sr-only">This interactive design study explores the recognition margin proposed as stack item AI5, after a stranger child in bench photo IMG_3260 scored 0.456 cosine similarity against enrolled roster person "mary anne" and cleared the then-shipped absolute bar of 0.40 — a false-accept, the exact error myClick exists to prevent. The headline finding, measured on the bench on 2026-07-16, puts this page's own premise in serious trouble, and is stated first because the rest of the page must be read in its light — but it is PROVISIONAL rather than settled, for a reason given below. IMG_3260's runner-up was measured at 0.3178, against an earlier assumed value of 0.44 that nobody had ever checked; the assumption is falsified either way. 0.3178 sits on the roughly 0.32 stranger floor, so on these numbers she did not narrowly beat an ambiguous rival — she won as cleanly as it is arithmetically possible to win, and all three candidate margins therefore recognise her: the absolute gap is 0.1381 against a required delta of 0.05, a pass; the raw ratio is 0.697 against a permitted r of 0.85, a pass; and the floor-corrected ratio is 0.0000, the most decisive reading the rule can produce, a pass. None of the three catches the case that motivated the whole idea. The argument that this is structural rather than a single-photo fluke is that the shape should generalise: a genuine match on a roster of unrelated people would also have a winner above the floor and everybody else at the floor, so its floor-corrected ratio would also be 0.0000, and any margin tuned to reject the stranger would reject genuine matches too — on that reading a margin answers the question "which of my people is this", and cannot answer the question "is this any of my people at all"; margins measure rivalry, and a stranger has no rival, so the margin would be the wrong instrument rather than a mis-tuned one. That argument now has to be tested against a complete roster rather than treated as established. The reason the conclusion is provisional is a confound in the roster it was measured on. Only mary anne has a complete ten-pose enrolment sweep; Lauren, Carl and Mekenzie are unlabelled legacy captures, under-enrolled, and very likely an artifact of the known roster-sync bug in which the app writes cloud-first and local-second so a failed write leaves partial state. Because the matcher takes the maximum over a person's captures, an under-enrolled person cannot spike and their scores are artificially suppressed, so Lauren's 0.3178 may be low because Lauren is under-enrolled rather than because strangers have no rivals, which makes mary anne's win look artificially clean. The measurement is therefore biased toward the very conclusion it produced, and must be re-run against a conforming roster once the sync bug is fixed. The irony runs the other way too: completing everybody's enrolment would raise all the runner-up scores, which could create exactly the ambiguity a margin is built to detect, so completing the roster might revive the margin thesis rather than bury it. Two findings survive the confound because they were measured on mary anne's own complete sweep. The first is the mechanism, a pose collision: of her ten enrolled captures only the right-facing family responded, upRight at 0.4559 and right at 0.4261, while the straight-on capture scored negative at minus 0.0266, so the embedding keyed on head angle rather than on identity; the crop was good, with eyes aligned, so this is a genuine embedding-space collision and not a cropping artefact. The second is cohesion, issue 282, the clean kill, because only 2 of 10 captures agree, the mean is 0.1065 and the top-3 mean is 0.3790, below the 0.40 bar. The blunt backstop is the threshold, issue 296, because 0.4559 sits inside the 0.40 to 0.47 no-man's-land that the Matcher's own source comment wrongly calls a clean gap. A related observation that stands on its own arithmetic is that the gate comparing the best score against a stranger reference by gamma collapses on rearrangement to best being at least the floor plus gamma, which is the absolute threshold re-parameterised rather than an independent gate. The founder has also decided that partial enrolments will not be allowed going forward — every person gets the full pose sweep — which makes the count and pose-diversity rules well-defined for everyone and removes the degeneracy in which a person with one or two captures could never reach a three-capture agreement bar; but the enrolment mandate and cohesion are a package, because mandating full enrolment on today's maximum-over-captures rule would make every person as vulnerable as mary anne and would make false-accepts more likely rather than less. If the margin survives re-measurement, its role is likely to be narrow: telling confusable roster members such as siblings and cousins apart, where the cost of an error is naming the wrong consented child, an annoyance rather than a privacy breach. The simulator below is preserved in full as the design record. It compares three candidate definitions of "clearly winning" against the runner-up: an absolute gap, which requires best minus second to be at least delta; a raw ratio, which requires second divided by best to be at most r; and a floor-corrected ratio, which requires second minus the floor, divided by best minus the floor, to be at most r sub c. The floor is the stranger reference itself, because cosine similarity has a non-zero floor — a stranger scores about 0.32 on this model, so 0.32 is the no-information point and not zero. The raw ratio implicitly measures from zero, which makes it systematically over-strict near the floor, and near the floor is exactly where children score. A further gate compares the best score against the stranger reference and requires a gap of at least gamma. Eight sliders drive the model live — best, runner-up, stranger, threshold, delta, r, r sub c and gamma — and three verdicts are shown side by side, one under each margin definition, each reading either RECOGNISE or BLUR, fail-closed, so anything that does not pass every applicable gate blurs. Two edge cases are handled explicitly: a runner-up at or below the floor reads as a corrected ratio of zero, meaning the runner-up is pure noise, which is exactly what the measured collision turns out to be, while a best match at or below the floor reports no signal and fails rather than reporting the misleading zero the bare formula would produce. A toggle for a single-person roster makes all three runner-up gates degenerate, because a roster of one has no second place, leaving only the threshold and the stranger reference to protect that family. Seven presets load the measured collision, a genuine match, a high-score case where the ratio is stricter than the absolute gap, a low-score case where the absolute gap is stricter than the ratio, the one-child family, and a pair of cases that return the identical raw ratio of 0.889 while deserving opposite answers, which the floor-corrected ratio tells apart. Colour marks whose score is whose — gold for the best match, blue for the runner-up, violet for the stranger reference which doubles as the floor — and green or red for the verdict, but every bar is labelled and every verdict carries both a margin letter and a word, so the meaning survives in greyscale. Every margin number on this page is uncalibrated: delta, r, r sub c and gamma are placeholders for exploration, the real values were to be measured under stack item AI2, and AI5 is not built.</h2>
 
 <header>
   <h1>The recognition margin — what "clearly winning" means</h1>
-  <p class="sub">myClick recognises a face if its score clears an absolute bar. On 2026-07-15 a <b>stranger child scored 0.456 against an enrolled person</b> and cleared the 0.40 bar we shipped. This is the design study for the fix: recognise only if one person <i>clearly wins</i>. Drag the sliders and watch the three candidate margins disagree. The newest one starts from a fact the other two ignore: <b>a stranger already scores about 0.32, so the scale does not start at zero</b>. <b>Every margin number here is uncalibrated</b> — this is a thinking tool, not shipped behaviour. Hover any slider, gate, verdict, swatch or mark for the detail.</p>
+  <p class="sub">myClick recognises a face if its score clears an absolute bar. On 2026-07-15 a <b>stranger child scored 0.456 against an enrolled person</b> and cleared the 0.40 bar we shipped. This was the design study for the proposed fix: recognise only if one person <i>clearly wins</i>. <b>On 2026-07-16 the bench measured that case, and on the measured numbers the fix does not work on it</b> — though the measurement has a confound of its own, so it is provisional. Read the banner below first. Everything under it is preserved as the design record: three candidate margins, live, and the argument for measuring a ratio from the floor rather than from zero, because <b>a stranger already scores about 0.32, so the scale does not start at zero</b>. <b>Every margin number here is uncalibrated</b> — this is a thinking tool, not shipped behaviour. Hover any slider, gate, verdict, swatch or mark for the detail.</p>
 </header>
+
+<section class="verdict" aria-labelledby="vTitle">
+  <div class="vh">
+    <span class="stamp">Measured 2026-07-16 · provisional</span>
+    <h2 id="vTitle">The margin thesis is in serious trouble — and the measurement that put it there has a confound</h2>
+  </div>
+  <p><b>The measurement.</b> We finally pulled <code>IMG_3260</code>'s per-person scores off the bench. <b>Her runner-up is 0.3178.</b> Not the 0.44 this page assumed — that number was a guess, nobody had ever measured it, and the measurement falsified it. 0.3178 sits <b>on the ~0.32 stranger floor</b>. On these numbers she did not squeak past an ambiguous rival; she won as cleanly as it is arithmetically possible to win, and <b>all three margins recognise her</b>.</p>
+  <div class="vcards">
+    <div class="vcard vc-a"><div class="k">A · absolute gap</div><div class="m">0.1381 ≥ δ 0.05</div><div class="w">RECOGNISE</div></div>
+    <div class="vcard vc-b"><div class="k">B · raw ratio</div><div class="m">0.697 ≤ r 0.85</div><div class="w">RECOGNISE</div></div>
+    <div class="vcard vc-c"><div class="k">C · floor-corrected</div><div class="m">0.0000 ≤ r<sub>c</sub> 0.75</div><div class="w">RECOGNISE</div></div>
+  </div>
+  <p><b>What it looks like it proves.</b> Not one margin catches the case the whole idea was built for — and it looks structural rather than accidental, because the shape appears to generalise: a <i>genuine</i> match on a roster of unrelated people should look identical — winner above the floor, everyone else <i>at</i> the floor, floor-corrected ratio also <b>0.0000</b>. On that reading, <b>a margin answers "which of my people is this?" and cannot answer "is this any of my people at all?"</b> Margins measure <b>rivalry</b>; a stranger has no rival. Wrong instrument, not a mis-tuned one.</p>
+
+  <div class="caveat">
+    <p class="ch">Why that conclusion is PROVISIONAL, not settled</p>
+    <p><b>Only mary anne has a complete ten-pose enrolment sweep.</b> Lauren, Carl and Mekenzie are unlabelled <i>legacy</i> captures — under-enrolled, and very likely an artifact of the known roster-sync bug (the app writes cloud-first, local-second, so a failed write leaves partial state). The matcher takes the <b>max</b> over a person's captures, so <b>an under-enrolled person cannot spike</b>: their scores are artificially suppressed. Lauren's 0.3178 may be low because Lauren is under-enrolled, not because strangers have no rivals — which makes mary anne's win look artificially clean. <b>The measurement is biased toward the very conclusion it produced.</b> It has to be re-run against a conforming roster, where every person has a full sweep, once the sync bug is fixed.</p>
+    <p><b>And the irony cuts our way, not theirs.</b> "Every pose is another lottery ticket" runs in both directions: completing everyone's enrolment would <b>raise all the runner-up scores</b>, which could <i>create</i> exactly the ambiguity a margin is built to detect. <b>Completing the roster might revive the margin thesis rather than bury it.</b></p>
+  </div>
+
+  <p><b>What survives either way.</b> Two findings were measured on mary anne's complete sweep, so the confound does not touch them. The mechanism was a <b>pose collision</b> — only her right-facing captures respond, <code>straight</code> scores <i>negative</i> (−0.0266), and the crop was good (<code>eyesAligned: true</code>), so this is a genuine embedding-space collision and not a cropping artefact. And <b>cohesion</b> (#282) would have caught her cleanly: only 2 of her 10 captures clear 0.40, mean <b>0.1065</b>, top-3 mean <b>0.3790</b> — below the bar. The blunt backstop is <b>threshold</b> (#296): 0.4559 sits in the 0.40–0.47 gap the code wrongly calls clean.</p>
+</section>
 
 <div class="wrap">
   <div class="stage">
@@ -162,15 +239,21 @@
     <div class="panel controls">
       <p class="grp-h" style="margin-top:0">The scores — what the matcher measured</p>
 
-      <!-- step 0.001, not 0.01: the measured incident score is 0.456, which is a step
-           MISMATCH on a 0.01 grid and would be silently snapped to 0.46 by the browser.
-           The runner-up shares the step because the clamp assigns best's value to it. -->
-      <label for="best">Best match <span class="val" id="bestVal">0.456</span></label>
-      <input type="range" id="best" min="0" max="1" step="0.001" value="0.456"
+      <!-- step 0.0001, not 0.001 (and never 0.01): the rule this page set for itself is
+           that the step must be fine enough to hold a MEASURED value without the browser
+           silently snapping it. That rule was written when the only measurement was 0.456
+           (a step mismatch on a 0.01 grid, snapped to 0.46). The 2026-07-16 bench probe
+           reports to 4 dp — best 0.4559, runner-up 0.3178 — so the grid follows the data
+           down. Both score sliders share the step because the clamp assigns best's value
+           to second. The dials below stay at 0.01: they are guesses, not measurements.
+           These two readouts show 4 dp for the same reason; every DERIVED number (gap,
+           ratio, break-even) stays at 3 dp, which is all the page ever quoted. -->
+      <label for="best">Best match <span class="val" id="bestVal">0.4559</span></label>
+      <input type="range" id="best" min="0" max="1" step="0.0001" value="0.4559"
              data-tip="best" aria-label="Best match: the top roster cosine similarity score, 0 to 1">
 
-      <label for="second">Runner-up <span class="val" id="secondVal">0.440</span></label>
-      <input type="range" id="second" class="c-second" min="0" max="1" step="0.001" value="0.44"
+      <label for="second">Runner-up <span class="val" id="secondVal">0.3178</span></label>
+      <input type="range" id="second" class="c-second" min="0" max="1" step="0.0001" value="0.3178"
              data-tip="second" aria-label="Runner-up: the second-best roster cosine similarity score, 0 to 1, never above the best match">
 
       <label for="stranger">Stranger reference <span class="val" id="strangerVal">0.32</span></label>
@@ -185,8 +268,10 @@
       <div class="grp">
         <p class="grp-h">The dials — what we would ship</p>
 
-        <label for="threshold">Threshold — the absolute bar <span class="val" id="thresholdVal">0.50</span></label>
-        <input type="range" id="threshold" min="0.20" max="0.70" step="0.01" value="0.50"
+        <!-- 0.40, not the 0.50 dev default: the page now LOADS on the measured collision
+             (preset p1), so the pre-JS markup states p1's values and there is no flash. -->
+        <label for="threshold">Threshold — the absolute bar <span class="val" id="thresholdVal">0.40</span></label>
+        <input type="range" id="threshold" min="0.20" max="0.70" step="0.01" value="0.40"
                data-tip="threshold" aria-label="Threshold: the absolute bar the best match must clear, 0.20 to 0.70">
 
         <label for="delta">Absolute gap — &delta; <span class="val" id="deltaVal">0.05</span><span class="uncal">UNCALIBRATED</span></label>
@@ -207,7 +292,7 @@
       </div>
 
       <div class="presets">
-        <button id="p1" data-tip="p1">IMG_3260 — the collision</button>
+        <button id="p1" data-tip="p1">IMG_3260 — the measured collision</button>
         <button id="p2" data-tip="p2">A genuine match</button>
         <button id="p3" data-tip="p3">High scores — ratio is stricter</button>
         <button id="p4" data-tip="p4">Low scores — absolute is stricter</button>
@@ -257,27 +342,143 @@
   <p>On 2026-07-15 the bench threw up a result that should stop you cold. A stranger child &mdash; <code>IMG_3260</code>, a face that has never been enrolled and belongs to nobody on the roster &mdash; scored <b>0.456</b> against enrolled "mary anne". The bar we shipped at the time was <b>0.40</b>. She cleared it. myClick would have looked at a child it had never seen, decided it knew her, and left her face sharp in the photo.</p>
   <p>That is a <b>false-accept</b>: a stranger wrongly recognised, so not blurred. It is the one error this product exists to prevent. Most things we get wrong are an inconvenience. This is the one that ends the company.</p>
   <p>An absolute threshold on its own is <b>fail-open by construction</b>. It asks exactly one question &mdash; "is this score big enough?" &mdash; and a stranger who happens to look a bit like someone on your roster can answer yes. It never asks the question a human would ask first: <i>big enough compared to what?</i></p>
-  <p>AI5 adds that second question. Recognise a face only if one person <b>clearly wins</b>.</p>
+  <p>AI5 adds that second question. Recognise a face only if one person <b>clearly wins</b>. That was the idea. The next section is the measurement that broke it.</p>
 
-  <h2>2 &middot; The three margins</h2>
+  <h2>2 &middot; What the bench measured &mdash; and what it looks like it proves</h2>
+  <p>On 2026-07-16 the probe finally ran. It reproduced the shipped decision exactly &mdash; <b>0.4559</b>, which the app renders as the 0.456 this page had been quoting all along &mdash; and then printed the thing nobody had ever looked at: <b>her score against every person on the roster</b>.</p>
+
+  <table class="data">
+    <caption>IMG_3260 probed against the live roster &mdash; ranked best cosine per person. All four are <b>bare</b>, i.e. untiered: the 0.55 / 0.50 tier bars were inert and played no part.</caption>
+    <thead><tr><th>person</th><th class="num">best cosine</th><th>tier</th><th></th></tr></thead>
+    <tbody>
+      <tr class="mark"><td>mary anne</td><td class="num">0.4559</td><td>bare</td><td class="hit">clears the 0.40 bar</td></tr>
+      <tr><td>Lauren</td><td class="num">0.3178</td><td>bare</td><td>the runner-up &mdash; <i>on</i> the floor</td></tr>
+      <tr><td>Carl</td><td class="num">0.1515</td><td>bare</td><td></td></tr>
+      <tr><td>Mekenzie</td><td class="num">0.0884</td><td>bare</td><td></td></tr>
+    </tbody>
+  </table>
+
+  <p>Read the second row. <b>0.3178.</b> The floor &mdash; what a face belonging to nobody scores against a roster person &mdash; is about <b>0.32</b>. Her runner-up is <i>at</i> it. Below it, in fact, by 0.0022. Which produces three numbers worth writing out, because every one of them is the opposite of what this page predicted:</p>
+
+  <div class="formula"><span class="lbl">the three margins, on the measured numbers &mdash; all three pass, all three recognise her</span>
+    G2a &nbsp;gap &nbsp;= 0.4559 &minus; 0.3178 = <b>0.1381</b> &nbsp;&ge;&nbsp; &delta; 0.05 &nbsp;&rarr;&nbsp; PASS<br>
+    G2b &nbsp;raw ratio &nbsp;= 0.3178 &divide; 0.4559 = <b>0.6971</b> &nbsp;&le;&nbsp; r 0.85 &nbsp;&rarr;&nbsp; PASS<br>
+    G2c &nbsp;corrected = max(0, &minus;0.0022) &divide; 0.1359 = <b>0.0000</b> &nbsp;&le;&nbsp; r<sub>c</sub> 0.75 &nbsp;&rarr;&nbsp; PASS
+  </div>
+
+  <p>The floor-corrected numerator went <b>negative</b> and clamped. The rule that always reads a match as <i>more</i> decisive than the raw ratio read this stranger as <b>maximally</b> decisive &mdash; 0.0000, the most emphatic answer it owns. The most sophisticated of the three margins is the one that lets her through most enthusiastically.</p>
+
+  <h3 style="margin:18px 0 6px">The argument that this is structural, not a fluke</h3>
+  <p>The tempting reply is that this is one photo. The reply to <i>that</i> is that <b>the shape looks like it generalises</b>. Take a genuine match &mdash; your own daughter, correctly recognised, on a roster of otherwise unrelated people. What does it look like? Her score is above the floor. Everybody else on the roster is unrelated to her, so <i>they are all at the floor</i>. Floor-corrected ratio: <b>0.0000</b>. The identical reading.</p>
+  <p>Which would be the whole problem in one line: <b>a stranger on a roster of unrelated people and a genuine match on a roster of unrelated people produce the same margin.</b> Any margin tight enough to reject IMG_3260 would reject genuine matches too, because there would be nothing in the margin that distinguishes them &mdash; no discriminative power on a roster of unrelated people, not for strangers and not for your own children.</p>
+  <p><b>You can check this claim in two clicks, and the page was making it long before we noticed.</b> Load <b>A genuine match</b> and read Margin C: its runner-up sits at 0.30, below the 0.32 floor, so it reads <b>0.0000</b>. Now load <b>IMG_3260 &mdash; the measured collision</b> and read Margin C again: <b>0.0000</b>. A correctly-recognised child and a stranger child, the same number, out of the same rule, on the same page. The preset that was built to show what a clean win looks like turns out to be indistinguishable, under Margin C, from the false-accept the whole design study exists to stop.</p>
+
+  <div class="alarm">
+    <b>The framing that was missing.</b> A margin answers <i>"which of my people is this?"</i> It cannot answer <i>"is this any of my people at all?"</i> IMG_3260 is the second question. A margin measures <b>rivalry</b> &mdash; and a stranger has no rival. She is not on the roster, so nobody on the roster is competing with anybody for her. She is one score against a field of noise, and a rule built to referee a close race has nothing to say about a race with one runner. On this reading it is the <b>wrong instrument</b>, not a mis-tuned one.
+  </div>
+  <p class="note" style="margin-top:10px"><b>Hold that conclusion loosely.</b> The argument above is only as good as the roster it was measured on, and section 3 is about why that roster will not bear the weight. It is an argument that now has to be <i>tested</i>, not a fact that has been established.</p>
+
+  <h3 style="margin:18px 0 6px">And &gamma; was never an independent gate</h3>
+  <p>One thing does fall straight out of the arithmetic, with no roster involved. G3 &mdash; "the best match must beat the stranger reference by &gamma;" &mdash; looks like a second, independent line of defence. Rearrange it:</p>
+  <div class="formula"><span class="lbl">G3, rearranged &mdash; it was the threshold all along</span>best &minus; stranger &nbsp;&ge;&nbsp; &gamma; &nbsp;&nbsp;&hArr;&nbsp;&nbsp; best &nbsp;&ge;&nbsp; floor &plus; &gamma;</div>
+  <p>The floor is a constant. &gamma; is a constant. So G3 is <code>best &ge; 0.42</code> &mdash; <b>the absolute threshold, re-parameterised</b>. It is not an independent gate; it is G1 wearing a different name and a different number. Which means the "three gates" this page has been drawing are really <b>two</b>: a threshold, and a runner-up margin. This one holds regardless of how the re-measurement goes.</p>
+
+  <h2>3 &middot; Why that conclusion is provisional &mdash; the roster is not the one we ship</h2>
+  <p>Then the founder read the table and asked the question that should have come first: <b>how many captures does each of those people actually have?</b></p>
+  <p>The answer undercuts the whole measurement. <b>Only mary anne has a complete ten-pose enrolment sweep.</b> Lauren, Carl and Mekenzie are unlabelled <i>legacy</i> captures &mdash; under-enrolled, with no pose labels, and very likely an artifact of the known <b>roster-sync bug</b>: the app writes cloud-first and local-second, so a failed write leaves partial state behind. Nobody chose that roster. It is wreckage.</p>
+  <p>Now put that next to the aggregation rule. <b>The matcher takes the max over a person's captures.</b> A person with ten captures gets ten chances to produce a high score; a person with two gets two. So <b>an under-enrolled person cannot spike</b> &mdash; their score is suppressed by construction, not by biology.</p>
+
+  <div class="alarm">
+    <b>Which means the measurement is biased toward the conclusion it produced.</b> Lauren's 0.3178 may be sitting on the floor because <i>Lauren is under-enrolled</i>, not because a stranger has no rivals. Suppress the runner-up artificially and mary anne's win looks artificially clean &mdash; a big gap, a comfortable ratio, a floor-corrected 0.0000. Every one of the numbers in section 2 is exactly the number you would expect from a roster where one person is fully enrolled and everyone else is barely enrolled at all. <b>The disconfirmation and the confound predict the same data.</b> That is the definition of a measurement that cannot settle the question.
+  </div>
+
+  <h3 style="margin:18px 0 6px">The irony: completing the roster might <i>revive</i> the margin</h3>
+  <p>The "every pose is another lottery ticket" sting from the next section runs in both directions, and we only noticed one of them.</p>
+  <p>Give Lauren, Carl and Mekenzie their full ten-pose sweeps and <b>all of their scores go up</b> &mdash; more tickets, more chances to spike, higher maxima. The runner-up rises. The gap narrows. The ratios climb. Which is to say: <b>completing everybody's enrolment could create exactly the ambiguity a margin is built to detect.</b> The thing that looks like proof the margin has nothing to measure may just be proof that we deleted the runner-up's chances to compete.</p>
+  <p>So the honest statement is not "margins do not work". It is: <b>on a roster we would never ship, margins had nothing to do.</b> Re-measure against a conforming roster &mdash; every person with a full sweep, after the sync bug is fixed &mdash; and the answer could go either way. It might bury the margin thesis. It might revive it.</p>
+
+  <h3 style="margin:18px 0 6px">The policy decision: no more partial enrolments</h3>
+  <p>One thing is settled regardless of how the re-measurement lands. <b>Partial enrolments will not be allowed going forward &mdash; every person gets the full pose sweep.</b> Two reasons, and the second one matters more than it looks:</p>
+  <ul>
+    <li><b>It makes the rules well-defined for everyone.</b> Any count- or pose-diversity rule &mdash; "at least three captures must agree", say &mdash; is meaningless against a person who only has two captures. A mandated sweep kills that degeneracy: a person with one or two captures could never clear a three-capture bar, so the bar would silently mean something different for every person on the roster.</li>
+    <li><b>It makes measurements mean something.</b> The confound above only exists because enrolment is uneven. Even it out and the roster stops manufacturing its own answer.</li>
+  </ul>
+  <div class="alarm">
+    <b>But the mandate and cohesion are a package, and shipping the mandate alone would make things worse.</b> On today's <b>max</b>-over-captures rule, more poses means more lottery tickets. Mandate the full sweep and <i>every</i> person on the roster becomes as exposed as mary anne is &mdash; she is the fully-enrolled one, and she is the one who false-accepted. <b>The enrolment mandate on its own makes false-accepts more likely, not less.</b> It is safe only alongside an aggregation rule that rewards agreement instead of rewarding the single luckiest capture. That rule is cohesion, and it is the next section but one.
+  </div>
+
+  <h2>4 &middot; The mechanism &mdash; it was a pose collision</h2>
+  <p class="record-note"><b>This section survives the confound.</b> Everything below was measured against <i>mary anne's own complete ten-pose sweep</i> &mdash; the one roster entry that is properly enrolled. The under-enrolment problem in section 3 is about the <i>other</i> three people, so it does not touch any of these numbers.</p>
+  <p>Knowing that a margin might not catch her is only half the finding. The other half is <i>why she scored 0.4559 at all</i>. The bench printed her score against each of mary anne's ten captures:</p>
+
+  <table class="data">
+    <caption><b>2 of 10 captures clear 0.40</b> &nbsp;&middot;&nbsp; mean <b>0.1065</b> &nbsp;&middot;&nbsp; top-3 mean <b>0.3790</b> &mdash; which is <i>below</i> the 0.40 bar.</caption>
+    <thead><tr><th>capture</th><th class="num">score</th><th></th></tr></thead>
+    <tbody>
+      <tr class="mark"><td>upRight</td><td class="num">0.4559</td><td class="hit">clears 0.40</td></tr>
+      <tr class="mark"><td>right</td><td class="num">0.4261</td><td class="hit">clears 0.40</td></tr>
+      <tr class="mark"><td>downRight</td><td class="num">0.2550</td><td></td></tr>
+      <tr><td>downLeft</td><td class="num">0.0914</td><td></td></tr>
+      <tr><td>down</td><td class="num">0.0204</td><td></td></tr>
+      <tr><td>left</td><td class="num neg">&minus;0.0092</td><td></td></tr>
+      <tr><td>straight</td><td class="num neg">&minus;0.0266</td><td>the one that should have fired</td></tr>
+      <tr><td>smile</td><td class="num neg">&minus;0.0382</td><td></td></tr>
+      <tr><td>upLeft</td><td class="num neg">&minus;0.0462</td><td></td></tr>
+      <tr><td>up</td><td class="num neg">&minus;0.0637</td><td></td></tr>
+    </tbody>
+  </table>
+
+  <p>Look at which captures responded. <b>upRight, right, downRight</b> &mdash; the entire right-facing family, in a block at the top, and nothing else. Now look at what <code>straight</code> did: <b>&minus;0.0266</b>. Negative. A face-on portrait of mary anne and this child are <i>anti-correlated</i>.</p>
+  <p>That is not what an identity match looks like. <b>A real match lights up <code>straight</code> first</b> and then falls off with pose. This is the exact inverse: the front-on view says "no", and three views from one specific angle say "yes". <b>The embedding keyed on head angle, not on identity.</b> Point a camera at any child from the upper right and you are drawing from the same small lottery.</p>
+
+  <div class="alarm">
+    <b>And here is the part that should worry us most.</b> The matcher takes the <b>maximum</b> over a person's captures &mdash; the best of ten. So <b>every pose we add for recall is another lottery ticket for a stranger to spike on</b>. mary anne is the only person on this roster with a full ten-pose sweep. She is also the one who false-accepted. <b>Better enrolment made her more vulnerable</b>, and the max-over-captures rule is why: enrol her more carefully and she gets more exposed, not less. That is a bug in the aggregation, not in her photos &mdash; and per section 3 it is also the reason the enrolment mandate cannot ship without cohesion beside it.
+  </div>
+
+  <h3 style="margin:18px 0 6px">Why this is a real collision and not a bad crop</h3>
+  <p>Before drawing any conclusion from a number like this, the obvious question is whether the pipeline simply handed the matcher a bad crop. It did not, and the run says so explicitly:</p>
+  <ul>
+    <li><b>The crop was good.</b> <code>eyesAligned: true</code> &mdash; the aligner found both eyes and put them where they belong. This is a <b>genuine embedding-space collision</b>, not a cropping artefact. The model looked at a well-formed face and said "mary anne".</li>
+    <li><b>The tier bars were inert.</b> Every capture was <b>untiered</b> &mdash; "bare" in the table above &mdash; so the 0.55 / 0.50 tier bars played no part. Nothing was quietly held to a different standard.</li>
+    <li><b>The run reproduced the ship.</b> It measured <b>0.4559</b>, which is exactly the 0.456 the app decided on. The bench is looking at the same event, not a re-enactment of it.</li>
+  </ul>
+  <p>So there is no comforting explanation available. The face was cropped correctly, scored under the shipped rules, and the model was wrong about who it was.</p>
+
+  <h2>5 &middot; What would have caught her</h2>
+  <p>Two live candidates, and neither one is a rule on this page &mdash; which is the point. <b>Both look at evidence a margin throws away.</b> Both also survive the section-3 confound, because both are computed from mary anne's own complete sweep.</p>
+
+  <h3 style="margin:18px 0 6px">Cohesion (issue #282) &mdash; the clean kill</h3>
+  <p>Stop trusting the single best capture. <b>Only 2 of her 10 captures clear 0.40.</b> Her mean across the sweep is <b>0.1065</b>. Her top-3 mean is <b>0.3790</b> &mdash; <b>below the 0.40 bar</b>. Require three captures to agree, or require the top-3 mean to clear the bar rather than the single maximum, and she is rejected on numbers we already have in hand.</p>
+  <p>It is not a coincidence that it works. <b>The pose-collision signature is exactly what cohesion detects.</b> A real match agrees with itself across poses; a collision spikes on one angle and collapses everywhere else. Cohesion measures that collapse. And it repairs the max-over-captures sting at the root: under a cohesion rule, adding poses makes a person <b>harder</b> to false-accept rather than easier &mdash; which is precisely what makes the section-3 enrolment mandate safe to ship.</p>
+
+  <h3 style="margin:18px 0 6px">Threshold (issue #296) &mdash; the blunt backstop</h3>
+  <p>0.4559 sits inside the <b>0.40&ndash;0.47 no-man's-land</b>. The Matcher's own source comment claims that region is empty &mdash; strangers land at or below about 0.32, genuine matches at or above about 0.47, and 0.40 sits in the clean gap between them. <b>IMG_3260 is the disproof that the gap is clean.</b> A real stranger landed in the middle of it. Move the bar to 0.47 and she is rejected, at a recall cost that is documented rather than guessed.</p>
+  <p>It is blunt, and it is a backstop rather than a fix &mdash; it does nothing about <i>why</i> she scored high. But it is one number, it is measurable, and unlike a margin it is aimed at the question actually being asked.</p>
+
+  <h3 style="margin:18px 0 6px">What the margin might still be for</h3>
+  <p>If the re-measurement in section 3 buries the margin thesis, the margin is not left with nothing. It still answers the question it was built to answer: <b>telling confusable roster members apart</b>. Two sisters, or cousins, genuinely do compete for the top score, and there the runner-up is a real rival rather than noise. Getting that wrong means <b>naming the wrong consented child</b> &mdash; worth fixing, but an annoyance, not a privacy breach. Nobody's stranger goes out sharp because we mixed up two children who are both on the roster and both consented.</p>
+  <p>And if the re-measurement <i>revives</i> the thesis &mdash; if a fully-enrolled roster turns out to bunch up near the top the way the original theory expected &mdash; then everything from here down is live again, exactly as written.</p>
+
+  <h2>6 &middot; The three margins</h2>
+  <p class="record-note">Sections 6 to 11 are the <b>design record</b>: the case for the margin as it was built, written before the bench measured IMG_3260. They are preserved because the reasoning inside them is sound and, per section 3, may yet be needed. What sections 2 and 3 change is not whether the reasoning is valid &mdash; it is whether the margin is the right tool for <i>this</i> problem, which is now an open measurement rather than an assumption in either direction.</p>
   <p>"Clearly wins" needs a definition. Two are obvious, and a third only becomes obvious once you notice something about the scale. All three compare the best match against its <b>runner-up</b> &mdash; the second-highest score in the same roster.</p>
   <div class="formula"><span class="lbl">G2a &mdash; absolute gap: require a fixed distance between first and second place</span>best &minus; second &nbsp;&ge;&nbsp; &delta;</div>
   <div class="formula"><span class="lbl">G2b &mdash; raw ratio: require the runner-up to stay under a fixed share of the winner</span>second &divide; best &nbsp;&le;&nbsp; r</div>
   <div class="formula"><span class="lbl">G2c &mdash; floor-corrected ratio: the same, but measured from the floor rather than from zero</span>(second &minus; floor) &divide; (best &minus; floor) &nbsp;&le;&nbsp; r<sub>c</sub></div>
   <p>All three sit alongside two gates that need no runner-up at all &mdash; the absolute bar itself, and the <b>stranger reference</b>, which asks whether the best match beats a generic stranger by enough to mean anything:</p>
   <div class="formula"><span class="lbl">G1 &mdash; absolute threshold &nbsp;&middot;&nbsp; G3 &mdash; stranger reference</span>best &nbsp;&ge;&nbsp; threshold &nbsp;&nbsp;&nbsp;&nbsp; best &minus; stranger &nbsp;&ge;&nbsp; &gamma;</div>
-  <p>The gates are ANDed, and the whole thing is <b>fail-closed</b>: a face is recognised only if every applicable gate passes. Anything else blurs. The choice in front of us is not whether to have a margin &mdash; it is which of G2a, G2b and G2c to build.</p>
-  <p>Note what the floor in G2c is: <b>it is the stranger reference</b>. The same number, doing a second job. We do not need a new dial for it or a new measurement &mdash; we already have that number, and section four is about why the ratio has to use it.</p>
+  <p>The gates are ANDed, and the whole thing is <b>fail-closed</b>: a face is recognised only if every applicable gate passes. Anything else blurs. <b>This was written as the choice in front of us</b> &mdash; not <i>whether</i> to have a margin, but which of G2a, G2b and G2c to build. Section 2 is why that framing may have been wrong, and section 3 is why we cannot yet say it was. (G3 also turns out not to be a gate at all &mdash; see the &gamma; rearrangement in section 2.)</p>
+  <p>Note what the floor in G2c is: <b>it is the stranger reference</b>. The same number, doing a second job. We do not need a new dial for it or a new measurement &mdash; we already have that number, and section eight is about why the ratio has to use it.</p>
 
-  <h2>3 &middot; Where they disagree</h2>
+  <h2>7 &middot; Where they disagree</h2>
   <p>The margins are not the same shape, and the difference shows up at the ends of the scale.</p>
   <p>A fixed absolute gap is <b>a small relative difference at high scores and a large one at low scores</b>. At best 0.90, a gap of 0.05 puts the runner-up at 0.85 &mdash; within six per cent of the winner. That is not a clear win by any reading, but &delta;&nbsp;=&nbsp;0.05 waves it through. At best 0.20, that same 0.05 gap puts the runner-up at 0.15 &mdash; twenty-five per cent behind. The absolute test calls that too close to call; the ratio test calls it a comfortable win.</p>
   <p>The ratio normalises for exactly that. It asks the same question at every point on the scale: <i>how far behind is second place, as a share of first?</i> Load <b>High scores</b> and <b>Low scores</b> and watch the runner-up gates disagree in opposite directions.</p>
-  <p>You do not need the synthetic cases to see it, either. Load <b>IMG_3260 &mdash; the collision</b> and drag the runner-up down to <b>0.40</b>. The gap is now 0.056, so the absolute test calls it a clear win and <b>recognises her</b>. The ratio is 0.877, still over r&nbsp;=&nbsp;0.85, so the ratio test calls it too close and <b>blurs her</b>. Same numbers, same incident, opposite answers.</p>
+  <p>You do not need the synthetic cases to see it, either. Load <b>IMG_3260 &mdash; the measured collision</b> and drag the runner-up <b>up</b> to <b>0.40</b> &mdash; a hypothetical, since her measured runner-up is 0.3178, but a useful one, and per section 3 not an idle one either: a fully-enrolled Lauren might really land up there. The gap is now 0.056, so the absolute test calls it a clear win and <b>recognises her</b>. The ratio is 0.877, still over r&nbsp;=&nbsp;0.85, so the ratio test calls it too close and <b>blurs her</b>. Same numbers, same incident, opposite answers.</p>
   <p>None of which tells us which one is right. It tells us they are genuinely different, and that picking one is a decision, not a detail.</p>
   <p>And there is a third disagreement, which is the one that changed our minds. It does not live at the ends of the scale &mdash; it lives at the <b>bottom</b>, where the ratio has been quietly measuring from a zero that does not exist.</p>
 
-  <h2>4 &middot; The floor &mdash; why the raw ratio punishes children</h2>
+  <h2>8 &middot; The floor &mdash; why the raw ratio punishes children</h2>
   <p>Here is the fact the first two margins were built without. <b>Cosine similarity has a non-zero floor.</b> Two face templates that have nothing to do with each other do not score 0 &mdash; on this model they score about <b>0.32</b>. That is the bench's measured stranger band, and it is the number this page has been drawing in violet the whole time.</p>
   <p>So 0.32 is the <b>"no information" point</b>. It is what the matcher returns when it has learned nothing at all. Zero is not that point. Zero is a place the scale never visits.</p>
   <p>Now look again at the raw ratio. <code>second &divide; best</code> is a statement about how far second place is from <i>zero</i> relative to how far first place is from <i>zero</i>. It takes the origin seriously. And the origin is wrong &mdash; so every score near the floor gets mis-weighted, and the closer to the floor, the worse the error.</p>
@@ -299,24 +500,24 @@
   <p>A raw ratio would still be <b>fail-closed</b> &mdash; nothing unsafe leaves the device. But it buys that safety by wrecking recall on the actual users, and it does the wrecking invisibly, in the one region where every one of our photographs is taken. "Your app melts my daughter's face" is not a safety property either.</p>
 
   <div class="alarm">
-    <b>The honest counter, which we are not going to bury.</b> Floor-correction cuts both ways. The same move that stops blurring your daughter at 0.45 also <b>softens the gate on a stranger at 0.45</b> &mdash; and a near-floor stranger is precisely what IMG_3260 <i>is</i>. Load the collision and drag the runner-up to 0.40: the raw ratio catches her and the floor-corrected ratio lets her through. Floor-correction is not a free win over the raw ratio. It is a <b>re-parametrisation</b> &mdash; it moves the rule onto a scale where the numbers mean what they say, and then the number still has to be set. Whether r<sub>c</sub> ends up stricter or looser <i>in practice</i> than r depends entirely on where the impostors actually sit, and nobody has measured that.
+    <b>The honest counter &mdash; and IMG_3260 is now its worked example.</b> Floor-correction cuts both ways. The same move that stops blurring your daughter at 0.45 also <b>softens the gate on a near-floor stranger</b> &mdash; and a near-floor stranger is precisely what IMG_3260 <i>is</i>. When this paragraph was written that was a hypothetical worry we refused to bury. It is not hypothetical any more. <b>Her measured floor-corrected ratio is 0.0000</b> &mdash; the most decisive win the rule can report, its numerator negative (&minus;0.0022) and clamped &mdash; which makes Margin C <b>the most permissive of the three on the exact case that matters</b>. The rule that always reads a match as <i>more</i> decisive than the raw ratio does read this stranger as maximally decisive. Floor-correction is not a free win over the raw ratio. It is a <b>re-parametrisation</b> &mdash; it moves the rule onto a scale where the numbers mean what they say, and then the number still has to be set. Whether r<sub>c</sub> ends up stricter or looser <i>in practice</i> than r depends entirely on where the impostors actually sit. For this impostor we now have a reading &mdash; <b>on the floor</b> &mdash; though section 3 is why even that reading is not safe yet. (The old hypothetical is still there to play with: drag the runner-up up to 0.40 and the raw ratio catches her while the floor-corrected ratio lets her through.)
   </div>
-  <p>Which is the real conclusion of this section. Floor-correction is not the answer &mdash; it is the <b>right coordinate system to ask the question in</b>. The raw ratio's numbers are contaminated by an origin error, so calibrating it means calibrating an artefact. Correct the floor first, then measure. That ordering is the argument.</p>
+  <p>Which is the real conclusion of this section, and it is the one part of the margin case that the measurement leaves completely intact. Floor-correction is not the answer &mdash; it is the <b>right coordinate system to ask the question in</b>. The raw ratio's numbers are contaminated by an origin error, so calibrating it means calibrating an artefact. Correct the floor first, then measure. That ordering is the argument, it is about how to <i>express</i> a ratio, and it survives everything in sections 2 and 3 untouched. What those sections put in doubt is not whether this is the right way to write a ratio &mdash; it is whether a ratio is the right question to ask about a stranger.</p>
 
-  <h2>5 &middot; The stranger reference, and the one-child roster</h2>
+  <h2>9 &middot; The stranger reference, and the one-child roster</h2>
   <p>Turn on <b>Roster has only one person</b> and watch the runner-up gate go dark.</p>
   <p>There is no second place. The gate has nothing to compare against, so it cannot fire &mdash; and <b>a gate that cannot fire is skipped, not failed</b>. If we failed it instead, a family with one enrolled child would never have a single photo recognised. That is not a safety property, that is a broken product.</p>
-  <p>So for that family &mdash; and one child is the common case, not the edge case &mdash; the runner-up margin contributes <b>nothing at all</b>. Whichever of G2a and G2b we pick, these users get neither. The threshold and the stranger reference are their entire defence. That is why &gamma; is in the model: it is the only margin that works on a roster of one.</p>
-  <p>Load <b>Family with one child</b>. It is the IMG_3260 collision again, on a one-child roster. The runner-up gate that caught her in the first preset is gone. At &gamma;&nbsp;=&nbsp;0.10 she clears the stranger reference too, and she is <b>recognised</b>. Fail-open, again. Drag &gamma; up to 0.14 and she blurs.</p>
-  <p>So which is it &mdash; 0.10 or 0.14? We do not know. That is section seven.</p>
+  <p>So for that family &mdash; and one child is the common case, not the edge case &mdash; the runner-up margin contributes <b>nothing at all</b>. Whichever of G2a, G2b and G2c we pick, these users get none of them. The threshold and the stranger reference are their entire defence. That is why &gamma; is in the model: it is the only margin that works on a roster of one &mdash; <b>except that section 2 shows what &gamma; actually is</b>. <code>best &ge; floor + &gamma;</code> is the absolute threshold with a different number on it. This family's "entire defence" is a threshold, and always was. The one-child roster was never protected by a margin; it was protected by 0.42 in a costume.</p>
+  <p>Load <b>Family with one child</b>. It is the measured IMG_3260 collision again, on a one-child roster. All three runner-up gates go dark. <b>And it changes nothing</b> &mdash; she is RECOGNISED here, exactly as she is on the four-person roster, where the runner-up gates fired and passed her anyway. Same verdict by a different route, which is its own small proof that the runner-up was doing no work on this case. At &gamma;&nbsp;=&nbsp;0.10 she clears the stranger reference too. Drag &gamma; up to 0.14 and she blurs.</p>
+  <p>So which is it &mdash; 0.10 or 0.14? We do not know. That is section eleven.</p>
 
-  <h2>6 &middot; The asymmetric tradeoff</h2>
+  <h2>10 &middot; The asymmetric tradeoff</h2>
   <p>The two ways to be wrong here are not the same size, and it matters that we say so out loud.</p>
   <p>A margin that is <b>too big blurs your own children</b>. You get a photo of your daughter with her face melted, you swear at the app, you take it again. It is annoying. It is recoverable. Nothing left the device wrong.</p>
   <p>A margin that is <b>too small lets a stranger's child through sharp</b>. That photo goes to Apple Photos, and from there to iCloud, and from there wherever it goes. There is no reaching into it afterwards. We say this plainly everywhere else and it applies here too: revocation is forward-only.</p>
   <p>Fail-closed says: when in doubt, err bigger. That is a <b>direction</b>. It is not a number. You cannot ship a direction.</p>
 
-  <h2>7 &middot; Status: every number here is UNCALIBRATED</h2>
+  <h2>11 &middot; Status: every number here is UNCALIBRATED</h2>
   <div class="alarm">
     <b>&delta;, r, r<sub>c</sub> and &gamma; are placeholders.</b> They were picked to make this page explorable, not because anything measured them. 0.05, 0.85, 0.75 and 0.10 are round numbers somebody typed. Do not read them as shipped behaviour &mdash; <b>AI5 is not built</b>, and no value on this page has survived contact with data. r<sub>c</sub> is the worst of them: it is not even anchored by analogy, because it lives on a different scale from r.
   </div>
@@ -324,8 +525,9 @@
   <p>Shipping a guessed margin would repeat exactly the mistake 0.40 made. 0.40 was also a reasonable-sounding number. It was also picked before the data existed. And it also held up right until a real stranger child walked into a real photo and cleared it by 0.056.</p>
   <p>It is worth being precise about how thin the evidence under 0.40 actually was. <b>The labelled bench set is nine cases.</b> Nine. That is where 0.40's reported "precision 1.00" came from &mdash; a number that sounds like certainty and is arithmetically incapable of detecting a one-in-a-thousand error. A 0.1% false-accept ceiling needs on the order of <b>3,000 impostor comparisons</b> to demonstrate, and it cannot be established on nine photos no matter how the nine come out. See the decision history below.</p>
   <p>The <b>form</b> of the margin &mdash; absolute or ratio &mdash; can be argued from first principles, and that is what this page is for. The <b>value</b> cannot. It gets measured or it does not ship.</p>
+  <p>And then on 2026-07-16 a measurement arrived early, aimed at a bigger question than the one we sent it to answer &mdash; not <i>which margin</i> but <i>whether a margin</i> &mdash; and it came back saying no. Then the roster it was measured on turned out to be broken, so it does not get to say no yet either. <b>The lesson is not that measurement failed us.</b> It is that we got two rounds of it for free: the first killed a number we had invented (0.44), the second killed the sample the first was measured on. Both times the fix was the same move &mdash; go and look. <b>The uncalibrated warning above still stands, and it now has a bigger sibling: an uncontrolled roster is not evidence either.</b></p>
 
-  <h2>8 &middot; Decision history</h2>
+  <h2>12 &middot; Decision history</h2>
   <table class="hist"><tbody>
     <tr>
       <td class="d">2026-07-16</td>
@@ -334,6 +536,10 @@
     <tr>
       <td class="d">2026-07-16</td>
       <td><b>Raw ratio rejected as the sole candidate:</b> cosine has a non-zero floor (~0.32 measured on this model), so <code>second &divide; best</code> mis-weights near-floor scores and is systematically over-strict exactly where children score. <b>Floor-corrected ratio added as a third candidate</b>, using the stranger reference as the floor. Form still <b>UNDECIDED</b>: the choice between absolute / raw-ratio / floor-corrected is downstream of the impostor distribution's floor and spread, which AI2 must measure (HDA permission pending). Also recorded: <b>the labelled bench set is nine cases</b> &mdash; the source of 0.40's false "precision 1.00" confidence; a 0.1% false-accept ceiling needs ~3,000 impostor comparisons and cannot be calibrated on nine photos.</td>
+    </tr>
+    <tr class="now">
+      <td class="d">2026-07-16<span class="dl">later</span></td>
+      <td><b>MARGIN THESIS DISPUTED &mdash; provisionally disconfirmed by its own motivating case, on a roster we would not ship.</b> Bench probe of IMG_3260 measured the runner-up at <b>0.3178</b>, on the stranger floor; <b>all three margin forms recognise her</b> (floor-corrected reads 0.0000, the most permissive). A genuine match on an unrelated roster should have the same shape, so the argument is that no margin can separate them: a margin answers "which of my people is this", not "is this any of my people". <b>That conclusion is PROVISIONAL, not settled.</b> Only mary anne has a complete 10-pose sweep; Lauren, Carl and Mekenzie are unlabelled legacy captures, under-enrolled, very likely an artifact of the roster-sync bug (cloud-first / local-second writes leave partial state). Because the matcher takes the <b>max</b> over captures, an under-enrolled person <i>cannot spike</i> &mdash; their scores are suppressed by construction, which biases the measurement <i>toward</i> disconfirmation and makes mary anne's win look artificially clean. <b>The roster it was measured on is not the roster we intend to ship.</b> Re-measurement is required against a conforming roster (every person fully swept) after the sync bug is fixed; the "every pose is another lottery ticket" sting cuts both ways, so completing enrolment would raise all runner-up scores and could <b>revive</b> the margin thesis rather than bury it. <b>What survives (measured on mary anne's complete sweep, so the confound does not touch it):</b> the mechanism is a <b>pose collision</b> &mdash; only right-facing captures respond, <code>straight</code> is negative (&minus;0.0266), crop was good (<code>eyesAligned: true</code>), so a genuine embedding-space collision; and the <b>cohesion</b> numbers &mdash; 2/10 clear, mean 0.1065, top-3 mean 0.3790 &lt; 0.40. Live candidates: <b>cohesion</b> (#282, the clean kill) and <b>threshold</b> (#296; 0.4559 sits in the 0.40&ndash;0.47 gap the code wrongly calls clean). Also standing on its own arithmetic: <b>&gamma; is not an independent gate</b> &mdash; <code>best &minus; stranger &ge; &gamma;</code> &hArr; <code>best &ge; floor + &gamma;</code>, the absolute threshold re-parameterised. The earlier "runner-up ~0.44" figure was an assumption and is falsified either way. If the margin survives re-measurement its role is likely narrow: sibling/cousin confusion only. <b>Founder policy decision:</b> partial enrolments will not be allowed going forward &mdash; every person gets the full pose sweep. This makes count / pose-diversity rules well-defined for everyone and kills the degeneracy where a 1&ndash;2 capture person can never reach a &ge;3 agreement bar. <b>But the mandate and cohesion are a package:</b> mandating full enrolment on today's max-over-captures rule would make every person as vulnerable as mary anne (more poses = more lottery tickets), so the mandate alone would make false-accepts <i>more</i> likely, not less.</td>
     </tr>
   </tbody></table>
   <p class="note">Append a dated row here as the decision moves. This table is the record.</p>
@@ -370,6 +576,11 @@ function gte(a, b){ return a >= b - EPS; }
 function lte(a, b){ return a <= b + EPS; }
 function f2(v){ return v.toFixed(2); }
 function f3(v){ return v.toFixed(3); }
+// f4 is used ONLY for the two raw scores (best, runner-up), because the bench probe
+// reports them to 4 dp and the sliders are stepped to hold them exactly. Every DERIVED
+// number stays at 3 dp — that is all this page has ever quoted, and 4 dp on a value
+// computed from a slider would imply a precision the dials do not have.
+function f4(v){ return v.toFixed(4); }
 
 function evaluate(m){
   var g1  = gte(m.best, m.threshold);
@@ -416,22 +627,30 @@ function evaluate(m){
 }
 
 var PRESETS = {
-  p1:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
+  // p1 — MEASURED on the bench 2026-07-16, not assumed. best 0.4559 (mary anne, the
+  // false-accept), second 0.3178 (Lauren) which sits BELOW the 0.32 floor, so G2c's
+  // numerator clamps from -0.0022 to 0 and reads 0.0000. All three margins PASS.
+  // The previous second:0.44 was an invented figure that this measurement falsified;
+  // see the banner and section 2. NOTE the roster confound in section 3: the other
+  // three people are under-enrolled, so 0.3178 may be suppressed by construction.
+  p1:{best:0.4559, second:0.3178, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
   p2:{best:0.62,  second:0.30, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
   p3:{best:0.90,  second:0.85, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
   p4:{best:0.20,  second:0.17, stranger:0.32, threshold:0.20, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
-  p5:{best:0.456, second:0.44, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:true},
+  // p5 tracks p1 by definition — it IS p1 on a one-person roster — so it carries the
+  // measured scores too. second is inert here (the clamp disables the slider).
+  p5:{best:0.4559, second:0.3178, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:true},
   // The pair. IDENTICAL raw ratio (8/9 = 0.889) — one deserves ACCEPT, one REJECT.
   p6:{best:0.45,  second:0.40, stranger:0.32, threshold:0.40, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false},
   p7:{best:0.90,  second:0.80, stranger:0.32, threshold:0.50, delta:0.05, ratio:0.85, rc:0.75, gamma:0.10, onePerson:false}
 };
 
 var CAPTIONS = {
-  p1:"<b>The real collision, 2026-07-15.</b> A stranger child scored 0.456 against enrolled \"mary anne\" and cleared the 0.40 bar we shipped. All three margins blur her — the bare threshold did not. <b>But her runner-up is NOT yet measured:</b> 0.44 is an assumption, invented for this page. Nobody has pulled her per-person roster scores off the bench, and that readout is the next thing to fetch. Sweep the <b>runner-up</b> slider to find where each verdict flips — and stop at 0.40, where the absolute gap already says RECOGNISE while both ratio rules still say BLUR.",
-  p2:"<b>A clear win.</b> The best match is far above the bar, the runner-up is nowhere near it, and the stranger reference is well behind. Every gate passes under all three margins, so all three recognise. This is what the common case is supposed to look like — the margin should be invisible here, and it is. Note the runner-up at 0.30 sits <b>below the 0.32 floor</b>: floor-correction clamps it to 0.000, which is the honest reading — a runner-up scoring under the stranger band is not a rival, it is noise.",
+  p1:"<b>The real collision, as measured 2026-07-16.</b> A stranger child scored 0.4559 against enrolled \"mary anne\" and cleared the 0.40 bar we shipped. <b>All three margins RECOGNISE her</b> — every one of them fails on the case they were designed for. <b>This page used to say her runner-up was 0.44 and that all three margins blurred her. That was a guess, and the measurement falsified it:</b> her real runner-up is <b>0.3178</b> (Lauren) — <i>on</i> the 0.32 stranger floor, so floor-correction reads 0.0000, the most decisive win available, and she sails through. She had no rival, and a margin only measures rivalry. <b>Read the caveat in the banner, though:</b> Lauren is under-enrolled, and the matcher takes the max over captures, so 0.3178 may be suppressed by construction rather than by nature. Sweep the <b>runner-up</b> slider up to see what a fully-enrolled roster might do to this verdict.",
+  p2:"<b>A clear win.</b> The best match is far above the bar, the runner-up is nowhere near it, and the stranger reference is well behind. Every gate passes under all three margins, so all three recognise. This is what the common case is supposed to look like — the margin should be invisible here, and it is. Note the runner-up at 0.30 sits <b>below the 0.32 floor</b>: floor-correction clamps it to 0.000, which is the honest reading — a runner-up scoring under the stranger band is not a rival, it is noise. <b>Now click back to the measured collision and read Margin C again.</b> It says 0.0000 there too. A genuine match and a stranger child, the same number, from the same rule — this page was demonstrating section 2's argument in its own presets for a month before anybody noticed. That is what \"a margin cannot tell you whether this is any of your people\" looks like on screen.",
   p3:"<b>High scores — the ratio is stricter.</b> The gap is 0.05, so the absolute test passes at δ = 0.05. But the runner-up is at 0.94 of the winner, so the ratio test fails at r = 0.85. The verdicts split: absolute-gap RECOGNISES, both ratio rules BLUR. At high scores a fixed gap is a tiny relative difference, and calling that a clear win is generous. Far above the floor, the raw and floor-corrected ratios nearly agree (0.944 vs 0.914) — floor-correction barely matters up here. It matters down where children score.",
   p4:"<b>Low scores — the absolute gap is stricter.</b> The gap is 0.03, so the absolute test fails at δ = 0.05, while the runner-up sits at exactly 0.85 of the winner, so the raw ratio passes at r = 0.85. The runner-up gates disagree — that is the lesson. <b>All three verdicts still land on BLUR</b>, and honestly so: a best score of 0.20 is below the stranger band of 0.32, so the stranger reference kills it. Three independent gates, and here the third one catches what the raw ratio waved through. <b>Floor-correction catches it too, on its own:</b> with the best match under the floor there is no signal to take a ratio of, so Margin C refuses to answer and blurs — it has the stranger-reference insight built in.",
-  p5:"<b>A family with one child — and this one is sobering.</b> Same collision as the first preset, but the roster has one person, so there is no second place and the runner-up gate cannot fire. The gate that caught her is <b>gone</b> — all three of them, because all three measure against a runner-up that does not exist. At γ = 0.10 she clears the stranger reference too, and she is RECOGNISED — fail-open, on the exact case the margin was built for. Drag <b>γ</b> up to 0.14 and she blurs. Which is right? Nobody has measured it.",
+  p5:"<b>A family with one child.</b> The same measured collision, but the roster has one person, so there is no second place and none of the three runner-up gates can fire — and a gate that cannot fire is skipped, not failed. <b>Notice what that changes: nothing.</b> On the four-person roster the runner-up gates fired and passed her anyway, so removing them leaves the verdict exactly where it was — RECOGNISED, by a different route. That is a small independent proof that the runner-up gate was doing no work on this case. At γ = 0.10 she clears the stranger reference too. Drag <b>γ</b> up to 0.14 and she blurs — but the gate doing that work is <code>best ≥ floor + γ</code>, which is the absolute threshold wearing a different name, not an independent margin. One child is the common case, not the edge case.",
   p6:"<b>The raw ratio punishes children.</b> Suppose this is your own daughter. Children are the model's known weak spot, so she scores 0.45 — close to the 0.32 floor, which is where children live. Her runner-up is 0.40. The raw ratio reads <b>0.889 → REJECT</b>: it blurs her. But measured from the floor, the runner-up earned 0.08 and she earned 0.13 — <b>she earned 63% more than it did</b>, and the floor-corrected ratio reads <b>0.615 → ACCEPT</b>. Same faces, same evidence, opposite answers. The raw ratio blurs her only because it measured from zero, and zero is not where the scale starts. (Whether 0.45 is a match at all is G1 and γ's question, not the runner-up gate's.)",
   p7:"<b>Same raw ratio, different truth.</b> Best 0.90, runner-up 0.80 — and the raw ratio is <b>0.889, the identical number</b> it returned for the preset above, where the scores were 0.45 and 0.40. Two situations that deserve different answers, and the raw ratio cannot tell them apart: it rejects both. Floor-correction can. Up here, well clear of the floor, it reads <b>0.828 → REJECT</b> and agrees the race is too close. Down at 0.45 it read 0.615 and said the winner was clear. <b>That is the whole argument:</b> a rule that returns one number for two different truths is not measuring the thing we care about.",
   custom:"<b>Custom settings.</b> The three verdicts differ only in which runner-up gate they use — the absolute gap (δ), the raw ratio (r), or the floor-corrected ratio (r<sub>c</sub>). Everything else is shared. Load a preset for a worked scenario, or keep sweeping. Try dragging the <b>stranger reference to 0.00</b>: the floor-corrected verdict collapses onto the raw-ratio verdict, because the raw ratio <i>is</i> the floor-corrected ratio with the floor wrongly set to zero. Remember that δ, r, r<sub>c</sub> and γ are placeholders, not measured values."
@@ -462,10 +681,12 @@ function bar(y, h, v, colour, label, key, opts){
      + (opts.dash ? ' stroke-dasharray="4 3"' : '') + '/>';
   // tip cap + value, flipped to stay inside the plot
   s += '<line x1="' + x2 + '" y1="' + (y - 3) + '" x2="' + x2 + '" y2="' + (y + h + 3) + '" stroke="' + colour + '" stroke-width="1.6"/>';
-  var flip = x2 > PR - 46;
+  // the flip margin tracks the label's width: a 4 dp value ("0.4559") is one glyph
+  // wider than the 3 dp the 46 was sized for, and would clip at the right edge.
+  var flip = x2 > PR - (opts.prec === 4 ? 52 : 46);
   s += '<text x="' + (x2 + (flip ? -7 : 7)) + '" y="' + (y + h/2 + 4) + '" class="bval" '
      + 'text-anchor="' + (flip ? 'end' : 'start') + '" fill="' + colour + '">'
-     + (opts.prec === 3 ? f3(v) : f2(v)) + '</text>';
+     + (opts.prec === 4 ? f4(v) : opts.prec === 3 ? f3(v) : f2(v)) + '</text>';
   // generous invisible hit area for hover/focus
   s += '<rect x="' + PL + '" y="' + (y - 4) + '" width="' + PWID + '" height="' + (h + 8) + '" fill="transparent"/>';
   return '<g data-tip="' + key + '" tabindex="0" role="img">' + s + '</g>';
@@ -513,9 +734,11 @@ function buildSVG(m, ev){
   }
   s += '<line x1="' + X(m.best) + '" y1="148" x2="' + X(m.best) + '" y2="262" class="guide" stroke="var(--accent)"/>';
 
+  // stranger stays 2 dp (it is a band, not a probe reading); the two scores show 4 dp,
+  // the precision the bench reports and the sliders are stepped to hold.
   s += bar(72,  13, m.stranger, 'var(--queue)',  'stranger',   'mStranger', {op:0.35, dash:true, prec:2});
-  s += bar(102, 15, m.second,   'var(--async)',  'runner-up',  'mSecond',   {op:0.6, ghost:m.onePerson, prec:3});
-  s += bar(130, 18, m.best,     'var(--accent)', 'best match', 'mBest',     {op:0.9, prec:3});
+  s += bar(102, 15, m.second,   'var(--async)',  'runner-up',  'mSecond',   {op:0.6, ghost:m.onePerson, prec:4});
+  s += bar(130, 18, m.best,     'var(--accent)', 'best match', 'mBest',     {op:0.9, prec:4});
 
   // ---------- SECTION 2 — absolute gap ----------
   // Header row sits at y=200, NOT 212: the δ zone's label rides at y=217 and its
@@ -702,13 +925,13 @@ var current = null;
 var TIPS = {
   // ---- score sliders ----
   best: { title:"Best match — the top roster score", body:
-    "The highest cosine similarity (a 0-to-1 score for how alike two face templates are, where 1 is identical) between the face in the photo and anyone on the roster (the set of people enrolled in the Clicks — myClick's private circles of consenting families — that this photographer can shoot under). This is the score an absolute threshold looks at, and the only score it looks at. On 2026-07-15 a stranger child scored 0.456 here against enrolled \"mary anne\" and was wrongly recognised." },
+    "The highest cosine similarity (a 0-to-1 score for how alike two face templates are, where 1 is identical) between the face in the photo and anyone on the roster (the set of people enrolled in the Clicks — myClick's private circles of consenting families — that this photographer can shoot under). This is the score an absolute threshold looks at, and the only score it looks at. On 2026-07-15 a stranger child scored 0.4559 here against enrolled \"mary anne\" — rendered as 0.456 by the app — and was wrongly recognised. The bench re-measured that exact value on 2026-07-16, so this slider's default is the real event, not a reconstruction of it." },
   second: { title:"Runner-up — the second-best roster score", body:
-    "The second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). It is clamped so it can never exceed the best match — a runner-up that outranked the winner would be the winner. This slider is the whole argument: a genuine match leaves its runner-up far behind, while a false-accept (a stranger wrongly recognised, so not blurred) often has several roster people bunched up near the top." },
+    "The second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). It is clamped so it can never exceed the best match — a runner-up that outranked the winner would be the winner. This slider was built to carry the whole argument: the theory was that a genuine match leaves its runner-up far behind, while a false-accept (a stranger wrongly recognised, so not blurred) has several roster people bunched up near the top. The bench tested that theory on 2026-07-16 and it did not hold. IMG_3260's runner-up came back at 0.3178 — on the stranger floor, not bunched anywhere near the top. The argument that follows is that a stranger on a roster of unrelated people has no close rival, because nobody on that roster is related to her, so her scores look exactly like a genuine match's on the same roster. That argument is not settled, though: the roster she was measured against is under-enrolled except for one person, and since the matcher takes the maximum over a person's captures, an under-enrolled person's score is suppressed by construction. Sweeping this slider upward is a preview of what a complete roster might do." },
   stranger: { title:"Stranger reference — the generic stranger score, and the floor", body:
     "What a face that belongs to nobody typically scores against a roster person. The bench measures this band at roughly 0.32. It is the baseline for \"this means nothing\": if the best match barely beats it, the match is noise. This slider does TWO jobs. First, it is the only margin available on a one-person roster, where there is no runner-up to compare against. Second, it is the FLOOR: cosine similarity (the 0-to-1 score for how alike two face templates are) does not start at zero — 0.32 is the no-information point on this model, so it is where the useful scale actually begins. Margin C measures from here instead of from zero. Drag it to 0.00 and Margin C collapses exactly onto the raw ratio, which is the whole point: the raw ratio IS the floor-corrected ratio with the floor wrongly set to zero. Defaults to the bench-measured 0.32." },
   onePerson: { title:"Roster has only one person", body:
-    "Models a real and common myClick user: a family with one enrolled child. With one person on the roster (the set of enrolled people this photographer can shoot under) there IS no second place, so both runner-up gates have nothing to compare against and cannot fire. A gate that cannot fire is skipped, not failed — failing it would mean this family never gets a photo recognised at all, which is a broken product rather than a safety property. What is left is the absolute threshold and the stranger reference (what a face belonging to nobody typically scores), and that is why gamma exists." },
+    "Models a real and common myClick user: a family with one enrolled child. With one person on the roster (the set of enrolled people this photographer can shoot under) there IS no second place, so all three runner-up gates have nothing to compare against and cannot fire. A gate that cannot fire is skipped, not failed — failing it would mean this family never gets a photo recognised at all, which is a broken product rather than a safety property. What is left is the absolute threshold and the stranger reference (what a face belonging to nobody typically scores), and that is why gamma exists — though rearranging the stranger-reference gate shows it to be best ≥ floor + gamma, which is the absolute threshold under another name, so this family's whole defence is really one number." },
 
   // ---- dials ----
   threshold: { title:"Threshold — the absolute bar", body:
@@ -723,16 +946,16 @@ var TIPS = {
     "How far the best match must beat the stranger reference (what a face belonging to nobody typically scores against a roster person, measured on the bench at about 0.32) before we believe the match means anything. Best minus stranger must be at least γ. This is the ONLY margin that works on a one-person roster, where there is no runner-up to compare against — so for a family with one child, γ is the entire defence. 0.10 is a PLACEHOLDER. Nothing measured it; stack item AI2 must (blocked on HDA permission)." },
 
   // ---- presets ----
-  p1: { title:"Preset — IMG_3260, the collision", body:
-    "Loads the real bench incident of 2026-07-15: a stranger child scored 0.456 against enrolled \"mary anne\", clearing the 0.40 bar we shipped — a false-accept (a stranger wrongly recognised, so left unblurred), the exact error the product exists to prevent. The runner-up (second-best roster score) of 0.44 is an ASSUMPTION, not a measurement: nobody has pulled her per-person roster scores off the bench yet, and that readout is the cheapest next datapoint. Sweep the runner-up slider to find where each verdict flips." },
+  p1: { title:"Preset — IMG_3260, the measured collision", body:
+    "Loads the real bench incident of 2026-07-15 with the per-person scores measured on 2026-07-16: a stranger child scored 0.4559 against enrolled \"mary anne\", clearing the 0.40 bar we shipped — a false-accept (a stranger wrongly recognised, so left unblurred), the exact error the product exists to prevent. Her runner-up (second-best roster score) is 0.3178, which sits ON the roughly 0.32 stranger floor (what a face belonging to nobody typically scores). Earlier versions of this page assumed 0.44 and showed all three margins blurring her; that was a guess and the measurement falsified it. On the real numbers ALL THREE MARGINS RECOGNISE HER — the absolute gap is 0.1381 against a required 0.05, the raw ratio is 0.697 against a permitted 0.85, and the floor-corrected ratio is 0.0000, the most decisive reading the rule can produce. She did not narrowly beat a rival; she had no rival, and a margin only measures rivalry. One caveat, and it matters: only \"mary anne\" has a complete ten-pose enrolment sweep. The other three roster people are under-enrolled legacy captures, and because the matcher takes the maximum over a person's captures, an under-enrolled person cannot spike — so 0.3178 may be suppressed by construction rather than by nature. This measurement is provisional until the roster is complete." },
   p2: { title:"Preset — a genuine match", body:
-    "Best 0.62 against a runner-up (second-best roster score) of 0.30, with the bar at 0.50. Every gate passes under both margin definitions, so both verdicts read RECOGNISE. This is what the ordinary case looks like: one person clearly wins, and the margin never has to intervene. If a margin blurs cases like this one, it is too big." },
+    "Best 0.62 against a runner-up (second-best roster score) of 0.30, with the bar at 0.50. Every gate passes under all three margin definitions, so all three verdicts read RECOGNISE. This is what the ordinary case looks like: one person clearly wins, and the margin never has to intervene. If a margin blurs cases like this one, it is too big. This preset also carries an accidental proof. Its runner-up at 0.30 is below the 0.32 floor (what a face belonging to nobody typically scores), so the floor-corrected margin clamps and reads 0.0000 — and the measured IMG_3260 collision reads 0.0000 too. A genuine match and a stranger child return the identical number from the identical rule, which is exactly the claim that a margin cannot answer \"is this any of my people at all\". The page was demonstrating that in its own presets long before anybody read it that way." },
   p3: { title:"Preset — high scores, the ratio is stricter", body:
     "Best 0.90 against a runner-up (second-best roster score) of 0.85. The gap is 0.05, so the absolute-gap test passes at δ (delta) = 0.05 — but the runner-up sits at 94% of the winner, so the ratio test fails at r = 0.85. The verdicts split. At high scores a fixed absolute distance is a tiny relative difference, and calling that a clear win is generous. Half of the teaching core, with the low-scores preset." },
   p4: { title:"Preset — low scores, the absolute gap is stricter", body:
     "Best 0.20 against a runner-up (second-best roster score) of 0.17. The gap is 0.03, so the absolute-gap test fails at δ (delta) = 0.05 — but the runner-up is at exactly 85% of the winner, so the ratio test passes at r = 0.85. The runner-up gates disagree, which is the lesson. Both final verdicts still read BLUR, correctly: 0.20 is below the stranger band of 0.32, so the stranger-reference gate kills it regardless. Three independent gates, and here the third catches what the ratio waved through." },
   p5: { title:"Preset — family with one child", body:
-    "The same collision as the first preset, but on a one-person roster (the set of enrolled people this photographer can shoot under). There is no second place, so both runner-up gates go dark — they cannot fire, and a gate that cannot fire is skipped, not failed. The gate that caught her is gone. At γ (gamma) = 0.10 she also clears the stranger reference (what a face belonging to nobody typically scores, about 0.32 on the bench), so she is RECOGNISED: fail-open, on the very case the margin was designed for. Drag γ up to 0.14 and she blurs. Nobody has measured which is right." },
+    "The same measured collision as the first preset, but on a one-person roster (the set of enrolled people this photographer can shoot under). There is no second place, so all three runner-up gates go dark — they cannot fire, and a gate that cannot fire is skipped, not failed. Note what that changes: nothing. On the four-person roster the runner-up gates fired and passed her anyway, so removing them leaves the verdict where it was — she is RECOGNISED either way. That is a small independent proof that the runner-up gate was doing no work on this case. At γ (gamma) = 0.10 she also clears the stranger reference (what a face belonging to nobody typically scores, about 0.32 on the bench). Drag γ up to 0.14 and she blurs — but the gate doing that work is best ≥ floor + γ, which is the absolute threshold with a different number on it rather than an independent margin. Nobody has measured whether 0.10 or 0.14 is right." },
 
   p6: { title:"Preset — the raw ratio punishes children", body:
     "Best 0.45 against a runner-up (second-best roster score) of 0.40, with the stranger floor at 0.32 — the score a face belonging to nobody typically reaches, and the point where the useful scale actually begins. Stipulate that this is your own child: children are the model's known weak spot, so they score low, near that floor. The raw ratio reads 0.40 ÷ 0.45 = 0.889 and REJECTS at r = 0.85, blurring her. Measured from the floor, though, the runner-up earned 0.08 of the useful range and she earned 0.13 — the floor-corrected ratio reads 0.615 and ACCEPTS at r_c = 0.75. Identical evidence, opposite answers, and the raw ratio's answer is an artefact of measuring from zero. Pair this with the next preset." },
@@ -741,7 +964,7 @@ var TIPS = {
 
   // ---- break-even ----
   beAbs: { title:"Break-even — absolute gap", body:
-    "The runner-up score (the second-best roster score) at which this face stops being recognised under the absolute-gap margin. It is simply best minus δ (delta, the required gap). Any runner-up ABOVE this number means the race is too close to call and the face blurs; at exactly this number the gap is precisely δ, so it still passes and the face is recognised. For the IMG_3260 collision this frames the open bench question: we do not know whether she has a runner-up that high." },
+    "The runner-up score (the second-best roster score) at which this face stops being recognised under the absolute-gap margin. It is simply best minus δ (delta, the required gap). Any runner-up ABOVE this number means the race is too close to call and the face blurs; at exactly this number the gap is precisely δ, so it still passes and the face is recognised. For the IMG_3260 collision this framed the open bench question — whether she had a runner-up that high — and on 2026-07-16 the bench answered it: she does not. Her measured runner-up is 0.3178, far below every break-even on this row, so no runner-up margin catches her. The answer is provisional, though, because the roster she was measured against is under-enrolled everywhere except \"mary anne\", and the matcher takes the maximum over a person's captures — so a complete roster could push that runner-up up into these numbers after all." },
   beRat: { title:"Break-even — raw ratio", body:
     "The runner-up score (the second-best roster score) at which this face stops being recognised under the raw-ratio margin. It is best multiplied by r (the largest share of the winner the runner-up may reach). Any runner-up ABOVE this number blurs the face; at exactly this number the ratio is precisely r, so it still passes. Note it moves with the best score — that proportionality is the whole difference from the absolute gap, whose break-even sits a fixed distance below the best score no matter what." },
   beFc: { title:"Break-even — floor-corrected ratio", body:
@@ -769,9 +992,9 @@ var TIPS = {
 
   // ---- marks ----
   mBest: { title:"Best match — the top roster score", body:
-    "The gold bar: the highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Its tip is the number every gate is measured from — the threshold compares against it, both runner-up margins measure back from it, and the stranger reference subtracts from it. Drawn thickest and most solid because it is the anchor of the whole picture." },
+    "The gold bar: the highest cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Its tip is the number every gate is measured from — the threshold compares against it, all three runner-up margins measure back from it, and the stranger reference subtracts from it. Drawn thickest and most solid because it is the anchor of the whole picture. One thing this bar hides: the matcher takes the MAXIMUM over a person's enrolled captures, so this single number is the best of ten for \"mary anne\" — and only two of those ten cleared the bar. A bar this tall can be one lucky capture, which is what issue #282 (cohesion) is for." },
   mSecond: { title:"Runner-up — the second-best roster score", body:
-    "The blue bar: the second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster (the enrolled people this photographer can shoot under). It can never pass the gold best-match bar. How close it creeps to gold is the entire question this page asks — and the three candidate margins measure that closeness in three different ways: one by subtraction, one by proportion measured from zero, and one by proportion measured from the stranger floor (the roughly 0.32 a face belonging to nobody typically scores). On a one-person roster this bar is replaced by a dashed empty outline, because there is no second place." },
+    "The blue bar: the second-highest cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster (the enrolled people this photographer can shoot under). It can never pass the gold best-match bar. How close it creeps to gold is the entire question this page asks — and the three candidate margins measure that closeness in three different ways: one by subtraction, one by proportion measured from zero, and one by proportion measured from the stranger floor (the roughly 0.32 a face belonging to nobody typically scores). On the measured IMG_3260 collision it does not creep at all: it sits at 0.3178, on the floor, which is why none of the three margins catch her — though the roster she was measured against was under-enrolled, so a complete one might yet push this bar up. On a one-person roster this bar is replaced by a dashed empty outline, because there is no second place." },
   mStranger: { title:"Stranger reference — the generic stranger score", body:
     "The violet bar, drawn quietly and dashed because it is a reference line rather than a measurement of this particular face. It is what a face belonging to nobody typically scores against a roster person — the bench measures that band at about 0.32. If the gold best-match bar barely clears it, the match means nothing. On a one-person roster, where there is no runner-up, this is the only margin left." },
   mThreshold: { title:"Threshold — the absolute bar", body:
@@ -781,7 +1004,7 @@ var TIPS = {
   gapMark: { title:"Where the runner-up actually sits", body:
     "The blue mark: the runner-up (the second-best roster score) plotted on the same axis as the δ zone above it, so you can see at a glance whether it has landed inside the forbidden band. Inside the band means too close to call, so the face blurs; outside means the best match is a clear enough winner for this gate. The dashed guide line ties it back up to the blue runner-up bar in section 1." },
   gapBracket: { title:"The measured gap", body:
-    "The bracket spans the actual distance between the runner-up (the second-best roster score) and the best match: best minus second. Compare it against δ (delta, the gap this margin requires). Note how small the gap looks on the real IMG_3260 collision — 0.016, barely a few pixels wide — which is exactly the point: the two faces scored almost identically, so calling either of them a winner is a coin flip, and a coin flip must fail closed." },
+    "The bracket spans the actual distance between the runner-up (the second-best roster score) and the best match: best minus second. Compare it against δ (delta, the gap this margin requires). On the real IMG_3260 collision this bracket is WIDE — 0.1381, nearly three times the required 0.05 — and that width is the finding. This page originally predicted a gap of 0.016 here, on an assumed runner-up of 0.44, and read it as two faces scoring almost identically: a coin flip, which must fail closed. The measurement said the opposite. Her runner-up sits on the stranger floor (the roughly 0.32 a face belonging to nobody scores), so the winner has the field entirely to itself and the absolute gap waves her straight through. A wide gap is not evidence of a real match — it is what a roster of unrelated people looks like. Though note the confound: the other roster people are under-enrolled, and the matcher takes the maximum over a person's captures, so part of this width may be an artifact of runner-up scores that were never given a fair chance to compete." },
   ratBar: { title:"The proportion bar — the runner-up's share of the winner", body:
     "The whole bar is the best match, treated as 100%. The blue fill is the runner-up (the second-best roster score) as a share of it: second divided by best. This is the ratio test's natural coordinate system — it deliberately throws away the absolute scores and asks only how far behind second place is, proportionally. A short fill means a clear win; a fill that stretches nearly the whole bar means two roster people scored almost the same, which is not recognition, it is a guess." },
   ratLine: { title:"The r line — the runner-up must not reach it", body:
@@ -800,7 +1023,7 @@ var TIPS = {
   legBest: { title:"Gold — the best match", body:
     "The top cosine similarity (a 0-to-1 score for how alike two face templates are) between this face and anyone on the roster (the enrolled people this photographer can shoot under). Colour only reinforces the label: the gold bar is also the thickest, is always the longest of the three, and is labelled \"best match\", so the chart still reads with no colour at all." },
   legSecond: { title:"Blue — the runner-up", body:
-    "The second-best cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster. Both candidate margins are definitions of how far behind this has to be. Colour only reinforces the label — the bar is labelled \"runner-up\" and always sits between the stranger reference and the best match, so the meaning survives in greyscale." },
+    "The second-best cosine similarity (a 0-to-1 score for how alike two face templates are) on the roster. All three candidate margins are definitions of how far behind this has to be. The bench measurement of 2026-07-16 found that on the roster it probed, this bar sits on the stranger floor (the roughly 0.32 a face belonging to nobody scores) — which is where it would also sit for a genuine match on a roster of unrelated people, so none of the three margins can tell those two cases apart. That finding is provisional: the roster was under-enrolled except for one person, and the matcher takes the maximum over a person's captures, so these runner-up scores may be suppressed by construction. Colour only reinforces the label — the bar is labelled \"runner-up\" and always sits between the stranger reference and the best match, so the meaning survives in greyscale." },
   legStranger: { title:"Violet — the stranger reference, which is also the floor", body:
     "What a face belonging to nobody typically scores against a roster person; the bench measures that band at roughly 0.32. Drawn quietly and dashed because it is a reference rather than a measurement of this face. Violet marks it wherever it appears, and it appears in three places, because it does three jobs. It is the only margin that works on a one-person roster, where there is no runner-up to compare against. It is the γ (gamma) gate's yardstick. And it is the FLOOR — the real zero of the cosine-similarity scale (the 0-to-1 measure of how alike two face templates are), the point below which a score carries no information — which is what Margin C measures from and what the raw ratio ignores. Same violet, one meaning: this is where nothing starts." },
   legRec: { title:"Green — RECOGNISE (the face is kept)", body:
@@ -911,8 +1134,8 @@ function draw(){
   var m = readModel(), ev = evaluate(m);
 
   // slider readouts
-  document.getElementById('bestVal').textContent     = f3(m.best);
-  document.getElementById('secondVal').textContent   = m.onePerson ? 'N/A' : f3(m.second);
+  document.getElementById('bestVal').textContent     = f4(m.best);
+  document.getElementById('secondVal').textContent   = m.onePerson ? 'N/A' : f4(m.second);
   document.getElementById('strangerVal').textContent = f2(m.stranger);
   document.getElementById('thresholdVal').textContent= f2(m.threshold);
   document.getElementById('deltaVal').textContent    = f2(m.delta);
@@ -945,12 +1168,16 @@ function draw(){
     } else {
       beFcEl.className = 'v'; beFcEl.textContent = f3(Math.max(0, ev.beFc));
     }
-    beLead.innerHTML = 'At best ' + f3(m.best) + ', <b>this face is only caught if its runner-up scores above:</b>';
-    var worst = Math.max(0, ev.beAbs, ev.beRat);
-    if(!ev.fcNoSignal){ worst = Math.max(worst, ev.beFc); }
+    beLead.innerHTML = 'At best ' + f4(m.best) + ', <b>this face is only caught if its runner-up scores above:</b>';
+    // The page used to pose this as an open question, and its own prediction came true:
+    // "if her second-best is well below these, no runner-up margin catches her."
+    // The 2026-07-16 probe measured 0.3178 — below all three. Answered, not open.
     beNote.innerHTML = 'Anything above these blurs; landing exactly on one still recognises. '
-      + 'For IMG_3260 this is the open bench question — <b>if her second-best score is well below '
-      + f3(worst) + ', no runner-up margin catches her</b>, and the fix has to come from the threshold and the stranger reference instead.';
+      + 'This page posed IMG_3260’s runner-up as the open bench question, and predicted that if it '
+      + 'came in well below these numbers, no runner-up margin would catch her. '
+      + '<b>On 2026-07-16 it was measured at 0.3178</b> — below all three. The prediction held and '
+      + 'the margin lost. (Provisionally: her roster is under-enrolled, so that score may be '
+      + 'suppressed — see the banner.)';
   }
 
   // gates
@@ -1010,7 +1237,11 @@ Object.keys(PRESETS).forEach(function(k){
   document.getElementById(k).addEventListener('click', function(){ loadPreset(k); });
 });
 
-draw();
+// Land on the MEASURED collision rather than a neutral custom state. The page's
+// headline is that all three margins recognise her, and the reader should see the
+// three verdict badges saying so without having to click anything. The static markup
+// above already carries p1's values, so this is a no-op re-assert, not a jump.
+loadPreset('p1');
 </script>
 </body>
 </html>
