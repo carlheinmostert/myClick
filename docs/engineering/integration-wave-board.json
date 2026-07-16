@@ -1467,7 +1467,8 @@
             {
               "id": "AF-T2",
               "text": "Pinch the Stream grid to 3-across then 4-across with videos on screen — videos autoplay at every level; at most 2 play at once, the rest stay posters (intended) [AF56]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1847 — Carl 2026-07-16"
             },
             {
               "id": "AF-T3",
@@ -1627,7 +1628,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "35c60f98",
+      "tip": "6954797f",
       "deviceBuild": null
     }
   ],
