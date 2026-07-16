@@ -1541,6 +1541,11 @@
               "text": "Tap a photo with NO white border — the border appears INSTANTLY (no pause) and the photo does NOT open. Tap another — the border moves. Tap the bordered one again — the border goes, nothing selected, nothing opens. Double-tap any photo — it opens. Tap ten photos fast — every tap lands instantly, none open. [AF58]",
               "status": "Pending",
               "notes": "build 1849"
+            },
+            {
+              "id": "AF-T15",
+              "text": "Stream at 2-across: unheart BOTH photos in a row — the spine mark beside that row goes BLACK. Unheart only ONE of two — it drops to a visibly dimmer red (~a third down), not gone. Pinch 2 -> 3 -> 4 — the number of marks DROPS each step, re-flowing to match the rows on screen. [AF59]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1641,7 +1646,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6587d475",
+      "tip": "b85657c5",
       "deviceBuild": null
     }
   ],
