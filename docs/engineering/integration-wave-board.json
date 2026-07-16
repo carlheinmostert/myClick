@@ -1540,6 +1540,11 @@
               "id": "/Users/chm/dev/myclick-polish-light-table/AF-T3ending",
               "text": "",
               "status": "build 1849 — AF57 loop fix; retest"
+            },
+            {
+              "id": "AF-T14",
+              "text": "Tap a photo with NO white border — the border appears INSTANTLY (no pause) and the photo does NOT open. Tap another — the border moves. Tap the bordered one again — the border goes, nothing selected, nothing opens. Double-tap any photo — it opens. Tap ten photos fast — every tap lands instantly, none open. [AF58]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1640,7 +1645,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a6fa9d79",
+      "tip": "ad803f4b",
       "deviceBuild": null
     }
   ],
