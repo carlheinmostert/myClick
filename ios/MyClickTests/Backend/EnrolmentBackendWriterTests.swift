@@ -26,7 +26,14 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         /// The display name now crosses as BASE64 CIPHERTEXT (E2EE at rest, migration 0020), never
         /// plaintext — the test asserts the param is not the plaintext name and decrypts back to it.
         struct CreateCall: Equatable { let id: UUID; let displayNameCiphertextBase64: String; let isSelf: Bool; let ageBandCiphertextBase64: String? }
-        struct UpdateCall: Equatable { let personID: UUID; let displayNameCiphertextBase64: String }
+        /// #813 — the update seam now also carries the STRUCTURED name (migration 0079). Recorded here so a
+        /// test can assert a rename sends the first name + surname as ciphertext, never plaintext.
+        struct UpdateCall: Equatable {
+            let personID: UUID
+            let displayNameCiphertextBase64: String
+            var firstNameCiphertextBase64: String? = nil
+            var surnameCiphertextBase64: String? = nil
+        }
         private(set) var calls: [CreateCall] = []
         /// Records every name sync (the `update_person` seam), so a test can assert a rename reaches
         /// the backend as CIPHERTEXT. Primable to throw (fail-soft path).
@@ -39,15 +46,20 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         var reenrollErrorToThrow: Error?
 
         @discardableResult
-        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID {
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?,
+                          firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             calls.append(CreateCall(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64))
             return id   // idempotent RPC: the returned id is always the client-supplied id.
         }
 
-        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String,
+                               firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws {
             if let updateErrorToThrow { throw updateErrorToThrow }
-            updateCalls.append(UpdateCall(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64))
+            updateCalls.append(UpdateCall(personID: personID,
+                                          displayNameCiphertextBase64: displayNameCiphertextBase64,
+                                          firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                          surnameCiphertextBase64: surnameCiphertextBase64))
         }
 
         func reenroll(personID: UUID) async throws {
@@ -101,6 +113,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             let clickID: UUID
             let groupKeyVersionID: UUID
             let embeddingCount: Int
+            /// #813 — the STRUCTURED name captured at the family (migration 0079), recorded so a test can
+            /// assert the enrol sends first name + surname as ciphertext. Defaulted so existing
+            /// construction sites in the tests keep compiling.
+            var firstNameCiphertextBase64: String? = nil
+            var surnameCiphertextBase64: String? = nil
         }
         private let api: StatefulKeyDistributionApi
         private(set) var calls: [EnrolCall] = []
@@ -119,7 +136,9 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             embeddings: [EnrolEmbedding],
             vaultWrappedContentKeyBase64: String,
             groupWrappedContentKeyBase64: String,
-            modelVersion: String
+            modelVersion: String,
+            firstNameCiphertextBase64: String?,
+            surnameCiphertextBase64: String?
         ) async throws -> UUID {
             // Atomic: a throw applies NOTHING (the all-or-nothing transaction, modelled).
             if let errorToThrow { throw errorToThrow }
@@ -127,7 +146,9 @@ final class EnrolmentBackendWriterTests: XCTestCase {
                 id: id, displayNameCiphertextBase64: displayNameCiphertextBase64,
                 ageBandCiphertextBase64: ageBandCiphertextBase64, isSelf: isSelf,
                 clickID: clickID, groupKeyVersionID: groupKeyVersionID,
-                embeddingCount: embeddings.count))
+                embeddingCount: embeddings.count,
+                firstNameCiphertextBase64: firstNameCiphertextBase64,
+                surnameCiphertextBase64: surnameCiphertextBase64))
             // Apply the same effect the real RPC has on the DB, so the round-trip works:
             for e in embeddings {
                 _ = try await api.storeEmbedding(
@@ -776,8 +797,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             private(set) var succeededUpdates: [UUID] = []
             init(failForPersonID: UUID) { self.failForPersonID = failForPersonID }
             @discardableResult
-            func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
-            func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
+            func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?,
+                              firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws -> UUID { id }
+            func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String,
+                                   firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws {
                 if personID == failForPersonID { throw OptInFailed() }   // first person's store throws
                 succeededUpdates.append(personID)
             }
@@ -827,8 +850,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         private(set) var reenrollCalls: [UUID] = []
         init(api: StatefulKeyDistributionApi) { self.api = api }
         @discardableResult
-        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
-        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {}
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?,
+                          firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws -> UUID { id }
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String,
+                               firstNameCiphertextBase64: String?, surnameCiphertextBase64: String?) async throws {}
         func reenroll(personID: UUID) async throws {
             reenrollCalls.append(personID)
             api.clearEmbeddings(personID: personID)   // the server clears the rows the re-store refills

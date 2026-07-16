@@ -92,11 +92,26 @@ final class ApiClient {
     /// Idempotent on `id` (migration 0013 — the phone owns the person id): first call creates,
     /// a guardian retry is a no-op, and the returned id always equals the passed `id`, so the
     /// enrolment write is resumable and a retry never mints a duplicate person.
+    ///
+    /// #813 — `firstNameCiphertextBase64` / `surnameCiphertextBase64` (migration 0079) carry the
+    /// STRUCTURED name, each sealed under the SAME content key as the display name. Both default to `nil`,
+    /// so existing call sites are unaffected and the row simply carries no structured name yet. The
+    /// surname is optional by design.
     @discardableResult
-    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) async throws -> UUID {
+    func createPerson(id: UUID,
+                      displayNameCiphertextBase64: String,
+                      isSelf: Bool = false,
+                      ageBandCiphertextBase64: String? = nil,
+                      firstNameCiphertextBase64: String? = nil,
+                      surnameCiphertextBase64: String? = nil) async throws -> UUID {
         try await callReturning(
             "create_person",
-            params: CreatePersonParams(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64)
+            params: CreatePersonParams(id: id,
+                                       displayNameCiphertextBase64: displayNameCiphertextBase64,
+                                       isSelf: isSelf,
+                                       ageBandCiphertextBase64: ageBandCiphertextBase64,
+                                       firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                       surnameCiphertextBase64: surnameCiphertextBase64)
         )
     }
 
@@ -115,6 +130,13 @@ final class ApiClient {
     /// always equals `id`. Auth-gated server-side (caller must be the person's guardian AND an admin
     /// of the target Click). E2EE/server-blind: name + age + templates are sealed ciphertext, the
     /// content key crosses only as the two wraps. The client computes ALL crypto in memory first.
+    ///
+    /// #813 — this is the FAMILY CAPTURE POINT for the structured name (migration 0079):
+    /// `firstNameCiphertextBase64` / `surnameCiphertextBase64` are sealed under the SAME content key, at
+    /// the SAME instant, as the templates + display name + age band, so the audience is identical. Every
+    /// Click the child later joins INHERITS this one person row and never re-captures. Both default to
+    /// `nil` (the surname is optional); on a server-side RESUME a `nil` is coalesced, never replaced, so a
+    /// biometrics-only re-sync can't wipe a captured surname.
     @discardableResult
     func enrolPerson(
         id: UUID,
@@ -126,7 +148,9 @@ final class ApiClient {
         embeddings: [EnrolEmbedding],
         vaultWrappedContentKeyBase64: String,
         groupWrappedContentKeyBase64: String,
-        modelVersion: String
+        modelVersion: String,
+        firstNameCiphertextBase64: String? = nil,
+        surnameCiphertextBase64: String? = nil
     ) async throws -> UUID {
         try await callReturning(
             "enrol_person",
@@ -140,7 +164,9 @@ final class ApiClient {
                 embeddings: embeddings,
                 vaultWrappedContentKeyBase64: vaultWrappedContentKeyBase64,
                 groupWrappedContentKeyBase64: groupWrappedContentKeyBase64,
-                modelVersion: modelVersion))
+                modelVersion: modelVersion,
+                firstNameCiphertextBase64: firstNameCiphertextBase64,
+                surnameCiphertextBase64: surnameCiphertextBase64))
     }
 
     // MARK: - Family 3: Click and membership (data-model.md §7.4)
@@ -170,10 +196,23 @@ final class ApiClient {
 
     /// Set the caller's OWN display name as BASE64 CIPHERTEXT (sealed under the account vault key).
     /// Self-scoped server-side; the server stores only ciphertext. A plaintext name is NEVER sent.
-    func setMyDisplayName(nameCiphertextBase64: String) async throws {
+    ///
+    /// #813 — `firstNameCiphertextBase64` / `surnameCiphertextBase64` (migration 0079) carry the account
+    /// holder's STRUCTURED name, sealed under the SAME vault key. Both default to `nil`, which the RPC's
+    /// partial-update convention reads as "leave unchanged" — so an existing 1-arg caller can never wipe a
+    /// structured name a newer surface captured.
+    ///
+    /// NOTE the audience: the vault key is the SELF/cross-device view, NOT readable by a Click admin. The
+    /// admin-visible member name is `setMemberName` (group-key sealed, migration 0027), which #813 leaves
+    /// as a single blob — restructuring it belongs to the school admin-match slices (#818/#819).
+    func setMyDisplayName(nameCiphertextBase64: String,
+                          firstNameCiphertextBase64: String? = nil,
+                          surnameCiphertextBase64: String? = nil) async throws {
         try await callVoid(
             "set_my_display_name",
-            params: SetMyDisplayNameParams(nameCiphertextBase64: nameCiphertextBase64))
+            params: SetMyDisplayNameParams(nameCiphertextBase64: nameCiphertextBase64,
+                                           firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                           surnameCiphertextBase64: surnameCiphertextBase64))
     }
 
     /// Set the caller's OWN member name in a Click as BASE64 CIPHERTEXT (sealed under the Click group
@@ -441,13 +480,28 @@ final class ApiClient {
 
     // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
 
-    /// Edit a person's display name and/or age band, both as BASE64 CIPHERTEXT (sealed under the
-    /// person's content key, migrations 0020 + 0025). Guardian-gated. `nil` args leave the
-    /// corresponding field unchanged; a plaintext name or age band is NEVER sent.
-    func updatePerson(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) async throws {
+    /// Edit a person's display name and/or age band and/or (#813) STRUCTURED first name + surname, all as
+    /// BASE64 CIPHERTEXT (sealed under the person's content key, migrations 0020 + 0025 + 0079).
+    /// Guardian-gated. `nil` args leave the corresponding field unchanged; a plaintext name or age band is
+    /// NEVER sent.
+    ///
+    /// #813 — this is the PROPAGATION seam. A guardian filling or correcting a surname on the FAMILY record
+    /// calls this; because there is exactly ONE person row and every inheriting Click reads THAT row, the
+    /// edit is immediately what every school / peer Click reads. Nothing fans out; nothing can drift. It is
+    /// also the structured-name BACKFILL write — the client seals first + surname from its LOCAL roster (the
+    /// server never ships a plaintext name down) and writes them here.
+    func updatePerson(personID: UUID,
+                      displayNameCiphertextBase64: String? = nil,
+                      ageBandCiphertextBase64: String? = nil,
+                      firstNameCiphertextBase64: String? = nil,
+                      surnameCiphertextBase64: String? = nil) async throws {
         try await callVoid(
             "update_person",
-            params: UpdatePersonParams(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBandCiphertextBase64: ageBandCiphertextBase64)
+            params: UpdatePersonParams(personID: personID,
+                                       displayNameCiphertextBase64: displayNameCiphertextBase64,
+                                       ageBandCiphertextBase64: ageBandCiphertextBase64,
+                                       firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                       surnameCiphertextBase64: surnameCiphertextBase64)
         )
     }
 

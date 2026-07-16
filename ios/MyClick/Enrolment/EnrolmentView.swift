@@ -131,8 +131,11 @@ struct EnrolmentView: View {
          addingNewLook: Bool = false,
          sidecars: CaptureSidecarStoring? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
+        // #813 — carry the person's existing SURNAME into the recapture. `finishedPerson()` rebuilds the whole
+        // `EnrolledPerson` and the roster replaces the record in place, so starting with an empty surname
+        // field would silently drop a surname the family had already captured.
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
-                               sidecars: sidecars)
+                               surname: person.surname, sidecars: sidecars)
         if let targetingPose {
             // SINGLE-LOOK redo (a card pose-tile tap): seed the scoped set complete + preserve everything
             // else, then drop+hunt just this look. Reuses the review-grid single-slot machinery — no whole-set

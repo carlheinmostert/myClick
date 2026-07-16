@@ -6,7 +6,22 @@ import Foundation
 /// already implements all three, so the conformance adds nothing.
 protocol DisplayNameWriteApi: Sendable {
     /// Set the caller's own display name (sealed under the vault key, base64) — the SELF path.
-    func setMyDisplayName(nameCiphertextBase64: String) async throws
+    ///
+    /// #813 — the trailing structured params (migration 0079) carry the account holder's first name +
+    /// surname, sealed under the SAME vault key. They are spelled out here rather than left to
+    /// `ApiClient`'s default arguments: a protocol witness must match the FULL parameter list, and a
+    /// default argument does NOT satisfy a shorter requirement.
+    ///
+    /// Callers pass `nil` today, deliberately. The PERSON (the child) is the entity #813 captures — that
+    /// is the family-roster story. The ACCOUNT holder's structured name has no capture surface yet: the
+    /// "Your name" field is one free-text box, and splitting it into first + surname would mean GUESSING
+    /// where a person's surname starts, which we will not do to someone's own name. A dedicated
+    /// first/surname Settings field belongs with the school admin-match work (#818/#819), which is what
+    /// actually needs it. The RPC reads `nil` as "leave unchanged", so passing it can never wipe a value
+    /// that surface later sets.
+    func setMyDisplayName(nameCiphertextBase64: String,
+                          firstNameCiphertextBase64: String?,
+                          surnameCiphertextBase64: String?) async throws
     /// Set the caller's own member name in a Click (sealed under that group key, base64) — the
     /// CO-MEMBER path; called per active-member Click so the member list updates.
     func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws
@@ -94,7 +109,11 @@ final class ProfileNameModel: ObservableObject {
         // 2. SELF write (fail-loud) — seal under the vault key, store via set_my_display_name.
         do {
             let selfCiphertext = try sealer.sealOwnDisplayName(trimmed)
-            try await api.setMyDisplayName(nameCiphertextBase64: selfCiphertext.base64EncodedString())
+            // #813 — nil structured name: the account holder has no first/surname capture surface yet, and
+            // nil means "leave unchanged" server-side (see `DisplayNameWriteApi.setMyDisplayName`).
+            try await api.setMyDisplayName(nameCiphertextBase64: selfCiphertext.base64EncodedString(),
+                                           firstNameCiphertextBase64: nil,
+                                           surnameCiphertextBase64: nil)
             saveFailure = nil
         } catch {
             // Fail-loud: the self write is the cross-device record. The local name is already stored,
@@ -153,7 +172,10 @@ final class ProfileNameModel: ObservableObject {
         persistLocal(name, accountID)
         // SELF write (fail-soft) — must never block sign-in; local store is the source for reconcile.
         guard let selfCiphertext = try? sealer.sealOwnDisplayName(name) else { return }
-        try? await api.setMyDisplayName(nameCiphertextBase64: selfCiphertext.base64EncodedString())
+        // #813 — nil structured name (no account-holder capture surface yet; nil = leave unchanged).
+        try? await api.setMyDisplayName(nameCiphertextBase64: selfCiphertext.base64EncodedString(),
+                                        firstNameCiphertextBase64: nil,
+                                        surnameCiphertextBase64: nil)
     }
 
     /// Launch-time (and post-admission) reconcile of the account's member name across every Click it
