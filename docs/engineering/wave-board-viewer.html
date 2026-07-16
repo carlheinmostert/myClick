@@ -1648,9 +1648,9 @@
           "tests": [],
           "stack": {
             "count": 29,
-            "building": 24
+            "building": 5
           },
-          "notes": "Build 1837 on iPhone CHM; tip ccf1d44f pushed, NOT merged to integ. 1837 review walkthrough COMPLETE (T1-T13): only FAIL was autoplay (T13), now root-caused as AF55. IN FLIGHT: AF55 autoplay zone/chrome decoupling + AF56 autoplay at all grid levels (keep maxConcurrent=2). Base is 5 commits stale vs integ (AI3/AI4 + PR #811); merges clean; Carl's call 2026-07-16 = carry on, sync later. Salvage checked: af/autoplay-zone had no commits, nothing lost. OPEN after autoplay: AF48 spine mark, AF49 count badge, AF50 pills, AF51 glaze blur, AF52 bean drag.",
+          "notes": "Build 1837 on iPhone CHM; tip ccf1d44f pushed, NOT merged to integ. Base 5 commits stale vs integ (AI3/AI4 + PR #811), merges clean; Carl 2026-07-16: carry on, sync later. AUTONOMOUS ROUND IN FLIGHT (Carl stepped out, authorised autoplay + polish batch; NO merge-to-integ, NO install - both still need his explicit go). 3 parallel agents on disjoint file domains: (A) AF55+AF56 autoplay zone/chrome decouple + all-grid-levels, keep maxConcurrent=2 - in main worktree, StreamGridView/StreamViewModel/StreamAutoplayPolicy. (B) AF50+AF51 pill widths + real STREAMS blur - worktree myclick-af-band, branch af/band-polish, PublishBandRack only. (C) AF52 bean drag @GestureState - worktree myclick-af-bean, branch af/bean-drag, RingNavShell only. HELD until A lands (file conflict on StreamViewModel/StreamView): AF48 spine mark balloon + AF49 per-Click count badge - these two also conflict with each other, so run as ONE agent. Side branches build NOTHING; consolidated build runs centrally in main worktree after merge. Salvage checked: af/autoplay-zone had no commits.",
           "onDeviceBuild": "Not merged",
           "build": "1837",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_polish-light-table.md"
@@ -1744,7 +1744,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "97e16cfb",
+      "tip": "cb61881e",
       "deviceBuild": null
     }
   ],
