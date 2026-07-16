@@ -32,6 +32,11 @@ struct PublishBandRack: View {
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
+    /// AF47 — GLAZE the STREAMS backdrop while the Light Table floating toolbar is EXPANDED at any menu level, to
+    /// cut UI noise behind/below the open toolbar; restored to normal on collapse. The host (`LightTableView`)
+    /// derives this from the toolbar's branch open/close and passes it in — the scrim is a plain dim over this
+    /// SwiftUI band (never `glassEffect`, which cannot sample the panel), added as a shape-matched overlay below.
+    var dimmed: Bool = false
 
     @State private var failureDragOffset: CGFloat = 0
     @State private var gateDragOffset: CGFloat = 0
@@ -44,12 +49,14 @@ struct PublishBandRack: View {
          frame: LightTableFrame?,
          bandHeight: CGFloat,
          frameLookup: @escaping (UUID) -> LightTableFrame? = { _ in nil },
-         thumbnail: @escaping (UUID) -> CGImage?) {
+         thumbnail: @escaping (UUID) -> CGImage?,
+         dimmed: Bool = false) {
         self.model = model
         self.frame = frame
         self.bandHeight = bandHeight
         self.frameLookup = frameLookup
         self.thumbnail = thumbnail
+        self.dimmed = dimmed
     }
 
     var body: some View {
@@ -113,6 +120,20 @@ struct PublishBandRack: View {
                                        bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous)
         )
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
+        // AF47 — the TOOLBAR-EXPANDED GLAZE. When the Light Table floating toolbar opens a menu (any level), the
+        // STREAMS backdrop dims so the open toolbar reads clearly and the ambient Matrix rain / chips recede.
+        // A PLAIN dim scrim, deliberately NOT `glassEffect`: the effect would sample THIS band's own near-black
+        // `Palette.bg` (the caveat — glass can't see the toolbar floating above it in a separate overlay), so a
+        // shape-matched black wash is both correct and predictable here. Purely visual (`allowsHitTesting(false)`)
+        // so the band's arm/flick gestures and the toolbar's own dismiss scrim keep working beneath it; faded in/out
+        // on `dimmed` so it tracks the toolbar open/collapse. Opacity is a first-cut feel constant (device-tunable).
+        .overlay {
+            UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
+                                   bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous)
+                .fill(Color.black.opacity(dimmed ? 0.5 : 0))
+                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 0.2), value: dimmed)
+        }
         // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
         // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
         // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
@@ -486,7 +507,10 @@ private struct StreamChip: View {
     // MARK: lens section (B) — name + count + eye; glass when this lens is active
 
     private var lensSection: some View {
-        HStack(spacing: 6) {
+        // AF46 — spacing tightened (6 → 5) so the name · count · face · eye group packs closer, shaving
+        // width off every pill after AF28 widened it with the face glyph + count. Combined with the trailing
+        // padding + LIVE-width tightening below, pills get narrow enough to reliably PAIR two-across again.
+        HStack(spacing: 5) {
             Text(laneName)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
@@ -498,7 +522,7 @@ private struct StreamChip: View {
                 // face glyph draws in the current foreground colour, so it inherits the same tint automatically.
                 // (f3be5f20's two-section rewrite stripped this to a plain grey Text; this puts the number +
                 // face mark back — the prior-art layout, glyph BESIDE the number.)
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {   // AF46 — glyph hugs the count (3 → 2) to trim pill width
                     Text("· \(coverage)")
                         .font(.system(size: 12, weight: .semibold))
                     IconFaceGlyph()
@@ -512,7 +536,10 @@ private struct StreamChip: View {
                 .opacity(state.showsEyeGlyph ? 1 : 0)
         }
         .foregroundStyle(state.lensActive ? Color.white : StreamingTheme.Palette.inkFaint)
-        .padding(.horizontal, 12)
+        // AF46 — asymmetric inset (was `.horizontal, 12`): the TRAILING gap after the face glyph / eye was the
+        // main slack that stopped pills pairing, so it drops to 8 while the leading name breathing stays ~10.
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
         .frame(maxHeight: .infinity)
         .background { lensSectionBackground }
         .contentShape(Rectangle())
@@ -599,8 +626,12 @@ private struct StreamChip: View {
                 .tracking(1.0)
         }
         .foregroundStyle(state.armed ? Color.white : StreamingTheme.Palette.inkFaint)
-        // 1/3 of the chip: half the lens section's natural width (never narrower than a comfortable target).
-        .frame(width: max(52, lensSectionWidth / 2))
+        // ~1/3 of the chip. AF46 — was strictly HALF the lens (`lensSectionWidth / 2`), which meant the "· N"
+        // + face glyph AF28 added to the lens ALSO inflated the LIVE section, so pills ballooned past the
+        // two-across pairing width. The LIVE content ("● LIVE") is fixed and does not need to grow with the
+        // lens, so it now tracks 0.44 of the lens (still visually ~1/3 of the whole chip) with a 50pt floor —
+        // trimming the trailing slack the task called out while keeping a comfortable tap target.
+        .frame(width: max(50, lensSectionWidth * 0.44))
         .frame(maxHeight: .infinity)
         .background(state.liveSectionFill == .liveRed ? Self.liveRed : Self.neutralFill)
         .contentShape(Rectangle())
