@@ -148,9 +148,35 @@ final class ApiClient {
     /// Mint a Click, the creator's admin membership, and the first group-key version.
     /// Returns the Click id. The name arrives as BASE64 CIPHERTEXT (sealed under the Click's group
     /// key client-side, migration 0023); the server stores only ciphertext, never a readable name.
+    ///
+    /// `purposes` is the Click's IMMUTABLE purpose set (migration 0078 / slice 812): written once,
+    /// here, in the same transaction as the Click — there is no mutate path, so this is the ONLY
+    /// moment a Click can ever acquire a purpose. Defaults to EMPTY, which is the norm today (the
+    /// family auto-create declares none, and the purposes screen is a later slice, #817).
     @discardableResult
-    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
-        try await callReturning("create_click", params: CreateClickParams(nameCiphertextBase64: nameCiphertextBase64, category: category))
+    func createClick(
+        nameCiphertextBase64: String,
+        category: ClickCategory,
+        purposes: [ClickPurpose] = []
+    ) async throws -> UUID {
+        try await callReturning(
+            "create_click",
+            params: CreateClickParams(
+                nameCiphertextBase64: nameCiphertextBase64, category: category, purposes: purposes))
+    }
+
+    /// Read back a Click's IMMUTABLE purpose set (`get_click_purposes`, migration 0078 / slice 812) —
+    /// what the About declaration and the later enforcement gates (#780's remaining slices, #782/#783)
+    /// consume.
+    ///
+    /// Member-gated server-side, and it REFUSES a non-member fail-loud (the RPC raises) rather than
+    /// serving an empty list — so an empty result unambiguously means "this Click declared no
+    /// purposes" (an existing or family Click), never "you aren't entitled to see them". Server-blind:
+    /// the rows are opaque enum tokens; human names resolve on-device.
+    func getClickPurposes(clickID: UUID) async throws -> [ClickPurpose] {
+        let rows: [ClickPurposeRow] = try await callTable(
+            "get_click_purposes", params: FetchClickParams(clickID: clickID))
+        return rows.map(\.purpose)
     }
 
     /// Return an invite token for a Click (admin-gated). `expiry` nil → server default

@@ -279,10 +279,67 @@ struct CreateClickParams: Encodable, Sendable {
     /// per the bytea/base64 gotcha. A plaintext Click name is NEVER sent.
     var nameCiphertextBase64: String
     var category: ClickCategory
+    /// The Click's IMMUTABLE purpose set (migration 0078 / consent-purposes-spec §5.3) — declared at
+    /// creation and locked for the life of the Click; there is no mutate path, so a Click that ships
+    /// with an empty set can never gain one. EMPTY is allowed and is the norm today: the family
+    /// auto-create never declares purposes (§5.4), and the user-facing purposes screen is a later
+    /// slice (#817). The RPC also defaults `p_purposes` to `'{}'`, so an empty array and an omitted
+    /// argument mean the same thing. Defaulted here so the synthesized memberwise init keeps its
+    /// existing two-argument call shape.
+    var purposes: [ClickPurpose] = []
 
     enum CodingKeys: String, CodingKey {
         case nameCiphertextBase64 = "p_name_ciphertext"
         case category = "p_category"
+        case purposes = "p_purposes"
+    }
+}
+
+// MARK: - Click purpose set (migration 0078 / #780 slice 780-1, issue #812)
+//
+// One contiguous block, so the parallel Wave-1 slices editing this same file have a single region to
+// reconcile. The purposes UI (the creation screen + the About pills) is a LATER slice (#817); this is
+// the wire vocabulary + the read-back row only.
+
+/// `public.click_purpose_kind` (migration 0078) — the FIXED, organisation-agnostic vocabulary of
+/// publication purposes a Click may declare AT CREATION (consent-purposes-spec §5.1). myClick ships
+/// exactly this one vocabulary (never admin-authored), so a purpose means the same thing everywhere.
+///
+/// The four are **independent**, not a nested ladder. A *channel* (a newsletter, a website, a
+/// newspaper) is an example *inside* a purpose, never a purpose itself: the same newsletter is
+/// internal if it goes only to members and public if it is posted openly — so **reach** is the unit.
+///
+/// The dividing line that matters is ``groupStream`` (stays inside myClick's Stream, under our
+/// control) vs the three EXPORT purposes (``internalPublication`` / ``public`` / ``external``), each
+/// of which LEAVES as a file — the develop/export leak boundary.
+///
+/// Raw values mirror the Postgres enum tokens EXACTLY. They are opaque, server-blind ids: the server
+/// never stores or returns a readable purpose name, and human names resolve only on an entitled
+/// device.
+enum ClickPurpose: String, Codable, CaseIterable, Sendable {
+    /// Photos appear in the group's in-app Stream; members view them in the app. Stays inside myClick.
+    /// The one purpose that maps onto the `optin.distribute` opt-in rather than onto recognition.
+    case groupStream = "group_stream"
+    /// Class booklets, newsletters, printed photos — for inside the group. Leaves as a file.
+    case internalPublication = "internal_publication"
+    /// The group's public website and social accounts; anyone can see it. Leaves as a file. Public
+    /// disclosure of a child — always requires specific consent, never defaulted on.
+    /// Backticked because `public` is a Swift keyword; the raw value is the DB token.
+    case `public` = "public"
+    /// Handed to press, sponsors, or partners who republish it. Leaves as a file. Public disclosure —
+    /// always requires specific consent, never defaulted on.
+    case external = "external"
+}
+
+/// One row of `get_click_purposes` (migration 0078) — a single declared purpose. The RPC is
+/// `returns table (purpose public.click_purpose_kind)`, so the wire shape is the house table-RPC
+/// shape (`[{"purpose": "group_stream"}, …]`, mirroring ``ClickMemberRow``) rather than a bare scalar
+/// array. ``ApiClient/getClickPurposes(clickID:)`` flattens it to `[ClickPurpose]` for callers.
+struct ClickPurposeRow: Decodable, Sendable, Equatable {
+    let purpose: ClickPurpose
+
+    enum CodingKeys: String, CodingKey {
+        case purpose
     }
 }
 
