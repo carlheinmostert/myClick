@@ -1221,3 +1221,53 @@ protocol MembershipAdminApi: Sendable {
 }
 
 extension ApiClient: MembershipAdminApi {}
+
+// ===========================================================================
+// MARK: - BEGIN Wave-1 #818 — school-admin verified-email read (guardian binding)
+//
+// Localized block (sibling slices #812/#813/#814 edit this same file — keep additions inside these
+// fences). Wraps `get_click_member_verified_emails` (migration 0081 / ADR-0046 / #818,
+// guardian-binding spec §5.2). The badge / match UI is slice #819 — this is the client call + types
+// only; nothing here renders anything.
+//
+// HELD FOR FOUNDER SIGN-OFF, and the security-review focus for staging -> main. This is the ONE RPC
+// in the whole surface that returns a plaintext account email: the named, disclosed exception to
+// "myClick stores no contact PII" (ADR-0046, precedent ADR-0040). The server refuses unless the
+// caller is an ADMIN of a SCHOOL Click, and it persists nothing. The client must hold the same line:
+// show it for the admin's match, then let it go. Do NOT cache it, write it to the local store, put it
+// in a log line, or send it anywhere.
+// ===========================================================================
+
+/// The narrow read surface the school-admin guardian-match view depends on — exactly the one
+/// admin-gated read (migration 0081) that returns each member's verified account email plus the
+/// children they guard — so the match model (#819) is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi` / `MembershipAdminApi`). `ApiClient` implements the
+/// method, so the conformance adds nothing to its behaviour.
+protocol SchoolAdminEmailReadApi: Sendable {
+    func getClickMemberVerifiedEmails(clickID: UUID) async throws -> [MemberVerifiedEmailRow]
+}
+
+extension ApiClient {
+    /// Read each ACTIVE member's VERIFIED account email for a SCHOOL Click, with the children they
+    /// guard in it — myClick's half of the guardian binding (spec §5.2). The school matches these
+    /// emails against its own enrolment records on its own side; no roster ever enters myClick and
+    /// myClick sends nothing.
+    ///
+    /// **Hard-gated server-side, and it RAISES rather than returning an empty list** (unlike the
+    /// member/roster reads, which fail soft): the caller must be an ADMIN of the Click, and the Click
+    /// must be a SCHOOL Click — a non-member, a non-admin member, and an admin of a peer *or* family
+    /// Click are all refused, surfacing as an `RpcError`. A refusal is a real error worth showing, not
+    /// an empty state to render.
+    ///
+    /// `verifiedEmail` is `nil` for a member whose email is unconfirmed: the server returns verified
+    /// addresses only and excludes unverified ones. Every name on the rows is E2EE ciphertext,
+    /// decrypted on-device with the held group key. A table-returning RPC.
+    func getClickMemberVerifiedEmails(clickID: UUID) async throws -> [MemberVerifiedEmailRow] {
+        try await callTable("get_click_member_verified_emails", params: FetchClickParams(clickID: clickID))
+    }
+}
+
+extension ApiClient: SchoolAdminEmailReadApi {}
+
+// MARK: - END Wave-1 #818
+// ===========================================================================

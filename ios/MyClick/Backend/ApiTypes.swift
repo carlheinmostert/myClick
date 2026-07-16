@@ -2090,3 +2090,114 @@ enum JSONValue: Codable, Sendable, Equatable {
         }
     }
 }
+
+// ===========================================================================
+// MARK: - BEGIN Wave-1 #818 — school-admin verified-email read (guardian binding)
+//
+// Localized block (sibling slices #812/#813/#814 edit this same file — keep additions inside these
+// fences). Row types for `get_click_member_verified_emails` (migration 0081 / ADR-0046 / #818,
+// guardian-binding spec §5.2).
+//
+// HELD FOR FOUNDER SIGN-OFF. `verifiedEmail` is the ONLY plaintext PII anywhere in this layer — the
+// named, disclosed exception to "myClick stores no contact PII". It is read on demand from the auth
+// layer, scoped to a SCHOOL Click's admin, and PERSISTED NOWHERE: do not cache it, do not write it to
+// the local store, do not log it. Every NAME on these rows stays E2EE ciphertext, as everywhere else.
+// ===========================================================================
+
+/// One child a member guards who is APPROVED into the Click's recognition roster — an element of
+/// `MemberVerifiedEmailRow.guardedChildren` (the `guarded_children` jsonb array, migration 0081).
+///
+/// Bare (un-prefixed) field names: these are jsonb-object keys, not RPC parameters — the same
+/// convention the other nested jsonb element types follow.
+///
+/// The crypto is identical to `RecognisedPersonRow` (migration 0028): the child's name is sealed
+/// under the child's content key, and that content key is returned wrapped under the Click's group
+/// key. The admin holds the group key (they are an active member), so they unwrap the content key and
+/// open the name on-device. The server returns no readable name — only the email is plaintext.
+struct GuardedChildRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// The child's display name as BASE64 CIPHERTEXT (sealed under the child's content key, 0020), or
+    /// `nil` for an unconverted legacy row. Decrypt via `wrappedContentKeyBase64` + the held group key.
+    /// A `nil`/undecryptable name fails closed to a neutral placeholder — never a leaked name.
+    let displayNameCiphertextBase64: String?
+    /// Derived: the child's name has no ciphertext yet (a legacy plaintext row).
+    let nameNeedsBackfill: Bool
+    /// The Click group-key version the content key is wrapped under — the admin holds it. `nil` only
+    /// for a malformed partial opt-in (no `.group` wrap); the admin then fails closed.
+    let groupKeyVersionID: UUID?
+    /// The child's content key wrapped under that group-key version (the `.group` wrap the guardian
+    /// wrote at opt-in), base64. `nil` for a malformed partial opt-in.
+    let wrappedContentKeyBase64: String?
+    /// When the child was opted into this Click, as the raw ISO-8601 string Postgres serialises into
+    /// the `guarded_children` jsonb. Deliberately NOT a `Date`: this is a NESTED jsonb value, so it
+    /// would not go through the top-level date-aware decoding path, and a nested `Date` decode is a
+    /// known landmine here. The match UI (#819) formats it; nothing in this layer does date maths.
+    let optedInAtISO8601: String?
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case groupKeyVersionID = "group_key_version_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
+        case optedInAtISO8601 = "opted_in_at"
+    }
+}
+
+/// One row of `get_click_member_verified_emails(p_click_id)` (migration 0081) — a member of a SCHOOL
+/// Click, their VERIFIED account email, and the children they guard in that Click.
+///
+/// This is myClick's half of the guardian binding (spec §5.2): the school pairs its own record
+/// ("this email guards this child") with our verified fact ("this verified-email account controls
+/// this child's enrolment"). The match happens on the school's side; we supply the verified half and
+/// keep no roster. The read is refused unless the caller is an ADMIN of a SCHOOL Click.
+///
+/// `Identifiable` via `accountID` so a row drops straight into a `ForEach`.
+struct MemberVerifiedEmailRow: Decodable, Sendable, Identifiable, Equatable {
+    let accountID: UUID
+    /// The member's VERIFIED account email, read on demand from the auth layer — the named PII
+    /// exception (ADR-0046). `nil` when the account's email is NOT confirmed: the server returns only
+    /// verified addresses and excludes unverified ones, so `nil` means "nothing to match on here",
+    /// NOT "no email exists". The member is still listed. Show it, let the admin match it, and drop
+    /// it — never persist or log it.
+    let verifiedEmail: String?
+    /// The member's own display name as BASE64 CIPHERTEXT (sealed under the Click group key, 0027),
+    /// or `nil` if not set yet. The admin decrypts it on-device with the held group key.
+    let memberNameCiphertextBase64: String?
+    /// Monotonic stamp bumped on each `set_member_name` write — lets a reader prefer the newest
+    /// re-seal. `nil` until the member first sets a name.
+    let memberNameVersion: Int?
+    /// The children this member guards who are approved into this Click's roster. EMPTY (never `nil`)
+    /// when they guard no one here — the RPC coalesces to `[]`.
+    let guardedChildren: [GuardedChildRow]
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case verifiedEmail = "verified_email"
+        case memberNameCiphertextBase64 = "member_name_ciphertext"
+        case memberNameVersion = "member_name_version"
+        case guardedChildren = "guarded_children"
+    }
+}
+
+extension MemberVerifiedEmailRow {
+    /// Custom wire decode. `guarded_children` decodes-tolerant to `[]` (absent or null ⇒ empty), so a
+    /// member who guards nobody, and any pre-migration response shape, both decode without throwing.
+    /// Lives in an extension so the struct keeps its synthesized memberwise initializer (the
+    /// rigs/tests construct rows by member).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accountID = try c.decode(UUID.self, forKey: .accountID)
+        self.verifiedEmail = try c.decodeIfPresent(String.self, forKey: .verifiedEmail)
+        self.memberNameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .memberNameCiphertextBase64)
+        self.memberNameVersion = try c.decodeIfPresent(Int.self, forKey: .memberNameVersion)
+        self.guardedChildren = try c.decodeIfPresent([GuardedChildRow].self, forKey: .guardedChildren) ?? []
+    }
+}
+
+// MARK: - END Wave-1 #818
+// ===========================================================================
