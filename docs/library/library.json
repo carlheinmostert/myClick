@@ -258,6 +258,12 @@
           "badge": "research"
         },
         {
+          "file": "docs/research/2026-07-16-ai2-eval-data-sourcing.md",
+          "title": "AI2 — evaluation-data sourcing for the measured threshold",
+          "desc": "Planning note (2026-07-16): where the data to measure the recognition threshold comes from — and where it must not. The hard no-scrape line (POPIA/GDPR special-category, Clearview and Skelleftea precedents), impostor→FAR vs genuine→FRR, and a synthetic-first-then-consented sourcing plan under strict DPIA controls. Pairs with the 2026-07-15 child-FR research.",
+          "badge": "research"
+        },
+        {
           "file": "docs/research/2026-07-05-person-removal-ondevice-inpainting.md",
           "title": "Person removal research",
           "desc": "Deep-research report (2026-07-05): removing a blurred person entirely with on-device AI background fill — three approaches scored, staged recommendation, fail-closed quality gate."
