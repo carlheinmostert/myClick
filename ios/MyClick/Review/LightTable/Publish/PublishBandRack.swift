@@ -32,10 +32,10 @@ struct PublishBandRack: View {
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
-    /// AF47 — GLAZE the STREAMS backdrop while the Light Table floating toolbar is EXPANDED at any menu level, to
-    /// cut UI noise behind/below the open toolbar; restored to normal on collapse. The host (`LightTableView`)
-    /// derives this from the toolbar's branch open/close and passes it in — the scrim is a plain dim over this
-    /// SwiftUI band (never `glassEffect`, which cannot sample the panel), added as a shape-matched overlay below.
+    /// AF47/AF51 — GLAZE the STREAMS backdrop while the Light Table floating toolbar is EXPANDED at any menu
+    /// level, to cut UI noise behind/below the open toolbar; restored to normal on collapse. The host
+    /// (`LightTableView`) derives this from the toolbar's branch open/close and passes it in; `body` spends it
+    /// on a blur over the band content plus a shape-matched dim above it.
     var dimmed: Bool = false
 
     @State private var failureDragOffset: CGFloat = 0
@@ -44,6 +44,15 @@ struct PublishBandRack: View {
     /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
     /// `1 - headerShare` is the unified panel (lanes + wrap chips over matrix rain).
     private static let headerShare: CGFloat = 0.16
+    /// The band's silhouette — ONLY the top corners are rounded (the threshold edge into the room). Shared by the
+    /// content clip, the dark ground and the glaze dim so all three stay shape-matched.
+    private static let bandShape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
+                                                          bottomTrailingRadius: 0, topTrailingRadius: 16,
+                                                          style: .continuous)
+    /// AF51 / AF47 — the glaze's two feel constants: how fuzzy, and how dark. Tuned together so the pills read
+    /// near-unreadable but the band is still plainly THERE. First-cut, device-tunable.
+    private static let glazeBlur: CGFloat = 8
+    private static let glazeDim: Double = 0.5
 
     init(model: LightTablePublishModel,
          frame: LightTableFrame?,
@@ -59,7 +68,52 @@ struct PublishBandRack: View {
         self.dimmed = dimmed
     }
 
+    // The band is assembled from extracted pieces rather than one long chain: this body has twice blown the
+    // Swift type-checker's budget (cee3a24f, 6e9cad1b), and each piece below type-checks as its own expression.
     var body: some View {
+        bandContent
+            .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
+            // AF51 — the glaze's BLUR. It rides the CONTENT, inside the band's own clip: the ground, the top
+            // hairline and the threshold edge are all applied AFTER it, so the band's silhouette stays crisp
+            // while the rain and the chips go genuinely fuzzy. AF47 shipped the dim alone, on the belief that a
+            // sampling effect could not read this surface — that caveat is about the UIKit stream grid; the band
+            // is SwiftUI all the way down, so a real Gaussian works here, and it is what makes the backdrop
+            // RECEDE rather than merely darken. RADIUS, not identity, carries the state: the subtree never
+            // re-mounts, so the Matrix rain's `TimelineView` keeps its clock and the collapse restores clean.
+            .blur(radius: dimmed ? Self.glazeBlur : 0)
+            .animation(.easeInOut(duration: 0.2), value: dimmed)
+            .clipShape(Self.bandShape)
+            // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
+            // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
+            // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
+            // over the light `.ultraThinMaterial` it used to sit on. The dark ground FORCES the F8 grey-on-frost
+            // treatment here: the header/helper/no-Click text and the chip labels are all pushed to palette INK so
+            // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
+            .background(StreamingTheme.Palette.bg.opacity(0.92), in: Self.bandShape)
+            .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
+            // AF47 — the glaze's DIM, riding OVER the blurred content and the ground both, so the band darkens as
+            // well as softens and the open toolbar above reads clearly. Purely visual (`allowsHitTesting(false)`)
+            // so the band's arm/flick gestures and the toolbar's own dismiss scrim keep working beneath it; faded
+            // in/out on `dimmed` on the same curve as the blur so the two move as one.
+            .overlay {
+                Self.bandShape
+                    .fill(Color.black.opacity(dimmed ? Self.glazeDim : 0))
+                    .allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.2), value: dimmed)
+            }
+            // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
+            // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
+            // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
+            .environment(\.colorScheme, .dark)
+            // Both sheets mount OUTSIDE the glaze: a delivery failure or the video gate has to stay sharp and
+            // readable even while the toolbar that triggered the glaze is still open.
+            .overlay { failureSheet }
+            .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
+            .overlay { videoCapGate }
+            .onChange(of: model.presentedVideoCapGate?.frameID) { _, _ in gateDragOffset = 0 }
+    }
+
+    @ViewBuilder private var bandContent: some View {
         let headerH = max(0, bandHeight * Self.headerShare)
         let panelH = max(0, bandHeight - headerH)
         VStack(alignment: .leading, spacing: 0) {
@@ -107,73 +161,42 @@ struct PublishBandRack: View {
             .clipped()
             .accessibilityIdentifier("lt-publish-unified-panel")
         }
-        .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
-        // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
-        // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
-        // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
-        // over the light `.ultraThinMaterial` it used to sit on. The dark ground FORCES the F8 grey-on-frost
-        // treatment here: the header/helper/no-Click text and the chip labels are all pushed to palette INK so
-        // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
-        .background(
-            StreamingTheme.Palette.bg.opacity(0.92),
-            in: UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
-                                       bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous)
-        )
-        .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
-        // AF47 — the TOOLBAR-EXPANDED GLAZE. When the Light Table floating toolbar opens a menu (any level), the
-        // STREAMS backdrop dims so the open toolbar reads clearly and the ambient Matrix rain / chips recede.
-        // A PLAIN dim scrim, deliberately NOT `glassEffect`: the effect would sample THIS band's own near-black
-        // `Palette.bg` (the caveat — glass can't see the toolbar floating above it in a separate overlay), so a
-        // shape-matched black wash is both correct and predictable here. Purely visual (`allowsHitTesting(false)`)
-        // so the band's arm/flick gestures and the toolbar's own dismiss scrim keep working beneath it; faded in/out
-        // on `dimmed` so it tracks the toolbar open/collapse. Opacity is a first-cut feel constant (device-tunable).
-        .overlay {
-            UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
-                                   bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous)
-                .fill(Color.black.opacity(dimmed ? 0.5 : 0))
-                .allowsHitTesting(false)
-                .animation(.easeInOut(duration: 0.2), value: dimmed)
+    }
+
+    @ViewBuilder private var failureSheet: some View {
+        if let failure = model.presentedFailure {
+            PublishFailureSheet(detail: failure,
+                                dragOffset: $failureDragOffset,
+                                onRetry: {
+                                    if let frame = frameLookup(failure.frameID) {
+                                        model.retryPresentedFailure(frame: frame)
+                                    } else {
+                                        model.dismissFailure()
+                                        model.flash("That photo isn't on the Light Table anymore.")
+                                    }
+                                },
+                                onDismiss: { model.dismissFailure() })
+            .zIndex(1000)
         }
-        // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
-        // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
-        // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
-        .environment(\.colorScheme, .dark)
-        .overlay {
-            if let failure = model.presentedFailure {
-                PublishFailureSheet(detail: failure,
-                                    dragOffset: $failureDragOffset,
-                                    onRetry: {
-                                        if let frame = frameLookup(failure.frameID) {
-                                            model.retryPresentedFailure(frame: frame)
-                                        } else {
-                                            model.dismissFailure()
-                                            model.flash("That photo isn't on the Light Table anymore.")
-                                        }
-                                    },
-                                    onDismiss: { model.dismissFailure() })
-                .zIndex(1000)
-            }
+    }
+
+    /// The honest video-length gate (spec: "Publish gate") — presented BEFORE publishing an over-length clip.
+    @ViewBuilder private var videoCapGate: some View {
+        if let gate = model.presentedVideoCapGate {
+            VideoCapGateSheet(gate: gate,
+                              dragOffset: $gateDragOffset,
+                              onPublishFirst: {
+                                  if let frame = frameLookup(gate.frameID) {
+                                      model.publishFirstSecondsFromGate(frame: frame)
+                                  } else {
+                                      model.dismissVideoCapGate()
+                                      model.flash("That video isn't on the Light Table anymore.")
+                                  }
+                              },
+                              onUpgrade: { model.requestVideoCapUpgrade() },
+                              onDismiss: { model.dismissVideoCapGate() })
+            .zIndex(1001)
         }
-        .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
-        // The honest video-length gate (spec: "Publish gate") — presented BEFORE publishing an over-length clip.
-        .overlay {
-            if let gate = model.presentedVideoCapGate {
-                VideoCapGateSheet(gate: gate,
-                                  dragOffset: $gateDragOffset,
-                                  onPublishFirst: {
-                                      if let frame = frameLookup(gate.frameID) {
-                                          model.publishFirstSecondsFromGate(frame: frame)
-                                      } else {
-                                          model.dismissVideoCapGate()
-                                          model.flash("That video isn't on the Light Table anymore.")
-                                      }
-                                  },
-                                  onUpgrade: { model.requestVideoCapUpgrade() },
-                                  onDismiss: { model.dismissVideoCapGate() })
-                .zIndex(1001)
-            }
-        }
-        .onChange(of: model.presentedVideoCapGate?.frameID) { _, _ in gateDragOffset = 0 }
     }
 }
 
