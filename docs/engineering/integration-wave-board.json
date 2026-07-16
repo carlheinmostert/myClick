@@ -1513,7 +1513,7 @@
           "featureBranch": "feat/recognition-fail-closed",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-recognition-fail-closed",
           "tests": [],
           "stack": {
@@ -1521,7 +1521,8 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_recognition-fail-closed.md"
         }
       ]
     },
@@ -1540,7 +1541,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "70412eb1",
+      "tip": "8dbcc870",
       "deviceBuild": null
     }
   ],
