@@ -1,0 +1,47 @@
+schema_version: 1
+id: app-shell-owns-glob-over-matches-in-impact
+contract: app-shell
+fact: none - the contract's ownership mapping is in dispute, not any single fact
+load_bearing: false
+state: open
+summary: >-
+  The impact check names app-shell as needing a contract update for the GDPR/POPI Wave-1 PR (#829), but
+  nothing app-shell owns changed in that PR. Its `owns` globs cover the root-level shell files plus Shared
+  and Support; the wave changed only nested module files. The two readings of the same glob disagree. The
+  inventory check expands `ios/MyClick/*.swift` with real glob semantics (one directory level, which is why
+  it reports zero ownership overlaps), while the impact check matches it with fnmatch, whose star crosses a
+  slash and therefore makes app-shell the owner of every file under ios/MyClick. Consequence: as written,
+  app-shell's contract must be edited by every app pull request that touches any module, and would have to
+  record behavior that pull request did not change. No user-visible behavior of the app shell changed in
+  #829, so no claim was added to its contract. Recorded rather than resolved, because each way out changes
+  what the enforcement gate does, and that is a human decision.
+code_behavior_evidence:
+- scripts/help_contracts.py
+- ios/MyClick/help-contract.yaml
+- help-contracts/inventory.yaml
+tests:
+- tests/test_help_contracts.py
+claims:
+- source: ios/MyClick/help-contract.yaml
+  claim: app-shell owns the root-level shell files, Shared and Support - not the whole app.
+  observed_ref: feat/gdpr-popi-wave-1 at 59f741b6
+- source: help-contracts/inventory.yaml
+  claim: Expanding the same globs with real glob semantics yields zero ownership overlaps, so every module
+    file has exactly one owner and app-shell owns only the root level.
+  observed_ref: feat/gdpr-popi-wave-1 at 59f741b6
+- source: scripts/help_contracts.py
+  claim: owner_for matches `ios/MyClick/*.swift` with fnmatch, so app-shell is reported as an owner of every
+    nested module file and is named on every app change.
+  observed_ref: feat/gdpr-popi-wave-1 at 59f741b6
+resolution:
+  decision: ''
+  linked_commit: ''
+  pending: >-
+    Carl's call. Three ways out, each with a different consequence. (1) Make owner_for expand globs with the
+    same semantics the inventory check already uses, so a star stops crossing a slash. The two checks then
+    agree, and it matches the evident intent, but it narrows what the gate catches, so it must be decided
+    rather than quietly fixed. (2) Leave the tool alone and rewrite app-shell's `owns` globs to enumerate
+    the root-level files explicitly. (3) Accept the current behavior and treat app-shell as owning the whole
+    app, which means every app pull request updates its contract. Until this is decided, #829's Help
+    contract check cannot clear app-shell without either an invented app-shell claim, which the honesty rule
+    forbids, or a PR-body exemption.

@@ -50,6 +50,8 @@ implemented:
       - ios/MyClickTests/Provenance/ProvenanceWriterReaderTests.swift
   honest_limits:
   - Some support information is technical and does not change product behavior.
+  - Your own account name is one free-text field. It is not split into a first name and a surname, because
+    we will not guess where someone's surname starts in their own name.
   failures: []
 planned:
   status: none
