@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-15",
+    "updatedAt": "2026-07-16",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -1507,6 +1507,21 @@
           ],
           "build": "1761",
           "mergedAtSha": "45ad3f2f"
+        },
+        {
+          "label": "waveboard:nofreesingle-letterworklinelabelremainsinthiswave/lane(A-Zexhausted)",
+          "featureBranch": "feat/recognition-fail-closed",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-recognition-fail-closed",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -1524,25 +1539,8 @@
       "kind": "lane",
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
-      "rows": [
-        {
-          "label": "A",
-          "featureBranch": "docs/gdpr-popi-feature-specs",
-          "base": "main",
-          "mergeTarget": "main",
-          "intoInteg": "In progress",
-          "worktree": "/Users/chm/dev/myclick-gdpr-popi-feature-specs",
-          "tests": [],
-          "stack": {
-            "count": 0,
-            "building": 0
-          },
-          "notes": "",
-          "onDeviceBuild": "Not merged",
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/docs_gdpr-popi-feature-specs.md"
-        }
-      ],
-      "tip": "0f963cd9",
+      "rows": [],
+      "tip": "a24a1a25",
       "deviceBuild": null
     }
   ],
