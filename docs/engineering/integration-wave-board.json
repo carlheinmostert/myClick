@@ -1506,7 +1506,8 @@
             {
               "id": "AF-T10",
               "text": "Stream spine — the slider thumb's HEIGHT represents how much of the timeline is on screen, and the heatmap reflects average love (a run of loved photos reads hotter than a run of unloved ones) [AF13]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 1847 (shipped in 1796, never tested)"
             },
             {
               "id": "AF-T11",
@@ -1622,7 +1623,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3adb7075",
+      "tip": "308d346b",
       "deviceBuild": null
     }
   ],
