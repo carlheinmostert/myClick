@@ -196,7 +196,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "45ad3f2f",
+      "tip": "7254a8d1",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1708,7 +1708,7 @@
             "count": 8,
             "building": 0
           },
-          "notes": "AI3+AI4 DONE, built on feat/recognition-fail-closed (dbc3fe2a AI3, edf3ec88 AI4), pushed. Sim-built + unit-tested green (37/37, iPhone 17 Pro sim). AI3: dev default match threshold 0.40->0.50 fail-closed stopgap (canonical Matcher.defaultThreshold UNTOUCHED at 0.40; dev-only via MYCLICK_DEVELOPER; live wire confirmed RingNavShell/ViewfinderView/ViewfinderModel). AI4: cosine score after name on LT strip+loupe markers, MYCLICK_DEVELOPER-gated, similarity threaded RecognizedFace->ReviewFace->FaceRecord additive-optional (no migration/ADR/PROTOCOL change), all media types. NOT installed, NOT merged - awaiting Carl go on device build. OPEN: shipped-floor decision (keep 0.40 shipped vs bump to 0.5 now). Still stacked: AI1,AI2,AI5(margin-strongest),AI6,AI7,AI8.",
+          "notes": "AI3+AI4 MERGED to integ via PR #811 (merge 7254a8d1), CI green. AI4 now PRODUCTION: un-gated match score + strength word 'name (0.46) . strong' + tap-to-explain; Help-contract fact recognised-match-score added. AI3 dev threshold default 0.50 (canonical Matcher.defaultThreshold untouched at 0.40). Ready for the integ session's device build -> Carl's phone; DEVICE TEST OWED. AI8 diagnosed (root cause: cloud-write-first + local-write-last coupling + swallowed errors; recommend own session). AI2: HDA permission email sent to Ibsen (mathias.ibsen@h-da.de), awaiting reply; bench prep next. Stacked: AI1, AI2, AI5(margin=next), AI6, AI7.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_recognition-fail-closed.md"
         },
@@ -1744,7 +1744,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c99d2f55",
+      "tip": "9992a742",
       "deviceBuild": null
     }
   ],
