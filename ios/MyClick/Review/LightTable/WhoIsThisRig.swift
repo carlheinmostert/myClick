@@ -175,8 +175,9 @@ private final class WhoIsThisRigModel: ObservableObject {
             // inside even with detector-box jitter.
             let side = min(w, h) * 0.46
             let faceRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
-            let faces = [FaceRecord(rect: faceRect, isMatch: false, isHidden: true,
-                                    source: "detected", shape: "rect")]
+            let faces = [FaceRecord(rect: faceRect, isMatch: true, isHidden: true,   // TEMPSIM AI4 verify
+                                    source: "detected", shape: "rect",
+                                    name: "Mary Anne", similarity: 0.46)]            // TEMPSIM AI4 verify
 
             // The persisted render is the original re-obscured against the hidden face — the device persist path
             // (a hidden detected face contributes to the obscured render).

@@ -300,6 +300,10 @@ struct LightTableInspectEditor: View {
     /// the profile write failed (storage, named as such). PROTOCOL §4.7 — refusals are surfaced, never silently
     /// swallowed. Identical copy to `ReviewView`, so the two surfaces read as one.
     @State private var correctionNote: (title: String, message: String)?
+    /// AI4 — the tap-to-explain popup for a face's match score. Set when a tap lands on a scored face's caption
+    /// band (`scoreCaptionTarget`); presents the founder-approved `RecognitionScoreExplanation` copy. Purely a UI
+    /// overlay — never written into the photo. nil when nothing is being explained.
+    @State private var scoreExplanation: (title: String, message: String)?
     /// Plain-video playback is embedded directly in the loupe aperture. Live uses key-photo scrub + X5 long-press.
     @StateObject private var videoSurface = EmbeddedRenderMovieController()
     /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the loupe.
@@ -765,6 +769,10 @@ struct LightTableInspectEditor: View {
         } message: {
             Text(correctionNote?.message ?? "")
         }
+        // AI4 — the tap-to-explain popup for a face's match score (loupe). A standard `.alert` (framework-first,
+        // renders identically in portrait + landscape); the copy is the shared `RecognitionScoreExplanation`.
+        // Factored into `scoreExplanationAlert` so this large body stays under the type-checker's ceiling.
+        .scoreExplanationAlert($scoreExplanation)
     }
 
     // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
@@ -2416,6 +2424,38 @@ struct LightTableInspectEditor: View {
     /// in image space, topmost first: a manual region under the finger SELECTS it (its handle row appears); a
     /// detected region TOGGLES hide/show. A new blur is added ONLY when the tap genuinely hits no existing
     /// region. Only acts while editable.
+    /// AI4 — the recognised, scored face whose SCORE CAPTION band contains `location` (aperture-local), or nil.
+    /// The band sits just under each scored face's on-screen box, projected with the SAME forward transform the
+    /// caption is drawn through (`displayRect` scale x live zoom, `LoupeProjection.displayPoint` for the centre),
+    /// so it lands where the caption actually sits at any zoom / pan and in either orientation. A tap that also
+    /// lands inside ANY face's CORE on-screen box defers to that face (returns nil), so a lower neighbour still
+    /// selects rather than opening an upper face's explanation. Only faces that actually show a score qualify.
+    private func scoreCaptionTarget(at location: CGPoint, imageSize: CGSize, fit: CGRect,
+                                    anchorPt: CGPoint) -> ReviewFace? {
+        func onScreenBox(_ face: ReviewFace) -> (centre: CGPoint, halfW: CGFloat, halfH: CGFloat) {
+            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
+            let centre = LoupeProjection.displayPoint(
+                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
+                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
+            return (centre, r.width / 2 * zoom, r.height / 2 * zoom)
+        }
+        // A tap on any face's CORE box (no tolerance) belongs to that face — never treated as a caption tap.
+        let onCoreFace = editFaces.contains { face in
+            guard !face.isRemoved else { return false }
+            let b = onScreenBox(face)
+            return abs(location.x - b.centre.x) <= b.halfW && abs(location.y - b.centre.y) <= b.halfH
+        }
+        guard !onCoreFace else { return nil }
+        return editFaces.first { face in
+            guard face.source == .detected, !face.isRemoved, face.isMatch,
+                  !face.name.isEmpty, face.similarity != nil else { return false }
+            let b = onScreenBox(face)
+            let halfW = max(b.halfW, 65)      // min ~130pt wide so the name + score are an easy target
+            let band = CGRect(x: b.centre.x - halfW, y: b.centre.y + b.halfH + 6, width: halfW * 2, height: 30)
+            return band.contains(location)
+        }
+    }
+
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
         guard editable, original != nil else {
             LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
@@ -2436,6 +2476,20 @@ struct LightTableInspectEditor: View {
         // fit, the projection, and the hit-test can never silently disagree about the photo's dimensions.
         let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+
+        // AI4 — a tap on a recognised face's SCORE CAPTION (the pill BELOW the marker) opens the plain-English
+        // explanation of the number, not the identity toggle. Checked BEFORE the face hit-test below, whose
+        // `tapHitTolerance` grows each box downward and would otherwise swallow a tap in the caption zone just
+        // under it. `scoreCaptionTarget` projects the band with the SAME forward transform the caption draws
+        // through, so it tracks the face at any zoom/pan and in either orientation, and defers to any face's core
+        // box so a lower neighbour still selects. Gated on `showMarkers` (a hidden caption is not a target).
+        if session.showMarkers,
+           let scored = scoreCaptionTarget(at: location, imageSize: imageSize, fit: fit, anchorPt: anchorPt) {
+            LoupeTapDiag.log("route score-caption id=\(LoupeTapDiag.id(scored.id)) loc=\(LoupeTapDiag.p(location))")
+            scoreExplanation = (title: RecognitionScoreExplanation.title,
+                                message: RecognitionScoreExplanation.message(forName: scored.name))
+            return
+        }
 
         // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees). The device log
         // showed a tap the user placed ON a mask un-projecting ~498px away from it, then routing to addManual: the
@@ -3131,15 +3185,26 @@ private struct MarkerShape: View {
                 // name like "Lauren" truncates to "L…". `.fixedSize()` lets the pill render at its natural width
                 // (there is plenty of room in the loupe); `.lineLimit(1)` keeps it a single line. Mirrors the
                 // strip's `StripMarkerLayer` `.fixedSize()` treatment, but at the loupe's full `.caption` size.
-                Text(caption)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .scaleEffect(1 / max(zoom, 0.0001))
-                    .offset(y: rect.height + 12 / max(zoom, 0.0001))
+                //
+                // AI4 — a trailing info glyph marks the score as tappable. The tap is routed by the aperture tap
+                // handler (`handlePhotoTap`), which hit-tests a caption band, so the glyph stays purely visual
+                // here (markers are `.allowsHitTesting(false)`). Shown only when a score is actually present.
+                HStack(spacing: 3) {
+                    Text(caption)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if face.similarity != nil {
+                        Image(systemName: "info.circle")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .fixedSize()
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(.black.opacity(0.45), in: Capsule())
+                .scaleEffect(1 / max(zoom, 0.0001))
+                .offset(y: rect.height + 12 / max(zoom, 0.0001))
             }
         }
         .frame(width: rect.width, height: rect.height, alignment: .top)

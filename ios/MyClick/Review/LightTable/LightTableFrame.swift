@@ -160,21 +160,47 @@ enum FaceBridge {
     }
 }
 
-/// AI4 dev diagnostic — composes a face marker's caption from the recognised name plus, in a DEVELOPER build
-/// only, the cosine match score in brackets to 2 decimal places (e.g. "mary anne (0.46)"). Shared by both photo
-/// surfaces — the strip (`StripMarkerLayer`) and the loupe (`caption(for:)`) — so the format lives in exactly
-/// one place and the two can never drift. In a release build the whole score branch is compiled out and this
-/// returns the name unchanged; the score is purely a SwiftUI overlay and is NEVER written into the saved photo.
-/// A face with no stored score (a stranger, a manual blur, a video / legacy face) draws the name alone —
-/// graceful absence, never a "(nil)".
+/// AI4 — the plain-English STRENGTH WORD that follows the cosine match score in a face marker's caption (the
+/// word in "mary anne (0.66) · very strong"). A single source of truth for the score -> word banding, so the
+/// strip and the loupe (and any future surface) can never disagree on where a band edge sits.
+///
+/// These thresholds are a PRESENTATION aid only — they do NOT gate recognition. The recognise/blur decision
+/// stays `Matcher.defaultThreshold` inside RecognitionKit; this just translates a raw cosine into a word a
+/// parent can read at a glance. The bands (cosine similarity; higher = more certain):
+///   - score < 0.50           -> "likely"
+///   - 0.50 <= score < 0.62   -> "strong"
+///   - score >= 0.62          -> "very strong"
+enum RecognitionStrength {
+    static func word(forCosine score: Double) -> String {
+        if score < 0.50 { return "likely" }
+        if score < 0.62 { return "strong" }
+        return "very strong"
+    }
+}
+
+/// AI4 — composes a face marker's caption from the recognised name plus, when a cosine match score is present,
+/// the score in brackets to 2 decimal places AND its plain-English strength word (e.g. "mary anne (0.46) ·
+/// likely"). Shared by both photo surfaces — the strip (`StripMarkerLayer`) and the loupe (`caption(for:)`) — so
+/// the format lives in exactly one place and the two can never drift. The score is a PRODUCTION readout now
+/// (un-gated from the old developer-only build flag); it remains purely a SwiftUI overlay and is NEVER written
+/// into the saved photo. A face with no stored score (a stranger, a manual blur, a video / legacy face) draws
+/// the name alone — graceful absence, never a "(nil)".
 enum RecognitionMarkerCaption {
     static func compose(name: String, score: Double?) -> String {
-        #if MYCLICK_DEVELOPER
         guard !name.isEmpty, let score else { return name }
-        return name + String(format: " (%.2f)", score)
-        #else
-        return name
-        #endif
+        return "\(name) (\(String(format: "%.2f", score))) · \(RecognitionStrength.word(forCosine: score))"
+    }
+}
+
+/// AI4 — the founder-approved copy for the tap-to-explain popup that a face marker's match score presents. Held
+/// in one place so the strip and the loupe show identical wording. `{name}` is filled with the recognised
+/// person's name, or "this person" when a name isn't known (graceful fallback, never an empty subject).
+enum RecognitionScoreExplanation {
+    static let title = "What the number means"
+    static func message(forName name: String?) -> String {
+        let subject = (name?.isEmpty == false) ? name! : "this person"
+        return "How sure myClick is this is \(subject), from 0 to 1. Higher = more certain. "
+            + "Recognised faces clear a set bar; below it, a face is blurred."
     }
 }
 
