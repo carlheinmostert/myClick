@@ -1545,7 +1545,8 @@
             {
               "id": "AF-T15",
               "text": "Stream at 2-across: unheart BOTH photos in a row — the spine mark beside that row goes BLACK. Unheart only ONE of two — it drops to a visibly dimmer red (~a third down), not gone. Pinch 2 -> 3 -> 4 — the number of marks DROPS each step, re-flowing to match the rows on screen. [AF59]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1850 — Carl 2026-07-16"
             }
           ],
           "stack": {
@@ -1646,7 +1647,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b85657c5",
+      "tip": "a2df0b8f",
       "deviceBuild": null
     }
   ],
