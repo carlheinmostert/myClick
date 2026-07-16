@@ -1361,7 +1361,13 @@ final class StreamViewModel: ObservableObject {
         // and, over minutes, every photo crept past the keep threshold into an auto-loved all-red column spine
         // (AF43). Per-cell area shares give the on-screen photo ~1.0/s and an off-screen one 0 (stays black).
         // `currentOnScreenBlocks()` is still used by `setVisibleBlocks` for the spine's mark-HEIGHT weighting.
-        currentAreaShares = scroller.currentOnScreenPhotoShares()
+        // GRID-ATTENTION BOOST (StreamSettings.gridAttentionBoost) — credit each on-screen cell more than its raw
+        // pixel-fraction so grid dwell isn't ~6x slower than a full-screen dwell; clamped to 1.0 so a full-screen
+        // cell still earns at most 1.0/s. Live-grid path only; the 1-up/peek path already funnels the full 1.0.
+        let boost = StreamSettings.gridAttentionBoost
+        currentAreaShares = scroller.currentOnScreenPhotoShares().map {
+            ViewTimeAreaShare(blobID: $0.blobID, share: min(1.0, $0.share * boost))
+        }
     }
 
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
