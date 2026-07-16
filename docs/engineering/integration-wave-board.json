@@ -1502,6 +1502,11 @@
               "id": "AF-T9",
               "text": "Open the Clicks filter — each Click tile carries a photo count badge, and a Click you have toggled OFF still shows its count [AF49]",
               "status": "Pending"
+            },
+            {
+              "id": "AF-T10",
+              "text": "Stream spine — the slider thumb's HEIGHT represents how much of the timeline is on screen, and the heatmap reflects average love (a run of loved photos reads hotter than a run of unloved ones) [AF13]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1602,7 +1607,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "76e77d18",
+      "tip": "ef8bc1f4",
       "deviceBuild": null
     }
   ],
