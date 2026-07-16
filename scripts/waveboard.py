@@ -860,6 +860,34 @@ def cmd_register(args) -> int:
 
 TEST_ID_RE = re.compile(r"^[A-Za-z]{1,4}-T\d{1,3}$")
 
+# The stack item lifecycle. `built` and `verified` are deliberately separate: `built` means the
+# code landed, `verified` means Carl's board test actually passed. Collapsing them (the old
+# `done`) let an item read as finished before he had touched it — and if its test then failed,
+# `done` had been a lie. "Ready for testing" is exactly `built`, which is why it is a state and
+# not something reconstructed by joining the stack to the board.
+STACK_STATES = ("stacked", "graduated", "built", "verified", "dropped")
+
+# Free-text states that predate the vocabulary. Readable, never writable. `done` is ambiguous by
+# construction; `building` duplicates `graduated`; `superseded` is `dropped` with a reason.
+LEGACY_STACK_STATES = {
+    "done": "built (code landed) or verified (its test passed)",
+    "building": "graduated",
+    "superseded": "dropped",
+}
+
+
+def _check_stack_state(state: str) -> None:
+    """Reject a state outside the vocabulary. Nothing validated this before, and it drifted:
+    `superseded` and `building` are already sitting in live stacks, invented at the call site."""
+    if state in STACK_STATES:
+        return
+    if state in LEGACY_STACK_STATES:
+        die(
+            f"'{state}' is legacy and no longer writable — use {LEGACY_STACK_STATES[state]}. "
+            f"Existing '{state}' items still read fine; they are simply not re-labelled by guesswork."
+        )
+    die(f"bad state '{state}' — must be one of: {', '.join(STACK_STATES)}")
+
 
 def _check_test_id(tid: str) -> None:
     """Reject anything that isn't `<label>-T<n>` (AF-T1).
@@ -1085,6 +1113,7 @@ def cmd_stack_set(args) -> int:
     if args.state is None and args.confidence is None and args.gap is None:
         die("stack-set needs at least one of --state / --confidence / --gap")
     if args.state is not None:
+        _check_stack_state(args.state)
         item["state"] = args.state
     if args.confidence is not None:
         # "" / "none" resets to never-analysed. Load-bearing: reworking an item's text invalidates
@@ -1213,7 +1242,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--branch", required=True)
     sp.add_argument("--id", required=True)
-    sp.add_argument("--state")
+    sp.add_argument(
+        "--state",
+        help="one of: " + " | ".join(STACK_STATES) + " (built = code landed; verified = test passed)",
+    )
     sp.add_argument(
         "--confidence",
         help="0-100: certainty of HOW TO ADDRESS the item. Pass none/\"\" to reset to "

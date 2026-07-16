@@ -57,13 +57,35 @@ parked ideas get dropped without ever being built — so the gate below runs at
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-set --branch "$(git rev-parse --abbrev-ref HEAD)" \
-  --id "<id>" [--state "<stacked|graduated|done|dropped>"] \
+  --id "<id>" [--state "<stacked|graduated|built|verified|dropped>"] \
   [--confidence <0-100|none>] [--gap "<intent|empirical>: <what's short>"]
 ```
 
 Any one of the three is enough; a call that sets none of them fails loud.
 `--confidence none` resets an item to never-analysed — do that whenever an
 item's text is reworked, because the old score no longer describes the new item.
+
+### The lifecycle
+
+| state | means |
+| --- | --- |
+| `stacked` | parked. Not started, not analysed. |
+| `graduated` | Carl said go, the gate cleared, it is being built. |
+| `built` | the code landed. **Ready for testing** — this state IS that answer. |
+| `verified` | its board test actually PASSED. The only state meaning finished. |
+| `dropped` | abandoned, or superseded by a later item. |
+
+**`built` and `verified` are different, and the gap between them is the point.**
+They used to be one state (`done`), which let an item read as finished before
+Carl had touched it — and if its test then failed, `done` had been a lie. Move an
+item to `verified` when its board test passes, never when the build succeeds.
+
+Legacy states (`done`, `building`, `superseded`) still read but are no longer
+writable — the helper fails loud and names the replacement. Nothing validated the
+state before, and it drifted: `building` and `superseded` were invented at call
+sites and are sitting in live stacks. Historical items keep their old labels
+rather than being re-labelled by guesswork; only Carl knows whether a given
+`done` was ever actually tested.
 
 ## List
 
@@ -76,18 +98,34 @@ Stacks live one JSON file per workline at
 carries `id, text, type, state, confidence, gap, link, ts`. The board itself
 holds no stack items — only the summary counts.
 
-## Reflect the FULL stack after every change — the standard table
+## Reflect the stack after every change — the standard table
 
-After **any** add / set / graduate, reflect the whole stack back as a markdown
-table. This is the load-bearing habit, and this is the **standard shape** —
-six columns, always these, always in this order:
+After **any** add / set / graduate, reflect the stack back as a markdown table.
+This is the load-bearing habit.
+
+### What to show by default: OPEN items, and what's ready for testing
+
+**Do not dump every item.** Workline AF reached 56, and reflecting all of them
+after each change is noise nobody reads — which kills the habit the table exists
+to serve. Default to:
+
+- **open** — `stacked` and `graduated`. Live work.
+- **ready for testing** — everything `built`. Show these with their board test
+  ids, because the only thing they need is Carl's verdict.
+
+Leave out `verified` and `dropped`; they are history. `show all` prints
+everything. If the open list is empty, say so plainly rather than padding the
+table with closed items.
+
+### The standard shape
+
+Six columns, always these, always in this order:
 
 | id | item | type | state | conf | gap |
 | --- | --- | --- | --- | --- | --- |
 | K1 | Bean single-tap ~0.25s latency | bug | stacked | 95% | — |
-| K2 | Per-Click count badge on filter tiles | task | stacked | 60% | intent: hidden Click — 0 or count? |
+| K2 | Per-Click count badge on filter tiles | task | graduated | 60% | intent: hidden Click — 0 or count? |
 | K3 | Autoplay plays 1.5s, never loops | bug | stacked | 40% | empirical: needs device trace |
-| K4 | STREAMS glaze should be a real blur | task | done | 100% | — |
 
 Rendering rules:
 
@@ -99,6 +137,25 @@ Rendering rules:
 - **gap** — `—` when nothing is outstanding. Otherwise lead with the kind,
   `intent:` or `empirical:`, because that word says who can close it: `intent`
   is Carl, `empirical` is evidence.
+
+### Ready for testing — the second table
+
+`built` items get their own table, because what they need is a verdict, not a
+confidence score. Swap the `conf`/`gap` columns for the board test and what Carl
+actually has to do:
+
+| id | item | type | test | what to do |
+| --- | --- | --- | --- | --- |
+| K4 | STREAMS glaze should be a real blur | task | K-T7 | Open any toolbar level over STREAMS — the band goes fuzzy, near unreadable but still there |
+
+The "what to do" text is **read from the board** (`tests[].text` — the acceptance
+the gate authored), never recomposed. When Carl gives a verdict, record it on the
+board and move the item to `verified`:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" --test "K-T7:Pass"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-set  --branch "$(git rev-parse --abbrev-ref HEAD)" --id K4 --state verified
+```
 
 ## The confidence gate — the only path to execution
 
