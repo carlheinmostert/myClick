@@ -645,6 +645,65 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}
     }
 
+    // MARK: AF48 — the Feed floor folds ONE BLOCK PER PHOTO (the ballooning newest spine mark)
+
+    /// AF48 (device repro: the TOP photo's spine mark was a massive block, every other mark a small tick).
+    /// `feedFloorBlocks` folded per SECTION, which was a per-photo fold back when each feed photo WAS a section —
+    /// but the grid is now ONE continuous `.feed` section, so it folded the WHOLE feed into a single block whose
+    /// members were every id and whose height was the union of every cell frame. `setVisibleBlocks` keys a block's
+    /// height off `members.first`, so the entire feed's height landed on the NEWEST id while every other mark fell
+    /// back to the flat `feedRowHeight` estimate — the balloon. The Feed floor must fold ONE BLOCK PER PHOTO.
+    func test_feedFloorBlocks_oneBlockPerPhoto_noMarkCarriesTheWholeFeedHeight() async throws {
+        let click = UUID()
+        let now = Date()
+        let oldest = entry(UUID(), click: click, at: now.addingTimeInterval(-200))
+        let middle = entry(UUID(), click: click, at: now.addingTimeInterval(-100))
+        let newest = entry(UUID(), click: click, at: now)
+        let model = await loadedModel([oldest, middle, newest])
+        model.setZoom(.feed)
+        XCTAssertTrue(model.isFeedLevel, "the repro is the 1-column Feed floor")
+
+        // Real `StreamGridLayout` + a real width so the cell frames the fold measures are the shipped geometry.
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        cv.layoutIfNeeded()   // force `prepare()` so every item has laid-out attributes to union
+
+        let blocks = coordinator.currentOnScreenBlocks()
+        XCTAssertEqual(blocks.count, model.visible.count,
+                       "the Feed floor folds ONE block per photo, not one block over the whole run")
+        XCTAssertTrue(blocks.allSatisfy { $0.members.count == 1 },
+                      "a Feed-level block is one-member by contract (the model keys heights off `members.first`)")
+        XCTAssertEqual(blocks.map { $0.members[0] }, model.visible.map { $0.id },
+                       "each block carries its OWN photo's id, in feed order")
+
+        // The bug, stated as an invariant: no single block may carry the height of the whole feed. Before the fix
+        // the newest block's height WAS the union of all three rows.
+        let total = blocks.reduce(0) { $0 + $1.height }
+        for block in blocks {
+            XCTAssertLessThan(block.height, total * 0.9,
+                              "no block's height is the whole-feed union — that is the balloon")
+        }
+
+        // Through the model: EVERY visible photo gets its own measured height (before, only the newest did), so no
+        // mark is weighted by the estimate while another is weighted by the entire feed.
+        model.setVisibleBlocks(blocks)
+        for photo in model.visible {
+            let measured = try XCTUnwrap(model.blockHeights[photo.id],
+                                         "every feed photo files its own measured height")
+            XCTAssertGreaterThan(measured, 0)
+        }
+
+        // The payoff: the marks the spine lays out are all the same order of magnitude. The device symptom was the
+        // first weight dwarfing the rest, which `markLayout` turns into a mark swallowing the track.
+        let weights = model.spineMarkWeights(feedWidth: 390)
+        XCTAssertEqual(weights.count, model.visible.count)
+        let biggest = try XCTUnwrap(weights.max())
+        let smallest = try XCTUnwrap(weights.min())
+        XCTAssertLessThan(biggest, smallest * 2,
+                          "no mark dwarfs the others — each is weighted by its own photo's rendered row")
+        withExtendedLifetime(cv) {}
+    }
+
     // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one
     // photo render path since 2026-07-03; the legacy eager grid renders only the gate/empty states.)
 }

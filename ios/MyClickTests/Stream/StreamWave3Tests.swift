@@ -255,6 +255,40 @@ final class StreamWave3Tests: XCTestCase {
         XCTAssertEqual(vm.showHiddenFilterPreviewCount, 1, "exactly the one hidden a3 (b1 stays out of scope)")
     }
 
+    // MARK: - AF49 — the per-Click tile's photo-count badge
+
+    /// Each Click tile in the Filters → Clicks grid badges how many Stream photos are attributed to that Click
+    /// (`StreamEntry.clickID`). Unlike the Heart / Unseen / Show-Hidden previews, this count must NOT run through
+    /// `displayFiltered` — that applies the Click pills unconditionally, so a Click toggled OFF would badge 0 and
+    /// hide the very number the user needs to decide whether to switch it back on.
+    func test_clickCount_countsPhotosPerClick_independentOfThatClicksOwnPill() async throws {
+        let clickA = UUID()
+        let clickB = UUID()
+        let clickEmpty = UUID()
+        let now = Date()
+        // Three photos under clickA, one under clickB, none under clickEmpty.
+        let api = CountingFakeRelay(entries: [
+            entry(UUID(), click: clickA, at: now.addingTimeInterval(-10)),
+            entry(UUID(), click: clickA, at: now.addingTimeInterval(-20)),
+            entry(UUID(), click: clickA, at: now.addingTimeInterval(-30)),
+            entry(UUID(), click: clickB, at: now.addingTimeInterval(-40)),
+        ])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore())
+        await vm.load()
+
+        XCTAssertEqual(vm.clickCount(clickA), 3, "a Click badges the photos attributed to it")
+        XCTAssertEqual(vm.clickCount(clickB), 1)
+        XCTAssertEqual(vm.clickCount(clickEmpty), 0, "a Click with no photos counts 0 — the badge hides")
+
+        // THE POINT: hiding clickB's pill drops it from `visible`, but its badge must still report what
+        // switching the pill back on would surface.
+        vm.toggleHidden(clickB)
+        XCTAssertTrue(vm.isHidden(clickB))
+        XCTAssertFalse(vm.visible.contains { $0.clickID == clickB }, "the hidden Click leaves the feed…")
+        XCTAssertEqual(vm.clickCount(clickB), 1, "…but its badge still counts its photos (not displayFiltered)")
+        XCTAssertEqual(vm.clickCount(clickA), 3, "and an untouched Click's count is unmoved by a sibling's pill")
+    }
+
     // MARK: - Item 6 — the heart LEVEL is identical between the grid and Focus
 
     func test_heartLevel_isOneSourceOfTruth_gridAndFocusReadTheSame() async throws {

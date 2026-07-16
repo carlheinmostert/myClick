@@ -1338,9 +1338,9 @@ final class StreamViewModel: ObservableObject {
     /// The per-mark WEIGHTS the Spine feeds `markLayout` (must-fix 3): each spine mark's block height in
     /// points. Prefers the MEASURED height (`blockHeights[mark.id]`); before a block has been measured (the
     /// first frame, or a bucket just scrolled into existence) it falls back to an ESTIMATE from the member
-    /// count and the feed width, so the spine is never wildly wrong even pre-measurement. At the Feed level a
-    /// measured row height (or the uniform estimate) applies equally to every one-photo mark ⇒ equal weights,
-    /// preserving the prior equal-segment behaviour.
+    /// count and the feed width, so the spine is never wildly wrong even pre-measurement. At the Feed level the
+    /// measured height is the photo's OWN full-width true-aspect row (AF48), so a portrait mark is honestly
+    /// taller than a landscape one; the flat `feedRowHeight` estimate only stands in until that row measures.
     func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
         spineMarks.map { mark in
             if let h = blockHeights[mark.id], h > 0 { return h }
@@ -1984,6 +1984,22 @@ final class StreamViewModel: ObservableObject {
         case .inbound:  return entries.filter { $0.side == .inbound }.count
         case .outbound: return entries.filter { $0.side == .outbound }.count
         }
+    }
+
+    /// PER-CLICK preview count (AF49 badges). How many loaded feed photos are attributed to one Click — the badge
+    /// on that Click's tile in the Filters → Clicks grid, so the split across Clicks reads at a glance before the
+    /// user toggles one off. `StreamEntry.clickID` IS the attribution (the single Click a photo was published
+    /// under — the same field `displayFiltered`'s `hiddenClicks` scope filters on), so this is a straight count:
+    /// nothing derived, nothing fetched.
+    ///
+    /// DELIBERATELY NOT `displayFiltered` (unlike the Heart / Unseen / Show-Hidden chips above): that pipeline
+    /// applies `hiddenClicks` UNCONDITIONALLY, so a Click toggled OFF would badge 0 — hiding the very number the
+    /// user needs to decide whether to switch it back on. This follows `directionCount` instead, which likewise
+    /// counts each option's OWN split independent of the current pick, so the picker previews the split BEFORE
+    /// picking. It inherits `directionCount`'s honest scope caveat too: `entries` holds the currently-LOADED
+    /// side(s), so on a side-narrowed feed a Click's count reflects only that side until Both is picked again.
+    func clickCount(_ id: ClickID) -> Int {
+        entries.filter { $0.clickID == id }.count
     }
 
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the

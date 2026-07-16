@@ -942,8 +942,10 @@ struct StreamGridView: UIViewRepresentable {
         /// whole feed — that folded the dwell across ALL members (so the zoomed heatmap accrued ~uniformly instead
         /// of weighting on-screen dwell) and filed the WHOLE content height under the single newest head (so the
         /// newest spine mark ballooned). Instead:
-        ///   • FEED FLOOR — the single continuous run is ONE block (the feed rows are one-member each, so the
-        ///     model's even split is a no-op and each feed photo accrues its own row's on-screen area). Unchanged.
+        ///   • FEED FLOOR — ONE BLOCK PER PHOTO, each filing its own measured frame under its own id (AF48). The
+        ///     pre-single-section path got this for free (a feed photo WAS a section, so a per-SECTION fold was a
+        ///     per-photo fold); folding per-section after the single-section change silently folded the WHOLE feed
+        ///     into one block filed under the newest id, ballooning the newest mark.
         ///   • ZOOMED — the visible items are partitioned into ONE BLOCK PER GAP-CLUSTER, using the SAME
         ///     `model.clusters()` / `StreamBucketBoundaries` grouping the spine ticks + scrub label read (exactly
         ///     what the per-bucket SECTIONS produced before the single-section change). Each block's dwell then
@@ -981,11 +983,11 @@ struct StreamGridView: UIViewRepresentable {
 
         /// AF42/AF43 (StreamGridScrolling) — the ViewTime ACCRUAL shares: one entry per ON-SCREEN cell carrying its
         /// OWN visible-area fraction of the viewport (ADR-0022 §2.6). Unlike `currentOnScreenBlocks()` — which folds
-        /// the feed / a bucket into ONE block whose share is split EVENLY across all its members (right for the
-        /// spine's mark-HEIGHT weighting, WRONG for accrual: at the Feed level that even-split gave every photo,
-        /// on-screen and off, an identical 1/N of each second, so dwelling reddened nothing (AF42) while every photo
-        /// slowly auto-loved into an all-red column spine (AF43)) — this measures each visible cell's TRUE
-        /// on-screen area. A cell filling the screen earns ~1.0; a tile earns its fraction; an off-screen cell is
+        /// a ZOOMED bucket into ONE block whose share is split EVENLY across all its members (right for the spine's
+        /// mark-HEIGHT weighting, WRONG for accrual: an even split hands every member, on-screen and off, an
+        /// identical 1/N of each second — back when the Feed floor folded that way too, dwelling reddened nothing
+        /// (AF42) while every photo slowly auto-loved into an all-red column spine (AF43)) — this measures each
+        /// visible cell's TRUE on-screen area. A cell filling the screen earns ~1.0; a tile earns its fraction; an off-screen cell is
         /// absent (earns 0, stays black). The shares sum to at most 1.0 (the visible cells partition the viewport;
         /// chrome / gaps are the remainder). Pure read of the laid-out cell frames — no mutation, safe at 1 Hz.
         func currentOnScreenPhotoShares() -> [ViewTimeAreaShare] {
@@ -1011,24 +1013,37 @@ struct StreamGridView: UIViewRepresentable {
             return out
         }
 
-        /// FEED FLOOR blocks (unchanged): the single continuous section is ONE block over the whole visible run.
-        /// The feed rows are one-member each, so the model's even split is a no-op and each feed photo accrues its
-        /// own row's on-screen area. Byte-identical to the pre-single-section feed path (which likewise iterated
-        /// the single `.feed` section).
+        /// FEED FLOOR blocks (AF48): ONE BLOCK PER PHOTO — each feed photo files its OWN measured frame under its
+        /// OWN id. A Feed-level `ViewTimeBlockShare` is one-member BY CONTRACT (`spineMarks` emits one mark per
+        /// visible photo, and the model keys `blockHeights` off `members.first`), and the pre-single-section path
+        /// honoured that for free: each feed photo was its own SECTION, so folding per-section WAS folding per
+        /// photo. Once the grid became ONE continuous `.feed` section at every rung, the very same per-section
+        /// fold silently became a fold over the WHOLE FEED — one block carrying every id, whose height is the
+        /// union of every cell frame, filed under `members.first` (the NEWEST id). The newest mark's weight was
+        /// then the entire feed's height while every other mark fell back to the flat `feedRowHeight` estimate, so
+        /// the newest mark ballooned and swallowed the track.
+        ///
+        /// Folding per PHOTO restores the spine's 1:1 mark ⇄ block invariant: the feed cells are full-width at the
+        /// photo's TRUE ASPECT, so each mark is now weighted by its own photo's rendered height (a portrait mark is
+        /// honestly taller than a landscape one) rather than by a uniform estimate. It also drops the even 1/N
+        /// split at this level — each photo carries its own on-screen area share, matching what
+        /// `currentOnScreenPhotoShares()` measures for accrual. Note the per-item walk is load-bearing here: the
+        /// layout's O(1) `sectionRect` union is precisely the ballooning quantity, so it cannot back this level.
         private func feedFloorBlocks(layout: UICollectionViewLayout, visibleTop: CGFloat, visibleBottom: CGFloat,
                                      viewport: CGFloat) -> [ViewTimeBlockShare] {
             var blocks: [ViewTimeBlockShare] = []
-            blocks.reserveCapacity(appliedSections.count)
+            blocks.reserveCapacity(appliedSections.reduce(0) { $0 + $1.items.count })
             var flatBase = 0
             for applied in appliedSections {
-                let count = applied.items.count
-                let range = flatBase..<(flatBase + count)
-                flatBase += count
-                guard count > 0 else { continue }
-                if let block = blockShare(members: applied.items, itemIndices: range, layout: layout,
-                                          visibleTop: visibleTop, visibleBottom: visibleBottom, viewport: viewport) {
-                    blocks.append(block)
+                for (offset, id) in applied.items.enumerated() {
+                    let item = flatBase + offset
+                    if let block = blockShare(members: [id], itemIndices: item..<(item + 1), layout: layout,
+                                              visibleTop: visibleTop, visibleBottom: visibleBottom,
+                                              viewport: viewport) {
+                        blocks.append(block)
+                    }
                 }
+                flatBase += applied.items.count
             }
             return blocks
         }

@@ -934,6 +934,11 @@ struct StreamView: View {
             clickChips: {
                 clicks.map { c in (id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id)) }
             },
+            // AF49 — badge count per Click tile. The tile id IS the Click's `uuidString`, the same mapping
+            // `clickChips` vends above and `toggleClick` resolves below.
+            clickCount: { idString in
+                UUID(uuidString: idString).map { model.clickCount($0) } ?? 0
+            },
             toggleClick: { idString in
                 if let c = clicks.first(where: { $0.id.uuidString == idString }) {
                     withAnimation { model.toggleHidden(c.id) }
