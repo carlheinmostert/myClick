@@ -1,6 +1,6 @@
 ---
 name: wb-session-stack
-description: Waveboard session stack — hold a running list of this session's ideas and to-dos without executing them, reflect the full stack back as a table after every change, and gate every build behind a 95%-confidence sub-agent analysis. Use when Carl says "stack this", "add to the stack", "park it on the stack", "show the stack", "graduate that", "wave board stack", or wants to collect items in stack mode without building anything yet.
+description: Waveboard session stack — hold this session's ideas without executing them, and gate EVERY build behind a 95%-confidence analysis. MUST be invoked BEFORE starting any build — "build it", "go", "ship it", "implement", "fix", "make it", "do it", "start on", or any request to change code — whether or not a stack is involved, and INCLUDING when Carl directly tells you to build something, because a build instruction starts the gate rather than clearing it. Below 95% certainty of how to address the item, this skill is what stops the build and grills him instead. Also use when Carl says "stack this", "add to the stack", "park it on the stack", "show the stack", "graduate that", "wave board stack", or wants to collect items in stack mode without building anything yet.
 argument-hint: "[what to stack, or 'show' / 'go <id>']"
 ---
 
@@ -15,7 +15,21 @@ merges, or deploys**. "Looks good" / status acknowledgements are **not** a go.
 Only an explicit "go" graduates an item — and a go **starts the confidence
 gate**, it does not start the build.
 
-## Step 0 — registration guard
+## Two entry points
+
+This skill does two jobs, and they have different preconditions:
+
+1. **The stack** — add / set / list / reflect. Needs a registered workline, so it
+   runs Step 0 first.
+2. **The confidence gate** — fires before **any** build, stack or not. It needs
+   **no** workline and **no** stack. Skip Step 0 and go straight to the gate; a
+   build request that has nothing to do with a stack must never be met with a
+   demand to register one. If a stack item *does* exist, record the verdict on it;
+   if not, the gate still runs and simply has nowhere to persist the number.
+
+## Step 0 — registration guard (stack operations only)
+
+Not for the gate. Only when adding, setting, listing, or reflecting the stack:
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
