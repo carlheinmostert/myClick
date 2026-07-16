@@ -35,8 +35,11 @@ struct SettingsView: View {
     /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
     /// `ShareLink` so Carl can AirDrop / Save the file. `nil` until the first successful export.
     @State private var exportURL: URL?
-    /// Surfaced if encoding/writing the export fails — no silent fallback; the dev sees why.
-    @State private var exportError: String?
+    /// The outcome of the last "Export roster (JSON)" — a REFUSAL (empty / undecryptable roster), a
+    /// failure (encode / write threw), or the success line naming who actually went into the file. Every
+    /// outcome is stated: an export of nothing must never look like an export of something, because this
+    /// file becomes the bench's ground truth. No silent fallback; the dev always sees what happened.
+    @State private var exportStatus: String?
 
     /// Drives the `.fileImporter` for "Import roster (JSON)". Symmetric to Export: pick a plaintext
     /// `[EnrolledPerson]` JSON file (the same shape Export writes) and add each person via the encrypting
@@ -452,8 +455,8 @@ struct SettingsView: View {
                     }
                 }
 
-                if let exportError {
-                    Text(exportError)
+                if let exportStatus {
+                    Text(exportStatus)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -544,19 +547,46 @@ struct SettingsView: View {
 
     /// Encode the live roster as pretty-printed `[EnrolledPerson]` JSON — the EXACT shape the test bench
     /// decodes from `fixtures/roster.json` — and write it to a temp file for sharing. Writes nowhere
-    /// durable; fails loud into `exportError` rather than silently.
+    /// durable; fails loud into `exportStatus` rather than silently.
+    ///
+    /// REFUSES rather than exporting an empty or unreadable roster. This used to encode `rosterStore.all()`
+    /// unconditionally, so a store that was empty — or that had FAILED to decrypt and returned `[]` for
+    /// exactly that reason — produced a valid-looking `[]` file and a Share button: an export
+    /// indistinguishable from a successful one. Dropped into `fixtures/roster.json`, that empty file
+    /// silently zeroes every recognition measurement the bench makes, which is how a roster problem stays
+    /// invisible while corrupting the numbers downstream. An export of nothing is never reported as success.
     private func exportRoster() {
-        exportError = nil
+        exportStatus = nil
+        // 1. A roster that EXISTS but could not be decrypted also reports `all() == []`. Never let that
+        //    masquerade as "nobody is enrolled" — the original bytes are preserved aside by the store.
+        if let failure = rosterStore.loadFailure {
+            exportURL = nil
+            exportStatus = "Export refused: this device HAS a roster but it could not be decrypted, so there is nothing truthful to export. Nothing was written. (\(failure.localizedDescription))"
+            return
+        }
+        let people = rosterStore.all()
+        // 2. A genuinely empty roster is not an error, but exporting it IS a trap: a 0-person
+        //    fixtures/roster.json recognises nobody, so every bench verdict silently reads as a miss.
+        //    Refuse, and name which of the two empties this is.
+        guard !people.isEmpty else {
+            exportURL = nil
+            exportStatus = "Export refused: no one is enrolled on this device, so this would write an EMPTY roster (0 people). In the bench that silently zeroes every recognition result. Nothing was written."
+            return
+        }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(rosterStore.all())
+            let data = try encoder.encode(people)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("roster.json")
             try data.write(to: url, options: .atomic)
             exportURL = url
+            // Report who actually went in: the cheapest possible check that this is the roster you meant
+            // to export, BEFORE it becomes the bench's ground truth.
+            let names = people.map(\.name).joined(separator: ", ")
+            exportStatus = "Exported \(people.count) \(people.count == 1 ? "person" : "people"): \(names)."
         } catch {
             exportURL = nil
-            exportError = "Export failed: \(error.localizedDescription)"
+            exportStatus = "Export failed: \(error.localizedDescription)"
         }
     }
 
