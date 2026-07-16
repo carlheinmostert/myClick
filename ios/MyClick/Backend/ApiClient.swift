@@ -1221,3 +1221,93 @@ protocol MembershipAdminApi: Sendable {
 }
 
 extension ApiClient: MembershipAdminApi {}
+
+// ============================================================================================
+// MARK: - Biometric identity verification (slice 797-1 / issue #814, migration 0080, ADR-0045)
+// ============================================================================================
+//
+// LOCALIZED BLOCK. Appended as one contiguous unit at the file tail so the parallel Wave-1
+// slices that also edit this file conflict at most on the tail, never inside each other's methods.
+// It is an extension in THIS file so it can reach `ApiClient`'s private RPC helpers.
+//
+// THE WHOLE SURFACE IS A RECEIPT DESK. Nothing here uploads a face, a sample, or an embedding —
+// the comparison already happened on the admin's device against E2EE embeddings the server
+// cannot decrypt, and the sample was zeroed the moment the decision was taken. These three RPCs
+// only file and read back the metadata (ADR-0045).
+
+extension ApiClient {
+
+    /// File the METADATA-ONLY receipt of an on-device biometric identity verification.
+    ///
+    /// Call this AFTER `BiometricVerifier` has already decided — the server records a fact, it
+    /// does not decide one (it holds no key and could not re-derive the comparison). Only the
+    /// verdict and a COARSE confidence bucket cross; the raw cosine stays on the device.
+    ///
+    /// Server-gated: the caller must be an admin of `clickID` AND `personID` must be on that
+    /// Click's approved recognition roster. Keyed to `personID` — the biometric identity — so
+    /// the resulting status is global: one vouch counts in every Click that person appears in.
+    ///
+    /// Idempotent on the client-supplied `verificationID`, so a retry after a transport failure
+    /// returns the same id instead of minting a second vouch.
+    @discardableResult
+    func recordBiometricVerification(
+        verificationID: UUID,
+        personID: UUID,
+        clickID: UUID,
+        decision: BiometricVerificationDecision,
+        confidenceBucket: BiometricConfidenceBucket
+    ) async throws -> UUID {
+        try await callReturning(
+            "record_biometric_verification",
+            params: RecordBiometricVerificationParams(
+                verificationID: verificationID,
+                personID: personID,
+                clickID: clickID,
+                decision: decision,
+                confidenceBucket: confidenceBucket))
+    }
+
+    /// The GLOBAL verified tick for one biometric — the badge on a roster row.
+    ///
+    /// Readable by the person's guardian or any active member of a Click they are opted into.
+    /// Carries NO validator identity by design (the tick is global; the "who vouched" detail is
+    /// admin-only — see `listBiometricVerifications`). `nil` should not occur (the RPC always
+    /// returns exactly one row), so a `nil` here means an unexpected empty result rather than
+    /// "not verified" — callers must treat it as unknown and fail closed, never as a green.
+    func biometricVerificationStatus(personID: UUID) async throws -> BiometricVerificationStatusRow? {
+        let rows: [BiometricVerificationStatusRow] = try await callTable(
+            "get_biometric_verification_status",
+            params: BiometricVerificationStatusParams(personID: personID))
+        return rows.first
+    }
+
+    /// Every vouch on one biometric WITH the validator identity — for admins and the controller
+    /// evidence view (#782). Admin-gated on `clickID`, which is the caller's ENTITLEMENT rather
+    /// than a filter: the rows returned span every Click the person is in, which is what makes
+    /// delegated validation visible ("her 7B teacher vouched, and it counts school-wide").
+    /// Validator names resolve client-side from E2EE ciphertext; the server holds no readable name.
+    func listBiometricVerifications(personID: UUID, clickID: UUID) async throws -> [BiometricVerificationRow] {
+        try await callTable(
+            "list_biometric_verifications",
+            params: ListBiometricVerificationsParams(personID: personID, clickID: clickID))
+    }
+}
+
+/// The narrow surface the biometric-verification flow depends on — exactly the three migration-0080
+/// RPCs — so `BiometricVerificationService` is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi` / `InvitesApi` / `MembershipAdminApi`). `ApiClient`
+/// already implements all three, so the conformance adds nothing to its behaviour.
+protocol BiometricVerificationApi: Sendable {
+    @discardableResult
+    func recordBiometricVerification(
+        verificationID: UUID,
+        personID: UUID,
+        clickID: UUID,
+        decision: BiometricVerificationDecision,
+        confidenceBucket: BiometricConfidenceBucket
+    ) async throws -> UUID
+    func biometricVerificationStatus(personID: UUID) async throws -> BiometricVerificationStatusRow?
+    func listBiometricVerifications(personID: UUID, clickID: UUID) async throws -> [BiometricVerificationRow]
+}
+
+extension ApiClient: BiometricVerificationApi {}
