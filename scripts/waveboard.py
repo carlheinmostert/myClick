@@ -938,6 +938,11 @@ def _apply_row_updates(row: dict, args) -> None:
             die('--test must be "ID:STATUS[:notes]"')
         tid, status = parts[0].strip(), parts[1].strip()
         notes = parts[2] if len(parts) == 3 else None
+        # Same gate as --test-text. It was on --test-text alone at first, and the very next
+        # `--test "$t:Pending:..."` under zsh wrote two junk rows straight to main: `:P` is the
+        # realpath modifier, so the id absorbed the status and the status absorbed the notes.
+        # A validator on one of two write paths is not a validator.
+        _check_test_id(tid)
         tests = row.setdefault("tests", [])
         existing = next((t for t in tests if t.get("id") == tid), None)
         if existing is None:
