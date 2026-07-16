@@ -496,6 +496,12 @@ enum PillChromeBuilders {
         var unseenCount: () -> Int          // X50 — how many the Unseen filter would surface (badge; 0 hides)
         var setUnseen: (Bool) -> Void
         var clickChips: () -> [(id: String, name: String, on: Bool)]
+        // AF49 — how many Stream photos are attributed to each Click, keyed by the SAME id `clickChips` vends
+        // (the Click's `uuidString`). Drives each per-Click tile's count badge in the Clicks grid (0 hides it,
+        // matching the sibling Heart / Hidden / Unseen filter chips). Read live from the model's loaded feed; no
+        // fetch. Counted independent of the Click's own on/off state, so a Click switched OFF still shows what
+        // switching it back on would surface.
+        var clickCount: (String) -> Int
         var toggleClick: (String) -> Void
         var selectionCount: () -> Int
         var canDownload: () -> Bool
@@ -620,6 +626,10 @@ enum PillChromeBuilders {
                 // AF40 — a person-pair tile per Click; filled (white disc) when this Click is shown.
                 glyph: .sfSymbol(on: "person.2.fill", off: "person.2"),
                 statusKind: .contrastOnly,
+                // AF49 badge — how many Stream photos this Click holds, so the split across Clicks is visible
+                // before toggling one off. Reuses the sibling filter tiles' badge mechanism; 0 hides the badge.
+                // The tile's white-disc fill still tracks `isOn` alone (a badge only constrains a BRANCH chip).
+                badge: { i.clickCount(chip.id) },
                 isOn: {
                     i.clickChips().first(where: { $0.id == chip.id })?.on ?? chip.on
                 },

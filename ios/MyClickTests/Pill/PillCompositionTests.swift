@@ -192,7 +192,7 @@ final class PillCompositionTests: XCTestCase {
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
-            clickChips: { [] },
+            clickChips: { [] }, clickCount: { _ in 0 },
             toggleClick: { _ in },
             selectionCount: { 0 },
             canDownload: { false }, onDownload: {},
@@ -362,6 +362,7 @@ final class PillCompositionTests: XCTestCase {
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { [("a", "Alpha", true), ("b", "Beta", false)] },
+            clickCount: { _ in 0 },
             toggleClick: { _ in },
             selectionCount: { 0 },
             canDownload: { false }, onDownload: {},
@@ -383,6 +384,7 @@ final class PillCompositionTests: XCTestCase {
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { chips },
+            clickCount: { _ in 0 },
             toggleClick: { id in
                 if let i = chips.firstIndex(where: { $0.id == id }) {
                     chips[i].on.toggle()
@@ -418,6 +420,48 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(drilled?.canGoBack, true)
     }
 
+    /// AF49 — every per-Click tile in the Clicks grid carries a count badge: how many Stream photos are
+    /// attributed to that Click, so the split reads at a glance before toggling one off. Mirrors the sibling
+    /// Heart / Hidden / Unseen chips' badges (and Direction's parameterised one); a 0 count hides the badge.
+    func test_streamClicks_perClickTiles_carryPhotoCountBadges() {
+        let chips: [(id: String, name: String, on: Bool)] = [
+            ("a", "Alpha", true), ("b", "Beta", false), ("c", "Gamma", true)
+        ]
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
+            setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { chips },
+            // Distinct per-Click counts so the badge assertions below are unambiguous; Gamma is empty.
+            clickCount: { ["a": 46, "b": 14][$0] ?? 0 },
+            toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {}
+        ))
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let clicks = filters?.children.first { $0.id.hasSuffix(".clicks") }
+        let tiles = clicks?.children ?? []
+        let alpha = tiles.first { $0.id == "pill.surface.stream.l1.clicks.a" }
+        let beta = tiles.first { $0.id == "pill.surface.stream.l1.clicks.b" }
+        let gamma = tiles.first { $0.id == "pill.surface.stream.l1.clicks.c" }
+        XCTAssertEqual(alpha?.badge?(), 46, "a Click tile badges its own attributed photo count")
+        XCTAssertEqual(beta?.badge?(), 14,
+                       "a Click toggled OFF still badges what switching it back on would surface")
+        XCTAssertEqual(gamma?.badge?(), 0, "an empty Click counts 0 — the renderer hides a 0 badge")
+        // The All master tile is slot 0 and carries no count of its own (it is a select-all, not a filter).
+        XCTAssertEqual(tiles.first?.id, "pill.surface.stream.l1.clicks.all")
+        XCTAssertNil(tiles.first?.badge)
+        // The badge must not disturb the tile's fill — that still tracks the Click's own on/off state alone
+        // (a badge only ever constrains a BRANCH chip, and these tiles are toggles).
+        XCTAssertEqual(alpha?.isOn(), true)
+        XCTAssertEqual(beta?.isOn(), false)
+    }
+
     /// AF6 — Direction is no longer a standalone L1 branch; it lives under Filters and drills to an L3
     /// In / Out / Both picker (Filters L1 → Direction L2 → options L3), reusing the nested-branch drill.
     func test_stream_directionDrillsUnderFilters_toThreeOptions() {
@@ -431,7 +475,7 @@ final class PillCompositionTests: XCTestCase {
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
-            clickChips: { [] }, toggleClick: { _ in },
+            clickChips: { [] }, clickCount: { _ in 0 }, toggleClick: { _ in },
             selectionCount: { 0 },
             canDownload: { false }, onDownload: {},
             canRetract: { false }, onRetract: {}
@@ -599,7 +643,7 @@ final class PillCompositionTests: XCTestCase {
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
-            clickChips: { [] },
+            clickChips: { [] }, clickCount: { _ in 0 },
             toggleClick: { _ in },
             selectionCount: { canDL ? 2 : 0 },
             canDownload: { canDL }, onDownload: {},
@@ -634,7 +678,7 @@ final class PillCompositionTests: XCTestCase {
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
-            clickChips: { [] }, toggleClick: { _ in },
+            clickChips: { [] }, clickCount: { _ in 0 }, toggleClick: { _ in },
             selectionCount: { 0 },
             canDownload: { true }, onDownload: {},
             canRetract: { true }, onRetract: {}

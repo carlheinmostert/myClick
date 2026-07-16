@@ -1986,6 +1986,22 @@ final class StreamViewModel: ObservableObject {
         }
     }
 
+    /// PER-CLICK preview count (AF49 badges). How many loaded feed photos are attributed to one Click — the badge
+    /// on that Click's tile in the Filters → Clicks grid, so the split across Clicks reads at a glance before the
+    /// user toggles one off. `StreamEntry.clickID` IS the attribution (the single Click a photo was published
+    /// under — the same field `displayFiltered`'s `hiddenClicks` scope filters on), so this is a straight count:
+    /// nothing derived, nothing fetched.
+    ///
+    /// DELIBERATELY NOT `displayFiltered` (unlike the Heart / Unseen / Show-Hidden chips above): that pipeline
+    /// applies `hiddenClicks` UNCONDITIONALLY, so a Click toggled OFF would badge 0 — hiding the very number the
+    /// user needs to decide whether to switch it back on. This follows `directionCount` instead, which likewise
+    /// counts each option's OWN split independent of the current pick, so the picker previews the split BEFORE
+    /// picking. It inherits `directionCount`'s honest scope caveat too: `entries` holds the currently-LOADED
+    /// side(s), so on a side-narrowed feed a Click's count reflects only that side until Both is picked again.
+    func clickCount(_ id: ClickID) -> Int {
+        entries.filter { $0.clickID == id }.count
+    }
+
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
     /// honest empty state ("No hearts yet") instead of a blank grid. Uses the same click + hide filters as
     /// `visible` (minus the heart filter) so hearted-but-hidden photos with showHidden off count as empty.
