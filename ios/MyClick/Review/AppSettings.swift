@@ -25,6 +25,7 @@ final class AppSettings: ObservableObject {
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
     private static let pillRestsKey = "pillRests"
+    private static let beanHandlePositionsKey = "beanHandlePositions"
     /// Collapsed vs expanded floating toolbar, keyed by `PillCollapseGroup.rawValue` (viewfinder / lightTable / stream).
     private static let pillCollapsedKey = "pillCollapsed"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
@@ -177,6 +178,40 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(pillCollapsed, forKey: Self.pillCollapsedKey) }
     }
 
+    /// The default resting height for a ring bean handle, as a normalised fraction UP FROM THE BOTTOM of the
+    /// available height (0 = bottom edge, 1 = top edge). 30% drops the handles into the lower third, clear of
+    /// the busy working area, and is the DOUBLE-TAP reset baseline. See `docs/design/bean-handle-placement.md`.
+    static let beanHandleDefaultFromBottom: Double = 0.30
+
+    /// The ring bean handles' per-surface + per-edge vertical positions, each a normalised fraction UP FROM THE
+    /// BOTTOM (0…1). Keyed by "<surface>|<edge>" (e.g. "stream|leading", "camera|trailing") — one combined
+    /// dictionary persisted under a single key (JSON-encoded), so the six handles remember their heights
+    /// INDEPENDENTLY and dragging one never moves another (mirrors `pillRests`). Absent / un-decodable → an
+    /// empty dictionary, and `beanHandlePosition(key:)` then falls back to `beanHandleDefaultFromBottom` (0.30),
+    /// so a first run shows every handle at 30%-up rather than at a zero-leak (0 = the bottom edge).
+    @Published var beanHandlePositions: [String: Double] {
+        didSet { defaults.set(try? JSONEncoder().encode(beanHandlePositions), forKey: Self.beanHandlePositionsKey) }
+    }
+
+    /// The stored normalised height (fraction up from the bottom) for one bean handle, or the 0.30 default when
+    /// this handle has never been dragged. Never returns nil / zero for an unset handle.
+    func beanHandlePosition(key: String) -> Double {
+        beanHandlePositions[key] ?? Self.beanHandleDefaultFromBottom
+    }
+
+    /// Persist a dragged height for ONE bean handle (clamped to 0…1). Mutating the `@Published` dictionary fires
+    /// the `didSet` writer, so the position survives relaunch; only THIS surface+edge entry changes — every
+    /// other handle is untouched.
+    func setBeanHandlePosition(_ value: Double, key: String) {
+        beanHandlePositions[key] = min(1, max(0, value))
+    }
+
+    /// Reset ONE bean handle to the 0.30 default (double-tap). Removing the entry lets `beanHandlePosition(key:)`
+    /// fall back to `beanHandleDefaultFromBottom`, so "reset" and "never dragged" are the same stored state.
+    func resetBeanHandlePosition(key: String) {
+        beanHandlePositions.removeValue(forKey: key)
+    }
+
     /// Spoken pose prompts during guided enrolment. When TRUE (the default), the on-device voice reads each
     /// guided-capture prompt aloud — the pose nudge, the "Find <name> again" subject-lost line, and the
     /// get-ready countdown — so the instruction lands by ear when the operator's head is turned away from the
@@ -315,6 +350,14 @@ final class AppSettings: ObservableObject {
             self.pillRests = decoded
         } else {
             self.pillRests = [:]
+        }
+        // Absent / un-decodable key -> an empty map; `beanHandlePosition(key:)` then falls back to the 0.30
+        // default, so a first run shows every ring bean handle at 30%-up rather than at the bottom edge.
+        if let data = defaults.data(forKey: Self.beanHandlePositionsKey),
+           let decoded = try? JSONDecoder().decode([String: Double].self, from: data) {
+            self.beanHandlePositions = decoded
+        } else {
+            self.beanHandlePositions = [:]
         }
         if let map = defaults.dictionary(forKey: Self.pillCollapsedKey) as? [String: Bool] {
             self.pillCollapsed = map
