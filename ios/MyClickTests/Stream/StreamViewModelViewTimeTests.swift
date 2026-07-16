@@ -34,6 +34,27 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                     expiresAt: at.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
     }
 
+    // MARK: AF59 fixtures — the spine's marks are a partition of the RENDERED ROWS, so a test must fix a width
+
+    /// A 390pt phone minus the grid's own gutters — the same feed content width the Spine hands `spineMarks`.
+    private var phoneFeedWidth: CGFloat { 390 - StreamView.contentHPadding * 2 }
+
+    /// Put `vm` at a zoomed rung whose flow-in grid packs exactly `k` photos across, and return the feed width the
+    /// spine reads. The fixtures below say "at 2 across" rather than pinning a rung + width pair, so they still
+    /// mean that if the size ramp is ever retuned.
+    @discardableResult
+    private func zoom(_ vm: StreamViewModel, toItemsPerRow k: Int) throws -> CGFloat {
+        let w = phoneFeedWidth
+        let target = try XCTUnwrap((1..<BucketLadder.count).first {
+            StreamLayoutEstimate.itemsPerRow(feedWidth: w, rungPosition: CGFloat($0)) == k
+        }, "some rung must flow exactly \(k) photos across a \(w)pt feed")
+        vm.setRung(target)
+        XCTAssertFalse(vm.isFeedLevel, "rung \(target) is a zoomed (non-Feed) rung")
+        XCTAssertEqual(StreamLayoutEstimate.itemsPerRow(feedWidth: w, rungPosition: vm.visibleRungPosition), k,
+                       "the model landed on a rung that flows exactly \(k) across")
+        return w
+    }
+
     // MARK: viewTimes / viewTimePeak from the on-device cache (the heatmap source)
 
     func test_refreshViewTimes_readsPersistedSeconds_andPeak() async throws {
@@ -525,32 +546,33 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         await vm.load()
         vm.setZoom(.feed)
 
-        let marks = vm.spineMarks
+        let marks = vm.spineMarks(feedWidth: phoneFeedWidth)
         XCTAssertEqual(marks.count, 2, "one mark per photo at the feed level")
         XCTAssertEqual(marks.first(where: { $0.id == a })?.viewTime, 10)
         XCTAssertEqual(marks.first(where: { $0.id == b })?.viewTime, 2)
-        XCTAssertEqual(vm.spinePeak, 10)
+        XCTAssertEqual(vm.spinePeak(feedWidth: phoneFeedWidth), 10)
     }
 
-    func test_spineMarks_zoomedOut_projectBucketMax_notAverage() async throws {
-        // Two photos in the SAME day bucket: one more viewed (10s), one unseen (0s). Build 1023 — the Day-zoom
-        // mark must be the MAX (10s, the hottest member), NOT the average (5s). MAX so a single heavily-viewed
-        // photo glows full red rather than being washed out by dilution.
+    func test_spineMarks_zoomedOut_projectRowAverage_notMax() async throws {
+        // AF59 — the two photos share a ROW, and the row's mark is the AVERAGE of their heat (4s and 0s ⇒ 2s), not
+        // the MAX (4s). The old MAX model is exactly what made the love heatmap dead above the feed level: a mark
+        // pinned to its hottest member does not move when any OTHER member's heat changes, so unhearting photos
+        // out of a many-photo mark left the pixel identical.
         //
-        // AF13: the bucket now maxes EFFECTIVE heat, not raw dwell. `hot`'s 10s stays BELOW the keep threshold
-        // (so it is NOT effectively-loved and passes through as raw dwell) — this keeps THIS test purely about
-        // MAX-vs-average; the love cap (loved ⇒ pinned to the keep threshold) is covered by its own AF13 tests.
+        // AF13: the row averages EFFECTIVE heat. `hot`'s dwell stays BELOW the keep threshold (so it is NOT
+        // effectively-loved and passes through as raw dwell), keeping THIS test purely about average-vs-max; the
+        // love cap (loved ⇒ pinned to the keep threshold) is covered by its own AF13 tests.
         let click = UUID()
         let hot = UUID(), cold = UUID()
         let cache = try makeCache()
-        XCTAssertLessThan(10.0, StreamSettings.keepThresholdSeconds,
+        let dwell = StreamSettings.keepThresholdSeconds / 2.5     // genuinely sub-threshold at any threshold value
+        XCTAssertLessThan(dwell, StreamSettings.keepThresholdSeconds,
                           "precondition: hot's dwell is below the keep threshold, so it is not love-capped here")
         for id in [hot, cold] {
             try cache.store(blobID: id, displayJPEG: bytes(0xE1), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
-        try cache.addViewTime(hot, delta: 10)
+        try cache.addViewTime(hot, delta: dwell)
         // cold stays at 0
-        // Both within the same day so they share one Day bucket.
         let base = Date(timeIntervalSince1970: 1_700_000_000)   // a fixed instant
         let api = CountingFakeRelay(entries: [
             StreamEntry(id: hot, clickID: click, side: .inbound, uploadedAt: base,
@@ -560,14 +582,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
-        vm.setZoom(.day)
+        let w = try zoom(vm, toItemsPerRow: 2)
 
-        let marks = vm.spineMarks
-        XCTAssertEqual(marks.count, 1, "the two same-day photos collapse onto one Day-bucket mark")
-        XCTAssertEqual(marks.first?.viewTime ?? -1, 10, accuracy: 1e-9,
-                       "the bucket mark is the MAX (10, the hottest member), not the average (5)")
-        XCTAssertEqual(vm.spinePeak, 10, accuracy: 1e-9, "the zoomed-out peak is the highest bucket max")
-        XCTAssertEqual(marks.first?.memberCount, 2, "the bucket mark carries its photo count (Item 8 sizing)")
+        let marks = vm.spineMarks(feedWidth: w)
+        XCTAssertEqual(marks.count, 1, "both photos sit on one row ⇒ one mark")
+        XCTAssertEqual(marks.first?.viewTime ?? -1, dwell / 2, accuracy: 1e-9,
+                       "the row's mark is the AVERAGE of its members' heat, not the MAX (\(dwell))")
+        XCTAssertEqual(vm.spinePeak(feedWidth: w), dwell / 2, accuracy: 1e-9,
+                       "the zoomed-out peak is the hottest ROW average")
+        XCTAssertEqual(marks.first?.memberCount, 2, "the row mark carries its photo count (Item 8 sizing)")
     }
 
     // MARK: AF13 — the spine heatmap reflects LOVE, not just raw dwell (a heart tap glows fully hot)
@@ -597,7 +620,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
         XCTAssertEqual(vm.effectiveHeat(lovedZeroDwell), StreamSettings.keepThresholdSeconds, accuracy: 1e-9,
                        "an explicit heart with 0 dwell yields the fully-hot heat value (the keep threshold)")
-        let marks = vm.spineMarks
+        let marks = vm.spineMarks(feedWidth: phoneFeedWidth)
         XCTAssertEqual(marks.first(where: { $0.id == lovedZeroDwell })?.viewTime, StreamSettings.keepThresholdSeconds,
                        "the spine mark for a loved-but-unviewed photo carries the fully-hot heat, not 0 (was DIM)")
         XCTAssertEqual(marks.first(where: { $0.id == plain })?.viewTime, 0,
@@ -609,9 +632,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                        "AF13 is a display projection — the loved photo's stored ViewTime is untouched (still 0)")
     }
 
-    func test_spineMarks_zoomedOut_bucketHeatUsesEffectiveLove_notRawDwell() async throws {
-        // AF13 at the bucket level: a Day bucket whose only "hot" member is loved by an explicit heart (0 dwell)
-        // must glow FULLY HOT — bucketMax now maxes EFFECTIVE heat (love ⇒ keep threshold), not raw 0s dwell.
+    func test_spineMarks_zoomedOut_rowHeatUsesEffectiveLove_notRawDwell() async throws {
+        // AF13 at the row level: a row whose only "hot" member is loved by an explicit heart (0 dwell) still lights
+        // up — the row averages EFFECTIVE heat (love ⇒ keep threshold), not the raw 0s dwell. With one loved and
+        // one cold member the row reads half the fully-hot value: warm, which is the honest reading of a row that
+        // is half-loved.
         let click = UUID()
         let lovedZeroDwell = UUID(), cold = UUID()
         let cache = try makeCache()
@@ -628,51 +653,125 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
-        vm.setZoom(.day)
+        let w = try zoom(vm, toItemsPerRow: 2)
 
-        let marks = vm.spineMarks
-        XCTAssertEqual(marks.count, 1, "both same-day photos collapse to one Day bucket")
-        XCTAssertEqual(marks.first?.viewTime ?? -1, StreamSettings.keepThresholdSeconds, accuracy: 1e-9,
-                       "the bucket's heat is the loved member's fully-hot value, not the raw 0s dwell")
+        let marks = vm.spineMarks(feedWidth: w)
+        XCTAssertEqual(marks.count, 1, "both photos sit on one row")
+        XCTAssertEqual(marks.first?.viewTime ?? -1, StreamSettings.keepThresholdSeconds / 2, accuracy: 1e-9,
+                       "the row averages the loved member's fully-hot value with the cold one — not the raw 0s dwell")
+        XCTAssertGreaterThan(marks.first?.viewTime ?? 0, 0, "an explicit heart lights its row even with zero dwell")
     }
 
-    // MARK: Item 6/7a — spineMarks recompute against the CURRENT continuous granularity, not 4 fixed levels
+    // MARK: AF59 — one mark per grid ROW, re-flowing with the pinch
 
-    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsPeriodBuckets() async throws {
-        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the DAY-PERIOD BUCKETS (decoupled from
-        // the zoom rung — the bucketing is the same at any zoomed size). Two Morning photos (a,b) share a bucket;
-        // an Afternoon photo (c) is its own bucket.
+    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsPerGridRow_reflowingWithTheColumnCount() async throws {
+        // Feed floor ⇒ one mark per photo. Zoomed ⇒ one mark per RENDERED ROW, so the mark count TRACKS the grid:
+        // pinch to pack more per row and there are fewer, each covering more photos. This deliberately reverses the
+        // old zoom-independent day-period bucketing (AF59, Carl's call) — a mark you cannot pair with a row on
+        // screen is a mark whose colour you cannot read.
         let click = UUID()
-        let a = UUID(), b = UUID(), c = UUID()
+        let ids = (0..<12).map { _ in UUID() }
         let cache = try makeCache()
-        // Built in the LOCAL calendar so the period math is deterministic regardless of timezone.
-        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!   // Morning
-        for id in [a, b, c] {
+        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
+        for id in ids {
             try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: base.addingTimeInterval(90 * 24 * 3600), version: 0)
         }
+        // Spread across two day-periods so the OLD bucketing would have produced a fixed 2 marks at every rung —
+        // if the count below ever stops moving with the pinch, the bucket model has crept back in.
+        let api = CountingFakeRelay(entries: ids.enumerated().map { i, id in
+            entry(id, click: click, at: base.addingTimeInterval(Double(i) * 20 + (i < 6 ? 0 : 6 * 3600.0)))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.visible.count, 12)
+
+        // Feed floor — one mark per photo, unchanged (a row IS one photo at 1-up, so the models converge here).
+        vm.setRung(0)
+        XCTAssertTrue(vm.isFeedLevel)
+        XCTAssertEqual(vm.spineMarks(feedWidth: phoneFeedWidth).count, 12, "Feed floor ⇒ one mark per photo")
+        XCTAssertTrue(vm.spineMarks(feedWidth: phoneFeedWidth).allSatisfy { $0.memberCount == 1 })
+
+        // Zoomed — the marks re-flow with the column count: 12 photos ⇒ 6 marks at 2 across, 4 at 3, 3 at 4.
+        var counts: [Int] = []
+        for across in [2, 3, 4] {
+            let w = try zoom(vm, toItemsPerRow: across)
+            let marks = vm.spineMarks(feedWidth: w)
+            counts.append(marks.count)
+            XCTAssertEqual(marks.count, 12 / across, "12 photos at \(across) across ⇒ \(12 / across) rows")
+            XCTAssertEqual(marks.reduce(0) { $0 + $1.memberCount }, 12,
+                           "the rows PARTITION the visible set at \(across) across — no photo unrepresented, none twice")
+            XCTAssertTrue(marks.allSatisfy { $0.memberCount == across }, "every row is full at \(across) across")
+            // Each mark keys on its row's HEAD — the id `blockHeights` files that row's measured height under.
+            XCTAssertEqual(marks.map { $0.id }, stride(from: 0, to: 12, by: across).map { vm.visible[$0].id },
+                           "each mark keys on its row's first photo, in feed order")
+        }
+        XCTAssertEqual(counts, [6, 4, 3], "the mark count re-flows with the pinch (it was fixed under bucketing)")
+    }
+
+    func test_spineMarks_zoomedOut_unheartingOneRowMember_coolsThatRowsMark() async throws {
+        // THE AF59 DEVICE REPRO, as an invariant. Carl unhearted two visible photos at 2 columns and the spine
+        // beside them stayed dark red. Under bucket-MAX the mark was pinned to its hottest member, so unhearting a
+        // NON-hottest member moved nothing — zero pixel change. A row AVERAGE moves whenever any member moves.
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        for id in [a, b] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xC3), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
+        }
+        try cache.setFavourite(a, true)
+        try cache.setFavourite(b, true)
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
         let api = CountingFakeRelay(entries: [
-            entry(a, click: click, at: base),                              // Morning
-            entry(b, click: click, at: base.addingTimeInterval(20)),       // +20s — same Morning bucket as a
-            entry(c, click: click, at: base.addingTimeInterval(6 * 3600))  // 14:00 — a separate Afternoon bucket
+            entry(a, click: click, at: base),
+            entry(b, click: click, at: base.addingTimeInterval(-20))
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
+        let w = try zoom(vm, toItemsPerRow: 2)
 
-        // Feed floor.
-        vm.setRung(0)
-        XCTAssertTrue(vm.isFeedLevel)
-        XCTAssertEqual(vm.spineMarks.count, 3, "Feed floor ⇒ one mark per photo")
-        XCTAssertTrue(vm.spineMarks.allSatisfy { $0.memberCount == 1 })
+        let hot = try XCTUnwrap(vm.spineMarks(feedWidth: w).first)
+        XCTAssertEqual(hot.memberCount, 2, "both loved photos share one row")
+        XCTAssertEqual(hot.viewTime, StreamSettings.keepThresholdSeconds, accuracy: 1e-9,
+                       "a fully-loved row reads fully hot")
 
-        // Pinch out to ANY zoomed rung — the period buckets are the same regardless of which rung (decoupled).
-        // a+b collapse into one Morning bucket, c is its own Afternoon bucket.
-        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — bucketing must NOT vary across them
-            vm.setRung(rung)
-            XCTAssertFalse(vm.isFeedLevel)
-            let zoomed = vm.spineMarks
-            XCTAssertEqual(zoomed.count, 2, "two period buckets at rung \(rung) (a+b together, c apart)")
-            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b bucket carries 2 members")
+        // Unheart ONE of the two. The row must visibly cool — this is the pixel that did not move on device.
+        vm.toggleFavourite(b)
+        let half = try XCTUnwrap(vm.spineMarks(feedWidth: w).first)
+        XCTAssertEqual(half.viewTime, StreamSettings.keepThresholdSeconds / 2, accuracy: 1e-9,
+                       "unhearting one of the row's two members halves the row's heat")
+        XCTAssertLessThan(half.viewTime, hot.viewTime, "the mark COOLED — under bucket-MAX it did not move at all")
+
+        // Unheart the other: the row goes cold.
+        vm.toggleFavourite(a)
+        XCTAssertEqual(try XCTUnwrap(vm.spineMarks(feedWidth: w).first).viewTime, 0, accuracy: 1e-9,
+                       "unhearting every member takes the row's mark to black")
+    }
+
+    func test_spineMarks_zoomedOut_partialLastRow_readsItsMembersAtFullStrength() async throws {
+        // A row holding ONE photo reads that photo's heat at full strength — the empty slots are not cold members.
+        // Weighting them down would make the same loved photo read dimmer in a partial row than it does at 1-up,
+        // where every row holds exactly one (Carl's call).
+        let click = UUID()
+        let ids = (0..<3).map { _ in UUID() }
+        let cache = try makeCache()
+        for id in ids {
+            try cache.store(blobID: id, displayJPEG: bytes(0xD9), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
+        try cache.setFavourite(ids[2], true)   // the lone photo on the partial last row is loved
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let api = CountingFakeRelay(entries: ids.enumerated().map { i, id in
+            entry(id, click: click, at: base.addingTimeInterval(-Double(i) * 20))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        let w = try zoom(vm, toItemsPerRow: 2)
+
+        let marks = vm.spineMarks(feedWidth: w)
+        XCTAssertEqual(marks.count, 2, "3 photos at 2 across ⇒ a full row and a partial one")
+        XCTAssertEqual(marks[1].memberCount, 1, "the last row holds the single leftover photo")
+        XCTAssertEqual(marks[1].viewTime, StreamSettings.keepThresholdSeconds, accuracy: 1e-9,
+                       "the lone loved photo reads FULLY hot — averaged over 1 member, not over the row's 2 slots")
+        XCTAssertEqual(marks[0].viewTime, 0, accuracy: 1e-9, "the full row of unloved photos stays black")
     }
 
     // MARK: Truly-continuous zoom — no discrete-rung readout; the size axis describes itself by COLUMN COUNT
@@ -760,8 +859,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let totalPhotos = buckets.reduce(0) { $0 + $1.entries.count }
         XCTAssertEqual(totalPhotos, mins.count,
                        "EVERY photo renders across ALL clusters — none dropped (no-drop partition invariant)")
-        // And the spine marks cover the same clusters 1:1 (no cluster without a mark).
-        XCTAssertEqual(vm.spineMarks.count, buckets.count, "one spine mark per cluster, all present")
+        // And the SPINE covers the same photos with no drops of its own. AF59 — the marks are a partition of the
+        // rendered ROWS, not of the clusters, so they no longer count 1:1 with buckets; what must hold is that
+        // every photo is carried by exactly one mark.
+        let marks = vm.spineMarks(feedWidth: phoneFeedWidth)
+        let perRow = StreamLayoutEstimate.itemsPerRow(feedWidth: phoneFeedWidth, rungPosition: vm.visibleRungPosition)
+        XCTAssertEqual(marks.count, Int((Double(mins.count) / Double(perRow)).rounded(.up)),
+                       "one spine mark per rendered row, all present")
+        XCTAssertEqual(marks.reduce(0) { $0 + $1.memberCount }, mins.count,
+                       "EVERY photo is carried by exactly one mark — the rows partition the visible set")
     }
 
     func test_clusters_atEveryCoarseRung_keepEveryPhoto_andAreZoomIndependent() async throws {

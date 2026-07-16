@@ -204,7 +204,11 @@ final class StreamGridLayout: UICollectionViewLayout {
         let spacing = StreamLayoutEstimate.cellSpacing
         let cellEdge = max(1, StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth))
         let pitch = cellEdge + spacing
-        var x: CGFloat = 0
+        // The row break is `StreamLayoutEstimate.itemsPerRow` — the closed form of the `x >= feedWidth - 0.5` walk
+        // this loop used to inline. Read from there so the spine, which partitions its marks one-per-ROW off the
+        // same call (AF59), cannot drift from the rows actually laid out here.
+        let perRow = StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: rungPosition)
+        var col = 0
         var y: CGFloat = topInset
         var maxBottom: CGFloat = topInset
         for (section, rawCount) in itemCounts.enumerated() {
@@ -212,11 +216,11 @@ final class StreamGridLayout: UICollectionViewLayout {
             for item in 0..<count {
                 let indexPath = IndexPath(item: item, section: section)
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attrs.frame = CGRect(x: hInset + x, y: y, width: cellEdge, height: cellEdge)
+                attrs.frame = CGRect(x: hInset + CGFloat(col) * pitch, y: y, width: cellEdge, height: cellEdge)
                 itemAttributes[indexPath] = attrs
                 maxBottom = max(maxBottom, attrs.frame.maxY)
-                x += pitch
-                if x >= feedWidth - 0.5 { x = 0; y += cellEdge + spacing }
+                col += 1
+                if col >= perRow { col = 0; y += cellEdge + spacing }
             }
         }
         let bottomInset: CGFloat = 80     // clearance for the floating pill, as the eager feed reserves

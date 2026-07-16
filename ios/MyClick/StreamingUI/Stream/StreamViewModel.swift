@@ -1275,45 +1275,63 @@ final class StreamViewModel: ObservableObject {
     }
 
     /// The marks the Timeline Spine projects (ADR-0022 §2.4). At the feed level, one mark per visible photo
-    /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the MAX (hottest
-    /// member's) ViewTime of the photos in that bucket (build 1023 — the hottest photo drives the bucket's
-    /// heat, so attention is never hidden by dilution). Newest first (top of the Spine = Now, §2.1).
-    var spineMarks: [SpineMark] {
+    /// carrying its own effective heat. Zoomed out, ONE MARK PER RENDERED GRID ROW carrying the AVERAGE of that
+    /// row's effective heat. Newest first (top of the Spine = Now, §2.1).
+    ///
+    /// AF59 — the marks now RE-FLOW with the pinch, and that reverses the old "buckets stay stable as you zoom"
+    /// behaviour deliberately. They were one mark per DAY-PERIOD BUCKET — a grouping decoupled from zoom — coloured
+    /// by the bucket's hottest member. That made the love heatmap dead above the feed level: a "Tue 14 · Morning"
+    /// bucket of 14 photos was ONE mark at its MAX, so unhearting 2 of the 14 left the max, and therefore the
+    /// pixel, unchanged. A ROW is what the eye actually pairs a mark with, and an AVERAGE moves whenever any
+    /// member's heat moves, so every heart lands on screen. The row partition is closed-form from
+    /// `StreamLayoutEstimate.itemsPerRow` — the flow-in layout's own wrap rule, NOT `columns(...)`, which counts
+    /// only the thumbs fitting wholly inside the width and so stops matching the rows mid-pinch.
+    ///
+    /// At 1-up a row IS one photo, so the feed branch below is this same model with `itemsPerRow == 1`; it is kept
+    /// explicit because the feed level also carries its own true-aspect row heights (AF48).
+    /// DISPLAY-COLOUR only — per-photo ViewTime accrual is unchanged.
+    func spineMarks(feedWidth: CGFloat) -> [SpineMark] {
         if isFeedLevel {
             // AF13 — a mark's heat is the EFFECTIVE heat (love ⇒ fully hot), not raw dwell, so a photo loved by
             // an explicit heart tap glows hot despite ~zero dwell.
             return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: effectiveHeat($0.id),
                                            memberCount: 1) }
         }
-        // Zoomed out: one mark per bucket = the first (earliest) entry of that bucket, coloured by the
-        // bucket's MAX (hottest member's) ViewTime (build 1023) — so a bucket holding one heavily-viewed photo
-        // glows full red instead of being washed out by the average. `clusters()` is already
-        // newest-bucket-first. `memberCount` carries the bucket size so the spine can size each mark to its
-        // wrapped block's vertical extent (Item 8). DISPLAY-COLOUR only — per-photo accrual is unchanged.
-        return clusters().compactMap { cluster in
-            guard let head = cluster.entries.first else { return nil }
-            // AF13 — the bucket's heat is the MAX of its members' EFFECTIVE heat (love ⇒ fully hot), so one
-            // loved-but-unviewed member lights the whole bucket, not just a heavily-dwelt one.
-            let hottest = ViewTimeHeatmap.bucketMax(cluster.entries.map { effectiveHeat($0.id) })
-            return SpineMark(id: head.id, entry: head, viewTime: hottest, memberCount: cluster.entries.count)
+        // `visible` re-filters + re-sorts on every access and this runs twice per Spine body — read it ONCE.
+        let items = visible
+        let perRow = StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: visibleRungPosition)
+        return stride(from: 0, to: items.count, by: perRow).compactMap { start in
+            let row = items[start..<min(start + perRow, items.count)]
+            guard let head = row.first else { return nil }
+            // AF13 — the row averages its members' EFFECTIVE heat (love ⇒ fully hot), so a heart lights its row
+            // whether the love was earned by dwell or by an explicit tap. A PARTIAL last row averages only the
+            // photos actually in it: an empty slot is not a cold member, and weighting one down would make the
+            // last row read colder than the very same photo does at 1-up, where every row holds one.
+            let heat = ViewTimeHeatmap.bucketAverage(row.map { effectiveHeat($0.id) })
+            return SpineMark(id: head.id, entry: head, viewTime: heat, memberCount: row.count)
         }
     }
 
-    /// The peak ViewTime ACROSS THE CURRENT SPINE MARKS (ADR-0022 §2.3, zoom-aware). At the feed level this
-    /// equals `viewTimePeak`; at a zoomed-out level the marks are bucket MAXES, so the peak is the highest
-    /// bucket max. The COLOUR mapping is pure-absolute (a mark's seconds drive its own brightness, peak
-    /// ignored), so this is retained only for the call sites that still read a relative peak. `0` ⇒ all black.
-    var spinePeak: Double { spineMarks.map { $0.viewTime }.max() ?? 0 }
+    /// The peak heat ACROSS THE CURRENT SPINE MARKS (ADR-0022 §2.3, zoom-aware). At the feed level this equals
+    /// `viewTimePeak`; zoomed out the marks are row AVERAGES, so this is the hottest row's average. The COLOUR
+    /// mapping is pure-absolute (a mark's seconds drive its own brightness, peak ignored), so this is retained
+    /// only for the call sites that still read a relative peak. `0` ⇒ all black.
+    func spinePeak(feedWidth: CGFloat) -> Double {
+        spineMarks(feedWidth: feedWidth).map { $0.viewTime }.max() ?? 0
+    }
 
     /// The MEASURED rendered height (points) of each on-screen block, keyed by the block's HEAD photo id (the
     /// id `spineMarks` emits for that block). The Spine weights each mark by this so a mark's height is a true
-    /// 1:1 map of the wrapped block on screen — NOT a raw-photo-count weighting, which drifts badly on a
-    /// `LazyVGrid` where a 14-photo bucket is ~ceil(14/cols) rows tall, not 14× a single row (must-fix 3).
+    /// 1:1 map of what is on screen — NOT a raw-photo-count weighting, which drifts badly (must-fix 3).
+    /// The keys MUST be the same partition the marks are: they are row heads zoomed out and photo ids at the feed
+    /// level, filed by `StreamGridView`'s `rowBlocks` / `feedFloorBlocks` respectively. A block filed under some
+    /// OTHER shape's head would hand whichever mark happened to share that id a foreign height, and that mark
+    /// would swallow the track (AF59).
     /// `@Published` so the Spine re-lays-out as blocks measure / change. ON-DEVICE layout state only.
     @Published private(set) var blockHeights: [BlobID: CGFloat] = [:]
 
     /// Set the on-screen BLOCKS' visible-area shares for THIS tick window (Item 7b — split accrual). Each
-    /// block is a feed row (Feed level, one member) or a wrapped bucket block (zoomed out, N members). The
+    /// block is a feed row (Feed level, one member) or a grid row (zoomed out, up to `itemsPerRow` members). The
     /// model SPLITS each block's on-screen area share evenly across its member photos via
     /// `ViewTimeAccrual.perPhotoShares`, so a bucket's dwell divides across the photos in it and the sampler
     /// accrues per-photo exactly as at the Feed level (where N == 1 ⇒ full credit, byte-identical to before).
@@ -1326,9 +1344,9 @@ final class StreamViewModel: ObservableObject {
         var heights: [BlobID: CGFloat] = [:]
         for b in blocks {
             guard let head = b.members.first, b.height > 0 else { continue }
-            // A block's head id is its FIRST member at both levels: a feed row's single id, or the bucket's
-            // earliest entry (the same head `spineMarks` keys its mark on). Keep the tallest report for a head
-            // (a block re-measures as it scrolls; the full height is the stable maximum).
+            // A block's head id is its FIRST member at both levels: a feed row's single id, or a grid row's first
+            // photo (the same head `spineMarks` keys its mark on). Keep the tallest report for a head (a block
+            // re-measures as it scrolls; the full height is the stable maximum).
             heights[head] = max(heights[head] ?? 0, b.height)
         }
         // Only republish when the set actually changed — avoids a layout→publish→layout feedback loop.
@@ -1342,18 +1360,16 @@ final class StreamViewModel: ObservableObject {
     /// measured height is the photo's OWN full-width true-aspect row (AF48), so a portrait mark is honestly
     /// taller than a landscape one; the flat `feedRowHeight` estimate only stands in until that row measures.
     func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
-        spineMarks.map { mark in
+        spineMarks(feedWidth: feedWidth).map { mark in
             if let h = blockHeights[mark.id], h > 0 { return h }
-            // Pre-measurement fallback reads the SAME CONTINUOUS rung position (Item 3) the rendered grid cell +
-            // column count use, so the spine estimate tracks the live photo size across the whole pinch — not the
-            // snapped rung, which would drift the marks from the blocks mid-gesture. ZONE-AWARE (CROP-RELAX (b)):
-            // `zonedBlockHeight` uses the masonry estimate (wide `colWidth`-tall cells) when the column count is
-            // <=2 and the square-grid estimate when it is >=3, so the spine maps BOTH zones — the prior plain
-            // `blockHeight` assumed a square grid and mis-sized the 2-up masonry marks.
-            return StreamLayoutEstimate.zonedBlockHeight(memberCount: mark.memberCount,
-                                                         feedWidth: feedWidth,
-                                                         isFeedLevel: isFeedLevel,
-                                                         rungPosition: visibleRungPosition)
+            // Pre-measurement fallback reads the SAME CONTINUOUS rung position (Item 3) the rendered grid cell
+            // uses, so the spine estimate tracks the live photo size across the whole pinch — not the snapped
+            // rung, which would drift the marks from the blocks mid-gesture. AF59: a zoomed mark IS one rendered
+            // row, and `prepareFlowIn` lays every row at the same `cellEdge`, so the row height is the whole
+            // estimate — a row's member count no longer moves it.
+            return isFeedLevel
+                ? StreamLayoutEstimate.feedRowHeight
+                : StreamLayoutEstimate.rowHeight(feedWidth: feedWidth, rungPosition: visibleRungPosition)
         }
     }
 

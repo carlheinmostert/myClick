@@ -440,86 +440,78 @@ final class StreamGridLayoutTests: XCTestCase {
         XCTAssertEqual(cell?.frame.height ?? -1, feedWidth, accuracy: 0.5, "unknown aspect => 1:1 square fallback")
     }
 
-    /// 2-UP (the masonry zone): the layout reaches 2 columns at the FINEST grid position (rungPosition 1 with the
-    /// ~76pt cell yields many cols on a 390pt screen, so we force a coarse-but-2-col case by picking a rung where
-    /// `columns == 2`). We assert: two columns, each cell `colWidth x (colWidth/aspect)`, a tall portrait pushes
-    /// its column down so the next cell lands in the OTHER (shorter) column, and NO two cells overlap.
-    func test_2Up_masonry_staggeredTrueAspect_noOverlap() {
+    // MARK: AF59 — `itemsPerRow` IS the layout's row break (the spine partitions its marks by the same call)
+
+    /// The rows `prepareFlowIn` actually renders must be exactly `StreamLayoutEstimate.itemsPerRow` wide, at EVERY
+    /// point on the pinch — not just at snapped rungs. `spineMarks` partitions its marks by that same call, so this
+    /// is what makes a mark and its row the same thing; if they drift, marks silently stop matching rows mid-pinch
+    /// (AF59's defect class). Read off the laid-out frames: a new row is a new `minY`.
+    func test_flowIn_rowsHoldExactlyItemsPerRow_acrossTheWholePinch() {
         let width: CGFloat = 390
         let feedWidth = width - StreamView.contentHPadding * 2
-        // Find a rungPosition whose column count is exactly 2 (the 2-up zone the threshold targets).
-        let pos = rungPositionForColumns(2, feedWidth: feedWidth)
-        let spacing = StreamLayoutEstimate.cellSpacing
-        let colWidth = (feedWidth - spacing) / 2
-        // item 0 tall portrait (0.5 => height 2x colWidth), 1 + 2 + 3 landscapes (1.6 => short).
-        let aspects: [Int: CGFloat] = [0: 0.5, 1: 1.6, 2: 1.6, 3: 1.6]
-        let layout = preparedAspectLayout(rungPosition: pos, count: 4, feedZone: false,
-                                          aspects: aspects, width: width)
-        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos), 2,
-                       "the chosen rung is the 2-up zone")
-        let c0 = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))!
-        let c1 = layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))!
-        let c2 = layout.layoutAttributesForItem(at: IndexPath(item: 2, section: 0))!
-        let c3 = layout.layoutAttributesForItem(at: IndexPath(item: 3, section: 0))!
-        // Each cell is colWidth wide, true-aspect tall.
-        XCTAssertEqual(c0.frame.width, colWidth, accuracy: 0.5, "masonry cell == column width")
-        XCTAssertEqual(c0.frame.height, colWidth / 0.5, accuracy: 0.5, "portrait true-aspect height (tall)")
-        XCTAssertEqual(c1.frame.height, colWidth / 1.6, accuracy: 0.5, "landscape true-aspect height (short)")
-        // Two columns: items 0 and 1 are side by side (left + right), same top y.
-        XCTAssertEqual(c0.frame.minY, c1.frame.minY, accuracy: 0.5, "the first two cells share row-top")
-        XCTAssertLessThan(c0.frame.minX, c1.frame.minX, "item 0 is the left column, item 1 the right")
-        // STAGGER: item 0 is a tall portrait, so the LEFT column is now taller; the next cell (item 2) lands in
-        // the RIGHT column (the shorter one), UNDER item 1 — not under the tall portrait.
-        XCTAssertEqual(c2.frame.minX, c1.frame.minX, accuracy: 0.5, "item 2 goes into the shorter (right) column")
-        XCTAssertGreaterThan(c2.frame.minY, c1.frame.minY, "item 2 stacks below item 1 in the right column")
-        // No two cells overlap.
-        let frames = [c0, c1, c2, c3].map { $0.frame }
-        for i in 0..<frames.count {
-            for j in (i + 1)..<frames.count {
-                XCTAssertFalse(frames[i].intersects(frames[j]), "masonry cells \(i),\(j) must not overlap")
-            }
-        }
-    }
-
-    /// THE >=3-column grid IGNORES the aspect provider: even with portrait/landscape aspects recorded, every thumb
-    /// stays a UNIFORM near-square tile at >=3 columns (the threshold: relax to true-aspect masonry ONLY at <=2).
-    /// The cells are the justified width × the size-ramp height, identical for every item regardless of its
-    /// recorded aspect — pinning that the square zone never consults the aspect provider.
-    func test_3UpOrTighter_staysUniformSquare_ignoringAspect() {
-        let width: CGFloat = 390
-        let feedWidth = width - StreamView.contentHPadding * 2
-        // A coarse rung with >=3 columns.
-        let pos = CGFloat(BucketLadder.count - 1)
-        XCTAssertGreaterThanOrEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos), 3,
-                                    "the coarsest rung is a >=3-column grid")
-        let spacing = StreamLayoutEstimate.cellSpacing
-        let k = max(3, Int(StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: pos).rounded()))
-        let expectedW = (feedWidth - CGFloat(k - 1) * spacing) / CGFloat(k)
-        let expectedH = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
-        let layout = preparedAspectLayout(rungPosition: pos, count: 6, feedZone: false,
-                                          aspects: [0: 0.5, 1: 1.8, 2: 0.6], width: width)
-        for item in 0..<6 {
-            let a = layout.layoutAttributesForItem(at: IndexPath(item: item, section: 0))
-            XCTAssertEqual(a?.frame.width ?? 0, expectedW, accuracy: 0.5,
-                           "thumb \(item) stays the uniform justified width despite a recorded aspect")
-            XCTAssertEqual(a?.frame.height ?? 0, expectedH, accuracy: 0.5,
-                           "thumb \(item) stays the uniform ramp height at >=3 columns despite a recorded aspect")
-        }
-    }
-
-    /// Find a rungPosition whose column count is `target`. The 2-up zone lives in the FEED-APPROACH band — rung 1
-    /// (so `appliedIsFeedZone == false`, a real grid zone) at a position in [0.5, 1.0) where the cell has grown
-    /// past the ~76pt finest grid cell toward feed-width, so only 2 columns fit. We scan that band finely (the
-    /// grid zone proper, pos >= 1, only ever yields >=3 columns on a phone-width screen, so 2-up is reachable
-    /// ONLY here — exactly the intermediate density the 2-up threshold targets).
-    private func rungPositionForColumns(_ target: Int, feedWidth: CGFloat) -> CGFloat {
-        // Scan the whole reachable continuous range finely; return the first position whose column count matches.
         var pos: CGFloat = 0.5
-        while pos < CGFloat(BucketLadder.count - 1) {
-            if StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos) == target { return pos }
-            pos += 0.01
+        while pos <= CGFloat(BucketLadder.count - 1) {
+            let perRow = StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: pos)
+            let layout = preparedLayout(rungPosition: pos, sectionCounts: [perRow * 3], width: width)
+            let frames = (0..<(perRow * 3)).compactMap {
+                layout.layoutAttributesForItem(at: IndexPath(item: $0, section: 0))?.frame
+            }
+            XCTAssertEqual(frames.count, perRow * 3, "pos \(pos): every item is laid out")
+            // Group by row-top: each distinct minY is one rendered row.
+            var rows: [CGFloat: Int] = [:]
+            for f in frames { rows[f.minY, default: 0] += 1 }
+            XCTAssertEqual(rows.count, 3, "pos \(pos): 3x itemsPerRow photos fill exactly 3 rows")
+            XCTAssertTrue(rows.values.allSatisfy { $0 == perRow },
+                          "pos \(pos): every rendered row holds exactly itemsPerRow (\(perRow)) photos, got \(rows.values.sorted())")
+            pos += 0.1
         }
-        return 0.7   // a sane 2-up fallback (should not be hit on standard widths)
+    }
+
+    /// TRAP: `itemsPerRow` is NOT `columns()`. `columns` floors (thumbs fitting WHOLLY inside the width); flow-in
+    /// lets a row's last thumb overrun and be clipped, so a row usually carries one MORE. They agree only at a
+    /// snapped whole-column rung. Pinned because partitioning rows by `columns()` is the exact bug AF59 fixed —
+    /// it looks right at rest and silently desyncs the moment you pinch off a whole-column stop.
+    func test_itemsPerRow_exceedsColumns_midPinch() {
+        let feedWidth: CGFloat = 390 - StreamView.contentHPadding * 2
+        // ON a snapped rung a row flows exactly its whole-column count — this is the agreement that let the bug
+        // hide: at rest, partitioning by `columns()` looks perfectly correct.
+        for k in 2...5 {
+            let snapped = StreamLayoutEstimate.rungPosition(forColumns: k, feedWidth: feedWidth)
+            XCTAssertEqual(StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: snapped), k,
+                           "a snapped \(k)-column rung flows exactly \(k) per row")
+        }
+        // BETWEEN two snapped rungs — where a pinch actually spends its time — they diverge: `columns` floors to 2
+        // while the rendered row really holds 3, its last thumb clipped.
+        let mid = StreamLayoutEstimate.rungPosition(forColumns: 2, feedWidth: feedWidth)
+        let next = StreamLayoutEstimate.rungPosition(forColumns: 3, feedWidth: feedWidth)
+        let between = (mid + next) / 2
+        let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: between)
+        XCTAssertGreaterThan(c, 2.0)
+        XCTAssertLessThan(c, 3.0, "the probe sits strictly between the 2- and 3-column stops")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: between), 2,
+                       "`columns` floors mid-pinch")
+        XCTAssertEqual(StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: between), 3,
+                       "but the rendered row holds 3 — the last one clipped. Partition rows by THIS, not `columns`")
+    }
+
+    /// Every flow-in row is the SAME height — the square cell edge — regardless of how many photos sit in it. That
+    /// is what lets `spineMarkWeights` estimate a mark's height from `rowHeight` alone (AF59): the layout takes no
+    /// data dependency, so a partial last row is exactly as tall as a full one.
+    func test_rowHeight_isTheCellEdge_andEveryRowMatchesIt() {
+        let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        let pos = StreamLayoutEstimate.rungPosition(forColumns: 3, feedWidth: feedWidth)
+        let perRow = StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: pos)
+        // A deliberately PARTIAL last row: two full rows + one photo.
+        let layout = preparedLayout(rungPosition: pos, sectionCounts: [perRow * 2 + 1], width: width)
+        let expected = StreamLayoutEstimate.rowHeight(feedWidth: feedWidth, rungPosition: pos)
+        XCTAssertEqual(expected, StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth),
+                       accuracy: 0.5, "rowHeight IS the cell edge")
+        for item in 0..<(perRow * 2 + 1) {
+            let f = layout.layoutAttributesForItem(at: IndexPath(item: item, section: 0))?.frame
+            XCTAssertEqual(f?.height ?? -1, expected, accuracy: 0.5,
+                           "item \(item)'s row is rowHeight tall — including the lone photo in the partial last row")
+        }
     }
 
     // MARK: Section build from clusters()

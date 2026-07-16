@@ -896,6 +896,59 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}
     }
 
+    // MARK: AF59 — the ZOOMED blocks fold ONE BLOCK PER ROW (marks and measured heights are ONE partition)
+
+    /// `spineMarkWeights` prefers `blockHeights[mark.id]` over the estimate, so the BLOCK partition must be the
+    /// same partition as the MARK partition. When the marks moved onto the rendered rows, the blocks had to move
+    /// with them in the same breath: had they kept folding per GAP-CLUSTER, a row head that happened to coincide
+    /// with a cluster head would have inherited that cluster's whole multi-row height while every other row fell
+    /// back to the one-row estimate — one mark swallowing the track, the AF48 balloon all over again.
+    func test_zoomedBlocks_oneBlockPerRow_soNoMarkInheritsAnotherShapesHeight() async throws {
+        let click = UUID()
+        let now = Date()
+        // ONE tight burst = a SINGLE gap-cluster. That is the shape that exposes the trap: a per-cluster fold files
+        // exactly one block, spanning every row, under the newest id.
+        let entries = (0..<12).map { entry(UUID(), click: click, at: now.addingTimeInterval(-Double($0) * 2)) }
+        let model = await loadedModel(entries)
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let feedWidth = cv.bounds.width - StreamView.contentHPadding * 2
+        let rung = try XCTUnwrap((1..<BucketLadder.count).first {
+            StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: CGFloat($0)) == 3
+        }, "some rung must flow 3 across at \(feedWidth)pt")
+        model.setRung(rung)
+        XCTAssertFalse(model.isFeedLevel, "the repro is a zoomed grid, not the Feed floor")
+        XCTAssertEqual(model.clusters().count, 1, "precondition: the burst is ONE cluster — the old fold's blind spot")
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        cv.layoutIfNeeded()   // force `prepare()` so every item has laid-out attributes to union
+
+        let blocks = coordinator.currentOnScreenBlocks()
+        XCTAssertEqual(blocks.count, 4, "12 photos at 3 across ⇒ 4 ROW blocks (a per-cluster fold would file 1)")
+        XCTAssertTrue(blocks.allSatisfy { $0.members.count == 3 }, "each block carries exactly its own row's photos")
+        XCTAssertEqual(blocks.map { $0.members[0] }, stride(from: 0, to: 12, by: 3).map { model.visible[$0].id },
+                       "each block is keyed on its row's HEAD — the same id that row's mark carries")
+
+        // Each block's MEASURED height is ONE row — never the union of the whole run.
+        let rowH = StreamLayoutEstimate.rowHeight(feedWidth: feedWidth, rungPosition: model.visibleRungPosition)
+        for block in blocks {
+            XCTAssertEqual(block.height, rowH, accuracy: 0.5, "a row block measures exactly one row tall")
+        }
+
+        // The payoff, through the model: every mark is weighted by its own row, so none dwarfs the others.
+        model.setVisibleBlocks(blocks)
+        let marks = model.spineMarks(feedWidth: feedWidth)
+        XCTAssertEqual(marks.count, blocks.count, "every mark has exactly one block — same partition")
+        for mark in marks {
+            XCTAssertEqual(model.blockHeights[mark.id] ?? -1, rowH, accuracy: 0.5,
+                           "each mark's id resolves to its OWN row's measured height")
+        }
+        let weights = model.spineMarkWeights(feedWidth: feedWidth)
+        let biggest = try XCTUnwrap(weights.max())
+        let smallest = try XCTUnwrap(weights.min())
+        XCTAssertEqual(biggest, smallest, accuracy: 0.5,
+                       "every row is the same height ⇒ no mark swallows the track")
+        withExtendedLifetime(cv) {}
+    }
+
     // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one
     // photo render path since 2026-07-03; the legacy eager grid renders only the gate/empty states.)
 }

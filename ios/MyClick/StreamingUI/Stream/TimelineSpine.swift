@@ -381,8 +381,8 @@ struct TimelineSpine: View {
     private var sliverBody: some View {
         GeometryReader { geo in
             let H = geo.size.height
-            let marks = model.spineMarks
-            let peak = model.spinePeak
+            let marks = model.spineMarks(feedWidth: feedWidth)
+            let peak = model.spinePeak(feedWidth: feedWidth)
             // A3 — the marks' WEIGHTED-HEIGHT layout, hoisted so the position tick can share the SAME height axis
             // the expanded handle + white box use (below), and the compressed marks reuse it.
             let layout = TimelineSpineGeometry.markLayout(
@@ -458,10 +458,10 @@ struct TimelineSpine: View {
     private var expandedBody: some View {
         GeometryReader { geo in
             let H = geo.size.height
-            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (MAX / hottest
-            // member's ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
-            let marks = model.spineMarks
-            let peak = model.spinePeak
+            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-grid-ROW (the row's AVERAGE
+            // heat) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
+            let marks = model.spineMarks(feedWidth: feedWidth)
+            let peak = model.spinePeak(feedWidth: feedWidth)
             // A3 — the marks' WEIGHTED-HEIGHT layout, computed ONCE here so the heat marks, the white viewport box,
             // and the handle ALL derive from the same `MarkRect`s (the box/handle can no longer drift off the marks).
             let layout = TimelineSpineGeometry.markLayout(

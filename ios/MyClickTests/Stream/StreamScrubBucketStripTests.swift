@@ -10,6 +10,10 @@ final class StreamScrubBucketStripTests: XCTestCase {
                     expiresAt: at.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
     }
 
+    /// A 390pt phone minus the grid's gutters — `spineMarks` partitions by the rendered rows, so it needs the same
+    /// feed width the Spine hands it (AF59).
+    private var spineFeedWidth: CGFloat { 390 - StreamView.contentHPadding * 2 }
+
     func test_scrubStripTiming_settleIsAboutPointThreeSeconds() {
         XCTAssertEqual(StreamScrubBucketStripTiming.settleDuration, 0.3, accuracy: 1e-9)
         XCTAssertLessThan(StreamScrubBucketStripTiming.appearDuration,
@@ -74,7 +78,7 @@ final class StreamScrubBucketStripTests: XCTestCase {
         await vm.load()
         vm.setZoom(.feed)
         XCTAssertTrue(vm.isFeedLevel)
-        XCTAssertEqual(vm.spineMarks.count, 2)
+        XCTAssertEqual(vm.spineMarks(feedWidth: spineFeedWidth).count, 2, "feed level ⇒ one mark per photo")
         let top = vm.scrubBucketLabel(forFraction: 0)
         let bottom = vm.scrubBucketLabel(forFraction: 1)
         XCTAssertEqual(top, vm.bucketLabel([vm.visible[0]]),
@@ -104,7 +108,10 @@ final class StreamScrubBucketStripTests: XCTestCase {
         XCTAssertFalse(vm.isFeedLevel)
         let groups = vm.clusters()
         XCTAssertEqual(groups.count, 2, "Morning + Afternoon ⇒ two buckets")
-        XCTAssertEqual(vm.spineMarks.count, 2)
+        // AF59 — the SCRUB LABEL still reads `clusters()` (a label names a time bucket); only the spine's MARKS
+        // moved onto the rendered rows. So the mark count no longer tracks the bucket count, and must not be
+        // asserted to: what this test pins is the label's fraction → cluster mapping, below.
+        XCTAssertFalse(vm.spineMarks(feedWidth: spineFeedWidth).isEmpty, "the spine still projects marks when zoomed")
         let top = vm.scrubBucketLabel(forFraction: 0)
         let bottom = vm.scrubBucketLabel(forFraction: 1)
         XCTAssertEqual(top, vm.bucketLabel(groups[0].entries),

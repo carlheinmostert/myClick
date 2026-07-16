@@ -988,12 +988,11 @@ struct StreamGridView: UIViewRepresentable {
         ///     pre-single-section path got this for free (a feed photo WAS a section, so a per-SECTION fold was a
         ///     per-photo fold); folding per-section after the single-section change silently folded the WHOLE feed
         ///     into one block filed under the newest id, ballooning the newest mark.
-        ///   • ZOOMED — the visible items are partitioned into ONE BLOCK PER GAP-CLUSTER, using the SAME
-        ///     `model.clusters()` / `StreamBucketBoundaries` grouping the spine ticks + scrub label read (exactly
-        ///     what the per-bucket SECTIONS produced before the single-section change). Each block's dwell then
-        ///     splits across ONLY that on-screen bucket's members, and each bucket files ONE measured height under
-        ///     its head id — so per-bucket accrual + per-bucket mark heights are restored and no single mark can
-        ///     swallow the whole content height.
+        ///   • ZOOMED — the visible items are partitioned into ONE BLOCK PER RENDERED ROW (AF59), chunked by the
+        ///     SAME `StreamLayoutEstimate.itemsPerRow` count the layout breaks its rows on and `spineMarks`
+        ///     partitions its marks by. Each row files ONE measured height under its head id, which is exactly the
+        ///     id its mark carries — so the marks and the measured heights are the same partition and no mark can
+        ///     inherit another shape's height. (It chunked per GAP-CLUSTER before the marks moved onto the rows.)
         private func publishVisibleBlocks(_ scrollView: UIScrollView) {
             model.setVisibleBlocks(currentOnScreenBlocks())
         }
@@ -1019,8 +1018,19 @@ struct StreamGridView: UIViewRepresentable {
             return model.isFeedLevel
                 ? feedFloorBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
                                   viewport: viewport)
-                : zonedBucketBlocks(layout: layout, visibleTop: visibleTop, visibleBottom: visibleBottom,
-                                    viewport: viewport)
+                : rowBlocks(layout: layout, itemsPerRow: laidOutItemsPerRow(in: cv), visibleTop: visibleTop,
+                            visibleBottom: visibleBottom, viewport: viewport)
+        }
+
+        /// How many photos the CURRENTLY LAID-OUT grid flows onto one row — `StreamLayoutEstimate.itemsPerRow`, the
+        /// same closed form `StreamGridLayout.prepareFlowIn` breaks its rows on and `spineMarks` partitions its
+        /// marks by (AF59). Read against the width `prepare()` derives, and against the LAYOUT's own rung position
+        /// rather than the model's: a live pinch drives the layout ahead of `model.zoomScale`, and partitioning the
+        /// frames by the wrong count would union across two rows and file a double-height block under a row head.
+        private func laidOutItemsPerRow(in cv: UICollectionView) -> Int {
+            let feedWidth = max(0, cv.bounds.width - StreamView.contentHPadding * 2)
+            return StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth,
+                                                    rungPosition: gridLayout?.rungPosition ?? model.visibleRungPosition)
         }
 
         /// AF42/AF43 (StreamGridScrolling) — the ViewTime ACCRUAL shares: one entry per ON-SCREEN cell carrying its
@@ -1090,28 +1100,26 @@ struct StreamGridView: UIViewRepresentable {
             return blocks
         }
 
-        /// ZOOMED blocks (must-fix 1): partition the ONE continuous section into ONE BLOCK PER GAP-CLUSTER, using
-        /// the SAME `model.clusters()` grouping (newest-first) the spine + scrub label read. Each cluster owns a
-        /// CONTIGUOUS range of the flat visible item list (the SAME prefix-sum `StreamBucketBoundaries` walks: the
-        /// clusters are a newest-first partition of the time-sorted feed, so cluster i is the visible slots
-        /// `[base, base+count)`), so we union ONLY that bucket's cell frames. `members` is the cluster's ids in
-        /// `entries` order so `members.first == cluster head == spineMark.id` — the key `setVisibleBlocks` files
-        /// the measured height under. This restores per-bucket accrual (the dwell splits across only the on-screen
-        /// bucket's members) AND per-bucket spine mark heights (each bucket head carries its own measured height,
-        /// so the newest mark can no longer balloon).
-        private func zonedBucketBlocks(layout: UICollectionViewLayout, visibleTop: CGFloat, visibleBottom: CGFloat,
-                                       viewport: CGFloat) -> [ViewTimeBlockShare] {
-            let clusters = model.clusters()
+        /// ZOOMED blocks (AF59): partition the ONE continuous section into ONE BLOCK PER RENDERED ROW, chunking the
+        /// flat item list by the SAME `StreamLayoutEstimate.itemsPerRow` count `spineMarks` partitions its marks by
+        /// — so every mark has exactly one block, keyed on the same row head, and each block unions exactly one
+        /// row's frames.
+        ///
+        /// This MUST track the marks. It filed per GAP-CLUSTER before, which per-row marks make lethal:
+        /// `spineMarkWeights` prefers `blockHeights[mark.id]`, so a row head that happened to coincide with a
+        /// cluster head would inherit that cluster's whole multi-row height while every other row fell back to the
+        /// one-row estimate — one mark swallowing the track.
+        private func rowBlocks(layout: UICollectionViewLayout, itemsPerRow perRow: Int, visibleTop: CGFloat,
+                               visibleBottom: CGFloat, viewport: CGFloat) -> [ViewTimeBlockShare] {
+            // The ids come from the APPLIED snapshot, so `members` and the flat item indices are the same list by
+            // construction — a row can never union a frame belonging to a neighbouring row.
+            let ids = appliedSections.flatMap { $0.items }
+            guard !ids.isEmpty, perRow > 0 else { return [] }
             var blocks: [ViewTimeBlockShare] = []
-            blocks.reserveCapacity(clusters.count)
-            var flatBase = 0
-            for cluster in clusters {
-                let count = cluster.entries.count
-                let range = flatBase..<(flatBase + count)
-                flatBase += count
-                guard count > 0 else { continue }
-                let members = cluster.entries.map { $0.id }
-                if let block = blockShare(members: members, itemIndices: range, layout: layout,
+            blocks.reserveCapacity((ids.count + perRow - 1) / perRow)
+            for start in stride(from: 0, to: ids.count, by: perRow) {
+                let range = start..<min(start + perRow, ids.count)
+                if let block = blockShare(members: Array(ids[range]), itemIndices: range, layout: layout,
                                           visibleTop: visibleTop, visibleBottom: visibleBottom, viewport: viewport) {
                     blocks.append(block)
                 }
