@@ -1507,6 +1507,11 @@
               "id": "AF-T10",
               "text": "Stream spine — the slider thumb's HEIGHT represents how much of the timeline is on screen, and the heatmap reflects average love (a run of loved photos reads hotter than a run of unloved ones) [AF13]",
               "status": "Pending"
+            },
+            {
+              "id": "AF-T11",
+              "text": "Expand the timeline spine — the grey gutters are nearly transparent (~12%) so the photo reads through; only the heatmap marks, the thumb and a hairline stay visible [AF14]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1607,7 +1612,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ef8bc1f4",
+      "tip": "8b3e0743",
       "deviceBuild": null
     }
   ],
