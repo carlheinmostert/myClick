@@ -370,7 +370,7 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(stream.nodes.first?.id, "pill.surface.stream.l1.misc")
     }
 
-    func test_streamClicks_multiSelectCloud_allChipSlot0() {
+    func test_streamClicks_captionGrid_allChipSlot0() {
         var chips: [(id: String, name: String, on: Bool)] = [
             ("a", "Alpha", true), ("b", "Beta", true)
         ]
@@ -392,12 +392,13 @@ final class PillCompositionTests: XCTestCase {
             canDownload: { false }, onDownload: {},
             canRetract: { false }, onRetract: {}
         ))
-        // AF18 — Clicks is no longer a top-level L1 branch; it lives under Filters and drills to the cloud.
+        // AF18 — Clicks is no longer a top-level L1 branch; it lives under Filters and drills open.
         XCTAssertFalse(chrome.nodes.contains { $0.id.hasSuffix(".clicks") },
                        "Clicks should not be a top-level L1 node any more")
         let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
         let clicks = filters?.children.first { $0.id.hasSuffix(".clicks") }
-        XCTAssertEqual(clicks?.l2Chrome, .multiSelectCloud)
+        // AF40 — Clicks now drills to the shared caption-tile GRID (like Filter / Styles), not the chip cloud.
+        XCTAssertEqual(clicks?.l2Chrome, .captionStatus)
         let children = clicks?.children ?? []
         XCTAssertEqual(children.first?.id, "pill.surface.stream.l1.clicks.all")
         XCTAssertEqual(children.first?.statusKind, .contrastOnly)
@@ -406,7 +407,7 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(chips.allSatisfy { !$0.on })
         children.first?.activate() // select all
         XCTAssertTrue(chips.allSatisfy(\.on))
-        // AF18 — drilling Filters → Clicks resolves the multiSelectCloud nodes (All + per-Click chips).
+        // AF18/AF40 — drilling Filters → Clicks resolves the caption-grid nodes (All + per-Click tiles).
         let env = PillComposeEnv(surface: .stream)
         let drilled = PillComposition.drilledChildren(
             chrome: chrome,
