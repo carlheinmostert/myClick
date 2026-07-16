@@ -187,16 +187,23 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         }
     }
 
-    /// Build a `MyPersonRow` the way `fetch_my_persons` would return it for the name backfill — only
-    /// the fields the backfill reads (`personID`, `nameNeedsBackfill`) vary; the rest are inert.
-    private func myPersonRow(personID: UUID, nameNeedsBackfill: Bool) -> MyPersonRow {
+    /// Build a `MyPersonRow` the way `fetch_my_persons` would return it for the name backfill. The pass
+    /// reads THREE derived fields, and each is modelled here: `personID`, `nameNeedsBackfill` (the
+    /// pre-0020 display-name gap) and — since #813 — `structuredNameNeedsBackfill`, which the row derives
+    /// from `firstNameCiphertextBase64`. `structuredNameSealed` defaults to `true` so a row reads as
+    /// FULLY sealed unless a test deliberately models the pre-0079 structured-name gap; "already sealed"
+    /// now means BOTH names. The rest of the fields are inert.
+    private func myPersonRow(personID: UUID,
+                             nameNeedsBackfill: Bool,
+                             structuredNameSealed: Bool = true) -> MyPersonRow {
         MyPersonRow(personID: personID,
                     displayNameCiphertextBase64: nameNeedsBackfill ? nil : "Y2lwaGVy",
                     isSelf: false,
                     ageBandCiphertextBase64: nil,
                     ageBandLegacy: nil,
                     nameNeedsBackfill: nameNeedsBackfill,
-                    ageBandNeedsBackfill: false)
+                    ageBandNeedsBackfill: false,
+                    firstNameCiphertextBase64: structuredNameSealed ? "Zmlyc3Q=" : nil)
     }
 
     private struct CreatePersonFailed: Error, Equatable {}
@@ -688,8 +695,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         XCTAssertEqual(recovered, "Lauren", "the backfilled name decrypts back under the person's content key")
     }
 
-    /// A person whose server name is ALREADY encrypted (`nameNeedsBackfill == false`) is SKIPPED —
-    /// the pass is idempotent and never re-seals a name that's already sealed. No `update_person`.
+    /// A person whose server names are ALREADY encrypted is SKIPPED — the pass is idempotent and never
+    /// re-seals a name that's already sealed. No `update_person`. Since #813, "already encrypted" means
+    /// BOTH the display name and the structured name; the fixture's `structuredNameSealed` default models
+    /// that, and the pre-0079 half of the contract is covered by the test below.
     func test_backfill_skips_anAlreadyEncryptedPerson() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
@@ -716,6 +725,66 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         XCTAssertEqual(myPersons.fetchCount, 1)
         XCTAssertTrue(personApi.updateCalls.isEmpty, "an already-encrypted person is never re-sealed (idempotent)")
+    }
+
+    /// #813 — the other half of the idempotency contract above. A PRE-0079 person (display name already
+    /// sealed, but NO structured name) IS healed: the widened pass fires on `structuredNameNeedsBackfill`
+    /// alone. The guardian stays in the loop by construction — this enumerates only the account's OWN
+    /// persons, and the heal can seed ONLY from this device's local plaintext, which the guardian typed.
+    /// Nothing is guessed or split. And it heals exactly ONCE: detection is the server's truth, so once
+    /// the first name is sealed the condition cannot re-fire on a later launch.
+    func test_backfill_healsAPre0079StructuredName_exactlyOnce() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let myPersons = MockMyPersonsApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp, myPersonsApi: myPersons)
+
+        // WRITE the person first so its content key exists in the Click roster for the heal to recover.
+        let p = person(name: "Mara", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]
+
+        // The display name is sealed, but the row predates 0079: no structured name. The guardian's own
+        // device holds the plaintext, so the heal has something to seed from.
+        myPersons.rows = [myPersonRow(personID: p.id, nameNeedsBackfill: false, structuredNameSealed: false)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID,
+            localName: { $0 == p.id ? "Mara" : nil },
+            localSurname: { $0 == p.id ? "Delport" : nil })
+
+        XCTAssertEqual(personApi.updateCalls.count, 1, "a pre-0079 row is healed on the first pass")
+        // The heal must actually CLOSE the 0079 gap, not merely fire: a pass that re-sealed only the
+        // display name would satisfy the count above while leaving the row structured-name-less — and
+        // would then re-fire on every launch, forever. Asserting the structured pair rode along is also
+        // what earns the second pass below: it is the first pass that produces the sealed state the
+        // server then reports, so without this the "exactly once" claim would rest on the fixture alone.
+        let heal = try XCTUnwrap(personApi.updateCalls.first)
+        XCTAssertEqual(heal.personID, p.id, "the healed row is the pre-0079 person")
+        let firstCt = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(
+            heal.firstNameCiphertextBase64,
+            "the heal sealed the STRUCTURED first name — the gap #813 widened the pass to close")))
+        XCTAssertNil(firstCt.range(of: Data("Mara".utf8)),
+                     "the plaintext first name never appears in the ciphertext")
+        XCTAssertNotNil(heal.surnameCiphertextBase64,
+                        "the guardian's own local surname rides along on the same heal")
+
+        // Next launch: the server now reports the structured name sealed. The pass must not re-fire.
+        myPersons.rows = [myPersonRow(personID: p.id, nameNeedsBackfill: false)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID,
+            localName: { $0 == p.id ? "Mara" : nil },
+            localSurname: { $0 == p.id ? "Delport" : nil })
+
+        XCTAssertEqual(personApi.updateCalls.count, 1, "healed once, never re-sealed on a later launch")
     }
 
     /// A person whose CONTENT KEY this account does NOT hold (not in any roster version the account
