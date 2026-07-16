@@ -1467,6 +1467,11 @@
               "id": "AF-T2",
               "text": "Pinch the Stream grid to 3-across then 4-across with videos on screen — videos autoplay at every level; at most 2 play at once, the rest stay posters (intended) [AF56]",
               "status": "Pending"
+            },
+            {
+              "id": "AF-T3",
+              "text": "Open a photo 1-up (peek) or Focus while a video plays in the grid — grid autoplay stops; close it and autoplay resumes [AF55]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1567,7 +1572,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c3ca0c6c",
+      "tip": "2ea00177",
       "deviceBuild": null
     }
   ],
