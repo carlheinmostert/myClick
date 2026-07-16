@@ -1798,7 +1798,7 @@
             "count": 8,
             "building": 0
           },
-          "notes": "AI3+AI4 MERGED to integ via PR #811 (merge 7254a8d1), CI green. AI4 now PRODUCTION: un-gated match score + strength word 'name (0.46) . strong' + tap-to-explain; Help-contract fact recognised-match-score added. AI3 dev threshold default 0.50 (canonical Matcher.defaultThreshold untouched at 0.40). Ready for the integ session's device build -> Carl's phone; DEVICE TEST OWED. AI8 diagnosed (root cause: cloud-write-first + local-write-last coupling + swallowed errors; recommend own session). AI2: HDA permission email sent to Ibsen (mathias.ibsen@h-da.de), awaiting reply; bench prep next. Stacked: AI1, AI2, AI5(margin=next), AI6, AI7.",
+          "notes": "SINGLE HOME: docs/research/2026-07-16-recognition-fail-closed-record.md (Library > Design studies) - absorbed the child-FR research + AI2 data plan; 4 artifacts -> 2 (record + docs/diagrams/recognition-margin.html simulator). | AI3+AI4 MERGED to integ via PR #811 (7254a8d1), CI green, DEVICE TEST OWED. AI4 production: score + strength word + tap-to-explain. AI3 dev threshold default 0.50 (canonical Matcher.defaultThreshold untouched at 0.40). | AI8 ROOT CAUSE (code-verified 2026-07-16 - SUPERSEDES the earlier 'cloud-write-first + local-write-last' hypothesis): cloud storage of Clicks/My Family is a RECENT feature; pre-cloud enrolments live ONLY in the local store. The sign-in backfill that should migrate them reads a DIFFERENT store (fresh RosterStore.production() on bare roster.json, MyClickApp.swift:199-208) than the shared one the app enrols into -> finds it empty -> silently no-ops on guard !people.isEmpty; importer summary discarded (AuthSessionModel.swift:41-44) so the failure is invisible. mary anne enrolled post-cloud = the only one in the cloud AND the only full 10-pose sweep. Fix BUILDING on fix/roster-cloud-backfill (off integ wave). AI8 IS UPSTREAM OF EVERY RECOGNITION NUMBER. | BENCH PROBE 2026-07-16: IMG_3260 per-person = mary anne 0.4559 / Lauren 0.3178 / Carl 0.1515 / Mekenzie 0.0884. Runner-up sits ON the ~0.32 stranger floor -> ALL THREE margin forms RECOGNISE her -> AI5 (margin) DISPUTED + demoted from P1. Mechanism = POSE COLLISION (straight -0.0266, only right-facing responds, eyesAligned=true so NOT a crop bug). CONFOUND: only mary anne has a full sweep; the others are pre-cloud legacy -> under-enrolled cannot spike -> the measurement is BIASED toward disconfirming the margin -> PROVISIONAL until re-measured on a conforming roster (needs AI8). | LEADING CANDIDATE: pose-aware cohesion (#282, Carl's idea) - a genuine identity decays gracefully across poses; a pose collision cliffs to negative. Naive pose-MATCHING would NOT have caught her (her spike WAS the like-pose compare). Cohesion travels to Mode B (roster-side evidence); AI7 multi-frame does NOT (one frame per imported still). | Stacked: AI1(done-ish: characterised), AI2(blocked on HDA reply from mathias.ibsen@h-da.de), AI5(demoted), AI6, AI7.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_recognition-fail-closed.md"
         },
@@ -1834,7 +1834,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cfc33dba",
+      "tip": "ebb9a33e",
       "deviceBuild": null
     }
   ],
