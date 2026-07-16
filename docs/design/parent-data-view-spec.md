@@ -67,7 +67,7 @@ The parent opens their own child from the roster and gets a single, honest scree
 
 The founder-approved shape, top to bottom:
 
-1. **Child identity** — the child's name, and "your child."
+1. **Child identity and verified status** — the child's name, "your child," and a steady tick when the school has confirmed the child's identity.
 2. **The forward-only banner** — the honest limit, stated plainly, up top.
 3. **Recognised in** — one card per Click the child is opted into, each showing the Click's declared purpose above two per-Click toggles, with the per-event opt-out below the cards.
 4. **Recent activity** — the guardian-scoped slice of the change-history, with a way through to the full history.
@@ -80,6 +80,8 @@ The rest of this section walks each band in turn.
 The child's name, resolved **on the parent's own device**, under a quiet **"your child"** framing. The server never holds the plaintext name; the parent's device decrypts the name ciphertext locally via the parent's **own vault wrap** (`fetch_my_person_vault_wrap`, migrations 0029 / 0057) — the same decrypt path the roster and the cross-Click exposure pills already use. This is a guardian looking at a child they enrolled or co-guard, so the read rides the guardian's own key material, not a Click group key ([§7](#the-guardian-scoped-read-fetch_my_child_evidenceperson_id)).
 
 The name is **inline-editable in the app bar**, exactly as today (the house inline-edit affordance — a dashed underline, no Save button, auto-commits on blur). That inline edit *is* the correction right (POPIA s.24 / GDPR Art 16): a parent fixes a misspelled name or a wrong age in place, and it propagates from the family record outward (the family is the roster source — `guardian-binding-spec.md` §5.3). No separate "correct my data" flow is needed; the one we built already is it.
+
+Beside the name sits a **steady verified indicator** — a small green tick when the school has confirmed the child's biometric identity (#797), with "verified by the school" naming *who* does it, so a parent knows it is not their task. It is shown **always**, not only when something is wrong: a status a parent first meets *as a problem* reads as alarm, so the reassurance is the default and its **absence** becomes the signal. When the child is not yet verified the indicator stays calm — a plain "not yet verified — your school does this," never a red alert. The validator's organisation (the #797 admin-and-evidence-only detail) is not shown to a parent; they see *that* their child is verified — the plain, reassuring fact — not the cross-school validator record.
 
 ### 4.2 The forward-only banner, front and centre
 
@@ -120,7 +122,7 @@ The asymmetry with the per-Click controls above is the settled design: **consent
 
 ### 4.6 The feel, and the house UI rule
 
-The settled feel is a **warm, plain per-child screen** — the parent's honest home for their kid's data, not a compliance form. It follows the house app-UI rule exactly: **monochrome, with a single blue accent reserved for actions** (Download, Delete, "view full history", and the toggles' interactive affordance). Everything that is *data* — the name, the purpose lines, the activity timeline — is neutral. Sensitivity is shown by **label and words**, never colour (a public-capable Click reads heavier because its purpose line *says* so, not because it is tinted). As a screen more than one level deep it carries a top-right **Done** that pops to the roster root, with the chevron stepping back one level.
+The settled feel is a **warm, plain per-child screen** — the parent's honest home for their kid's data, not a compliance form. It follows the house app-UI rule exactly: **monochrome, with a single blue accent reserved for actions** (Download, Delete, "view full history", and the toggles' interactive affordance). Everything that is *data* — the name, the purpose lines, the activity timeline — is neutral, and sensitivity is shown by **label and words**, not by tinting (a public-capable Click reads heavier because its purpose line *says* so). The one deliberate exception is **status colour**, used only for a universal signal and only twice: the **green verified tick** (trust confirmed) and the **red delete** (destructive) — the convention every OS shares, held to those two meanings so colour never creeps into data or categories. As a screen more than one level deep it carries a top-right **Done** that pops to the roster root, with the chevron stepping back one level.
 
 ## Mostly already built — the consolidation story
 
@@ -138,6 +140,7 @@ The single most important framing for anyone scoping #783: it is **largely conso
 | **Download — per-child access document** (Art 15) | **Designed** | on-device assembly, same posture as #782 §9 | Render on-device via the parent's vault wrap; lighter self-to-self posture |
 | **Delete [child]'s record** (Art 17 erasure) | **Built**, guardian-gated | `delete_person` (migration 0056, ADR-0023) + `RosterAuthority.delete` tombstone; UI = swipe (`RosterListView.swift:180`) + "Remove from roster" (`PersonDetailView.swift:261`) | Keep as the whole-child destructive action; reframe copy as the erasure right |
 | **Recent activity** (guardian slice) | **Designed** (#784) | the Click History tab, guardian scope | Surface the guardian-scoped recent slice + "view full history" |
+| **Verified status** (shown, not a control) | **Designed** (#797) | admin / evidence-side today (#782 badge, #797 record) | Show a steady verified tick near identity — always on, calm when pending |
 | **The composed read** | **Designed** (#783 adds) | — | New `fetch_my_child_evidence(person_id)` — one cross-Click, guardian-gated read backs the whole screen |
 
 The pattern the table shows: #783 owns almost no new *machinery* — it owns the **consolidation onto one screen, one new guardian-scoped read, one export surface, one on-device document, and the parent UI for the per-event opt-out.** Everything else already works; it is just not gathered where a data subject would look for it.
@@ -293,7 +296,7 @@ Settled above. Details to nail in implementation:
 - **Field / RPC / action names** — `fetch_my_child_evidence` and the export/document surfaces are descriptive, not final.
 - **The per-child access document format** — layout in myClick's film-neutral skin, what it includes beyond the screen's bands, and the on-device render path (shared with, or forked from, #782's export renderer).
 - **The per-event opt-out placement** — exactly how "Not this event" / "Not any event" sit below the cards, and how the standing switch's dominance (per #784 §9.3) reads on the parent's screen.
-- **Verification as a plain fact** — how "your child is verified / not yet verified" shows for a parent without the #797 validator-org detail, and whether it appears at all in a Click that does not require verification.
+- **Verification indicator wording** — decided (founder, 2026-07-16): the verified status shows **always** — a steady green tick near the identity, calm "not yet verified — your school does this" when pending — never contextual-only, so a parent meets it as reassurance, not alarm ([§4.1](#41-child-identity)). The remaining detail is the exact pending-state copy and whether the tick offers a tap-through explainer.
 - **The recent-activity depth** — how many lines the band shows before "view full history," and how it degrades where a consent act does not yet emit an audit event (the #782 emission gap).
 - **Sequencing against the siblings** — the screen degrades honestly when #780 / #784 are absent (no purpose line; empty activity band), but the *fully honest* view needs both; the build order is an implementation call.
 
