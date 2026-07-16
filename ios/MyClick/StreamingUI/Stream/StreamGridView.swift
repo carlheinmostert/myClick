@@ -241,7 +241,7 @@ struct StreamGridView: UIViewRepresentable {
         if !model.feedIsScrolling {
             if snapshotApplied
                 || context.coordinator.autoplayRungMovedSinceLastResolve()
-                || context.coordinator.autoplayBeansStateChangedSinceLastResolve()
+                || context.coordinator.autoplaySuppressionChangedSinceLastResolve()
                 || context.coordinator.autoplayMotionRecognitionChangedSinceLastResolve() {
                 // FIX 6a — a newly-recognised motion clip re-runs the FULL candidate walk (not just the attach-only
                 // pass), so a clip that decrypts while the feed sits still becomes an autoplay candidate + slot.
@@ -283,10 +283,10 @@ struct StreamGridView: UIViewRepresentable {
         /// a real zoom-rung move does the full candidate walk. `nan` until the first resolve.
         private var lastAutoplayRung: CGFloat = .nan
 
-        /// The `streamBeansHidden` state `refreshAutoplay` last resolved at. A flip (a one-up peek / Focus opening
-        /// or closing, or the spine expanding) re-runs the full resolve, so grid autoplay PAUSES while a
-        /// full-screen overlay is up (it has its own player) and RESUMES on return. `nil` until the first resolve.
-        private var lastBeansHiddenForAutoplay: Bool?
+        /// The `autoplaySuppressed` state `refreshAutoplay` last resolved at. A flip (a one-up peek / Focus opening
+        /// or closing) re-runs the full resolve, so grid autoplay PAUSES while a full-screen overlay is up (it has
+        /// its own player) and RESUMES on return. `nil` until the first resolve.
+        private var lastAutoplaySuppressed: Bool?
 
         /// The `motionRecognitionEpoch` `refreshAutoplay` last resolved at (FIX 6a). A move means a visible clip
         /// became known-motion (its decrypt landed / a video-cache hit), so the churn path re-runs the full
@@ -807,16 +807,20 @@ struct StreamGridView: UIViewRepresentable {
 
         // MARK: - Autoplay slot resolution (the ≤2 rolling cap driven by StreamAutoplayPolicy)
 
-        /// Resolve the autoplay slots from the CURRENT on-screen media cells + zoom zone, and reconcile the
-        /// players. Called on a scroll / zoom SETTLE + the first layout + an arrival (never per gesture tick).
+        /// Resolve the autoplay slots from the CURRENT on-screen media cells, and reconcile the players. Called on
+        /// a scroll / zoom SETTLE + the first layout + an arrival (never per gesture tick).
         func refreshAutoplay() {
             guard let cv = collectionView else { return }
             lastAutoplayRung = model.visibleRungPosition
-            lastBeansHiddenForAutoplay = model.streamBeansHidden
+            lastAutoplaySuppressed = model.autoplaySuppressed
             lastAutoplayMotionEpoch = model.motionRecognitionEpoch
             let candidates = autoplayCandidates(in: cv)
             let cols = autoplayColumns(in: cv)
-            let zoneActive = !model.streamBeansHidden && cols <= 2
+            // The zone is a PLAYBACK question only: a 1-up peek / Focus owns playback, so the grid stands down.
+            // No column term — autoplay runs at EVERY grid level, and `StreamAutoplayPolicy.maxConcurrent` (2) is
+            // what protects the decoder ceiling, not the zoom rung. At 4-across with 6 clips on screen the policy
+            // still plays only the 2 best-placed; the rest stay posters.
+            let zoneActive = !model.autoplaySuppressed
             autoplay.updateCandidates(candidates, zoneActive: zoneActive)
             // FIX 6b — record this resolve to the on-device diagnostic file channel so the next device run can
             // pinpoint exactly where autoplay stalls (zone → candidates → target → attached players). `currentTarget`
@@ -840,10 +844,10 @@ struct StreamGridView: UIViewRepresentable {
             return lastAutoplayRung.isNaN || abs(r - lastAutoplayRung) > 0.0001
         }
 
-        /// True once a one-up peek / Focus / expanded-spine flip happened since the last resolve — so the full
-        /// resolve re-runs and grid autoplay pauses (overlay up) or resumes (overlay down).
-        func autoplayBeansStateChangedSinceLastResolve() -> Bool {
-            lastBeansHiddenForAutoplay != model.streamBeansHidden
+        /// True once a one-up peek / Focus flip happened since the last resolve — so the full resolve re-runs and
+        /// grid autoplay pauses (overlay up) or resumes (overlay down).
+        func autoplaySuppressionChangedSinceLastResolve() -> Bool {
+            lastAutoplaySuppressed != model.autoplaySuppressed
         }
 
         /// FIX 6a — true once a blob became known-motion since the last resolve (a video/Live decrypt landed, or a
@@ -854,18 +858,9 @@ struct StreamGridView: UIViewRepresentable {
             lastAutoplayMotionEpoch != model.motionRecognitionEpoch
         }
 
-        /// Whether the CURRENT zoom rung is an autoplay zone: FEED / NEAR-FEED only (<= 2 columns), and NO
-        /// full-screen overlay up. The tiny-thumb matrix (>= 3 columns) never autoplays — pointless at that size
-        /// + a decoder / battery bonfire (Carl's rule); and while a one-up peek / Focus is open (`streamBeansHidden`)
-        /// the grid autoplay stands down (the one-up owns playback). Reads the SAME `StreamLayoutEstimate.columns`
-        /// the layout + spine read.
-        private func autoplayZoneActive(in cv: UICollectionView) -> Bool {
-            guard !model.streamBeansHidden else { return false }
-            return autoplayColumns(in: cv) <= 2
-        }
-
-        /// The current column count the layout + spine read — extracted so `autoplayZoneActive` and the FIX 6b
-        /// diagnostic report the SAME number.
+        /// The current column count the layout + spine read — reported by the FIX 6b diagnostic so a device trace
+        /// shows the grid level each resolve ran at. Reads the SAME `StreamLayoutEstimate.columns` the layout +
+        /// spine read.
         private func autoplayColumns(in cv: UICollectionView) -> Int {
             let width = cv.bounds.width - cv.adjustedContentInset.left - cv.adjustedContentInset.right
             return StreamLayoutEstimate.columns(feedWidth: max(1, width), rungPosition: model.visibleRungPosition)

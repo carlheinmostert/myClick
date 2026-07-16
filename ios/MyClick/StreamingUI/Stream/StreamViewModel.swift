@@ -889,12 +889,20 @@ final class StreamViewModel: ObservableObject {
     /// Stored + Combine-derived (not a computed getter) so `@Published` fires and UIKit-hosted grid cells reconfigure.
     @Published private(set) var streamBeansHidden = false
 
+    /// Stand grid autoplay down while a 1-up peek / Focus overlay owns playback. Deliberately NOT a function of the
+    /// timeline spine, and NOT `streamBeansHidden`: the spine expands constantly while scrolling or brushing near it,
+    /// so gating the autoplay zone on the bean rule (which folds the spine in) dropped the zone on every spine flip
+    /// and tore the players down mid-play — each one reached `.playing`, then grace-parked and released ~1.5 s later
+    /// while its id was STILL a target (build 1837: ap_create=35, ap_gracefire=19, ap_reuse=1). The spine is CHROME;
+    /// it must never reach playback. Keep this rule free of chrome terms.
+    @Published private(set) var autoplaySuppressed = false
+
     /// Publishes Focus overlay presence so bean visibility, ring-nav spine state, and ViewTime exclusivity stay
     /// in sync with the view.
     func setStreamFocusActive(_ active: Bool, focusedID: BlobID? = nil) {
         streamFocusedID = active ? focusedID : nil
         if streamFocusActive != active { streamFocusActive = active }
-        syncStreamBeansHidden()
+        syncOverlayFlags()
     }
 
     /// Convenience for the Focus overlay's active id; nil means Focus is closed.
@@ -907,15 +915,18 @@ final class StreamViewModel: ObservableObject {
     func publishTimelineSpineRingNavState(shows: Bool, expanded: Bool) {
         if timelineSpineVisibleForRingNav != shows { timelineSpineVisibleForRingNav = shows }
         if timelineSpineExpandedForRingNav != expanded { timelineSpineExpandedForRingNav = expanded }
-        syncStreamBeansHidden()
+        syncOverlayFlags()
     }
 
-    /// Recompute `streamBeansHidden` synchronously from peek, Focus, and expanded-spine inputs. Load-bearing:
+    /// Recompute the overlay-derived flags synchronously from peek, Focus, and expanded-spine inputs. Load-bearing:
     /// the prior Combine + `.receive(on: RunLoop.main)` deferred the assign one tick — SwiftUI re-rendered on
     /// spine @Published changes while `streamBeansHidden` was still stale (build 1177: spine=1/1, hidden=0).
-    private func syncStreamBeansHidden() {
-        let shouldHide = (peekedID != nil)
-            || streamFocusActive
+    /// Both flags derive HERE, off the same inputs and on the same tick, so the CHROME rule and the PLAYBACK rule
+    /// can never drift apart at a call site that remembers only one of them.
+    private func syncOverlayFlags() {
+        let overlayUp = (peekedID != nil) || streamFocusActive
+        if autoplaySuppressed != overlayUp { autoplaySuppressed = overlayUp }
+        let shouldHide = overlayUp
             || (timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav)
         guard streamBeansHidden != shouldHide else { return }
         streamBeansHidden = shouldHide
@@ -1487,11 +1498,11 @@ final class StreamViewModel: ObservableObject {
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
         // E2/E7/E10 — peek changes can arrive from many call sites (reload, select mode, hide toggle); observe
-        // the id directly and sync bean hide on the same runloop tick (no deferred RunLoop.main assign).
+        // the id directly and sync the overlay flags on the same runloop tick (no deferred RunLoop.main assign).
         $peekedID
-            .sink { [weak self] _ in self?.syncStreamBeansHidden() }
+            .sink { [weak self] _ in self?.syncOverlayFlags() }
             .store(in: &cancellables)
-        syncStreamBeansHidden()
+        syncOverlayFlags()
         NotificationCenter.default.publisher(for: .streamPokeReceived)
             .compactMap { $0.object as? StreamPokePayload }
             .sink { [weak self] poke in
@@ -2169,13 +2180,13 @@ final class StreamViewModel: ObservableObject {
         markSeen(id)
         ensureDecryptedForDisplay(id)
         Haptics.navTap()
-        syncStreamBeansHidden()
+        syncOverlayFlags()
     }
 
     /// Tap-out of peek (item 4) — back to the zoomed-out grid at the SAME zoom level (untouched here).
     func endPeek() {
         peekedID = nil
-        syncStreamBeansHidden()
+        syncOverlayFlags()
     }
 
     /// Swap the peeked photo to its neighbour while staying in peek (item 4 — swipe up/down flips through the

@@ -56,14 +56,14 @@ final class StreamAutoplayController: ObservableObject {
     /// tap-driven `requestPlay` can resolve the eviction against the current visibility without a fresh walk.
     private var lastCandidates: [StreamAutoplayPolicy.Candidate<BlobID>] = []
 
-    /// Whether the current zoom rung is an autoplay zone (feed / near-feed). Set by the Coordinator; when false
-    /// the controller pauses everything (the tiny-thumb matrix never autoplays — Carl's rule).
+    /// Whether the grid currently owns playback — false while a 1-up peek / Focus overlay is up (that surface has
+    /// its own player). Set by the Coordinator; when false the controller pauses everything. NOT a zoom-rung
+    /// question: autoplay runs at every grid level, and `StreamAutoplayPolicy.maxConcurrent` bounds the decoders.
     private var zoneActive = false
 
-    /// R3b — a pending DEBOUNCED teardown, scheduled when the zone reports INACTIVE. `zoneActive` (derived from
-    /// `streamBeansHidden`) oscillates ~1 Hz off peek/Focus/spine recomputes even when the columns are stable, so a
-    /// transient inactive must NOT tear the players down: it schedules this instead, and a zone-active resolve
-    /// arriving first cancels it. Only a zone that STAYS inactive past the debounce actually clears the slots.
+    /// R3b — a pending DEBOUNCED teardown, scheduled when the zone reports INACTIVE. A transient inactive must NOT
+    /// tear the players down: it schedules this instead, and a zone-active resolve arriving first cancels it. Only
+    /// a zone that STAYS inactive past the debounce actually clears the slots.
     /// This covers the zone-went-inactive→EMPTY path; per-id transient target loss (a cols 1↔2 flap or candidate
     /// churn that drops then re-adds one id) is covered by the parallel per-id GRACE map below.
     private var zoneInactiveTeardown: Task<Void, Never>?
@@ -137,11 +137,10 @@ final class StreamAutoplayController: ObservableObject {
     func updateCandidates(_ candidates: [StreamAutoplayPolicy.Candidate<BlobID>], zoneActive: Bool) {
         lastCandidates = candidates
         self.zoneActive = zoneActive
-        // R3b — DON'T tear the players down the instant the zone reports inactive. `zoneActive` flaps ~1 Hz off
-        // `streamBeansHidden`'s peek/Focus/spine recomputes even when the columns are stable; an immediate
-        // `setTarget([])` here would reconcile → tear down every player, then re-attach a beat later — a ~1 Hz
-        // autoplay restart stutter. Debounce it: a zone-active resolve arriving first cancels the pending teardown,
-        // so a flap never churns a player; only a zone that stays inactive past the debounce clears the slots.
+        // R3b — DON'T tear the players down the instant the zone reports inactive. An immediate `setTarget([])`
+        // here would reconcile → tear down every player, then re-attach a beat later — an autoplay restart stutter
+        // on any transient. Debounce it: a zone-active resolve arriving first cancels the pending teardown, so a
+        // flap never churns a player; only a zone that stays inactive past the debounce clears the slots.
         guard zoneActive else { scheduleZoneInactiveTeardown(); return }
         // Zone active — cancel any pending zone-inactive teardown; we're keeping (and re-resolving) the players.
         cancelZoneInactiveTeardown()
