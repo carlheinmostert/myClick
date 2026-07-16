@@ -306,12 +306,14 @@ struct PersonDetailView: View {
                     // Optional by design — a blank surname is a complete capture, so there is no clash
                     // caption, no validation, and nothing gates on it. It becomes required only where it is
                     // earned: when this person enters a verification-required school Click (a later slice).
+                    // No caption slot here, so this resolves to the no-caption convenience init, whose
+                    // `onCommit` is the LAST parameter (trailing-closure form) — unlike the memberwise
+                    // init used by the captioned field above, where it comes second.
                     InlineNameField(text: $editedSurname,
-                                    onCommit: { _ in commitSurname() },
                                     placeholder: "Surname",
                                     font: .headline,
                                     alignment: .center,
-                                    spacing: 2)
+                                    spacing: 2) { _ in commitSurname() }
                 }
             }
         }
