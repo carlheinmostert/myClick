@@ -1460,7 +1460,7 @@
           "tests": [
             {
               "id": "AF-T1",
-              "text": "Stream 2-across, let a video start, then drag the timeline spine in and out — the video keeps playing and LOOPS (before: died after ~1.5s on every spine move) [AF55]",
+              "text": "Open the Stream with a video on screen, then TAKE YOUR HANDS OFF THE PHONE and watch it for 15 seconds. It plays and keeps replaying from the start, over and over — no pause, no reverting to a still — INCLUDING through the moment ~1.5s after you stop scrolling when the spine slims back down by itself. FAIL = plays once (or a couple of seconds) then freezes or drops to a static picture. [AF55]",
               "status": "Fail",
               "notes": "build 1847 — Carl 2026-07-16: video does NOT loop even when the spine is never touched. AF55's spine decoupling is therefore not the whole cause; a second defect underneath it. Re-analysing."
             },
@@ -1630,7 +1630,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c199129e",
+      "tip": "870758e6",
       "deviceBuild": null
     }
   ],
