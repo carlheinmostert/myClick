@@ -1338,9 +1338,9 @@ final class StreamViewModel: ObservableObject {
     /// The per-mark WEIGHTS the Spine feeds `markLayout` (must-fix 3): each spine mark's block height in
     /// points. Prefers the MEASURED height (`blockHeights[mark.id]`); before a block has been measured (the
     /// first frame, or a bucket just scrolled into existence) it falls back to an ESTIMATE from the member
-    /// count and the feed width, so the spine is never wildly wrong even pre-measurement. At the Feed level a
-    /// measured row height (or the uniform estimate) applies equally to every one-photo mark ⇒ equal weights,
-    /// preserving the prior equal-segment behaviour.
+    /// count and the feed width, so the spine is never wildly wrong even pre-measurement. At the Feed level the
+    /// measured height is the photo's OWN full-width true-aspect row (AF48), so a portrait mark is honestly
+    /// taller than a landscape one; the flat `feedRowHeight` estimate only stands in until that row measures.
     func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
         spineMarks.map { mark in
             if let h = blockHeights[mark.id], h > 0 { return h }
