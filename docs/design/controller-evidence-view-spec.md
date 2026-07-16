@@ -1,6 +1,6 @@
 # Controller evidence view — design spec (#782)
 
-The per-child card a school opens to prove, for one child, the whole consent story — who the guardian is and that they are verified, what was consented, the changes they were told about, and every photo developed under it — assembled on the device, exported in one tap, and never read in plaintext by our server.
+The per-child card a school opens to prove, for one child, the whole consent story — who the guardian is and that they are verified, what was consented, and the changes they were told about — assembled on the device, exported in one tap, and never read in plaintext by our server.
 
 ## Table of contents
 
@@ -13,7 +13,7 @@ The per-child card a school opens to prove, for one child, the whole consent sto
    - 4.3 [Consented to](#43-consented-to)
    - 4.4 [Verification](#44-verification)
    - 4.5 [History for this child](#45-history-for-this-child)
-   - 4.6 [Photos developed](#46-photos-developed)
+   - 4.6 [The develop record lives at Click level](#46-the-develop-record-lives-at-click-level)
    - 4.7 [Export evidence](#47-export-evidence)
    - 4.8 [The feel, and the house UI rule](#48-the-feel-and-the-house-ui-rule)
 5. [The grain: per enrolled record, not per human](#the-grain-per-enrolled-record-not-per-human)
@@ -72,8 +72,9 @@ The founder-approved shape, top to bottom:
 3. **Consented to** — the Click's immutable purpose chips (Group Stream, Internal), and the boundary stated explicitly ("Public / external — no").
 4. **Verification** — "Verified by &lt;validator&gt; on &lt;date&gt;," and what it gates ("required before any public or external use"); or the unverified state.
 5. **History for this child** — a plain-language timeline (opted in; verified; notified Sports Day was added; photographer added; opted out).
-6. **Photos developed** — the counts from the provenance stamps ("24 photos · 22 kept · 2 obscured"), with the per-photo develop-purpose as a supplement.
-7. **Export evidence** — one primary action, assembled on-device, "never leaves as plain text."
+6. **Export evidence** — one primary action, assembled on-device, "never leaves as plain text."
+
+The develop record — how many photos myClick developed and how many faces it obscured — is deliberately **not** a band here: it is Click-level, not per-child (see [§4.6](#46-the-develop-record-lives-at-click-level)).
 
 The rest of this section walks each band in turn.
 
@@ -103,15 +104,17 @@ From biometric identity validation (#797): **"Verified by &lt;validator&gt; on &
 
 A plain-language timeline of the events that touched **this** child: opted in; verified; notified that Sports Day was added; a photographer added to the Click; opted out of an event; re-validated after a re-enrol. This is the child-scoped slice of the Click change-history that #784 writes and ships as the member-facing History tab — #782 is its **admin, per-child specialisation**. Each line is an event with a server-authoritative timestamp; the notice lines ("notified: Sports Day added") are the contemporaneous receipts that the guardian was made aware ([§8](#consent-event-emission) covers the lines that do not yet emit).
 
-### 4.6 Photos developed
+### 4.6 The develop record lives at Click level
 
-The develop record, read back from the **identity-free provenance stamps** on the photos the school holds: **"24 photos · 22 kept · 2 obscured,"** with the per-photo develop-purpose as a supplement ("mostly developed for Internal publication," from #780's purpose field on the stamp).
+The develop record — read from the **identity-free provenance stamps** on the photos the school holds — is deliberately **not** a band on the per-child card. Here is why, and it is a founder-honest limit, not an oversight.
 
-An honesty the card must keep, because the founder voice is honest about limits: the provenance stamp names **no child** — by design it carries the Click context and the kept/obscured counts, never a person. So this section is the develop record for the **Clicks this child is in**, read on the admin's device from the photos the school actually holds — not a claim that all 24 frames contain Sally. It answers "under the consent this child is part of, here is what myClick developed and how it obscured," which is the accountability question, without pretending to a per-face attribution the stamp deliberately does not encode. See [Growing the provenance report](#growing-the-provenance-report) and the [open five percent](#the-open-five-percent).
+The stamp names **no child.** By design it carries only the Click context and the kept/obscured counts, never a person — that identity-blindness is the privacy promise, and #782 will not walk it back to manufacture a per-child count. So a develop count read from the stamps is **Click-scoped**: "under Greenfield 3B, myClick developed 24 photos and obscured 2 faces." That figure is **the same for every child in the Click** — so it is not per-child information at all, and putting "24 photos" under Sally's name would falsely read as "24 photos of Sally."
+
+So the develop record lives at **Click level** — a "what this Click developed, and how it obscured" summary reachable from the Click (a natural home for the Click-wide roll-up in the [open five percent](#the-open-five-percent)), not a band on the per-child card. It still answers the accountability question — "under this consent, here is what myClick developed and how it obscured" — at the honest grain the stamp actually supports. See [Growing the provenance report](#growing-the-provenance-report).
 
 ### 4.7 Export evidence
 
-A single primary action at the foot of the card: **Export evidence.** It assembles the whole card — identity, guardian, purposes, verification, history, develop record — into a portable document **on the device**, resolving all names locally, and the copy states the guarantee plainly: **"never leaves as plain text."** It is deliberate, gated, and itself logged. [§9](#export-on-device-assembly-logged-and-gated) is the full treatment.
+A single primary action at the foot of the card: **Export evidence.** It assembles the whole card — identity, guardian, purposes, verification, and history — into a portable document **on the device**, resolving all names locally, and the copy states the guarantee plainly: **"never leaves as plain text."** It is deliberate, gated, and itself logged. [§9](#export-on-device-assembly-logged-and-gated) is the full treatment.
 
 ### 4.8 The feel, and the house UI rule
 
@@ -149,7 +152,7 @@ Every element on the card, where it comes from, how it is read, and whether the 
 | Verification status + validator + gate | #797 verification record | verification read, admin-scoped validator detail | **Designed** (#797) |
 | Opt-in fact + time | `optin.opted_in_at` (0001) | projection ([§7](#the-read-a-dedicated-child-evidence-projection)) | State stamp **built**; as an *event* needs emission ([§8](#consent-event-emission)) |
 | Consent + change history (the timeline) | `audit_log` (0011); #784 change-history | `fetch_audit_log` (is_admin) → the child projection | Substrate **built** (0011), sparse; child projection + consent-event emission **designed** (#782 / #784) |
-| Photos developed (counts, mode, purpose) | provenance stamp — ADR-0014; #780 purpose; ADR-0040 photographer | on-device `ProvenanceReader` over photos the school holds | Stamp v1 **built**; purpose / style / photographer fields **designed** |
+| Develop record (counts, mode, purpose) — **Click-level** ([§4.6](#46-the-develop-record-lives-at-click-level)) | provenance stamp — ADR-0014; #780 purpose; ADR-0040 photographer | on-device `ProvenanceReader` over photos the school holds | Stamp v1 **built**; purpose / style / photographer fields **designed** |
 | Export artefact | on-device assembly (#782) | new server projection returns ciphertext + audit slice; device renders PDF/CSV | **Designed** (#782) |
 
 The pattern the table shows: #782 owns almost no new *data* — it owns the **composition, the child-scoped read, one new admin guardian read, the consent-event emission it depends on, and the on-device export.** Everything else it reads from its four siblings.
@@ -205,7 +208,7 @@ The export is the artefact a school hands to a Regulator or a complaining parent
 
 **Admin-gated, disclosed, DPIA-flagged — the PII-concentration exception.** Concentrating child names + guardian emails + verification into one document is a deliberate, named crack in the "we hold and surface almost no contact PII" posture — the same shape as, and precedented by, the disclosed PII exceptions already carved: the photographer-email accountability field ([ADR-0040](../adr/0040-provenance-records-the-photographer-as-accountability.md)) and #781's member-email surfacing. So the export inherits that treatment: **admin-only**, **disclosed** to members (in a school Click, an admin can assemble and export a child's evidence pack), and **flagged for the DPIA** as a concentration point. It earns its own line in the ADR/PROTOCOL updates this feature ships ([§13](#what-ships-with-this-feature)).
 
-**Format.** A human-readable **PDF** is the primary artefact — it is what a Regulator or a parent reads, and it mirrors the card's shape (identity, guardian, purposes, verification, history, develop record) with the "assembled on-device, myClick never read these names" provenance line in the footer. A machine-readable **CSV/JSON** adjunct is optional, for a school that wants the data in its own system. Both are assembled on-device from the decrypted projection; neither is ever built server-side.
+**Format.** A human-readable **PDF** is the primary artefact — it is what a Regulator or a parent reads, and it mirrors the card's shape (identity, guardian, purposes, verification, and history) with the "assembled on-device, myClick never read these names" provenance line in the footer. A machine-readable **CSV/JSON** adjunct is optional, for a school that wants the data in its own system. Both are assembled on-device from the decrypted projection; neither is ever built server-side.
 
 ## Growing the provenance report
 
@@ -213,12 +216,12 @@ The export is the artefact a school hands to a Regulator or a complaining parent
 
 Today `ProvenanceReportView` is a **developer-only** screen (the whole file is `#if MYCLICK_DEVELOPER`), reached from Settings by triple-tapping the Build row to reveal the Developer section, then a "Provenance report (dev)" link that re-collapses when you leave. It lets a developer pick photos from the camera roll or Files, reads each photo's in-file stamp back with `ProvenanceReader.read(from:)`, and folds a batch aggregate with the pure `ProvenanceReport.aggregate` function — stamped-of-total, kept, obscured, by-mode, distinct Clicks, and a time span. Click ids resolve to **names locally**, from the roster the device already holds, so the file stamp itself stays name-free. The Settings comment states the intent outright: *"the read path promotes to a parent/school surface later with no change."*
 
-#782 is that promotion. The same fold, the same on-device stamp read, the same local id→name resolution — re-presented from a hand-picked developer batch into the **"Photos developed"** band of a real per-child card, scoped to the Clicks that child is in. What the stamps supply, and where the stamp is heading:
+#782 is that promotion. The same fold, the same on-device stamp read, the same local id→name resolution — re-presented from a hand-picked developer batch into a **Click-level develop record** — a "what this Click developed, and how it obscured" view, scoped to a Click the admin administers (Click-level, not a per-child band, for the reason in [§4.6](#46-the-develop-record-lives-at-click-level)). What the stamps supply, and where the stamp is heading:
 
 - **Today (built):** mode (photographed / import), kept and obscured counts (recomputed at develop by `ProvenanceStamp.from(record:appVersion:)`), the contributing Click ids, the develop time, and the app version — seven identity-free fields, versioned so new fields drop in with no migration.
 - **Designed, landing with its owning feature:** the develop **purpose** (#780 §8 — "developed for Internal publication"), the obscure **style** (an ADR-0014 amendment), and the **photographer** account email (ADR-0040). The purpose field is what powers the per-photo develop-purpose supplement on the card.
 
-The honest limit carried over from [§4.6](#46-photos-developed): the stamp is identity-free, so this band is a **Click-scoped** develop record read from the photos the school holds, not a per-face attribution — and it is honest about absence (a photo whose metadata a downstream platform stripped reads as "no stamp found," never "tampered").
+The honest limit carried over from [§4.6](#46-the-develop-record-lives-at-click-level): the stamp is identity-free, so this view is a **Click-scoped** develop record read from the photos the school holds, not a per-face attribution — and it is honest about absence (a photo whose metadata a downstream platform stripped reads as "no stamp found," never "tampered").
 
 ## Current state
 
@@ -283,13 +286,13 @@ Per the "triggering feature ships its own protocol and brand updates" rule, #782
 
 Settled above. Details to nail in implementation:
 
-- **The per-child "Photos developed" grain — the primary judgment call.** The provenance stamp is identity-free (Click-scoped, no person), so the develop record on a child's card is honestly "develops under this child's Clicks," read on-device from the photos the school holds, not a per-face attribution. The open question is the exact presentation: how prominently the Click-scoped caveat reads, and whether an over-count across a Click's other children needs a softening word. (Flagged for lead review.)
+- **Where the Click-level develop record lives.** Decided (founder, 2026-07-16): the develop record is **Click-level, not a per-child band** ([§4.6](#46-the-develop-record-lives-at-click-level)), because the identity-free stamp yields a Click-scoped count identical for every child. The remaining detail is *where* the Click-level view sits — its own screen off the Click, or a facet of the Click-wide roll-up below — and its exact copy.
 - **Field / table / RPC / action names** — `fetch_child_evidence`, the guardian-of-child read, and the `consent.*` / `identity.*` / `evidence.exported` audit actions are descriptive, not final.
 - **Export format specifics** — PDF layout in myClick's film-neutral skin; whether the CSV/JSON adjunct ships at launch or follows; the exact footer provenance line.
 - **The Click-level-within-window attribution rule** — the precise definition of "on-roster within the change's window" for attributing a config change to a child (inclusive of an opt-in that started mid-window? of a child opted out before the change?).
 - **Co-guardian presentation** — exactly how two guardians on one child render in the Guardian band and the "enrolled by" attribution, and how that reads against the per-enrolled-record grain.
 - **Sequencing against the siblings** — the card degrades honestly when #780 / #781 / #797 are absent, but the *fully true* accountability story needs all four; the build order and the interim partial-card states are an implementation call.
-- **Whether the evidence view offers a Click-wide roll-up** (all children, for a whole-Click audit or a date-range pull) in addition to the per-child card, or leaves the roll-up to a later iteration.
+- **Whether the evidence view offers a Click-wide roll-up** (all children, for a whole-Click audit or a date-range pull) in addition to the per-child card, or leaves the roll-up to a later iteration. The Click-level develop record ([§4.6](#46-the-develop-record-lives-at-click-level)) is a natural part of that view.
 
 ## Connections
 
