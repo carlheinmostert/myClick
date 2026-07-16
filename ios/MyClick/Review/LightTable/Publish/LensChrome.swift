@@ -107,8 +107,10 @@ struct DestinationChipState: Equatable {
 
     var lensSectionFill: Fill { lensActive ? .lensBright : .neutral }
     var liveSectionFill: Fill { armed ? .liveRed : .neutral }
-    /// The small eye glyph beside the name, visible only while this lens is active (space always reserved
-    /// so activation never re-wraps the chip row).
+    /// The small eye glyph beside the name, visible only while this lens is active. AF50 — the chip no longer
+    /// reserves the glyph's slot while inactive (that reserved space read as a dead gap after the face on every
+    /// inactive pill), so activation CAN reflow the chip row. Rare in practice — the lens is radio, so one chip
+    /// takes the slot as another returns it — and it rides the existing toggle animation.
     var showsEyeGlyph: Bool { lensActive }
 }
 
