@@ -185,6 +185,11 @@
           "desc": "Workline X52 (loupe half). The overlay spec settled where every overlay lives on the Light Table's centred PLATE and on the Stream cell, and built the plate's reserved-zone control band (shipped as X58, build 1688) — but held the LOUPE (the magnified single-photo inspect/edit surface, LightTableInspectEditor) out of scope. The loupe was left on the old model: labels drawn ON the photo, scrubbers pinned to the BOTTOM EDGE — the exact ad-hoc placement the band retired everywhere else, still living on the one surface where an honest, uncluttered canvas matters most. This doc records Carl's decision (2026-07-13) to finish the job: the loupe mounts the SAME control-band component as the plate — one coherent reserved-zone overlay system spanning strip + loupe, not two. Defines the shared overlay contract (every overlay one reserved zone; media type decides presence, never position; zones reserved even when empty); what relocates off the photo into the band in the loupe (Lens + Provenance as band-left tap-to-popups, the merged status chip band-right, video/Live scrubber + play/pause into the band's grow-on-top playback row, Live key-photo scrub reusing the same expanding row); face markers stay the only on-image overlay; the FloatingToolPill still floats free. The Stream cell (a viewing surface) is untouched; no data or protocol change. Includes the loupe reserved-zone layout, an overlay-to-zone table, and open feel dials."
         },
         {
+          "file": "docs/design/bean-handle-placement.md",
+          "title": "Bean handle placement: draggable, edge-locked, per-surface",
+          "desc": "Design spec for repositioning the bean edge handles to 30% from the bottom, draggable and edge-locked, remembered per surface."
+        },
+        {
           "file": "docs/mockups/lt-control-band.html",
           "title": "Light Table control band — diagram",
           "desc": "Companion visual: the static control band below the Light Table photo, still vs video/Live. Shows the clean canvas (face markers only), the left Lens/Provenance tap-to-popup labels, the right merged status chip, the band using the letterbox black on a landscape shot, and the playback row growing on top for a clip with an internal seam. Theme-aware, house dark style.",
