@@ -1738,7 +1738,7 @@
           },
           "notes": "AUTONOMOUS ROUND COMPLETE 2026-07-16. Tip 173d10a4 pushed. NOT merged to integ, NOT installed (both need Carl's explicit go). LANDED (7, stack now EMPTY): AF55+AF56 autoplay decoupled from spine chrome + all grid levels (maxConcurrent=2 untouched); AF52 bean drag @GestureState; AF50 pills hug + LIVE fixed 50pt; AF51 STREAMS real blur(8); AF48 Feed floor one block per photo; AF49 per-Click count badges; + LensChrome comment fix. VERIFIED with CI's exact flags: full merge COMPILES CLEAN; today's work = ZERO test regressions (13 failing at base ccf1d44f, same 13 at tip 173d10a4, identical set). CI-GATE TRIAGE DONE: integ tip 7254a8d1 is ITSELF RED (9 failing / 22 failures) - 9 of our 13 are wave-wide, NOT AF's. 4 are BRANCH-ONLY and block AF's promotion: 3 are ViewTime tests pinning the OLD 15s threshold that commit ccf1d44f (keepThreshold 15->10 + gridAttentionBoost 3) changed WITHOUT touching any test - NOT a mechanical fix, needs Carl's product call on whether a 2s glance should still read 'near the floor' (0.24 -> 0.297); 4th is JoinViewPreviewTitleTests school->organization terminology drift. Issue filed. 4 agents, disjoint domains, ZERO merge conflicts. GOTCHA: the AF55 build agent SILENTLY STALLED on xcodebuild with no notification - work complete, committed by hand; later agents barred from building, one consolidated build instead. OPEN FOR CARL: (1) device install + 9-row test table; (2) AF50 pill pairing vs full names (nameMaxWidth 140 ~23 chars = absurdity guard; pairing needs ~78); (3) #823 bean single-tap 0.25s latency.",
           "onDeviceBuild": "Not merged",
-          "build": "1850",
+          "build": "1851",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_polish-light-table.md"
         },
         {
@@ -1835,7 +1835,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7317943b",
+      "tip": "f1f29f14",
       "deviceBuild": null
     }
   ],
