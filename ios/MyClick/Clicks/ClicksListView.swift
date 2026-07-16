@@ -104,7 +104,7 @@ struct ClicksListView: View {
                 if activeClicks.isEmpty && pendingClicks.isEmpty {
                     // Honest empty state — does NOT promise camera behaviour this slice doesn't deliver.
                     // (The family Click isn't counted here — it's implicit plumbing, not a circle to manage.)
-                    Text("No Clicks yet. Add a class or school Click to start a shared circle.")
+                    Text("No Clicks yet. Add a class or organization Click to start a shared circle.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(activeClicks) { row in

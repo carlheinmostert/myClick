@@ -907,19 +907,19 @@ struct ClickDependentDetailView: View {
     /// Switch-1 detail — the honest consequence, category-aware.
     private var switch1Detail: String {
         isSchool
-            ? "On, the school's camera recognises \(name) and can keep clear photos of them. Off, they're blurred like a stranger in every school photo — no one sees them."
+            ? "On, the organization's camera recognises \(name) and can keep clear photos of them. Off, they're blurred like a stranger in every organization photo — no one sees them."
             : "On, the group recognises \(name) and whoever takes a photo keeps them clear in their own copy. Off, they're blurred like a stranger in every photo taken for the group — no one sees them."
     }
 
     /// Switch-2 title — category-aware.
     private var switch2Title: String {
-        isSchool ? "Appear in the school's streamed photos" : "Appear in the group's streamed photos"
+        isSchool ? "Appear in the organization's streamed photos" : "Appear in the group's streamed photos"
     }
 
     /// Switch-2 detail when switch 1 is ON — the honest consequence, category-aware.
     private var switch2Detail: String {
         isSchool
-            ? "On, \(name) is clear in the photos the school streams — every parent sees them. Off, only the school sees them; they're blurred for the parents."
+            ? "On, \(name) is clear in the photos the organization streams — every parent sees them. Off, only the organization sees them; they're blurred for the parents."
             : "On, \(name) is clear in the streamed photos — everyone in the group sees them. Off, only the person who took each photo sees them; they're blurred for everyone else."
     }
 

@@ -533,7 +533,7 @@ struct ClickDetailView: View {
     static func categoryLabel(_ category: ClickCategory) -> String {
         switch category {
         case .family: return "Family"
-        case .school: return "School"
+        case .school: return "Organization"
         case .peer:   return "Peer cohort"
         }
     }
