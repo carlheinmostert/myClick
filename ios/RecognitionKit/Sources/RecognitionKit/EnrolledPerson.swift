@@ -3,13 +3,41 @@ import Foundation
 /// A person enrolled locally, with their multi-angle, quality-labelled captures.
 public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
+    /// The person's FIRST NAME — the name they are known by, and what the enrolment field captures.
+    /// (#813 / migration 0079: what used to be simply "the name" is now the first half of the structured
+    /// pair. It keeps the `name` spelling so every existing display site, the spoken prompts, and the
+    /// name-clash machinery are untouched.)
     public var name: String
     public var captures: [QualityCapture]
 
-    public init(id: UUID = UUID(), name: String, captures: [QualityCapture]) {
+    /// #813 — the person's SURNAME (migration 0079), captured at the FAMILY alongside the first name and
+    /// inherited by every Click the person later joins. It is what lets a school admin tell five Sallys
+    /// apart in a 300-child roster.
+    ///
+    /// OPTIONAL by design: `nil` is a legitimate, complete capture. A surname is required only where it is
+    /// earned — when a person enters a verification-required school Click (a later slice) — so nothing here
+    /// may treat its absence as an error or block on it.
+    ///
+    /// Optional-with-default so `Codable` decodes every roster written before 0079 (the synthesized decoder
+    /// uses `decodeIfPresent` for optionals) and so the memberwise init keeps its existing 3-argument shape
+    /// for every current construction site.
+    public var surname: String?
+
+    public init(id: UUID = UUID(), name: String, captures: [QualityCapture], surname: String? = nil) {
         self.id = id
         self.name = name
         self.captures = captures
+        self.surname = surname
+    }
+
+    /// #813 — the full human name, for display and for the legacy single-blob `display_name` the backend
+    /// still keeps for back-compat: "first surname", or just the first name when no surname was captured.
+    /// The structured pair stays the source of truth; this is only how the two read as one line.
+    public var fullName: String {
+        guard let surname = surname?.trimmingCharacters(in: .whitespacesAndNewlines), !surname.isEmpty else {
+            return name
+        }
+        return "\(name) \(surname)"
     }
 
     /// Recognition accessor: the bare embedding vectors, in capture order. Consumers that only

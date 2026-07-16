@@ -160,6 +160,14 @@ final class CryptoCore {
         /// plaintext age band leaves the device. Sealed at the same instant, under the same key, as
         /// the name — same audience, same fail-loud discipline.
         var ageBandCiphertext: Data
+        /// #813 — AES-256-GCM(first name) under the SAME person's content key (migration 0079), or `nil`
+        /// when the caller supplied no structured name. Sealed at the same instant, under the same key, as
+        /// the display name — so the audience is identical and no new key material is introduced.
+        var firstNameCiphertext: Data?
+        /// #813 — AES-256-GCM(surname) under the SAME person's content key (migration 0079), or `nil`.
+        /// `nil` is legitimate, not a failure: the surname is OPTIONAL at family capture and required only
+        /// where it is earned (a verification-required school Click — a later slice).
+        var surnameCiphertext: Data?
     }
 
     /// Seal a freshly-enrolled owned person — templates AND display name — under ONE new content
@@ -179,18 +187,50 @@ final class CryptoCore {
     /// content key locks all three, so the audience is identical. The default enrolment age band is
     /// "unknown" (the local model has no age field today), but the path is uniform: even "unknown"
     /// goes up as ciphertext, never a plaintext enum.
-    func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
+    ///
+    /// #813 — `firstName` / `surname` (migration 0079) are the STRUCTURED name, sealed here through the
+    /// SAME `sealField` helper, under the SAME content key, at the SAME instant as everything else. This is
+    /// the family capture: the pair is born here and every Click the child later joins inherits it. Both
+    /// are optional — `nil` (or blank) seals nothing and the corresponding ciphertext stays `nil`, which is
+    /// exactly right for an optional surname and for a caller that has no structured name to give. No new
+    /// key material, no new crypto: the surname is just one more thing the content key locks.
+    func sealEnrolment(templates: [Data],
+                       displayName: String,
+                       ageBand: AgeBand,
+                       firstName: String? = nil,
+                       surname: String? = nil) throws -> SealedEnrolment {
         let vault = try vaultCrypto()
         let contentKey = vault.newPersonContentKey()
         let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
         let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
+        // #813 — seal the structured pair under the SAME content key. A nil/blank field seals nothing (the
+        // ciphertext stays nil) rather than sealing an empty string, so "no surname" is represented as an
+        // absent ciphertext server-side, not as an encrypted empty value the reader would have to special-case.
+        let firstNameCiphertext = try Self.sealOptionalField(firstName, with: contentKey, vault: vault)
+        let surnameCiphertext = try Self.sealOptionalField(surname, with: contentKey, vault: vault)
         let wrappedContentKey = try vault.wrapContentKeyUnderVault(contentKey)
         return SealedEnrolment(
             templateCiphertexts: templateCiphertexts,
             wrappedContentKey: wrappedContentKey,
             displayNameCiphertext: nameCiphertext,
-            ageBandCiphertext: ageBandCiphertext)
+            ageBandCiphertext: ageBandCiphertext,
+            firstNameCiphertext: firstNameCiphertext,
+            surnameCiphertext: surnameCiphertext)
+    }
+
+    /// #813 — seal one OPTIONAL structured-name field under an already-minted content key, reusing the same
+    /// `sealField` primitive every other at-rest field uses (no bespoke crypto). Returns `nil` for a nil or
+    /// whitespace-only value, so an absent surname stays absent rather than becoming an encrypted "".
+    /// FAIL-LOUD: a genuine seal error throws, and the caller aborts before anything is sent — never a
+    /// plaintext fallback (spec §5.6).
+    private static func sealOptionalField(_ value: String?,
+                                          with contentKey: SymmetricKey,
+                                          vault: VaultCryptoService) throws -> Data? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return try vault.sealField(Data(trimmed.utf8), with: contentKey)
     }
 
     /// Store the template ciphertexts + vault wrap of an already-sealed enrolment (the second
@@ -225,6 +265,40 @@ final class CryptoCore {
     func sealDisplayName(_ name: String, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> Data {
         let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
         return try vaultCrypto().sealField(Data(name.utf8), with: contentKey)
+    }
+
+    /// #813 — the STRUCTURED name (first name + surname) sealed under an owned person's EXISTING content
+    /// key (migration 0079). The exact mirror of `sealDisplayName`, and the crypto behind the rename /
+    /// edit / backfill path: a guardian filling or correcting a surname on the FAMILY record does it long
+    /// after enrolment, when no content key is in hand, so the key is recovered the same way (the person is
+    /// opted into `clickID`, so their content key is on the server wrapped under that Click's group key)
+    /// and the pair is re-sealed under it. The content key is NEVER re-minted, so every Click that already
+    /// inherits this person opens the new surname with the wrap it already holds — which is why a
+    /// family-record edit propagates with nothing to re-distribute.
+    ///
+    /// Recovers the content key ONCE and seals both fields with it — two `sealDisplayName` calls would pay
+    /// for the (network-touching) recovery twice and could, in principle, straddle a key rotation and seal
+    /// the two halves of one name under different keys.
+    ///
+    /// Either field may be `nil`/blank: it seals nothing and returns a `nil` ciphertext, which the RPC's
+    /// partial-update convention reads as "leave that field unchanged". FAIL-LOUD (spec §5.6): a recovery
+    /// or seal error throws and the caller aborts — never a plaintext fallback.
+    func sealStructuredName(firstName: String?,
+                            surname: String?,
+                            forOwnedPerson personID: UUID,
+                            inClick clickID: UUID) async throws -> SealedStructuredName {
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
+        let vault = try vaultCrypto()
+        return SealedStructuredName(
+            firstNameCiphertext: try Self.sealOptionalField(firstName, with: contentKey, vault: vault),
+            surnameCiphertext: try Self.sealOptionalField(surname, with: contentKey, vault: vault))
+    }
+
+    /// #813 — the sealed structured pair returned by `sealStructuredName`. A `nil` ciphertext means "this
+    /// field was not supplied", which the `update_person` RPC reads as "leave it unchanged" — NOT "clear it".
+    struct SealedStructuredName: Equatable {
+        var firstNameCiphertext: Data?
+        var surnameCiphertext: Data?
     }
 
     /// Re-seal an owned person's AGE BAND under their EXISTING content key, recovered from the Click
