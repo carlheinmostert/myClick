@@ -216,6 +216,11 @@
           "file": "docs/diagrams/recognition-margin.html",
           "title": "The recognition margin — what \"clearly winning\" means",
           "desc": "Interactive design study for AI5, after a stranger child (IMG_3260) scored 0.456 against an enrolled person and cleared the shipped 0.40 bar. The 2026-07-16 bench probe measured her runner-up at 0.3178 — on the ~0.32 stranger floor — so all three candidate margins (absolute gap, raw ratio, floor-corrected ratio) RECOGNISE her: a margin answers \"which of my people is this\", not \"is this any of my people at all\". That disconfirmation is PROVISIONAL — only one roster person has a full pose sweep, and the max-over-captures rule suppresses under-enrolled runner-ups, so completing the roster could revive the thesis. What survives: the pose-collision mechanism (only right-facing captures respond, straight is negative, crop was good) and the cohesion kill (2/10 captures clear, top-3 mean 0.3790 < 0.40 — issue #282). The three-margin simulator is preserved live as the design record, including why the raw ratio is over-strict exactly where children score. Every margin number is uncalibrated."
+        },
+        {
+          "file": "docs/research/2026-07-16-recognition-fail-closed-record.md",
+          "title": "Recognition fail-closed — the design record",
+          "desc": "The SINGLE home for the recognition fail-closed work — the bench finding, the measurement, the mechanism, the candidate gates, the model research, the evaluation-data plan, the legal position, the decisions and the blocker, in one navigable document. Absorbs and replaces the earlier 2026-07-15 model/threshold brief and the 2026-07-16 evaluation-data plan (both retired; every fact and all 26 citations preserved). THE FINDING: on 2026-07-15 the bench recognised a stranger's child (IMG_3260) as an enrolled person at 0.4559, clearing the shipped 0.40 bar — a fail-open, the one error the product exists to prevent. THE PROBE: full per-person ranks, all ten per-capture scores, the derived gap and ratios. THE MECHANISM: a pose collision — only right-facing captures respond, straight scores NEGATIVE, and the crop was good (eyesAligned), so this is a genuine embedding-space collision, not a cropping artifact. Plus the structural sting: the matcher takes the MAX over captures, so every pose added for recall is another lottery ticket for a stranger to spike on — mary anne false-accepted BECAUSE she is the only one fully enrolled. THE GATES: all six compared with Mode A / Mode B coverage — threshold (#296), the disputed margin (AI5, provisionally disconfirmed: a margin asks 'which of my people', not 'any of my people'; includes the non-zero ~0.32 cosine floor and why floor-correction is a re-parametrisation, not a free win), cohesion (#282, the leading candidate — top-3 mean 0.3790 rejects her, and it travels to Mode B unchanged), pose-aware cohesion (the founder's leading variant — use pose to set an expectation, not to pick a capture; genuine identity slopes, a collision cliffs), the quality gate (AI6), and multi-frame agreement (AI7, demoted — a Mode B still has one frame). THE MODEL QUESTION: don't swap the model — no shippable child-tuned model exists (EdgeFace non-commercial, MagFace/AdaFace weights non-mobile though the loss works on a MobileFaceNet backbone, no vendor sells one, Apple gives no identity API); fail closed harder and MEASURE. NIST 8280 on elevated child false-positives. THE DATA PLAN (AI2): the FAR/FRR split, the no-scrape line and its four-part rationale, synthetic-first, and why we emailed HDA's authors for permission instead of taking the plain download. THE LEGAL POSITION: child biometrics as POPIA/GDPR special-category, the Swedish school consent-void fine as the direct precedent for the school Click's consent design, and the flag that our MobileFaceNet weights' training-data provenance is unverified and must be confirmed before any brand claim or retrain. TWO WARNINGS carried prominently: every number is PROVISIONAL because only one roster person has a full sweep (the under-enrolment confound biases toward disconfirming the margin), and the labelled bench set is NINE cases — the source of the 'precision 1.00' claim, when ~3,000 impostor comparisons are needed to observe a single 0.1% event. Ends with the blocking chain, the roster-sync bug upstream of every re-measurement, and a dated decision log built to be appended to. Active and undecided — not shipped behaviour. The live margin simulator stays separate."
         }
       ]
     },
@@ -254,18 +259,6 @@
           "file": "docs/research/2026-06-11-wwdc26-face-ml-impact.md",
           "title": "WWDC 2026 — face-ML impact",
           "desc": "Research (2026-06-11, post-keynote): what WWDC 2026 means for the face pipeline. No Apple face-embedding API (we keep owning the model), current CoreML MobileFaceNet safe on iOS 27, Core AI as the likely runtime for a future embedder, one new segmentation tool, no new face-tracking primitives.",
-          "badge": "research"
-        },
-        {
-          "file": "docs/research/2026-07-15-child-face-recognition-model-threshold.md",
-          "title": "Child face recognition: model, threshold, and false-accept research",
-          "desc": "Cited research on whether to switch/fine-tune the face model for children vs fix the operating point; informs the recognition threshold work.",
-          "badge": "research"
-        },
-        {
-          "file": "docs/research/2026-07-16-ai2-eval-data-sourcing.md",
-          "title": "AI2 — evaluation-data sourcing for the measured threshold",
-          "desc": "Planning note (2026-07-16): where the data to measure the recognition threshold comes from — and where it must not. The hard no-scrape line (POPIA/GDPR special-category, Clearview and Skelleftea precedents), impostor→FAR vs genuine→FRR, and a synthetic-first-then-consented sourcing plan under strict DPIA controls. Pairs with the 2026-07-15 child-FR research.",
           "badge": "research"
         },
         {
