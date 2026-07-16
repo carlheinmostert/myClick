@@ -224,7 +224,7 @@ final class ClickNameCache: ObservableObject {
     static func pendingKindTitle(for category: ClickCategory) -> String {
         switch category {
         case .family: return "Family Click"
-        case .school: return "School Click"
+        case .school: return "Organization Click"
         case .peer:   return "Peer Click"
         }
     }

@@ -150,7 +150,7 @@ struct JoinView: View {
     static func kindPhrase(_ category: ClickCategory) -> String {
         switch category {
         case .family: return "a family Click"
-        case .school: return "a school Click"
+        case .school: return "an organization Click"
         case .peer:   return "a peer Click"
         }
     }
