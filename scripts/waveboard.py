@@ -998,11 +998,16 @@ def cmd_stack_add(args) -> int:
         stack = {"workline": label, "branch": branch, "items": []}
     stack.setdefault("items", [])
     n = len(stack["items"]) + 1
+    # `confidence` / `gap` seed as None and STAY None until an analysis fills them in at "go".
+    # None means never analysed — it is not a synonym for zero, and it must never be guessed at:
+    # the whole point of the gate is that an unmeasured item is visibly unmeasured.
     item = {
         "id": f"{label}{n}",
         "text": args.text,
         "type": args.type,
         "state": "stacked",
+        "confidence": None,
+        "gap": None,
         "link": None,
         "ts": datetime.now(timezone.utc).isoformat(),
     }
@@ -1028,7 +1033,29 @@ def cmd_stack_set(args) -> int:
     item = next((i for i in stack.get("items", []) if i.get("id") == args.id), None)
     if item is None:
         die(f"no stack item with id '{args.id}' on '{args.branch}'")
-    item["state"] = args.state
+    if args.state is None and args.confidence is None and args.gap is None:
+        die("stack-set needs at least one of --state / --confidence / --gap")
+    if args.state is not None:
+        item["state"] = args.state
+    if args.confidence is not None:
+        # "" / "none" resets to never-analysed. Load-bearing: reworking an item's text invalidates
+        # its old score, and a score that can be set but never unset would outlive the analysis
+        # that earned it — a stale 95% is exactly the lie the gate exists to prevent.
+        if args.confidence.strip().lower() in ("", "none"):
+            item["confidence"] = None
+        else:
+            try:
+                score = int(args.confidence)
+            except ValueError:
+                die(f"--confidence must be 0-100 or none, got {args.confidence!r}")
+            # Fail loud on a nonsense score rather than silently storing it — a bogus confidence
+            # would clear the 95% gate on a lie.
+            if not 0 <= score <= 100:
+                die(f"--confidence must be 0-100, got {score}")
+            item["confidence"] = score
+    if args.gap is not None:
+        # Empty string clears the gap (an item that reached 95% has nothing outstanding).
+        item["gap"] = args.gap or None
     save_stack(stack)
     print(json.dumps(item, indent=2, ensure_ascii=False))
     return 0
@@ -1123,10 +1150,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--branch", required=True)
     sp.set_defaults(func=cmd_stack_list)
 
-    sp = sub.add_parser("stack-set", help="set a local stack item's state (no git write)")
+    sp = sub.add_parser(
+        "stack-set", help="set a local stack item's state / confidence / gap (no git write)"
+    )
     sp.add_argument("--branch", required=True)
     sp.add_argument("--id", required=True)
-    sp.add_argument("--state", required=True)
+    sp.add_argument("--state")
+    sp.add_argument(
+        "--confidence",
+        help="0-100: certainty of HOW TO ADDRESS the item. Pass none/\"\" to reset to "
+        "never-analysed. Absent leaves it untouched.",
+    )
+    sp.add_argument(
+        "--gap",
+        help='what is short of 95%%, e.g. "intent: hidden Click - 0 or count?" / '
+        '"empirical: needs device trace". Pass "" to clear.',
+    )
     sp.set_defaults(func=cmd_stack_set)
 
     return p

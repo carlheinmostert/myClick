@@ -1,6 +1,6 @@
 ---
 name: wb-session-stack
-description: Waveboard session stack — hold a running list of this session's ideas and to-dos without executing them, and reflect the full stack back as a table after every change. Use when Carl says "stack this", "add to the stack", "park it on the stack", "show the stack", "graduate that", "wave board stack", or wants to collect items in stack mode without building anything yet.
+description: Waveboard session stack — hold a running list of this session's ideas and to-dos without executing them, reflect the full stack back as a table after every change, and gate every build behind a 95%-confidence sub-agent analysis. Use when Carl says "stack this", "add to the stack", "park it on the stack", "show the stack", "graduate that", "wave board stack", or wants to collect items in stack mode without building anything yet.
 argument-hint: "[what to stack, or 'show' / 'go <id>']"
 ---
 
@@ -12,7 +12,8 @@ write); this skill keeps the feel conversational.
 
 This mirrors Carl's stack-mode discipline: stacking **never executes, builds,
 merges, or deploys**. "Looks good" / status acknowledgements are **not** a go.
-Only an explicit "go" graduates an item into real work.
+Only an explicit "go" graduates an item — and a go **starts the confidence
+gate**, it does not start the build.
 
 ## Step 0 — registration guard
 
@@ -34,12 +35,21 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 The helper assigns the id `<label><n>` (e.g. `K4`) from the workline label.
 
-## Set an item's state
+Adding never analyses and never builds. Parking is cheap and a fair share of
+parked ideas get dropped without ever being built — so the gate below runs at
+**go**, not at add.
+
+## Set an item's state, confidence, or gap
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-set --branch "$(git rev-parse --abbrev-ref HEAD)" \
-  --id "<id>" --state "<stacked|graduated|done|dropped>"
+  --id "<id>" [--state "<stacked|graduated|done|dropped>"] \
+  [--confidence <0-100|none>] [--gap "<intent|empirical>: <what's short>"]
 ```
+
+Any one of the three is enough; a call that sets none of them fails loud.
+`--confidence none` resets an item to never-analysed — do that whenever an
+item's text is reworked, because the old score no longer describes the new item.
 
 ## List
 
@@ -47,24 +57,111 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-list --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
-## Reflect the FULL stack after every change
+Stacks live one JSON file per workline at
+`~/.claude/projects/-Users-chm-dev-myClick/stacks/<branch>.json`. Each item
+carries `id, text, type, state, confidence, gap, link, ts`. The board itself
+holds no stack items — only the summary counts.
+
+## Reflect the FULL stack after every change — the standard table
 
 After **any** add / set / graduate, reflect the whole stack back as a markdown
-table — this is the load-bearing habit:
+table. This is the load-bearing habit, and this is the **standard shape** —
+six columns, always these, always in this order:
 
-| id | item | type | state |
-| --- | --- | --- | --- |
-| K1 | wire up the cold-start cache | task | stacked |
-| K2 | ask Carl about the 24h TTL | question | stacked |
+| id | item | type | state | conf | gap |
+| --- | --- | --- | --- | --- | --- |
+| K1 | Bean single-tap ~0.25s latency | bug | stacked | 95% | — |
+| K2 | Per-Click count badge on filter tiles | task | stacked | 60% | intent: hidden Click — 0 or count? |
+| K3 | Autoplay plays 1.5s, never loops | bug | stacked | 40% | empirical: needs device trace |
+| K4 | STREAMS glaze should be a real blur | task | done | 100% | — |
 
-## Graduating (the only path to execution)
+Rendering rules:
 
-On an explicit **"go"** from Carl (a specific id, or "go on all of these"):
+- **item** — truncate to ~60 chars. Real stack items run to 300+ characters;
+  pasting them whole makes the table unreadable, which defeats the habit.
+- **conf** — `—` means **never analysed**, which is not a synonym for 0%. Never
+  invent a number for an item no analysis has touched; the dash is the honest
+  answer and the gate fills it in at "go".
+- **gap** — `—` when nothing is outstanding. Otherwise lead with the kind,
+  `intent:` or `empirical:`, because that word says who can close it: `intent`
+  is Carl, `empirical` is evidence.
 
-1. `stack-set … --state graduated` for each item.
-2. Hand the graduated item(s) to the rest of the family / normal build flow —
-   this skill itself never builds.
-3. Reflect the updated full stack again.
+## The confidence gate — the only path to execution
+
+**A "go" is permission to start the gate, not to build.**
+
+Before **any** build, run a sub-agent analysis and reach **95% certainty of how
+to address the item**. This binds a stack graduation *and* a bare "build X" in
+any session — wherever a build is asked for, not only when this skill happens to
+be loaded.
+
+### 1. Analyse in a sub-agent
+
+Dispatch a **read-only** sub-agent — it must not edit, build, merge, or commit.
+It returns a structured verdict:
+
+```
+confidence   0-100    certainty of HOW TO ADDRESS it (not that it exists)
+cause        bug: the proven root cause. task: the chosen approach + why.
+files        the blast radius
+acceptance   what PASS looks like, in plain language
+gaps         [ { what, kind: intent | empirical, ask | probe } ]
+```
+
+Confidence is about **how to address the issue**. "I can see the symptom" is not
+confidence. "I know the cause, the files, and what PASS looks like" is. An
+analysis that cannot name its own gaps has not finished.
+
+Record the verdict on the item as soon as it lands, so the number survives the
+session and shows in every future table:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-set --branch "$(git rev-parse --abbrev-ref HEAD)" \
+  --id "<id>" --confidence 60 --gap "intent: hidden Click — 0 or count?"
+```
+
+### 2. At or above 95% — build
+
+Hand the item to the normal build flow, then reflect the stack.
+
+### 3. Below 95% — DO NOT BUILD
+
+**Even if Carl said "build it".** A build instruction does not clear the gate;
+it starts it. No wording of "build it" skips this.
+
+**a. Tell him expressly, before anything else.** Lead with the number and the
+gap:
+
+> "K7 is at 60%, not 95%. I don't know whether a Click you've toggled off should
+> badge 0 or keep its count. Before I build it —"
+
+Never soften it into a proceed. Never build first and mention the doubt after.
+Never let the gap surface only inside a sub-agent's report.
+
+**b. Classify every gap and route it:**
+
+| gap kind | what it is | what to do |
+| --- | --- | --- |
+| **intent** | design, semantics, priority, scope — what Carl *wants* | **Grill him** — compose the `grill-me` skill |
+| **empirical** | root cause, measurement, real device behaviour | **Propose the probe** — a device trace, bench run, or throwaway spike |
+
+**Never grill Carl about an empirical gap.** He cannot know why autoplay tore
+its players down after ~1.5s — that took a device trace (`ap_create=35`,
+`ap_gracefire=19`) to establish, and no amount of interviewing would have
+produced it. Grilling him on what only evidence can answer is noise, and noise
+teaches him to route around the gate. Say plainly that the gap needs evidence,
+and propose the cheapest probe that closes it.
+
+**c. Close the gaps, then re-analyse.** Loop until the verdict clears 95%.
+
+### 4. Carl may knowingly accept less — but only after (a)
+
+Once told expressly and grilled, if Carl says "proceed at 70%", that is his
+informed call and the gate has done its job. Record the accepted number against
+the item. This is the **only** bypass. It is never assumed, and never inferred
+from impatience or from a plain "build it".
+
+## Board summary
 
 At a meaningful checkpoint (a handover, a close, or on demand) refresh the
 board's summary count so the row reflects reality:
@@ -79,7 +176,10 @@ touch the board).
 
 ## Rules
 
-- **Stacking never executes.** No builds, no merges, no deploys until an
-  explicit "go". Feedback is not a go.
+- **A "go" starts the gate, not the build.**
+- **"Build it" is not a bypass.** Below 95%, say so first, then grill.
+- **Never grill on an empirical gap** — propose the probe instead.
+- **Stacking never executes.** No builds, no merges, no deploys until the gate
+  clears. Feedback is not a go.
 - Always reflect the full stack as a table after a change.
 - The stack is local scratch — it never commits to main.
