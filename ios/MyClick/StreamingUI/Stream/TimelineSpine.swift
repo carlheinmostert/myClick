@@ -660,10 +660,14 @@ struct TimelineSpine: View {
 
     // MARK: Heatmap marks (§2.2–§2.4 on inbound; soonest-to-expire on outbound)
 
-    /// The fill for one Spine mark. INBOUND: the ViewTime black-to-blue ramp, relative to `peak` (the current
-    /// marks' peak — feed photo or bucket average, §2.2–§2.4). OUTBOUND: the monochrome soonest-to-expire
-    /// brightness (ViewTime is a receive-side attention signal; the outbound strip answers "what expires
-    /// next").
+    /// The fill for one Spine mark. INBOUND: the ViewTime black-to-HOT ramp — PURE ABSOLUTE, a function of the
+    /// mark's OWN seconds only (`ViewTimeHeatmap.color` ignores `peak`; a zeroed photo is BLACK, a fully-dwelt one
+    /// full red). `peak` is still threaded through for source compatibility but does NOT scale the colour — the
+    /// doc once said "relative to peak / bucket average", which contradicted the pure-absolute mapping and was a
+    /// standing red herring for the "column spine reads all-red" bug (AF43); the marks' seconds are the feed
+    /// photo's own or the bucket's MAX member (`spineMarks`), never a peak-relative renormalisation. OUTBOUND: the
+    /// monochrome soonest-to-expire brightness (ViewTime is a receive-side attention signal; the outbound strip
+    /// answers "what expires next").
     private func markColor(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
         // ViewTime is a receive-side attention signal; show the black-to-blue ramp on the inbound feed AND on
         // the merged `.both` feed (where attention is still the meaningful read). The pure outbound strip alone

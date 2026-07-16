@@ -72,6 +72,17 @@ protocol StreamGridScrolling: AnyObject {
     /// `setVisibleBlocks` last filed on a scroll-settle / structural apply / zoom change. A pure read of laid-out
     /// cell frames; no mutation, no publish. Empty when the collection view has no usable viewport yet.
     func currentOnScreenBlocks() -> [ViewTimeBlockShare]
+
+    /// AF42/AF43 — the ViewTime ACCRUAL shares: one entry per ON-SCREEN cell, each carrying its OWN visible-area
+    /// fraction of the viewport (ADR-0022 §2.6 — "each on-screen photo earns its screen-area share × elapsed").
+    /// This is DISTINCT from `currentOnScreenBlocks()` (which groups the feed / a bucket into ONE block for the
+    /// spine's mark-HEIGHT weighting): a block's share split EVENLY across its members mis-credits accrual — at the
+    /// Feed level the single `.feed` block spread `1/N` of the second across EVERY photo (on-screen AND off-screen),
+    /// so dwelling on one photo earned no more than an off-screen one (nothing reddened, AF42) yet every photo
+    /// slowly crept past the keep threshold and auto-loved into an all-red column spine (AF43). Per on-screen CELL,
+    /// by true visible area, an off-screen photo earns 0 (stays black) and the photo filling the screen earns ~1.0.
+    /// Empty when the collection view has no usable viewport yet.
+    func currentOnScreenPhotoShares() -> [ViewTimeAreaShare]
 }
 
 private enum StreamDisplayMediaResult {
@@ -1006,6 +1017,9 @@ final class StreamViewModel: ObservableObject {
             refreshHiddenPhotos()
             if hidden, peekedID == id { peekedID = nil }
             Haptics.tap()
+        } catch StreamDisplayCacheStoreError.sidecarNotCached(_) {
+            // AF44 — grid eye tap on a still whose display sidecar hasn't warmed yet: warm it, then apply once cached.
+            warmSidecarThenApply(id, .hide(hidden))
         } catch {
             flash("Couldn't save hide")
             Haptics.cutTear()
@@ -1094,6 +1108,10 @@ final class StreamViewModel: ObservableObject {
             refreshFavourites()
             refreshViewTimes()
             if wasFilled { Haptics.tap() }
+        } catch StreamDisplayCacheStoreError.sidecarNotCached(_) {
+            // AF44 — grid heart tap on a still whose display sidecar hasn't warmed yet: warm it, then apply once
+            // cached. For an uncached photo `wasFilled` is false, so the deferred intent is always a plain love.
+            warmSidecarThenApply(id, .love)
         } catch {
             flash("Couldn't save the heart")
             Haptics.cutTear()
@@ -1109,9 +1127,69 @@ final class StreamViewModel: ObservableObject {
             try displayCache.setFavourite(id, true, requireCached: true)
             refreshFavourites()
             refreshViewTimes()
+        } catch StreamDisplayCacheStoreError.sidecarNotCached(_) {
+            // AF44 — grid Love verdict on a still whose display sidecar hasn't warmed yet: warm it, then apply.
+            warmSidecarThenApply(id, .love)
         } catch {
             flash("Couldn't save the heart")
             Haptics.cutTear()
+        }
+    }
+
+    /// AF44 — a love/hide write deferred until the target photo's display-cache sidecar has warmed.
+    private enum DeferredSidecarWrite { case love, hide(Bool) }
+
+    /// AF44 — persist a love/hide whose target had NO display-cache sidecar yet: the single thing that separates a
+    /// GRID heart/eye tap from the 1-up path. In 1-up, opening the photo has already decrypted-and-cached it, so
+    /// the favourite/hidden sidecar write finds its record; in the grid you can tap the always-present heart/eye
+    /// (AF22) on a cell that is still decrypting, so `requireCached` threw `sidecarNotCached` and the banner fired.
+    /// Here we kick the decrypt that WRITES the sidecar, poll (bounded) until the record lands, and apply the write
+    /// once — so a grid love/hide persists the instant the bytes arrive. FAIL-LOUD, unchanged, in two cases: an id
+    /// that is not in the feed at all can never warm (surfaced immediately, matching the prior behaviour + the
+    /// fail-loud unit tests), and a photo that never caches within the window (e.g. a video / Live, which is never
+    /// display-cached — parity with 1-up, where those cannot be loved either) flashes the same status. ON-DEVICE ONLY.
+    private func warmSidecarThenApply(_ id: BlobID, _ write: DeferredSidecarWrite) {
+        guard let displayCache else { return }
+        let failMessage: String
+        switch write {
+        case .love: failMessage = "Couldn't save the heart"
+        case .hide: failMessage = "Couldn't save hide"
+        }
+        // Can only warm a photo that is actually in the feed (a real grid-cell tap). An unknown id can never
+        // cache — fail loud at once, exactly as before AF44 (and as the fail-loud unit tests assert).
+        guard entries.contains(where: { $0.id == id }) else {
+            flash(failMessage)
+            Haptics.cutTear()
+            return
+        }
+        ensureDecryptedForDisplay(id)
+        Task { @MainActor [weak self] in
+            let deadline = Date().addingTimeInterval(3)
+            while !displayCache.hasRecord(id), Date() < deadline {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+            guard let self else { return }
+            guard displayCache.hasRecord(id) else {
+                self.flash(failMessage)
+                Haptics.cutTear()
+                return
+            }
+            do {
+                switch write {
+                case .love:
+                    try displayCache.setFavourite(id, true, requireCached: true)
+                    self.refreshFavourites()
+                    self.refreshViewTimes()
+                case .hide(let hidden):
+                    try displayCache.setHiddenFromStream(id, hidden, requireCached: true)
+                    self.refreshHiddenPhotos()
+                    if hidden, self.peekedID == id { self.peekedID = nil }
+                }
+                Haptics.tap()
+            } catch {
+                self.flash(failMessage)
+                Haptics.cutTear()
+            }
         }
     }
 
@@ -1277,8 +1355,13 @@ final class StreamViewModel: ObservableObject {
     /// `setVisibleBlocks` last set, so the existing sampler tests keep driving accrual directly.
     private func refreshOnScreenAreaSharesFromLiveGrid() {
         guard let scroller = gridScroller else { return }
-        currentAreaShares = ViewTimeAccrual.perPhotoShares(
-            fromBlocks: scroller.currentOnScreenBlocks().map { ($0.share, $0.members) })
+        // AF42/AF43 — accrue by PER-ON-SCREEN-CELL visible area (each photo earns its own screen-area fraction),
+        // NOT a block's share split evenly across all its members. The block even-split (the prior wiring) spread
+        // 1/N of every second across EVERY feed photo including off-screen ones: dwelling reddened nothing (AF42)
+        // and, over minutes, every photo crept past the keep threshold into an auto-loved all-red column spine
+        // (AF43). Per-cell area shares give the on-screen photo ~1.0/s and an off-screen one 0 (stays black).
+        // `currentOnScreenBlocks()` is still used by `setVisibleBlocks` for the spine's mark-HEIGHT weighting.
+        currentAreaShares = scroller.currentOnScreenPhotoShares()
     }
 
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
