@@ -1473,8 +1473,8 @@
             {
               "id": "AF-T3",
               "text": "Stream at 2-column: let a video start, DOUBLE-TAP it to open 1-up, then close it. Within a second or two the grid's videos are playing again. (Only the RESUME half is testable by eye — the 'grid stands down while the 1-up is open' half is invisible by design, since the grid is covered by the matrix rain; that half is verified from the ap_* device trace, not by looking.) [AF55]",
-              "status": "Blocked",
-              "notes": "blocked on AF-T1 until 1849; now retestable — AF-T1 passed, so a suspended video is distinguishable from a finished one again."
+              "status": "Pending",
+              "notes": "build 1849"
             },
             {
               "id": "AF-T4",
@@ -1641,7 +1641,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e3c62cde",
+      "tip": "dca858df",
       "deviceBuild": null
     }
   ],
