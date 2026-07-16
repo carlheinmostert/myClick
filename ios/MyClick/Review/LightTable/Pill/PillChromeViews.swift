@@ -311,7 +311,7 @@ struct PillL2Row: View {
         // lonely row above it. The cloud's width budget shrinks by the chevron column (10 lead + 34 chip
         // + 6 spacing) so it never widens past L1 (l2-no-widen).
         HStack(alignment: .top, spacing: 6) {
-            if canGoBack { backButton }
+            if canGoBack { backButton() }
             PillL2MultiSelectCloud(
                 nodes: nodes,
                 maxWidth: canGoBack ? max(0, maxWidth - 50) : maxWidth,
@@ -332,16 +332,21 @@ struct PillL2Row: View {
         let spacing: CGFloat = 6
         let contentWidth = max(0, maxWidth - 20)   // 20 = the .horizontal padding below (10 + 10)
         let columnCount = PillFloat.captionGridColumns(contentWidth: contentWidth, spacing: spacing)
-        // `.top` so the control's disc / "Clear" pill sits on the same top line as the tile glyph discs.
+        // R6 — `.center` so the FIRST-CELL control (back chevron / "Clear") sits CENTRED both axes in its grid cell
+        // rather than pinned top-left with dead space below it (device feedback: R1C1 read empty next to R1C2). The
+        // option tiles are all equal height and fill their slots, so centring is a no-op for them — only the shorter
+        // control cell is re-centred.
         let tracks = Array(
-            repeating: GridItem(.flexible(), spacing: spacing, alignment: .top),
+            repeating: GridItem(.flexible(), spacing: spacing, alignment: .center),
             count: columnCount)
         return LazyVGrid(columns: tracks, alignment: .center, spacing: 10) {
             // The FIRST CELL: the back chevron when drilled, else AF23's "Clear" control when this branch
             // declares one (Stream Filters). At most one occupies the cell; when neither, the tiles start at
             // cell one (a freshly-opened, un-drilled non-Filters branch has no control cell).
             if canGoBack {
-                backButton.frame(maxWidth: .infinity)
+                // R6 — enlarged glyph (20.8 = 16 × 1.3) so the back cell reads at parity with the tile glyph discs;
+                // the grid's `.center` alignment (above) centres it both axes in the cell.
+                backButton(glyphSize: 20.8).frame(maxWidth: .infinity)
             } else if let onClear {
                 clearCell(onClear)
             }
@@ -359,10 +364,12 @@ struct PillL2Row: View {
         .padding(.vertical, 10)
     }
 
-    private var backButton: some View {
+    /// The back chevron for a drilled L2. `glyphSize` defaults to 16 (the cloud chrome's inline chevron); the
+    /// captionStatus GRID passes a larger glyph (R6) so the back cell reads at parity with the tile glyph discs.
+    private func backButton(glyphSize: CGFloat = 16) -> some View {
         Button(action: onBack) {
             Image(systemName: "chevron.backward")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: glyphSize, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(.white.opacity(0.12)))

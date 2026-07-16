@@ -57,6 +57,12 @@ final class StreamAutoplayController: ObservableObject {
     /// the controller pauses everything (the tiny-thumb matrix never autoplays — Carl's rule).
     private var zoneActive = false
 
+    /// R3b — a pending DEBOUNCED teardown, scheduled when the zone reports INACTIVE. `zoneActive` (derived from
+    /// `streamBeansHidden`) oscillates ~1 Hz off peek/Focus/spine recomputes even when the columns are stable, so a
+    /// transient inactive must NOT tear the players down: it schedules this instead, and a zone-active resolve
+    /// arriving first cancels it. Only a zone that STAYS inactive past the debounce actually clears the slots.
+    private var zoneInactiveTeardown: Task<Void, Never>?
+
     /// A cell the user TAPPED to play whose stream is still decrypting — kept pinned across the decrypt latency so
     /// the tap "sticks" and the cell plays the moment its URL lands (cleared once attached or scrolled off).
     private var pendingForced: BlobID?
@@ -101,7 +107,14 @@ final class StreamAutoplayController: ObservableObject {
     func updateCandidates(_ candidates: [StreamAutoplayPolicy.Candidate<BlobID>], zoneActive: Bool) {
         lastCandidates = candidates
         self.zoneActive = zoneActive
-        guard zoneActive else { setTarget([]); return }
+        // R3b — DON'T tear the players down the instant the zone reports inactive. `zoneActive` flaps ~1 Hz off
+        // `streamBeansHidden`'s peek/Focus/spine recomputes even when the columns are stable; an immediate
+        // `setTarget([])` here would reconcile → tear down every player, then re-attach a beat later — a ~1 Hz
+        // autoplay restart stutter. Debounce it: a zone-active resolve arriving first cancels the pending teardown,
+        // so a flap never churns a player; only a zone that stays inactive past the debounce clears the slots.
+        guard zoneActive else { scheduleZoneInactiveTeardown(); return }
+        // Zone active — cancel any pending zone-inactive teardown; we're keeping (and re-resolving) the players.
+        cancelZoneInactiveTeardown()
         // A pinned tap that has scrolled off-screen is no longer forceable — drop it.
         if let f = pendingForced, !candidates.contains(where: { $0.id == f }) { pendingForced = nil }
         // REDUCE MOTION suppresses AUTOPLAY (accessibility), but still honours an explicit tap: keep only a
@@ -150,6 +163,7 @@ final class StreamAutoplayController: ObservableObject {
 
     /// Tear everything down (grid dismantled / surface left). Idempotent.
     func teardown() {
+        cancelZoneInactiveTeardown()
         pendingForced = nil
         currentTarget = []
         for (_, lp) in players { lp.teardown() }
@@ -158,6 +172,28 @@ final class StreamAutoplayController: ObservableObject {
     }
 
     // MARK: Internals
+
+    /// Schedule the debounced zone-inactive teardown (R3b): ~0.6 s out, then `setTarget([])` if still inactive.
+    /// Idempotent — an already-counting-down teardown is left to run; a no-op when nothing is attached. A
+    /// `cancelZoneInactiveTeardown()` (zone active again) before it fires stops the players ever being torn down.
+    private func scheduleZoneInactiveTeardown() {
+        guard zoneInactiveTeardown == nil else { return }                  // already counting down
+        guard !currentTarget.isEmpty || !players.isEmpty else { return }   // nothing playing → nothing to tear down
+        zoneInactiveTeardown = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.zoneInactiveTeardown = nil
+            // Still inactive at fire time (a zone-active resolve would have cancelled us) — clear the slots now.
+            self.setTarget([])
+        }
+    }
+
+    /// Cancel any pending zone-inactive teardown — the zone became active again before the debounce fired, so the
+    /// live players are kept (and re-resolved by the caller) with no churn.
+    private func cancelZoneInactiveTeardown() {
+        zoneInactiveTeardown?.cancel()
+        zoneInactiveTeardown = nil
+    }
 
     private func setTarget(_ target: Set<BlobID>) {
         // Cap defensively — the policy already bounds it, but the reconcile must never exceed the decoder cap.
@@ -205,10 +241,10 @@ final class StreamAutoplayController: ObservableObject {
     }
 
     /// Republish `playing` = the READY attached subset (A2 readiness gate). A player attaches immediately but only
-    /// enters `playing` — where the cell reveals its motion layer at opacity 1 — once its looping item reaches
-    /// `.readyToPlay` (fired via `LoopingMoviePlayer.onReady`); until then the cell shows its poster. This is what
-    /// makes a plain video behave like a Live (never a black reveal): a targeted-but-still-preparing player is
-    /// deliberately absent from `playing`. Fail-closed by construction.
+    /// enters `playing` — where the cell reveals its motion layer at opacity 1 — once its playback actually advances
+    /// (`timeControlStatus == .playing`, fired via `LoopingMoviePlayer.onReady`); until then the cell shows its
+    /// poster. This is what makes a plain video behave like a Live (never a black reveal): a targeted-but-still-
+    /// preparing player is deliberately absent from `playing`. Fail-closed by construction.
     private func publishPlaying() {
         var ready: Set<BlobID> = []
         for (id, lp) in players where lp.isReady { ready.insert(id) }
@@ -245,19 +281,19 @@ final class StreamAutoplayController: ObservableObject {
 /// A2 READINESS GATE — the controller must NOT reveal this player's layer (flip the cell to opacity 1) until the
 /// looping item can actually render a frame. A Live Photo's tiny paired movie is ready almost instantly, but a
 /// plain video is still preparing for a beat after `play()`; revealing it transparent for that beat — over a cell
-/// with NO still poster (`.video` stores no `decryptedImages` entry) — is what flashed BLACK. `isReady` flips on
-/// the first `.readyToPlay` of the current (looping) item and fires `onReady`, so the controller reveals the layer
-/// exactly like a Live: poster → seamless loop, never a black frame.
+/// with NO still poster (`.video` stores no `decryptedImages` entry) — is what flashed BLACK. `isReady` flips the
+/// first time playback actually ADVANCES (`timeControlStatus == .playing`, so a real frame is on screen) and fires
+/// `onReady`, so the controller reveals the layer exactly like a Live: poster → seamless loop, never a black frame.
 @MainActor
 final class LoopingMoviePlayer {
     let player: AVQueuePlayer
     private let looper: AVPlayerLooper
     private var statusObservation: NSKeyValueObservation?
 
-    /// Whether the looping item has reached `.readyToPlay` at least once — the gate the controller reads to admit
-    /// this slot into `playing` (→ reveal the layer). False until the first ready frame is available.
+    /// Whether playback has actually ADVANCED at least once (`timeControlStatus == .playing`) — the gate the
+    /// controller reads to admit this slot into `playing` (→ reveal the layer). False until the first frame plays.
     private(set) var isReady = false
-    /// Fired ONCE on the main actor the first time the looping item is ready. The controller sets it to republish
+    /// Fired ONCE on the main actor the first time playback actually advances. The controller sets it to republish
     /// its `playing` set (revealing this cell's motion layer). `nil` before the controller wires it.
     var onReady: (() -> Void)?
 
@@ -269,13 +305,14 @@ final class LoopingMoviePlayer {
         queue.actionAtItemEnd = .advance
         looper = AVPlayerLooper(player: queue, templateItem: item)
         player = queue
-        // Observe the queue player's CURRENT (looping) item status. The KVO callback can arrive off-main, so it
-        // hops to the main actor before reading the status and touching `isReady` / `onReady`. `.initial` fires once
-        // immediately (status `.unknown` ⇒ the guard no-ops); the first `.readyToPlay` flips the gate exactly once.
-        statusObservation = queue.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] _, _ in
+        // Reveal the slot the moment playback actually ADVANCES (timeControlStatus == .playing): a real frame is on
+        // screen, so revealing here can never flash black. Observed on the QUEUE PLAYER itself — NOT the looper-swapped
+        // `currentItem` — so AVPlayerLooper's item churn can't swallow the notification (the old `\.currentItem?.status`
+        // KVO never fired, so autoplay never revealed — build 1817 bug).
+        statusObservation = queue.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+            guard p.timeControlStatus == .playing else { return }
             Task { @MainActor [weak self] in
-                guard let self, !self.isReady,
-                      self.player.currentItem?.status == .readyToPlay else { return }
+                guard let self, !self.isReady else { return }
                 self.isReady = true
                 self.onReady?()
             }

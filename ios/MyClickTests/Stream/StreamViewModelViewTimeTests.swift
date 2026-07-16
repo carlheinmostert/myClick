@@ -386,14 +386,12 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                        "fail-closed: only currently-unseen photos show, exactly as before the sticky feature")
     }
 
-    func test_unseenFilter_ownOutboundJustPublished_staysUnseenThroughPassiveAccrual_untilDeliberateReview() async throws {
-        // C13 — the REAL behaviour the earlier test MASKED (it asserted "ViewTime > 0 ⇒ seen" but never ran the
-        // sampler, so ViewTime stayed 0 and the passive-accrual bug was invisible). A photographer's OWN
-        // just-published outbound photo lands at the TOP of the feed, where the ~1 Hz ViewTime sampler passively
-        // accrues to it within ~1-2 s of on-screen time — BEFORE the user ever opens the Unseen filter. Founder
-        // decision: an own publish is EXEMPT from that passive accrual — it stays UNSEEN until DELIBERATELY
-        // re-viewed (a 1-up open, recorded via `markSeen`) or resolved with love/hide. The app-icon / peanut BADGE
-        // stays INBOUND-ONLY throughout — an own publish must NEVER badge you.
+    func test_unseenFilter_ownOutboundJustPublished_becomesSeenOnceViewTimeAccrues_likeInbound() async throws {
+        // R4 (founder decision) — Seen collapses to ViewTime > 0 for EVERYONE, own outbound INCLUDED: the earlier
+        // C13 own-outbound passive-accrual exemption is DROPPED. A photographer's OWN just-published outbound photo
+        // starts unseen (0 ViewTime), surfaces under the Unseen filter while unseen, and becomes SEEN the moment it
+        // accrues any ViewTime — exactly like an inbound photo. The app-icon / peanut BADGE stays INBOUND-ONLY
+        // throughout: an own publish must NEVER badge you, seen or unseen.
         let click = UUID()
         let mine = UUID()
         let cache = try makeCache()
@@ -405,30 +403,25 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
 
-        // Freshly published, not yet re-viewed ⇒ unseen for the FILTER; never for the BADGE.
-        XCTAssertTrue(vm.isUnseen(mine), "an own just-published outbound photo starts unseen for the filter (C13/AF17)")
+        // Freshly published, 0 ViewTime ⇒ unseen for the FILTER; never for the BADGE.
+        XCTAssertTrue(vm.isUnseen(mine), "an own just-published outbound photo starts unseen for the filter (0 ViewTime)")
         XCTAssertEqual(vm.inboundUnseenCount, 0, "the badge is inbound-only — an own publish never badges you")
 
-        // PASSIVE TOP-OF-FEED ACCRUAL: it is the only on-screen block and all gates are open, so the ~1 Hz sampler
-        // accrues REAL ViewTime to it — exactly the passive dwell that used to (wrongly) flip it to seen.
+        // It surfaces under the active Unseen filter WHILE UNSEEN (publish → find it under Unseen).
+        vm.unseenFilterOn = true
+        XCTAssertTrue(vm.visible.contains { $0.id == mine }, "own publish surfaces under the Unseen filter while unseen")
+
+        // TOP-OF-FEED ACCRUAL: it is the only on-screen block and all gates are open, so the ~1 Hz sampler accrues
+        // REAL ViewTime to it.
         vm.setVisibleBlocks([ViewTimeBlockShare(members: [mine], share: 1.0, height: 200)])
         vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
         try await waitFor(timeout: 5) { vm.viewTimeSeconds(mine) > 0 }
 
-        // THE FIX: passive on-screen ViewTime does NOT mark an own publish seen — it is still unseen for the filter.
-        XCTAssertGreaterThan(vm.viewTimeSeconds(mine), 0, "the sampler really did accrue passive ViewTime")
-        XCTAssertTrue(vm.isUnseen(mine),
-                      "C13: an own publish stays UNSEEN through passive top-of-feed accrual (the masked symptom)")
-        XCTAssertEqual(vm.inboundUnseenCount, 0, "still no inbound badge while your own publish accrues passively")
-
-        // It surfaces under the active Unseen filter (publish → find it under Unseen).
-        vm.unseenFilterOn = true
-        XCTAssertTrue(vm.visible.contains { $0.id == mine }, "own publish surfaces under the Unseen filter")
-
-        // DELIBERATE RE-VIEW — a 1-up open records `readState.seen` (this is what `peek` now calls). NOW it is seen.
-        vm.markSeen(mine)
-        XCTAssertFalse(vm.isUnseen(mine), "a deliberate re-view (1-up open) finally marks the own publish seen")
-        XCTAssertEqual(vm.inboundUnseenCount, 0, "an own publish never contributes to the badge, before or after re-view")
+        // R4 THE RULE: any accrued ViewTime marks an own publish SEEN — same as inbound, no own-outbound exemption.
+        XCTAssertGreaterThan(vm.viewTimeSeconds(mine), 0, "the sampler really did accrue ViewTime")
+        XCTAssertFalse(vm.isUnseen(mine),
+                       "R4: an own publish becomes seen once it accrues ViewTime (the C13 exemption is dropped)")
+        XCTAssertEqual(vm.inboundUnseenCount, 0, "an own publish never contributes to the badge, seen or unseen")
     }
 
     func test_unseenFilter_inboundGenuinelyWatched_viaSampler_accruesViewTime_andDropsFromUnseen() async throws {

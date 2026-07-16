@@ -1785,49 +1785,35 @@ final class StreamViewModel: ObservableObject {
             .filter { arrivalsFilter?.contains($0.id) ?? true }
     }
 
-    /// Whether the entry for `id` is an OWN OUTBOUND photo (one the current user published). `entries` holds only
-    /// deliverable references for the loaded side(s); an entry's `side` is the authoritative in/out marker.
-    private func isOutbound(_ id: BlobID) -> Bool {
-        entries.first(where: { $0.id == id })?.side == .outbound
-    }
-
-    /// The shared "freshly unviewed" test. Seen resolves differently for the two populations (C13 founder decision):
+    /// The shared "freshly unviewed" test. Seen now resolves the SAME WAY for every photo (R4 founder decision —
+    /// the earlier C13 own-outbound accrual exemption is dropped):
     ///
     ///   • ANY side — an explicit VERDICT (love or hide) always resolves a photo as seen.
     ///   • ANY side — a DELIBERATE 1-up open records `readState.seen` (via `markSeen`, which `peek` now calls); that
     ///     is a deliberate re-view and marks the photo seen.
-    ///   • OWN OUTBOUND (your publish) — EXEMPT from passive grid accrual. A just-published photo sits at the TOP of
-    ///     the feed, where the ViewTime sampler would otherwise mark it seen within ~1-2 s of passive on-screen time,
-    ///     BEFORE the user ever opens the Unseen filter. So its accrued ViewTime is intentionally NOT consulted: an
-    ///     own publish stays UNSEEN until DELIBERATELY re-viewed (the 1-up open above) or resolved with love/hide.
-    ///   • INBOUND (what others sent you) — GENUINE grid-watching counts: any accrued ViewTime marks it seen (the
-    ///     sampler now accrues reliably from the live on-screen set), no separate mark-seen tap needed.
+    ///   • ANY side — GENUINE grid-watching counts: any accrued ViewTime marks it seen (the sampler accrues from the
+    ///     live on-screen set), for INBOUND and your OWN OUTBOUND publishes alike. Seen = ViewTime > 0.
     private func isFreshlyUnviewed(_ id: BlobID) -> Bool {
-        // An explicit verdict resolves it on either side.
         if isPhotoHidden(id) || effectiveHearted(id) { return false }
-        // A deliberate 1-up open (recorded as seen) resolves it on either side.
         if readState.isSeen(id) { return false }
-        // OWN OUTBOUND: passive dwell must NOT mark your own publish seen — only the deliberate events above do.
-        if isOutbound(id) { return true }
-        // INBOUND: genuine grid-watching (accrued ViewTime) marks it seen.
-        return viewTimeSeconds(id) == 0
+        return viewTimeSeconds(id) == 0     // Seen = ViewTime > 0, both inbound and own-outbound
     }
 
-    /// Whether a photo counts as UNSEEN for the Unseen FILTER (see `isFreshlyUnviewed` for the exact per-side rule).
+    /// Whether a photo counts as UNSEEN for the Unseen FILTER (see `isFreshlyUnviewed` for the exact rule).
     ///
-    /// TWO populations count (AF17), with the C13 refinement:
+    /// TWO populations count (AF17):
     ///   • INBOUND photos from others — the inbox of what someone else sent you, unseen until you GRID-WATCH (accrue
     ///     ViewTime on) / keep / hide / deliberately open them;
-    ///   • your OWN OUTBOUND just-published photos — so "publish, then find them under the Unseen filter" works. An
-    ///     own publish is EXEMPT from passive top-of-feed accrual (C13): it stays unseen until you DELIBERATELY
-    ///     re-view it (a 1-up open) or resolve it with love / hide — NOT merely because the sampler accrued a second
-    ///     or two while it sat at the top of the feed right after publishing.
+    ///   • your OWN OUTBOUND just-published photos — so "publish, then find them under the Unseen filter" works, on
+    ///     the SAME rule as inbound (R4 — the earlier C13 own-outbound accrual exemption is dropped): a publish is
+    ///     unseen until you grid-watch it (ViewTime > 0), deliberately re-view it (a 1-up open), or resolve it with
+    ///     love / hide.
     ///
     /// This REVERSES the earlier AF5 "inbound-only" rule for the FILTER (publishing your own photo now DOES make it
-    /// appear under the Unseen filter, until you deliberately re-view it). The app-icon / peanut BADGE, however,
-    /// stays INBOUND-ONLY — see `inboundUnseenCount` / `isInboundUnseen` — so you are never badged for your own
-    /// publishes even though they surface under the filter. AF5 stickiness is unaffected (`captureUnseenStickySet`
-    /// and `displayFiltered` both flow through this predicate).
+    /// appear under the Unseen filter, until it is seen). The app-icon / peanut BADGE, however, stays INBOUND-ONLY —
+    /// see `inboundUnseenCount` / `isInboundUnseen` — so you are never badged for your own publishes even though they
+    /// surface under the filter. AF5 stickiness is unaffected (`captureUnseenStickySet` and `displayFiltered` both
+    /// flow through this predicate).
     func isUnseen(_ id: BlobID) -> Bool {
         guard entries.contains(where: { $0.id == id }) else { return false }
         return isFreshlyUnviewed(id)
