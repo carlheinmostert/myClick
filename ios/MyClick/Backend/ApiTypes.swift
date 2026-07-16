@@ -2298,3 +2298,161 @@ enum JSONValue: Codable, Sendable, Equatable {
         }
     }
 }
+
+// ============================================================================================
+// MARK: - Biometric identity verification (slice 797-1 / issue #814, migration 0080, ADR-0045)
+// ============================================================================================
+//
+// LOCALIZED BLOCK. Appended as one contiguous unit at the file tail so the parallel Wave-1
+// slices that also edit this file conflict at most on the tail, never inside each other's types.
+//
+// The wire contract for the METADATA-ONLY verification receipt. What is conspicuously ABSENT
+// here is the point of the feature: there is no image field, no sample field, no embedding
+// field, and no raw similarity field on ANY of these types. The comparison happens on the
+// admin's device against E2EE embeddings the server cannot decrypt; the fresh sample and its
+// embedding are zeroed on-device the moment the decision is taken; only the verdict and a
+// coarse confidence band ever cross the wire (ADR-0045).
+
+/// `public.biometric_verification_decision` (migration 0080) — the verdict of an on-device
+/// biometric identity verification. Two states only: we either vouch, or we do not. There is no
+/// "failed" and no "no match", because "we could not be sure enough" and "this is a different
+/// child" must read the same to everyone downstream — the product must never imply a certainty
+/// it does not have. Raw values mirror the Postgres enum exactly.
+///
+/// The device-side source of truth for this decision is `RecognitionKit.BiometricVerifier.Outcome`;
+/// the raw values are pinned to match (`BiometricVerifierTests.test_outcomeAndBucket_wireVocabularyIsStable`).
+enum BiometricVerificationDecision: String, Codable, Sendable {
+    /// The fresh sample cleared the (deliberately strict) verification bar against the enrolled
+    /// fingerprint. Surfaced as "matched to high confidence" — a strong confidence, not a proof.
+    case verified
+    /// The fail-closed state. Covers both "this is visibly someone else" and "we could not be
+    /// sure enough" — one state, on purpose (spec §5: a borderline result fails closed to
+    /// "not confirmed", never a false green).
+    case notConfirmed = "not_confirmed"
+}
+
+/// `public.biometric_confidence_bucket` (migration 0080) — the COARSE band, and the only shape
+/// of the similarity allowed to leave the device. The raw cosine is a biometric-derived scalar,
+/// so it stays local; a per-child fine-grained similarity is exactly the kind of quiet biometric
+/// accretion this product refuses to build. Mirrors `RecognitionKit.BiometricVerifier.ConfidenceBucket`.
+enum BiometricConfidenceBucket: String, Codable, Sendable {
+    /// Cleared the bar with a clear margin — the comfortable "matched to high confidence" case.
+    case high
+    /// Within a hair of the bar, either side. Verified + medium is a real but marginal clear;
+    /// not-confirmed + medium is the near-miss that failed closed.
+    case medium
+    /// Well below the bar — plainly not that person.
+    case low
+}
+
+/// Params for `record_biometric_verification` (migration 0080) — writes the receipt AFTER the
+/// device has already decided. The server is recording a fact, not deciding one: it holds no key
+/// and could not re-derive this comparison.
+///
+/// `verificationID` is CLIENT-SUPPLIED (the phone owns the id, as in 0013 / `create_person` /
+/// `enrol_person`), which is what makes a retry idempotent — a replay collides on the primary key
+/// and returns the same id instead of minting a second vouch.
+struct RecordBiometricVerificationParams: Encodable, Sendable {
+    /// The client-owned receipt id. Idempotent on a retry.
+    var verificationID: UUID
+    /// The BIOMETRIC IDENTITY verified. The key: verification is global per biometric, so this is
+    /// a person id and never a membership id — one vouch counts in every Click the person is in.
+    var personID: UUID
+    /// The Click the validator is acting under. Server-gated: the caller must be an admin of it
+    /// AND the person must be on its approved recognition roster.
+    var clickID: UUID
+    var decision: BiometricVerificationDecision
+    /// The COARSE band only. The raw cosine never leaves the device.
+    var confidenceBucket: BiometricConfidenceBucket
+
+    enum CodingKeys: String, CodingKey {
+        case verificationID = "p_verification_id"
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+        case decision = "p_decision"
+        case confidenceBucket = "p_confidence_bucket"
+    }
+}
+
+/// Params for `get_biometric_verification_status` (migration 0080).
+struct BiometricVerificationStatusParams: Encodable, Sendable {
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+    }
+}
+
+/// Params for `list_biometric_verifications` (migration 0080). The Click is the caller's
+/// ENTITLEMENT to read the detail, not a filter — the rows returned span every Click.
+struct ListBiometricVerificationsParams: Encodable, Sendable {
+    var personID: UUID
+    var clickID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+    }
+}
+
+/// `get_biometric_verification_status(p_person_id)` — the GLOBAL verified tick for one biometric,
+/// for the badge on a roster row. Readable by the person's guardian or any active member of a
+/// Click the person is opted into.
+///
+/// Deliberately carries NO validator identity. That is the spec's scoped-surfacing rule: the tick
+/// is global, but the "who vouched" detail is admin-only, so one Click's parents never quietly
+/// learn which OTHER school validated a child. For the detail, see `BiometricVerificationRow`.
+struct BiometricVerificationStatusRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// True once at least one 'verified' vouch exists, anywhere. A later not-confirmed does NOT
+    /// silently drop the tick — how multiple validations compose is an open item in the design
+    /// spec, so the RPC reports both this and `lastDecision` rather than pre-judging it.
+    let isVerified: Bool
+    /// When the most recent 'verified' vouch was made; `nil` if never verified.
+    let verifiedAt: Date?
+    /// The most recent decision of any kind — so a subsequent not-confirmed is visible.
+    let lastDecision: BiometricVerificationDecision?
+    let lastConfidenceBucket: BiometricConfidenceBucket?
+    /// How many vouches (of any decision) exist on this biometric.
+    let verificationCount: Int
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case isVerified = "is_verified"
+        case verifiedAt = "verified_at"
+        case lastDecision = "last_decision"
+        case lastConfidenceBucket = "last_confidence_bucket"
+        case verificationCount = "verification_count"
+    }
+}
+
+/// One vouch WITH the validator identity — `list_biometric_verifications`, for admins and the
+/// controller evidence view (#782).
+///
+/// `validatorAccountID` is an account id, not a name: the readable validator name and Click name
+/// are E2EE ciphertext elsewhere (0023 / 0027) and resolve CLIENT-side for a reader holding the
+/// group key. The server never holds a readable validator or school name.
+struct BiometricVerificationRow: Decodable, Sendable, Identifiable, Equatable {
+    let id: UUID
+    let personID: UUID
+    /// Who vouched. Resolve to a name client-side; never broadcast to plain members.
+    let validatorAccountID: UUID
+    /// The Click they vouched under — the "org" half of "validator name + org". `nil` if that
+    /// Click has since been deleted: the receipt outlives it (the vouch is global per biometric).
+    let validatedViaClickID: UUID?
+    let decision: BiometricVerificationDecision
+    let confidenceBucket: BiometricConfidenceBucket
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case personID = "person_id"
+        case validatorAccountID = "validator_account_id"
+        case validatedViaClickID = "validated_via_click_id"
+        case decision
+        case confidenceBucket = "confidence_bucket"
+        case createdAt = "created_at"
+    }
+}
