@@ -1643,7 +1643,7 @@
           "featureBranch": "feat/polish-light-table",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "On device test",
           "worktree": "/Users/chm/dev/myclick-polish-light-table",
           "tests": [
             {
@@ -1797,7 +1797,7 @@
           },
           "notes": "2026-07-17 SESSION. BASE SYNC LANDED: merged origin/integ/light-table-wave-july into the branch, tip e782a833, pushed, baseMismatch now FALSE (was 30 behind / 91 ahead; now 0 behind / 92 ahead). Gate ran at 92% - the blocking gap was the Swift type-checker ceiling (LightTableView.body and LightTableInspectEditor.body BOTH sit on the budget and both sides independently extracted sub-views to stay under; the union had never compiled). Compile probe FALSIFIED that prediction: ** TEST BUILD SUCCEEDED **, exit 0, zero type-check errors, loupe body compiled at 306 lines. Gate cleared, merged. CAVEAT: the probe's TEST run never executed - CODE_SIGNING_ALLOWED=NO stripped entitlements, CaptureSidecarStore fatal-errored on keychain(-34018) and the runner never bootstrapped. So the failing-test SET is still UNMEASURED. Does not block a base sync (no test file is touched by both sides); DOES matter at promotion. ARRIVED WITH THE SYNC: AI4 match-score explanation on the Light Table; dev match threshold seeds 0.50 (existing installs keep 0.40 - the seed only applies where never written; Settings>Developer reset to adopt). DEVICE ROUND, build 1851, 12 tests: 10 PASS / 2 PARTIAL. Verified 8 -> 15. PASS: AF-T17 (AF63 217 dead lines, grid identical), AF-T18 (THE FALSIFIER - videos+Live lay out 1:1 SQUARE, so AF64's missing-display-cache-record premise is CONFIRMED and safe to build on), AF-T16 (AF62 1-up autoplay incl. the trap check - slivers stay still+silent), AF-T14 (AF58), AF-T13 (AF16), AF-T11 (AF14), AF-T12 (AF15), AF-T9 (AF49 - toggled-off Click keeps its count, confirming the gated intent call), AF-T5 (AF52 double-tap reset), AF-T6 (AF50 pills). The three that had sat untested since build 1796 (AF-T11/T12/T13) all passed - no old rot. PARTIAL x2, both refinements-of-refinements, both stacked, neither analysed, neither has a go: AF-T4 -> AF68 (bean drag 'much better but still carries a stutter'; Carl's obs: RHYTHMIC, position-independent, present slow AND fast, 'very consistent' = the signature of a PERIODIC TICK re-rendering mid-drag, NOT the gesture code; rules out render load / snap-threshold recompute / random contention; AF52 stays built-not-verified). AF-T7 -> AF69 (STREAMS glaze 'too unreadable'; Carl's sharper acceptance replaces the old wording: 'recognise the panel but not read the content'; glazeBlur=8 + glazeDim=0.5 are DELIBERATE paired feel constants, not an accidental stack - checked; AF51 stays built-not-verified; GRADUATED, analysis running, approach = variant-flipping prototype per the feel-values house rule, NOT build->iPhone). SETTLED BY CARL, do not re-litigate: nameMaxWidth STAYS 140 (~23 chars, full names) - the ~78 alternative that would fit two pills per row was REJECTED; density loses to names-that-read. Rationale is not yet in the code - land it as a comment at PublishBandRack.swift:492-494 when AF69 touches that file. BOOKKEEPING DRIFT: 33 items sit in 'graduated' (= gate cleared, being built). 33 things are not being built. The stack table lies about what is live; needs a cleanup pass. OPEN: AF64 (72, the big one - falsifier now passed, next step is the PROTOCOL.md 8.10 draft BEFORE code, Carl to say if he reviews it first), AF65, AF66, AF67, AF68. NOT merged to integ, NOT installed - both still need Carl's explicit go.",
           "onDeviceBuild": "Not merged",
-          "build": "1851",
+          "build": "1893",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_polish-light-table.md"
         },
         {
@@ -1940,7 +1940,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c5f082c4",
+      "tip": "2a99efa7",
       "deviceBuild": null
     }
   ],
