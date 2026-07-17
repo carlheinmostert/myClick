@@ -1689,8 +1689,8 @@
             {
               "id": "AF-T39",
               "text": "Open a photo full-screen (the big single-photo view). Along the bottom it now carries the SAME bar the film-strip view has: the Lens and Provenance labels on the left, the photo counter ('3 / 12') on the right. The counter must NOT be floating up in the top-right corner any more. THE ONE TO WATCH: open a LANDSCAPE photo while holding the phone in portrait. The picture ends well above the bottom of the screen - the bar must sit on the PHOTO's own bottom edge, tucked under the image, not floating far below it near the home indicator. [AF4]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Full-screen photo carries the film-strip bottom bar (Lens/Provenance left, N/M counter right); counter no longer floats top-right; and the landscape-in-portrait trap passes - the bar hugs the photo's own bottom edge, not floating near the home indicator."
             },
             {
               "id": "AF-T40",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8aea3991",
+      "tip": "793a1d38",
       "deviceBuild": null
     }
   ],
