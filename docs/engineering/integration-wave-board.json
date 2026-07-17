@@ -1655,6 +1655,12 @@
               "text": "The hard rule you set: you must be able to play with filters without ever losing them. Open Filter and toggle Heart on, off, on again. THE MENU MUST STAY OPEN throughout - it must never dump you back to the bare toolbar. Now drill into Direction and pick 'In'. It steps back exactly ONE level, to the Filter grid - not all the way out. Try several filters in a row, at both levels. The ONLY thing that closes the menu is a tap OUTSIDE it. [AF19][AF24]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T34",
+              "text": "Stream toolbar: 'Select' is no longer an on/off switch - tapping it now OPENS a menu. Inside, with NOTHING selected, you must see three things: the real Select toggle, plus Download and Retract sitting there GREYED OUT. They have to be visible even though you cannot use them yet - that is the whole point, so you know they exist at all (before, they only appeared once you had already selected something). Turn Select on, tap a photo, and both light up and work. [AF2][AF25]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1810,7 +1816,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5b77e51a",
+      "tip": "b8c3bb4d",
       "deviceBuild": null
     }
   ],
