@@ -6,21 +6,37 @@ import SwiftUI
 // §2.1). It is two things at once (ADR-0022):
 //
 //   1. A ViewTime ATTENTION heatmap (§2.2–§2.4). The strip is NO LONGER a binary seen/unseen flag. A single
-//      hue (blue) carries it: a never-viewed photo is BLACK; the more you have viewed a photo, the brighter
-//      BLUE it glows. The scale is RELATIVE to the user's own stream (§2.3) — the most-viewed photo maps to
-//      full blue, everything scaled against it (no absolute constant). Zoomed-out rows that cover several
-//      photos project ONE mark = the MAX (hottest member's) ViewTime of those photos (build 1023 — so a single
-//      heavily-viewed photo glows full red rather than being washed out). On the OUTBOUND side, where the question is time-to-expiry not
-//      attention, the strip keeps its monochrome soonest-to-expire brightness (ViewTime is a receive-side
-//      attention signal). It is a pure projection of the view-model's `visible` set + the on-device-only
-//      `viewTimes` — never a positional region fill — so when the feed reorders each photo's mark travels
-//      with it (data-model §9.2).
+//      hue (RED — `ViewTimeHeatmap.hotColour == (1, 0, 0)`) carries it: a never-viewed photo is BLACK; the
+//      more you have viewed a photo, the brighter RED it glows. The scale is PURE ABSOLUTE: a mark's colour is
+//      a function of its OWN seconds only — `ViewTimeHeatmap.color(value:peak:)` IGNORES `peak` entirely and
+//      nothing renormalises against the stream. (This doc long claimed the opposite — a scale "RELATIVE to the
+//      user's own stream", "scaled against" the peak. It never matched the code, and `markColor`'s own
+//      docstring names it a standing red herring for bug AF43. `peak` is threaded through the call sites for
+//      source compatibility only.) Zoomed-out rows that cover several photos project ONE mark = the AVERAGE of
+//      those photos' effective heat — AF59 changed this from the MAX: marks are now one-per-rendered-GRID-ROW
+//      and re-flow with the pinch, and an average moves whenever ANY member's heat moves, so every heart lands
+//      on screen (a MAX left the pixel unchanged when you unhearted 2 of 14). On the OUTBOUND side, where the
+//      question is time-to-expiry not attention, the strip keeps its monochrome soonest-to-expire brightness
+//      (ViewTime is a receive-side attention signal). It is a pure projection of the view-model's `visible` set
+//      + the on-device-only `viewTimes` — never a positional region fill — so when the feed reorders each
+//      photo's mark travels with it (data-model §9.2).
 //
-//   2. A TRUE scrollbar thumb (§2.5). Its height is VIEWPORT-PROPORTIONAL (`visible window / total span` at
-//      the current zoom — short zoomed in, tall zoomed out, like a native scrollbar), supplied by the view
-//      as `thumbHeightFraction`. Dragging it SCROLLS the feed (the dead-wire fix): the drag writes
-//      `scrollFraction`, which the view's `ScrollViewReader` now reads to `scrollTo`. A drag-vs-auto-track
-//      guard (`isDragging`) stops the feed-driven thumb update and the drag handler from fighting each other.
+//   2. A TRUE scrollbar thumb (§2.5). The grabbable handle is a FIXED-size grab (A3 — `fixedHandlePts`), no
+//      longer viewport-proportional; the ON-SCREEN EXTENT is carried by the marks themselves (AF70, below).
+//      Dragging it SCROLLS the feed (the dead-wire fix): the drag writes `scrollFraction`, which the view's
+//      `ScrollViewReader` now reads to `scrollTo`. A drag-vs-auto-track guard (`isDragging`) stops the
+//      feed-driven thumb update and the drag handler from fighting each other.
+//
+//   3. AF70 — the on-screen extent is PER-GLYPH TREATMENT, not a box. The white viewport BOX (a bordered
+//      rectangle bracketing the visible span) is GONE as a drawn view; `viewportBoxOnHeightAxis` survives only
+//      as the source of the handle's / sliver tick's CENTRE. Instead the marks that are actually on screen are
+//      TREATED white, so the extent is read off the heatmap itself. The treatment is chosen by ONE renderability
+//      predicate over the glyph's OWN rect (`TimelineSpineGeometry.canOutline`) — never by spine mode: a glyph
+//      big enough to hold two borders and a readable interior gets the WHITE BORDER language; anything thinner
+//      (the ~5pt collapsed sliver on width; a squeezed expanded mark on height) gets a WHITE FILL, because at
+//      that size a border is all border and no interior. Both of the founder's renderings fall out of the one
+//      predicate. When EVERY mark is in view there is NO treatment at all (the native-scrollbar convention —
+//      nothing to point at, and a 100%-white strip would destroy the heatmap exactly when you are scanning it).
 //
 // PRIVACY (ADR-0022 §3): `viewTimes` is on-device-only attention data the view-model reads from the encrypted
 // display-cache sidecars. The Spine only RENDERS it; nothing here touches a server seam or a developed photo.
@@ -146,28 +162,37 @@ enum TimelineSpineGeometry {
         return out
     }
 
-    // MARK: - A3 — HEIGHT-AXIS handle + white viewport box (the marks-alignment fix)
+    // MARK: - A3 — the HEIGHT-AXIS bridge (the marks-alignment fix)
     //
     // ROOT CAUSE the earlier model had: the heat MARKS are laid out on a WEIGHTED-HEIGHT axis (`markLayout` splits
     // the track by each block's RENDERED height in points), but the draggable HANDLE and the white viewport box
     // were positioned on a photo-INDEX/COUNT axis (`firstVisibleIndex/total`, `visibleCount/total`). Those two axes
     // diverge whenever tile heights vary — the masonry grid of mixed portrait/landscape cells, and unequal buckets
     // when zoomed out — so the handle/box slid off the marks. The fix maps the index-axis scroll fraction the feed
-    // publishes (and the drag writes) THROUGH the same weighted mark layout, so the box brackets EXACTLY the marks
-    // under the on-screen photos and the handle is a fixed grab centred on that span — both in the marks' own
-    // height space, at every zoom. `viewportTopFraction`/`viewportLengthFraction` still produce the index fractions
-    // (the bridge feeds them into `scrollFraction`/`thumbHeightFraction`); `heightYForIndexFraction` is the bridge
-    // onto the marks' height axis the old box/handle skipped.
+    // publishes (and the drag writes) THROUGH the same weighted mark layout, so everything positioned here lands in
+    // the marks' own height space, at every zoom. `viewportTopFraction`/`viewportLengthFraction` still produce the
+    // index fractions (the bridge feeds them into `scrollFraction`/`thumbHeightFraction`); `heightYForIndexFraction`
+    // is the bridge onto the marks' height axis the old box/handle skipped.
+    //
+    // AF70 amends this: the white BOX is no longer drawn, so of the two things A3 aligned only the HANDLE is still
+    // positioned here. `viewportBoxOnHeightAxis` is retained because the handle's centre (and the sliver's tick) is
+    // derived from the box's span — the box became a computed value, not a shape. The on-screen extent it used to
+    // draw is now per-glyph treatment on the marks themselves, which are already on this axis by construction.
 
     /// The FIXED handle length in points (A3) — a standard, comfortable grab, INDEPENDENT of the viewport. The
-    /// handle no longer scales with the visible window; the white viewport box carries the on-screen extent
-    /// instead. Capped to the track by `handleRectCentred`.
+    /// handle no longer scales with the visible window; the on-screen extent is carried by the TREATED MARKS
+    /// (AF70 — it was the white viewport box until that box was deleted). Capped to the track by
+    /// `handleRectCentred`.
     static let fixedHandlePts: CGFloat = 44
 
-    /// The minimum white-box length as a fraction of the track — a deeply zoomed-in feed still shows a visible
-    /// bracket. The box CAN be smaller than the fixed handle when zoomed in (that is expected: the handle is the
-    /// grab, the box the true on-screen extent).
-    static let minViewportFraction: CGFloat = 0.02
+    // AF70 — `minViewportFraction` (a 0.02 floor on the box length) is DELETED, not moved. It existed for ONE
+    // reason its own docstring stated: keep the drawn white BOX visible when zoomed in. That box is gone (the
+    // extent is per-glyph treatment now), and decomposed onto the glyphs the floor became a COUNTABLE LIE — 500
+    // photos with 3 on screen is 3/500 = 0.006, floored to 0.02, which lights TEN glyphs for THREE photos (an
+    // AF66 clone: an oracle that disagrees with the thing it claims to describe). It was ALSO the last obstacle
+    // to the integer recovery in `inViewMarkRange`: `botFraction * total == firstVisibleIndex + visibleCount` is
+    // an exact integer ONLY while both fractions share the `total` denominator, and a floored length breaks that
+    // identity outright. The length is now the honest `visibleCount / total`.
 
     /// The handle/box TOP as a content fraction (0 = newest/top, 1 = oldest/bottom): `firstVisibleIndex / total` —
     /// the index fraction the FEED publishes (the top-most VISIBLE item's index). Mapped onto the marks' height
@@ -178,13 +203,14 @@ enum TimelineSpineGeometry {
         return max(0, min(1, CGFloat(firstVisibleIndex) / CGFloat(total)))
     }
 
-    /// The white viewport BOX length as a content fraction: `visibleCount / total`, clamped
-    /// [minViewportFraction, 1]. `visibleCount >= total` (everything on screen) ⇒ 1 (the box brackets the whole
-    /// track). A non-positive total ⇒ 1. This is the box's share of the timeline; mapped onto the height axis with
-    /// the top fraction by `viewportBoxOnHeightAxis`.
+    /// The on-screen EXTENT as a content fraction: the honest `visibleCount / total`, clamped [0, 1] — no floor
+    /// (AF70; see the note above). `visibleCount >= total` (everything on screen) ⇒ 1. A non-positive total ⇒ 1.
+    /// Feeds two consumers that need it EXACT: `viewportBoxOnHeightAxis` (whose box now survives only as the
+    /// handle's / sliver tick's centre) and `inViewMarkRange`, whose integer recovery depends on this sharing the
+    /// `total` denominator with `viewportTopFraction`.
     static func viewportLengthFraction(visibleCount: Int, total: Int) -> CGFloat {
         guard total > 0 else { return 1 }
-        return max(minViewportFraction, min(1, CGFloat(visibleCount) / CGFloat(total)))
+        return max(0, min(1, CGFloat(visibleCount) / CGFloat(total)))
     }
 
     /// The handle/box CENTRE as a content fraction: `topFraction + lengthFraction/2`, clamped [0,1]. Retained as
@@ -205,25 +231,140 @@ enum TimelineSpineGeometry {
                                         topInset: CGFloat) -> CGFloat {
         let n = min(layout.count, memberCounts.count)
         guard n > 0 else { return topInset }
-        let total = max(1, memberCounts.prefix(n).reduce(0) { $0 + max(1, $1) })
-        let target = max(0, min(CGFloat(total), frac * CGFloat(total)))
+        let m = locate(frac, memberCounts: memberCounts, limit: n)
+        return layout[m.index].y + m.within * layout[m.index].height
+    }
+
+    // MARK: - AF70 — the ONE walk over the marks (the "no second oracle" rule)
+    //
+    // The white viewport BOX is gone; the on-screen extent is now painted ONTO the marks. That means two things
+    // read the same span: `heightYForIndexFraction` (a continuous Y, for the handle's centre) and
+    // `inViewMarkRange` (a discrete glyph SET, for the treatment). They MUST come off the same traversal.
+    // A second, independently-written walk is how AF66 shipped an oracle that confidently disagreed with the
+    // thing it described — so `markAt` below is the single primitive both sit on, and there is no other.
+
+    /// The total photo count the marks cover — the denominator every fraction on this axis shares. `max(1, …)`
+    /// so a degenerate layout can never divide by zero.
+    private static func totalPhotos(memberCounts: [Int], limit: Int) -> Int {
+        max(1, memberCounts.prefix(limit).reduce(0) { $0 + max(1, $1) })
+    }
+
+    /// THE WALK (AF70). Find the mark containing `photoPosition` (a position on the photo axis, 0 ..< total) and
+    /// how far INTO that mark it falls (0…1). Half-open by construction — `photoPosition < end` — so an exact
+    /// integer position lands in the mark that CONTAINS that photo, never the next one. A position at or past the
+    /// end falls through to the last mark's bottom edge, which is the `(n-1, 1)` the interpolating caller wants.
+    private static func markAt(photoPosition: CGFloat, memberCounts: [Int],
+                               limit: Int) -> (index: Int, within: CGFloat) {
         var cursor = 0
-        for i in 0..<n {
+        for i in 0..<limit {
             let count = max(1, memberCounts[i])
             let end = cursor + count
-            if target < CGFloat(end) {
-                let within = max(0, min(1, (target - CGFloat(cursor)) / CGFloat(count)))
-                return layout[i].y + within * layout[i].height
+            if photoPosition < CGFloat(end) {
+                let within = max(0, min(1, (photoPosition - CGFloat(cursor)) / CGFloat(count)))
+                return (i, within)
             }
             cursor = end
         }
-        return layout[n - 1].y + layout[n - 1].height
+        return (limit - 1, 1)
     }
 
-    /// The white VIEWPORT BOX on the marks' HEIGHT axis (A3): its top/bottom are the index-axis `topFraction` and
-    /// `topFraction + lengthFraction` mapped through `heightYForIndexFraction`, so the box spans exactly
+    /// Locate an INDEX FRACTION (0…1 over the total photo count) on the marks, via the one walk. The INTERPOLATING
+    /// entry point: it keeps `within` as a continuous fraction, which is exactly what a smooth Y wants and exactly
+    /// what a glyph INDEX must not trust (see `inViewMarkRange`).
+    private static func locate(_ frac: CGFloat, memberCounts: [Int], limit: Int) -> (index: Int, within: CGFloat) {
+        let total = totalPhotos(memberCounts: memberCounts, limit: limit)
+        let target = max(0, min(CGFloat(total), frac * CGFloat(total)))
+        return markAt(photoPosition: target, memberCounts: memberCounts, limit: limit)
+    }
+
+    /// The photo-axis epsilon for the integer recovery below. Sits ~7 orders of magnitude ABOVE the real float
+    /// error (`fraction * total` lands within ~4e-13 of the integer) and ~6 orders BELOW one photo — so it always
+    /// absorbs the noise and can never reach the next glyph.
+    private static let photoEpsilon: CGFloat = 1e-6
+
+    /// The marks currently ON SCREEN — the glyph set BOTH renderings treat (AF70). Off the SAME walk as
+    /// `heightYForIndexFraction`, so the treated glyphs and the handle's centre can never disagree.
+    ///
+    /// THE INTEGER RECOVERY — the obvious patch is wrong twice over, so this is spelled out:
+    ///
+    ///   The feed publishes `topFraction = firstVisibleIndex/total` and `lengthFraction = visibleCount/total`.
+    ///   Multiplying back by `total` SHOULD return the integers exactly, and mostly does — but not always:
+    ///   `14/97 * 97 == 13.999999999999998`, and the walk's half-open `position < end` then answers mark 13
+    ///   rather than 14. A WHOLE GLYPH WRONG. This cannot happen through `heightYForIndexFraction`, because there
+    ///   the epsilon is interpolated and lands sub-pixel — taking an INDEX off the same walk is what promotes an
+    ///   invisible float error into a visibly wrong glyph. That is precisely AF66's shape, which is why the top
+    ///   edge gets `+photoEpsilon` before `.rounded(.down)` and not a bare `Int(…)`.
+    ///
+    ///   `.rounded()` on both edges is the tempting fix and it is WRONG under a thumb drag: a drag writes a
+    ///   CONTINUOUS `topFraction`, so `topFraction * total` is a genuine real like 13.7 — where rounding lights
+    ///   glyph 14 and drops 13, which is still half on screen. It flips at every midpoint, so a slow drag
+    ///   shimmers. Floor-with-epsilon keeps the partially-visible top glyph lit, monotonically.
+    ///
+    ///   The bottom edge is EXCLUSIVE (`botFraction * total == firstVisibleIndex + visibleCount` is one PAST the
+    ///   last visible photo), so it needs `.rounded(.up) - 1`, with `-photoEpsilon` pushing the same way: away
+    ///   from spuriously swallowing the next glyph. Both epsilons widen nothing; each only cancels float noise.
+    ///
+    /// Returns an EMPTY range when every mark is in view — the native-scrollbar convention (§2.5 names it): a
+    /// scrollbar shows no thumb when there is nothing to scroll to. Without this the strip goes 100% white and
+    /// destroys the heatmap exactly when the user is scanning it.
+    static func inViewMarkRange(topFraction: CGFloat, lengthFraction: CGFloat,
+                                memberCounts: [Int], limit: Int) -> Range<Int> {
+        let n = min(limit, memberCounts.count)
+        guard n > 0 else { return 0..<0 }
+        let total = totalPhotos(memberCounts: memberCounts, limit: n)
+        let topF = max(0, min(1, topFraction))
+        let botF = max(topF, min(1, topF + max(0, lengthFraction)))
+        // A zero-LENGTH viewport is an EMPTY half-open interval `[a, a)`, which covers no photos. It needs its own
+        // guard because the two edges below are recovered INDEPENDENTLY, and independent edges disagree about an
+        // empty interval: at `a == 1.5` they would answer "glyph 1", at `a == 2.0` they would answer "nothing".
+        // Neither is meaningful, so decide it here rather than let the arithmetic pick per-position.
+        guard botF > topF else { return 0..<0 }
+
+        let firstPhoto = max(0, min(total - 1, Int((topF * CGFloat(total) + photoEpsilon).rounded(.down))))
+        let lastPhoto = max(-1, min(total - 1, Int((botF * CGFloat(total) - photoEpsilon).rounded(.up)) - 1))
+        guard lastPhoto >= firstPhoto else { return 0..<0 }
+
+        let firstMark = markAt(photoPosition: CGFloat(firstPhoto), memberCounts: memberCounts, limit: n).index
+        let lastMark = markAt(photoPosition: CGFloat(lastPhoto), memberCounts: memberCounts, limit: n).index
+        guard !(firstMark == 0 && lastMark == n - 1) else { return 0..<0 }
+        return firstMark ..< (lastMark + 1)
+    }
+
+    // MARK: - AF70 — the ONE treatment predicate (geometric, never modal)
+
+    /// The white stroke width for an OUTLINE-treated mark — the same 1.5pt border language the (now-deleted)
+    /// viewport box drew, so "the white border language" reads identically where it still applies.
+    static let outlineStrokeWidth: CGFloat = 1.5
+
+    /// The smallest mark dimension that can carry a READABLE outline: both borders (`2 * outlineStrokeWidth`)
+    /// plus an interior at least as thick again, so the ring reads as a ring rather than a smudge. 6pt at a
+    /// 1.5pt stroke — comfortably clear of the ~5pt sliver, so the sliver's treatment does not balance on an
+    /// exact float equality at the boundary.
+    static let outlineMinDimension: CGFloat = 4 * outlineStrokeWidth
+
+    /// Can this glyph carry a white OUTLINE, or must it be a white FILL? (AF70.)
+    ///
+    /// The founder's answer was phrased per MODE — "on minimised mode, dont do a outline, just change the colour
+    /// to white; in expanded mode use the white border language" — but his REASON was GEOMETRIC: at ~5pt wide,
+    /// 1.5 + 1.5pt of border leaves ~2pt of interior, so the "outline" is all border and reads as a smudge. So
+    /// the mode never enters here: this asks the GLYPH'S OWN RECT whether an outline is renderable at that size,
+    /// and both of his renderings fall out of it. The collapsed sliver fails on WIDTH (~5pt). A squeezed expanded
+    /// mark fails on HEIGHT — which is the common case, not an edge: past ~115 photos the marks are thinner than
+    /// this and the expanded spine fills too (approved). Deliberately `min(width, height)`: a glyph that is 8pt
+    /// one way and 2pt the other cannot hold a border on the thin axis, whichever axis that is.
+    static func canOutline(_ rect: CGRect) -> Bool {
+        min(rect.width, rect.height) >= outlineMinDimension
+    }
+
+    /// The VIEWPORT SPAN on the marks' HEIGHT axis (A3): its top/bottom are the index-axis `topFraction` and
+    /// `topFraction + lengthFraction` mapped through `heightYForIndexFraction`, so the span covers exactly
     /// `[topOfFirstVisibleMark … bottomOfLastVisibleMark]` and can never drift off the marks. Reuses `MarkRect`
-    /// (y + height). An empty layout yields a zero-height box at the inset (no NaN, no overflow).
+    /// (y + height). An empty layout yields a zero-height span at the inset (no NaN, no overflow).
+    ///
+    /// AF70 — this no longer describes anything DRAWN (the white box it was named for is deleted; the extent is
+    /// per-glyph treatment now). It survives because its CENTRE is what positions the handle and the sliver's
+    /// tick. Kept as a continuous span rather than reusing `inViewMarkRange`'s glyph set deliberately: a centre
+    /// wants the smooth interpolated value, and quantising it to whole glyphs would make the handle step.
     static func viewportBoxOnHeightAxis(topFraction: CGFloat, lengthFraction: CGFloat,
                                         layout: [MarkRect], memberCounts: [Int], topInset: CGFloat) -> MarkRect {
         guard !layout.isEmpty else { return MarkRect(y: topInset, height: 0) }
@@ -235,9 +376,9 @@ enum TimelineSpineGeometry {
     }
 
     /// A FIXED-size grab handle CENTRED on a box, capped to the track and clamped fully within it (A3). The handle
-    /// carries the grab; the white box carries the true on-screen extent, so the two share a centre (concentric) in
-    /// the interior and the handle simply stops at the track edge at the extremes. A non-positive track yields a
-    /// zero-height handle at the inset.
+    /// carries the grab; the true on-screen extent is carried by the TREATED MARKS (AF70 — formerly the white box,
+    /// whose span this still reads for the CENTRE). The handle sits concentric with that span in the interior and
+    /// simply stops at the track edge at the extremes. A non-positive track yields a zero-height handle at the inset.
     static func handleRectCentred(onBox box: MarkRect, trackHeight: CGFloat, topInset: CGFloat,
                                   handlePts: CGFloat = fixedHandlePts) -> MarkRect {
         let usable = max(0, trackHeight - 2 * topInset)
@@ -359,7 +500,7 @@ struct TimelineSpine: View {
 
     /// AF14 — opacity of the THIN scrim behind the MARKS COLUMN only (never a full-width grey band). With the
     /// gutter now GENUINELY TRANSPARENT (A4 — `expandedGutterFill` is clear so the photo shows through), this narrow
-    /// localized backing is the ONLY thing keeping the black-to-blue heatmap ribbon legible over a BRIGHT photo. Its
+    /// localized backing is the ONLY thing keeping the black-to-RED heatmap ribbon legible over a BRIGHT photo. Its
     /// own knob so it tunes/zeroes independently of the (now clear) gutter.
     static let markScrimOpacity: Double = 0.30
 
@@ -384,7 +525,7 @@ struct TimelineSpine: View {
             let marks = model.spineMarks(feedWidth: feedWidth)
             let peak = model.spinePeak(feedWidth: feedWidth)
             // A3 — the marks' WEIGHTED-HEIGHT layout, hoisted so the position tick can share the SAME height axis
-            // the expanded handle + white box use (below), and the compressed marks reuse it.
+            // the expanded handle uses (below), and the compressed marks reuse it.
             let layout = TimelineSpineGeometry.markLayout(
                 weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
             let memberCounts = marks.map { $0.memberCount }
@@ -406,21 +547,31 @@ struct TimelineSpine: View {
                     // `Canvas` renderer is an opaque closure SwiftUI cannot diff, so recolouring a mark from INSIDE
                     // the closure (the prior shape) let SwiftUI reuse its cached drawing — a LOVED photo never
                     // repainted hot. Driving the Canvas from a diffable draw list ties the redraw to the colour.
+                    //
+                    // AF70 — the on-screen marks are TREATED (here: filled white, because a ~5pt-wide sliver mark
+                    // cannot hold a border — `treatment` asks the rect, not the mode). This is what replaced the
+                    // drawn white viewport box, and it rides in the SAME diffable draw list, so the AF13 property
+                    // above still holds for the treatment: the list changes exactly when the treated set changes.
+                    let inView = TimelineSpineGeometry.inViewMarkRange(
+                        topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
+                        memberCounts: memberCounts, limit: min(layout.count, memberCounts.count))
                     let draws: [SpineMarkDraw] = marks.indices.compactMap { i in
                         guard i < layout.count else { return nil }
                         let rect = CGRect(x: 0, y: layout[i].y,
                                           width: geo.size.width,
                                           height: max(1.5, layout[i].height - 1))
-                        return SpineMarkDraw(rect: rect, fill: markColor(for: marks[i], peak: peak),
-                                             glow: .clear, cornerRadius: 0)
+                        let t = treatment(rect: rect, isInView: inView.contains(i),
+                                          heat: markColor(for: marks[i], peak: peak))
+                        return SpineMarkDraw(rect: rect, fill: t.fill, glow: .clear, cornerRadius: 0,
+                                             stroke: t.stroke, strokeWidth: t.strokeWidth)
                     }
                     SpineHeatmapCanvas(marks: draws, dayTicks: [], tickColor: .clear)
                         .equatable()
                 }
 
                 // A3 — the sliver's position tick is the collapsed HANDLE, centred on the SAME marks HEIGHT axis
-                // the expanded handle + white box use (`viewportBoxOnHeightAxis`), so collapsing / expanding never
-                // jumps the indicator. When there are no marks to map, it falls back to the plain index-axis centre.
+                // the expanded handle uses (`viewportBoxOnHeightAxis`), so collapsing / expanding never jumps the
+                // indicator. When there are no marks to map, it falls back to the plain index-axis centre.
                 let usable = max(0, H - 16)
                 let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(
                     topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
@@ -462,8 +613,8 @@ struct TimelineSpine: View {
             // heat) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
             let marks = model.spineMarks(feedWidth: feedWidth)
             let peak = model.spinePeak(feedWidth: feedWidth)
-            // A3 — the marks' WEIGHTED-HEIGHT layout, computed ONCE here so the heat marks, the white viewport box,
-            // and the handle ALL derive from the same `MarkRect`s (the box/handle can no longer drift off the marks).
+            // A3 — the marks' WEIGHTED-HEIGHT layout, computed ONCE here so the heat marks, their AF70 in-view
+            // treatment, and the handle ALL derive from the same `MarkRect`s (nothing can drift off the marks).
             let layout = TimelineSpineGeometry.markLayout(
                 weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
             let memberCounts = marks.map { $0.memberCount }
@@ -471,13 +622,15 @@ struct TimelineSpine: View {
             // area (Item 6 gesture arbitration — a track-tap must not steal the thumb's drag-to-scrub or the dev
             // double-tap reset). `handleTop`/`handleH` mirror the thumb's own layout below exactly.
             //
-            // A3 — the white viewport box + the handle live on the marks' HEIGHT axis: the index-axis scroll
-            // fraction (`scrollFraction` = firstVisibleIndex/total) and the on-screen count fraction
-            // (`thumbHeightFraction` = visibleCount/total) are mapped THROUGH `layout` by `viewportBoxOnHeightAxis`,
-            // so the box brackets exactly the marks under the on-screen photos even when tile heights vary (masonry
-            // / unequal buckets — the old index-axis box drifted off the marks there). The handle is a FIXED grab
-            // CENTRED on the box's centre (concentric by construction). `handleTop`/`handleH` feed the tap-to-jump
-            // handle-exclusion below, unchanged.
+            // A3 — the handle lives on the marks' HEIGHT axis: the index-axis scroll fraction (`scrollFraction` =
+            // firstVisibleIndex/total) and the on-screen count fraction (`thumbHeightFraction` = visibleCount/total)
+            // are mapped THROUGH `layout` by `viewportBoxOnHeightAxis`, so the span tracks exactly the marks under
+            // the on-screen photos even when tile heights vary (masonry / unequal buckets — the old index-axis box
+            // drifted off the marks there). The handle is a FIXED grab CENTRED on that span's centre.
+            //
+            // AF70 — `viewportBox` is now a pure COMPUTED VALUE: nothing draws it. It is retained solely as the
+            // source of the handle's centre here (and the sliver tick's), so collapsing/expanding never jumps the
+            // indicator. `handleTop`/`handleH` feed the tap-to-jump handle-exclusion below, unchanged.
             let viewportBox = TimelineSpineGeometry.viewportBoxOnHeightAxis(
                 topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
                 layout: layout, memberCounts: memberCounts, topInset: 8)
@@ -489,8 +642,9 @@ struct TimelineSpine: View {
                 // photo in the UIKit grid layer BELOW shows straight THROUGH the spine overlay when EXPANDED. A
                 // SwiftUI glass/material backdrop cannot sample that layer (it sampled the near-black bg and painted
                 // a dark band — the "reads solid black" bug), so there is NO glass here. It is the BOTTOM layer of
-                // the ZStack; the thin localized mark-column scrim, the heatmap marks, the day ticks, the handle, and
-                // the white viewport box all composite ABOVE it. The trailing hairline keeps its own full opacity.
+                // the ZStack; the thin localized mark-column scrim, the heatmap marks (carrying their own AF70
+                // in-view treatment), the day ticks, and the handle all composite ABOVE it. The trailing hairline
+                // keeps its own full opacity.
                 expandedGutterFill
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
                     // TAP-TO-JUMP TRACK (Item 6) — a single tap on the spine BACKGROUND (the track) jumps the
@@ -509,7 +663,7 @@ struct TimelineSpine: View {
 
                 // AF14 — a THIN scrim behind the MARKS COLUMN only (never a full-width grey band). Now the gutter
                 // reads near-transparent, this narrow backing (mark-column width, centred on the same 8pt ribbon,
-                // spanning the [8, H-8] mark band) keeps the black-to-blue heatmap legible over a BRIGHT photo.
+                // spanning the [8, H-8] mark band) keeps the black-to-RED heatmap legible over a BRIGHT photo.
                 // Decorative + non-hit-testing so the tap-to-jump track beneath it still receives taps. Sits ABOVE
                 // the gutter and BELOW the marks Canvas in the ZStack, so only the marks — not the whole band —
                 // gain contrast.
@@ -529,8 +683,8 @@ struct TimelineSpine: View {
                     // first-frame estimate fallback), NOT raw photo counts — a 14-photo bucket on a 4-column grid
                     // is ~4 rows tall (≈3.5×), not 14×, so counting photos drifted the marks badly out of
                     // alignment. At the Feed level every block is one uniform row ⇒ equal weights ⇒ equal marks.
-                    // `layout` is the hoisted marks layout the white viewport box + handle also derive from (A3), so
-                    // the marks and the box/handle can never diverge.
+                    // `layout` is the hoisted marks layout the handle also derives from (A3), so the marks and the
+                    // handle can never diverge.
                     // AUDIT #2 — the marks (and their glow + the day ticks) are drawn in a SINGLE `Canvas`, not one
                     // `RoundedRectangle` view per photo. A long feed previously pushed hundreds of mark views (each
                     // with its own `.shadow` + `.offset` + `.frame`) into the tree, re-evaluated on every scroll and
@@ -548,14 +702,26 @@ struct TimelineSpine: View {
                     // full red heart, because the Canvas never repainted. A diffable draw list ties the redraw to
                     // the colour, so a love change repaints the mark hot immediately. `x` centres the 8pt mark in
                     // the live width (`geo.size.width`, == the Canvas `size.width` since it fills the spine).
+                    //
+                    // AF70 — the on-screen marks are TREATED in this same draw list (the white viewport box that
+                    // used to bracket them is gone). `treatment` asks each glyph's RECT whether it can hold a
+                    // border: a fat mark gets the white border language, a squeezed one (past ~115 photos, so the
+                    // common case) goes white-filled. No mode flag, no second walk — `inView` is off the same
+                    // traversal the handle's centre uses.
                     let markWidth: CGFloat = 8
                     let x = (geo.size.width - markWidth) / 2
+                    let inView = TimelineSpineGeometry.inViewMarkRange(
+                        topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
+                        memberCounts: memberCounts, limit: min(layout.count, memberCounts.count))
                     let draws: [SpineMarkDraw] = marks.indices.compactMap { i in
                         guard i < layout.count else { return nil }
                         let h = max(2, layout[i].height - 1)
                         let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
-                        return SpineMarkDraw(rect: rect, fill: markColor(for: marks[i], peak: peak),
-                                             glow: glow(for: marks[i], peak: peak), cornerRadius: 2)
+                        let t = treatment(rect: rect, isInView: inView.contains(i),
+                                          heat: markColor(for: marks[i], peak: peak))
+                        return SpineMarkDraw(rect: rect, fill: t.fill,
+                                             glow: glow(for: marks[i], peak: peak), cornerRadius: 2,
+                                             stroke: t.stroke, strokeWidth: t.strokeWidth)
                     }
                     let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
                     let dayTicks: [SpineDayTickDraw] = firstOfDay.compactMap { i in
@@ -575,7 +741,7 @@ struct TimelineSpine: View {
                 // item-count fractions from `StreamBucketBoundaries`), placed on the SAME [8, H-8] band the marks
                 // (`markLayout`) and the tap-to-jump (`fractionForTap`) use — so a tick sits exactly where
                 // scrubbing to that fraction lands, and at the Feed level's equal-weight marks on a mark's top
-                // edge. NEUTRAL in BOTH spine modes: a low-opacity ink hairline over the blue ViewTime heatmap
+                // edge. NEUTRAL in BOTH spine modes: a low-opacity ink hairline over the RED ViewTime heatmap
                 // (inbound) and over the monochrome soonest-to-expire strip (outbound) — reads "boundary here",
                 // never a loud line. A SEPARATE Canvas ABOVE the heatmap (composited OVER it) and BELOW the thumb,
                 // leaving the marks Canvas + thumb untouched. DECORATIVE (`.allowsHitTesting(false)`) so a tap on
@@ -595,11 +761,12 @@ struct TimelineSpine: View {
                     .accessibilityHidden(true)
                 }
 
-                // The draggable scrubber — a FIXED-size grab (A3), CENTRED on the viewport box's centre so the two
-                // are concentric. It no longer sizes to the viewport (the white box carries the on-screen extent
-                // now). Translucent (`0.10`/`0.18`) so the white viewport box — drawn ABOVE it — shows through / around
-                // it (the approved mock). `handleRectCentred` caps the height to the track and clamps the position
-                // within it, and the ZStack is `.clipped()` below, so the handle can never paint outside the spine.
+                // The draggable scrubber — a FIXED-size grab (A3), CENTRED on the viewport span's centre. It does
+                // not size to the viewport: the on-screen extent is carried by the TREATED MARKS (AF70). It stays
+                // translucent (`0.10`/`0.18`) so the heatmap reads THROUGH the grab — which matters more now than
+                // it did for the deleted box, since the marks it overlaps are the very thing carrying the extent.
+                // `handleRectCentred` caps the height to the track and clamps the position within it, and the
+                // ZStack is `.clipped()` below, so the handle can never paint outside the spine.
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.white.opacity(isDragging ? 0.18 : 0.10))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StreamingTheme.Palette.lit, lineWidth: 1))
@@ -613,10 +780,11 @@ struct TimelineSpine: View {
                                 isDragging = true
                                 // A3 — the finger points at a CONTENT-centre fraction over the usable band;
                                 // convert it to the TOP fraction the feed scroll consumes (top = centre −
-                                // length/2), so the box stays centred under the finger and the feed scrolls so the
-                                // top-visible item lands at the top. `scrollFeed` / `gridRequestScroll` map this top
-                                // fraction onto an item index (the SAME index axis the marks use). Clamped to
-                                // [0, 1−length] so the box never over-runs the bottom of the track.
+                                // length/2), so the viewport span stays centred under the finger and the feed
+                                // scrolls so the top-visible item lands at the top. `scrollFeed` /
+                                // `gridRequestScroll` map this top fraction onto an item index (the SAME index axis
+                                // the marks use). Clamped to [0, 1−length] so the span never over-runs the bottom
+                                // of the track.
                                 let usable = max(1, H - 16)
                                 let fingerCentre = max(0, min(1, (v.location.y - 8) / usable))
                                 let top = fingerCentre - thumbHeightFraction / 2
@@ -633,23 +801,14 @@ struct TimelineSpine: View {
                     .modifier(SecretResetGesture(onSecretReset: onSecretReset))
                     .accessibilityIdentifier("stream-spine-scrubber")
 
-                // A3 — the WHITE VIEWPORT BOX: a white-bordered bracket (TRANSPARENT fill, so the heat marks show
-                // straight through — it must NOT tint them) enclosing exactly the ON-SCREEN photos' marks, on the
-                // marks' HEIGHT axis (`viewportBoxOnHeightAxis` maps `scrollFraction`/`thumbHeightFraction` through
-                // the SAME `layout` the marks use). Shares the handle's centre (concentric by construction). Drawn
-                // LAST — ABOVE the handle — so it is ALWAYS visible: at feed zoom the box is SMALLER than the fixed
-                // handle, so a box drawn under the handle was fully occluded (the "only the handle shows" bug); on
-                // top of the translucent handle it always reads. EXPANDED spine only. Decorative + non-hit-testing so
-                // the tap-to-jump track + the handle's drag beneath it still receive taps.
-                if !marks.isEmpty && viewportBox.height > 0 {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.95), lineWidth: 1.5)
-                        .frame(width: 22, height: viewportBox.height)
-                        .offset(y: viewportBox.y)
-                        .shadow(color: .black.opacity(0.4), radius: 2)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+                // AF70 — the WHITE VIEWPORT BOX that used to be drawn HERE is GONE. It was a 22pt-wide bordered
+                // bracket around the on-screen marks; the extent it carried is now painted onto those marks
+                // themselves (see the draw list above), which is the same information without a second shape
+                // floating over the heatmap. `viewportBox` above is NOT dead — it survives as a computed value
+                // because the handle's centre (`handleRectCentred`) and the collapsed sliver's tick are still
+                // derived from it. Nothing else replaces the box in this ZStack: the treatment lives in the marks
+                // Canvas draw list, deliberately NOT as stacked per-mark border views, which would re-open the
+                // per-photo view churn AUDIT #2 folded into one draw pass.
             }
             // OVERFLOW GUARD (coarse-rung fix): clip the spine to its own bounds so the thumb / marks can never
             // paint outside the spine onto the full-width photos, even in a degenerate geometry. The handle is
@@ -658,18 +817,40 @@ struct TimelineSpine: View {
         }
     }
 
+    // MARK: AF70 — the in-view treatment (ONE function, both renderings)
+
+    /// How one mark paints given whether it is ON SCREEN — the whole of AF70's render decision, called by BOTH
+    /// the collapsed sliver and the expanded spine.
+    ///
+    /// Note what is NOT a parameter: `collapsed`. The founder's answer was mode-keyed, but his reason was the
+    /// GEOMETRY of a border at 5pt, so the mode is not the thing that decides — the glyph's own rect is
+    /// (`TimelineSpineGeometry.canOutline`). The sliver comes out FILLED because it is ~5pt wide, not because it
+    /// is the sliver; the expanded spine comes out OUTLINED when its marks are fat enough and FILLED when they
+    /// are not. Both of his renderings, one predicate, no mode flag — and a future `sliverWidth` change re-decides
+    /// itself honestly instead of silently keeping a stale answer.
+    ///
+    /// An OUTLINED mark keeps its HEAT fill and gains a ring, so the ring never tints the heatmap it brackets. A
+    /// FILLED mark goes white outright, because at that size a ring would be all border and no interior.
+    private func treatment(rect: CGRect, isInView: Bool,
+                           heat: Color) -> (fill: Color, stroke: Color, strokeWidth: CGFloat) {
+        guard isInView else { return (heat, .clear, 0) }
+        guard TimelineSpineGeometry.canOutline(rect) else { return (StreamingTheme.Palette.lit, .clear, 0) }
+        return (heat, StreamingTheme.Palette.lit, TimelineSpineGeometry.outlineStrokeWidth)
+    }
+
     // MARK: Heatmap marks (§2.2–§2.4 on inbound; soonest-to-expire on outbound)
 
     /// The fill for one Spine mark. INBOUND: the ViewTime black-to-HOT ramp — PURE ABSOLUTE, a function of the
     /// mark's OWN seconds only (`ViewTimeHeatmap.color` ignores `peak`; a zeroed photo is BLACK, a fully-dwelt one
     /// full red). `peak` is still threaded through for source compatibility but does NOT scale the colour — the
-    /// doc once said "relative to peak / bucket average", which contradicted the pure-absolute mapping and was a
-    /// standing red herring for the "column spine reads all-red" bug (AF43); the marks' seconds are the feed
-    /// photo's own or the bucket's MAX member (`spineMarks`), never a peak-relative renormalisation. OUTBOUND: the
+    /// doc once said "relative to peak", which contradicted the pure-absolute mapping and was a standing red
+    /// herring for the "column spine reads all-red" bug (AF43); the marks' seconds are the feed photo's own or
+    /// the row's AVERAGE effective heat (`spineMarks` — AF59 moved the zoomed-out projection from MAX to
+    /// AVERAGE), never a peak-relative renormalisation. OUTBOUND: the
     /// monochrome soonest-to-expire brightness (ViewTime is a receive-side attention signal; the outbound strip
     /// answers "what expires next").
     private func markColor(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
-        // ViewTime is a receive-side attention signal; show the black-to-blue ramp on the inbound feed AND on
+        // ViewTime is a receive-side attention signal; show the black-to-RED ramp on the inbound feed AND on
         // the merged `.both` feed (where attention is still the meaningful read). The pure outbound strip alone
         // gets the soonest-to-expire brightness.
         if model.side != .outbound {
@@ -723,14 +904,19 @@ struct TimelineSpine: View {
 // changes, so a love toggle repaints the mark hot immediately. As a bonus the `.equatable()` skips the redraw
 // when the draw list is unchanged (a settled feed), strictly better than the prior redraw-on-every-body-eval.
 
-/// One heatmap mark to paint: its rect, fill colour, optional glow (`.clear` ⇒ no glow pass), and corner radius
-/// (2 for the rounded expanded marks, 0 for the sharp compressed sliver). `Equatable` so the enclosing Canvas
-/// re-renders precisely when a mark's geometry OR colour changes.
+/// One heatmap mark to paint: its rect, fill colour, optional glow (`.clear` ⇒ no glow pass), corner radius
+/// (2 for the rounded expanded marks, 0 for the sharp compressed sliver), and — AF70 — its optional white
+/// OUTLINE (`strokeWidth == 0` ⇒ no stroke pass). The stroke rides in the draw LIST rather than as stacked
+/// `RoundedRectangle` views precisely because the list is what SwiftUI can diff: keeping it here preserves AF13's
+/// diffable-draw-list property and AUDIT #2's single draw pass, both of which a per-mark border view would undo.
+/// `Equatable` so the enclosing Canvas re-renders precisely when a mark's geometry, colour OR treatment changes.
 struct SpineMarkDraw: Equatable {
     let rect: CGRect
     let fill: Color
     let glow: Color
     let cornerRadius: CGFloat
+    let stroke: Color
+    let strokeWidth: CGFloat
 }
 
 /// One day tick to paint on the expanded spine: the glyph ("T" for Today, "·" for a later day) and its origin.
@@ -760,6 +946,17 @@ struct SpineHeatmapCanvas: View, Equatable {
             // The mark bodies.
             for m in marks {
                 ctx.fill(Path(roundedRect: m.rect, cornerRadius: m.cornerRadius), with: .color(m.fill))
+            }
+            // AF70 — the OUTLINE pass for in-view marks big enough to hold a border, drawn OVER the body so the
+            // heat colour shows through the ring (the deleted viewport box had a transparent fill for the same
+            // reason: the bracket must never tint the marks it brackets). `ctx.stroke` CENTRES the line on the
+            // path, so the rect is inset by half the width — and the radius reduced by the same half — to land
+            // the `strokeBorder` result: a border wholly INSIDE the mark's rect, not straddling its edge.
+            for m in marks where m.strokeWidth > 0 {
+                let inset = m.rect.insetBy(dx: m.strokeWidth / 2, dy: m.strokeWidth / 2)
+                let radius = max(0, m.cornerRadius - m.strokeWidth / 2)
+                ctx.stroke(Path(roundedRect: inset, cornerRadius: radius),
+                           with: .color(m.stroke), lineWidth: m.strokeWidth)
             }
             // DAY TICKS — resolved to a sized `Text` in the same Canvas.
             for t in dayTicks {
