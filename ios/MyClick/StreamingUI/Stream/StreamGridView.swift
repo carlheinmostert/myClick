@@ -239,7 +239,8 @@ struct StreamGridView: UIViewRepresentable {
             if snapshotApplied
                 || context.coordinator.autoplayRungMovedSinceLastResolve()
                 || context.coordinator.autoplaySuppressionChangedSinceLastResolve()
-                || context.coordinator.autoplayMotionRecognitionChangedSinceLastResolve() {
+                || context.coordinator.autoplayMotionRecognitionChangedSinceLastResolve()
+                || context.coordinator.autoplayEnabledChangedSinceLastResolve() {
                 // FIX 6a — a newly-recognised motion clip re-runs the FULL candidate walk (not just the attach-only
                 // pass), so a clip that decrypts while the feed sits still becomes an autoplay candidate + slot.
                 context.coordinator.refreshAutoplay()
@@ -293,6 +294,12 @@ struct StreamGridView: UIViewRepresentable {
         /// candidate walk — otherwise a clip that decrypts while the feed sits still never becomes a slot. `-1`
         /// until the first resolve so the first churn after launch re-resolves.
         private var lastAutoplayMotionEpoch: Int = -1
+
+        /// AF72 — the `autoplayEnabled` preference `refreshAutoplay` last resolved at. Flipping the Settings toggle
+        /// mutates `model.autoplayEnabled` (a `@Published`), which re-runs `updateUIView`; this latch makes that a
+        /// FULL re-resolve so the grid stops (or resumes) auto-playing instantly with no stale players, instead of
+        /// falling into the cheap attach-only path. `nil` until the first resolve.
+        private var lastAutoplayEnabled: Bool?
 
         /// The applied SECTIONS in order — each a (`Section`, ordered blob ids) pair, the Coordinator's own copy
         /// of the snapshot. `apply(_:animatingDifferences:)` commits asynchronously (the diff is computed off a
@@ -811,6 +818,7 @@ struct StreamGridView: UIViewRepresentable {
             lastAutoplayRung = model.visibleRungPosition
             lastAutoplaySuppressed = model.autoplaySuppressed
             lastAutoplayMotionEpoch = model.motionRecognitionEpoch
+            lastAutoplayEnabled = model.autoplayEnabled
             let candidates = autoplayCandidates(in: cv)
             let cols = autoplayColumns(in: cv)
             // The zone is a PLAYBACK question only: a 1-up peek / Focus owns playback, so the grid stands down.
@@ -854,6 +862,13 @@ struct StreamGridView: UIViewRepresentable {
         /// compare, so the churn path can re-resolve exactly when a clip's kind is newly known.
         func autoplayMotionRecognitionChangedSinceLastResolve() -> Bool {
             lastAutoplayMotionEpoch != model.motionRecognitionEpoch
+        }
+
+        /// AF72 — true once the user's grid-autoplay preference flipped since the last resolve, so toggling it in
+        /// Settings re-resolves the slots instantly (stops auto-playing, or resumes) rather than falling into the
+        /// cheap attach-only churn path with stale players. `nil` first-resolve reads as changed.
+        func autoplayEnabledChangedSinceLastResolve() -> Bool {
+            lastAutoplayEnabled != model.autoplayEnabled
         }
 
         /// The viewport in CONTENT coordinates — the ONE rect every autoplay visibility question is measured

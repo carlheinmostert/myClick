@@ -192,4 +192,51 @@ final class StreamAutoplayPolicyTests: XCTestCase {
         XCTAssertEqual(a, b, "deterministic — identical inputs resolve identically (no thrash)")
         XCTAssertEqual(a, [1, 3], "the two VIDEOS in the same visibility band hold the slots over the tied Live")
     }
+
+    // MARK: AF72 — the autoplay-enabled gate (Settings preference / Reduce Motion, folded into one flag)
+
+    func test_autoplayDisabled_nothingPlays_evenWithVisibleCells() {
+        // The user turned autoplay off (or Reduce Motion is on) — the controller folds both into `autoplayEnabled`.
+        // Fully-visible media cells earn NO slot from visibility alone: the grid stays still.
+        let result = StreamAutoplayPolicy.resolve(candidates: cands([(1, 1.0), (2, 0.9), (3, 0.8)]),
+                                                  autoplayEnabled: false)
+        XCTAssertTrue(result.isEmpty, "autoplay off ⇒ visibility never earns a slot; the grid stays still")
+    }
+
+    func test_autoplayDisabled_butTapStillForcesExactlyThatOne() {
+        // An explicit tap is a deliberate user action — it still plays, even with autoplay off — and ONLY that one:
+        // no visibility-driven second slot fills in beside it.
+        let result = StreamAutoplayPolicy.resolve(candidates: cands([(1, 1.0), (2, 0.9), (3, 0.8)]),
+                                                  currentlyPlaying: [],
+                                                  forced: 2,
+                                                  autoplayEnabled: false)
+        XCTAssertEqual(result, [2], "autoplay off ⇒ a tapped cell plays, and it is the ONLY one playing")
+    }
+
+    func test_autoplayDisabled_forcedOffScreenIsIgnored_stillNothingPlays() {
+        // A forced id that isn't an on-screen candidate can't play (fail-closed) — and with autoplay off nothing
+        // else fills in either.
+        let result = StreamAutoplayPolicy.resolve(candidates: cands([(1, 1.0), (2, 0.9)]),
+                                                  forced: 99,
+                                                  autoplayEnabled: false)
+        XCTAssertTrue(result.isEmpty, "a forced id that is not on screen is ignored; autoplay off ⇒ nothing plays")
+    }
+
+    func test_autoplayEnabledDefault_isTrue_behaviourUnchanged() {
+        // The parameter defaults true, so every existing call site keeps the visibility-driven pair.
+        let result = StreamAutoplayPolicy.resolve(candidates: cands([(1, 0.9), (2, 0.8), (3, 0.2)]))
+        XCTAssertEqual(result, [1, 2], "default autoplayEnabled=true ⇒ the two most-visible play, as before")
+    }
+
+    func test_transition_autoplayDisabled_pausesEverythingButAForcedTap() {
+        // The controller consumes `transition`; with autoplay off it must PAUSE the visibility-driven players and,
+        // when a cell is tapped, START exactly that one.
+        let t = StreamAutoplayPolicy.transition(candidates: cands([(1, 0.9), (2, 0.8)]),
+                                                currentlyPlaying: [1, 2],
+                                                forced: 1,
+                                                autoplayEnabled: false)
+        XCTAssertEqual(t.play, [1], "only the tapped cell plays")
+        XCTAssertEqual(t.pause, [2], "the other visibility-driven player is torn down")
+        XCTAssertTrue(t.start.isEmpty, "id 1 was already playing, so nothing newly starts")
+    }
 }

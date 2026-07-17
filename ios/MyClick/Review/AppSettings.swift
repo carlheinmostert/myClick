@@ -466,6 +466,14 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showStreamBeansDiagnostic, forKey: Self.streamBeansDiagnosticKey) }
     }
 
+    /// AF72 — the user-facing Stream grid-AUTOPLAY preference. DEFAULT ON. When OFF, motion cells in the Stream
+    /// GRID stop auto-playing (an explicit tap still plays one; 1-up is unaffected). A real end-user preference,
+    /// not a dev dial. Persisted via the same key `StreamViewModel` seeds from, so flipping it here and re-opening
+    /// the Stream takes effect. Takes effect the next time the Stream grid resolves its slots.
+    @Published var streamAutoplay: Bool {
+        didSet { Self.storeStreamAutoplay(streamAutoplay, defaults: defaults) }
+    }
+
     /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
     /// mixing audio session so other apps' audio (music, YouTube, podcasts) keeps playing while the
     /// camera is open. The viewfinder mic toggle drives this; ViewfinderView applies it to the camera.
@@ -490,6 +498,7 @@ final class AppSettings: ObservableObject {
         self.memoryWatchdog = defaults.bool(forKey: Self.memoryWatchdogKey) // absent key -> false (watchdog OFF)
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
+        self.streamAutoplay = Self.storedStreamAutoplay(defaults: defaults) // absent key -> true (default ON)
         // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would
         // kill the pinch entirely), so seed explicitly. Push the seeded value onto the live gain too — property
         // observers don't fire during init, and the pinch math reads the static.
@@ -757,6 +766,11 @@ final class AppSettings: ObservableObject {
     private static let streamUnseenFilterKey = "stream.unseenFilter"
     private static let streamZoomGainKey = "stream.zoomGain"
     private static let streamBeansDiagnosticKey = "stream.showBeansDiagnostic"
+    private static let streamAutoplayKey = "stream.autoplay"
+
+    /// The default for the Stream grid-autoplay preference (AF72). ON — motion cells autoplay in the grid unless
+    /// the user turns it off. An absent key reads as this default.
+    static let streamAutoplayDefault = true
 
     // The Feel values (AF80). Namespaced `feel.*` — they are on-device taste dials, never a server seam and
     // never a protocol value.
@@ -836,6 +850,18 @@ final class AppSettings: ObservableObject {
 
     static func storedStreamBeansDiagnostic(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: streamBeansDiagnosticKey)
+    }
+
+    /// The persisted Stream grid-AUTOPLAY preference (AF72). DEFAULT ON — a user-facing standing preference
+    /// (Settings, not the toolbar), globally persisted, survives launches. When OFF, motion cells in the GRID
+    /// stop auto-playing (an explicit tap still plays one, and 1-up is unaffected). Because the default is ON,
+    /// an ABSENT key must read `true`, so this reads the raw object and only treats a stored `false` as off —
+    /// `defaults.bool` alone can't tell "absent" from "stored false".
+    static func storedStreamAutoplay(defaults: UserDefaults = .standard) -> Bool {
+        (defaults.object(forKey: streamAutoplayKey) as? Bool) ?? streamAutoplayDefault
+    }
+    static func storeStreamAutoplay(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: streamAutoplayKey)
     }
 
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp

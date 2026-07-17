@@ -78,12 +78,26 @@ enum StreamAutoplayPolicy {
     ///   - forced: a cell the user just TAPPED to play in place. It MUST end up playing; to stay within the cap
     ///     the least-visible OTHER current player is evicted. `nil` for a plain autoplay refresh. A `forced` id
     ///     that isn't on screen is ignored (you can't play a cell you can't see) — fail-closed.
+    ///   - autoplayEnabled: whether VISIBILITY-driven autoplay is on. When `false` (the user's Settings preference
+    ///     off, OR system Reduce Motion — the controller folds BOTH triggers into this one flag) nothing auto-plays:
+    ///     the result is `forced` (an explicit tap still forces exactly that one) or empty. This is the SAME gate the
+    ///     Reduce-Motion branch used to apply OUTSIDE this pure type — folding it in makes it unit-testable and keeps
+    ///     the tap-to-play escape identical. Defaults `true` so existing call sites / tests keep autoplay behaviour.
     /// - Returns: the set that should be playing, always `≤ maxConcurrent`, with `forced` ∈ result when it is a
     ///   valid on-screen candidate.
     static func resolve<ID: Hashable>(candidates: [Candidate<ID>],
                                       currentlyPlaying: Set<ID> = [],
-                                      forced: ID? = nil) -> Set<ID> {
+                                      forced: ID? = nil,
+                                      autoplayEnabled: Bool = true) -> Set<ID> {
         guard maxConcurrent > 0, !candidates.isEmpty else { return [] }
+
+        // AUTOPLAY OFF (Settings preference off, or Reduce Motion — both fold into this flag): nothing auto-plays.
+        // An explicit tap still forces exactly its cell (when it is a valid on-screen candidate); otherwise empty.
+        // The visibility ranking below is skipped entirely — no cell earns a slot from mere visibility.
+        if !autoplayEnabled {
+            if let forced, candidates.contains(where: { $0.id == forced }) { return [forced] }
+            return []
+        }
 
         // Most-visible first, but QUANTIZE visibility into coarse bands so cells at COMPARABLE visibility tie and a
         // VIDEO preference then feed order decide (A2 — a plain video must not be starved by a Live it ties for
@@ -125,8 +139,10 @@ enum StreamAutoplayPolicy {
     /// Resolve + diff against the current set in one call — the shape the controller consumes.
     static func transition<ID: Hashable>(candidates: [Candidate<ID>],
                                          currentlyPlaying: Set<ID> = [],
-                                         forced: ID? = nil) -> Transition<ID> {
-        let play = resolve(candidates: candidates, currentlyPlaying: currentlyPlaying, forced: forced)
+                                         forced: ID? = nil,
+                                         autoplayEnabled: Bool = true) -> Transition<ID> {
+        let play = resolve(candidates: candidates, currentlyPlaying: currentlyPlaying, forced: forced,
+                           autoplayEnabled: autoplayEnabled)
         return Transition(play: play,
                           start: play.subtracting(currentlyPlaying),
                           pause: currentlyPlaying.subtracting(play))

@@ -938,6 +938,16 @@ final class StreamViewModel: ObservableObject {
     /// it must never reach playback. Keep this rule free of chrome terms.
     @Published private(set) var autoplaySuppressed = false
 
+    /// AF72 — the user's standing grid-AUTOPLAY preference (Settings, not the toolbar). DEFAULT ON; persisted in
+    /// `AppSettings`, survives launches. When OFF, the grid stops auto-playing motion cells; an explicit tap still
+    /// plays one, and 1-up is unaffected (the controller only reads this for the grid resolve). DELIBERATELY SEPARATE
+    /// from `autoplaySuppressed` (the transient 1-up/Focus ZONE flag): routing this through the zone would tear the
+    /// players down and break tap-to-play — this is a pure input to `StreamAutoplayPolicy.resolve`, folded with
+    /// system Reduce Motion in the controller. ON-DEVICE ONLY — never a server seam.
+    @Published var autoplayEnabled = AppSettings.streamAutoplayDefault {
+        didSet { AppSettings.storeStreamAutoplay(autoplayEnabled) }
+    }
+
     /// Publishes Focus overlay presence so bean visibility, ring-nav spine state, and ViewTime exclusivity stay
     /// in sync with the view.
     func setStreamFocusActive(_ active: Bool, focusedID: BlobID? = nil) {
@@ -1496,6 +1506,9 @@ final class StreamViewModel: ObservableObject {
         self.heartFilterOn = AppSettings.storedStreamHeartFilter()
         self.showHiddenPhotos = AppSettings.storedStreamShowHiddenPhotos()
         self.unseenFilterOn = AppSettings.storedStreamUnseenFilter()
+        // AF72 — seed the persisted grid-autoplay preference before the publisher could fire (set the backing stored
+        // property directly so the `didSet` doesn't re-write the value it just read, mirroring `side` / `heartFilterOn`).
+        self.autoplayEnabled = AppSettings.storedStreamAutoplay()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }

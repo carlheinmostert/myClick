@@ -173,6 +173,21 @@ struct SettingsView: View {
             }
             .cardSurface()
 
+            // Stream (ships in every build — a real end-user viewing preference, not dev tooling). Autoplay is a
+            // STANDING preference (Carl's call: it belongs in Settings, not the Stream toolbar which holds per-session
+            // view toggles). Default ON. When off, the Stream grid stops auto-playing motion cells; an explicit tap
+            // still plays one, and full-screen (1-up) playback is unaffected.
+            Section {
+                Toggle("Autoplay in the grid", isOn: $settings.streamAutoplay)
+            } header: {
+                Text("Stream")
+                    .onFrostedBackdrop(.header)
+            } footer: {
+                Text("Live Photos and videos play automatically, muted, right in the Stream grid. Turn this off to keep the grid still — you can still tap any one to play it, and opening a photo full-screen always plays.")
+                    .onFrostedBackdrop(.body)
+            }
+            .cardSurface()
+
             // Developer tooling. Gated on MYCLICK_DEVELOPER, which ships in the public App Store build (ADR-0047),
             // so the whole section is present but HIDDEN AT RUNTIME behind the triple-tap-on-Build reveal — end
             // users never see capture internals unless they deliberately unlock the section. Not compiled out.
