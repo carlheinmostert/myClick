@@ -1683,8 +1683,8 @@
             {
               "id": "AF-T38",
               "text": "Stream at ONE column. Double-tap a photo to open it, then close it back to the one-column feed. Look at that photo: the little info capsule (Click name, a ticking seconds counter, timestamp) must NOT be stuck sitting on top of it. It is meant to show while you are scrolling and fade away once things come to rest - the bug was that after the open-and-close round-trip it never faded. PASS = a clean photo after the round-trip. FAIL = the capsule is parked there permanently. [AF9]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. One-column, double-tap open then close back - the info capsule (Click name/seconds/timestamp) fades rather than staying parked on the photo after the round-trip."
             },
             {
               "id": "AF-T39",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "505e0550",
+      "tip": "8aea3991",
       "deviceBuild": null
     }
   ],
