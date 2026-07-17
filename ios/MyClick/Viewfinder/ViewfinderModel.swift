@@ -605,6 +605,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         super.init()
         // Fresh roster at render time (PROTOCOL §8.16 — frozen clickRefs, live roster). Empty ⇒ obscure-all.
         videoRenderWorker?.setRosterProvider { [weak self] in self?.currentRoster() ?? [] }
+        // AF87 — the video safety seam: bind the render engine's threshold to the SAME live operating point
+        // the still path re-sources on every camera open (`currentThreshold()` → `effectiveMatchThreshold`).
+        // Without this the video engine ran the compile-time constant, divorced from the live cut-off, and a
+        // stranger the still path would obscure could be KEPT in a video/Live Photo. Now stills and video read
+        // one number — they can never diverge again (see VideoRenderWorkerThresholdParityTests).
+        videoRenderWorker?.setThresholdProvider { Self.currentThreshold() }
         // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
         // frame from the `.rendering` placeholder to the reviewable obscured poster (on the main actor).
         videoRenderWorker?.setOnRendered { [weak self] rendered in

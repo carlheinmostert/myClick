@@ -405,14 +405,14 @@ struct SettingsView: View {
                 devCaption("Skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured). Turn it off to A/B against the old behaviour.")
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated
-                // working band, plus a one-tap reset to the 0.50 fail-closed dev stopgap
-                // (`matchThresholdDevDefault`, raised from 0.40 after the IMG_3260 false-accept — the
-                // canonical calibrated constant is still `Matcher.defaultThreshold` 0.40). Re-sourced by the
-                // camera on its next open (see ViewfinderModel.start), so no per-frame live wiring is needed.
+                // working band, plus a one-tap reset to the single canonical operating point
+                // (`Matcher.defaultThreshold`, 0.47 as of AF87 — the one number stills AND video both read).
+                // Re-sourced by the camera on its next open (see ViewfinderModel.start), so no per-frame
+                // live wiring is needed.
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Match threshold: \(settings.matchThresholdOverride, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.matchThresholdOverride, in: 0.20...0.70, step: 0.01)
-                    resetButton(AppSettings.matchThresholdDevDefault) { settings.matchThresholdOverride = $0 }
+                    resetButton(AppSettings.matchThresholdDevSeed) { settings.matchThresholdOverride = $0 }
                 }
                 devCaption("The recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open.")
 
