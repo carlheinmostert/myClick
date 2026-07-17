@@ -1637,6 +1637,12 @@
               "text": "Stream grid, on a still PHOTO - not a video, not a Live Photo. Those two genuinely still fail to save and we know it; testing them here would just re-find a bug we have already logged. Tap the photo's heart so it fills. No red banner appears at the bottom. Now leave the Stream completely, come back, and find that photo: the heart is STILL filled. Repeat with the eye. PASS = the state survives leaving and returning. FAIL = a 'Couldn't save the heart' banner, or the heart is empty again when you come back. [AF44]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T31",
+              "text": "THE FOUNDATIONAL ONE - nothing else has ever tested this path, and no unit test can reach it. Stream at 2-across. HOLD THE PHONE NORMALLY, as if reading it - do NOT lay it flat on a table (a flat phone deliberately stops counting; that is a feature, not the bug you are testing). If your Auto-Lock is 30 seconds, set it to 2 minutes first - a sleeping screen correctly pauses the count and would fake a Fail. Pick a photo, keep it on screen, and just watch without scrolling for about half a minute. PASS = that photo's heart visibly fills and its spine mark warms from black toward red, purely from looking at it - starting within ~10 seconds and brimming at roughly half a minute. Meanwhile a photo that stayed off-screen the whole time is still black with an empty heart. FAIL = nothing moves at all after a full minute. ALSO REPORT: roughly how many seconds until the heart brimmed - our code comment claims 20s, the arithmetic says ~30s, and your number settles it. (A photo you dwelled on and then scrolled away KEEPS what it earned - ViewTime is cumulative and persisted. Only a never-on-screen photo stays black.) [AF42][AF74]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1792,7 +1798,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9dccd3ef",
+      "tip": "44fb97a4",
       "deviceBuild": null
     }
   ],
