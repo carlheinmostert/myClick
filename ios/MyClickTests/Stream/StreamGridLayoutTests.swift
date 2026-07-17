@@ -105,20 +105,26 @@ final class StreamGridLayoutTests: XCTestCase {
         XCTAssertGreaterThan(second?.frame.minY ?? 0, first?.frame.minY ?? 0, "rows stack downward")
     }
 
-    /// JUSTIFIED near-square grid (build-1060+): the >=3-column zone packs `K = round(continuousColumns)` columns
-    /// whose WIDTH row-fills the content (a justified grid, no right gutter) and whose HEIGHT is the continuous
-    /// `cellSize` size ramp the spine reads. The thumbs are near-square (width within ~10% of height), the row
-    /// wraps at `K`, the rightmost cell flushes to the content edge, and nothing overflows. (This replaces the old
-    /// `edge == cellSize` square assertion: see the report — a continuous column count with EXACT-square cells is
-    /// geometrically impossible without overlap, so the square zone is the overlap-free justified approximation.)
+    /// The grid at a SNAPPED WHOLE-COLUMN position (X59): the layout packs `K = round(continuousColumns)` columns of
+    /// the size ramp's natural `cellSize`, and at a whole-column position that natural cell EXACTLY row-fills the
+    /// content — so the thumbs are square, the row wraps at `K`, the rightmost cell flushes to the content edge, and
+    /// nothing overflows. Away from a whole-column position NONE of that holds, and none of it is meant to: flow-in
+    /// deliberately lets a row's last thumb overrun the edge and be clipped (see `StreamLayoutEstimate.itemsPerRow`
+    /// — "the two agree only at a snapped whole-column rung"). That is why the position here is DERIVED via the
+    /// `rungPosition(forColumns:)` inverse instead of hard-coded: the release snap (`StreamGridView.endPinch` ->
+    /// `nearestWholeColumnScale`) makes a whole-column position the only RESTING state, so this is the geometry the
+    /// user actually sees.
     func test_layout_gridZone_cellSizeAndColumnsMatchEstimate() {
-        let pos: CGFloat = 9.5   // a coarse position inside the >=3-column justified zone (log-linear ramp, #606)
         let count = 12
         let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        // The position whose natural cell lands EXACTLY 5 whole thumbs across the content. (The old hard-coded 9.5
+        // was a ~4.78-column position: the grid parked 5 natural-width thumbs and ran ~17pt past the gutter, which
+        // failed the justified assertions below — they pin the retired X59 contract, not the shipped one.)
+        let pos = StreamLayoutEstimate.rungPosition(forColumns: 5, feedWidth: feedWidth)
         let layout = preparedLayout(rungPosition: pos, sectionCounts: [count], width: width, height: 1200)
 
-        XCTAssertFalse(layout.isFeedZone, "rungPosition 9.5 is the zoomed grid zone")
-        let feedWidth = width - StreamView.contentHPadding * 2
+        XCTAssertFalse(layout.isFeedZone, "a 5-column position is the zoomed grid zone")
         let spacing = StreamLayoutEstimate.cellSpacing
         // The grid packs `K = round(continuousColumns)` columns (the midpoint-flip column count).
         let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: pos)
@@ -294,7 +300,11 @@ final class StreamGridLayoutTests: XCTestCase {
     func test_layout_gridZone_continuousRun_fullInteriorRows_noRaggedGap() {
         let width: CGFloat = 390
         let feedWidth = width - StreamView.contentHPadding * 2
-        let pos: CGFloat = 9.5   // the >=3-column justified square zone
+        // A SNAPPED whole-column position, derived — see `test_layout_gridZone_cellSizeAndColumnsMatchEstimate`. The
+        // no-overflow assertion below only holds where the natural cell row-fills exactly: flow-in deliberately runs
+        // a row's last thumb past the gutter at a fractional column count, and the release snap means such a position
+        // is never a RESTING state. (The old hard-coded 9.5 was ~4.78 columns and overran by ~17pt.)
+        let pos = StreamLayoutEstimate.rungPosition(forColumns: 5, feedWidth: feedWidth)
         let total = 14
         let layout = preparedLayout(rungPosition: pos, sectionCounts: [total], feedZone: false,
                                     width: width, height: 2000)

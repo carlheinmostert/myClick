@@ -713,6 +713,20 @@ final class StreamGridViewTests: XCTestCase {
     /// A coordinator backed by the REAL `StreamGridLayout` at a known width — the geometry the column-count +
     /// animated-reflow logic reads. The Slice 0/1 routing tests use a flow layout (the layout is irrelevant
     /// there); the column-transition logic needs the real layout + a real width.
+    /// Poll until `condition` holds, or the timeout lapses; returns whether it held. The `await` between checks is
+    /// load-bearing: it hands the MAIN RUNLOOP back, and the X59 release settle-snap is driven by a `CADisplayLink`,
+    /// which only advances while that runloop turns. Widening the window cannot change an outcome — it only gives
+    /// the same condition more time to become true.
+    private func waitUntil(_ condition: @MainActor @escaping () -> Bool,
+                           timeout: TimeInterval = 5.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 5_000_000)   // 5ms
+        }
+        return condition()
+    }
+
     private func makeGridLayoutCoordinator(_ model: StreamViewModel, width: CGFloat = 390)
         -> (StreamGridView.Coordinator, UICollectionView) {
         let coordinator = StreamGridView.Coordinator(model: model, onPeek: { _ in }, onFocus: { _ in })
@@ -796,9 +810,19 @@ final class StreamGridViewTests: XCTestCase {
                        "the layout's rungPosition follows the LIVE scale mid-pinch, not the frozen model")
 
         coordinator.endPinch()
-        XCTAssertFalse(model.gridPinchActive, "endGridPinch reopened the reactive gate")
+        // X59 SNAP-TO-GRID ON RELEASE (Carl 2026-07-13) made the settle ASYNC, so neither half of it can be read
+        // inline any more. Unless the fingers happen to leave the grid ON a whole column, `endPinch` eases
+        // `livePinchScale` to the nearest whole-column grid over ~`snapDuration` on a CADisplayLink and defers BOTH
+        // the model commit (`settleZoom`) and the gate reopen (`endGridPinch`) to that animation's FINAL frame.
+        // Which of the two paths runs depends on where the ticks happen to land, which rides
+        // `StreamZoomScale.cumulativeGain` — a live Developer-tunable static this test does NOT pin — so wait the
+        // settle out rather than assuming either path. (Waiting is also what makes this deterministic: the reads
+        // below used to race the display link, and the commit assertion only passed because the failing gate
+        // assertion above it spent long enough recording to let the snap finish.)
+        let settled = await waitUntil { !model.gridPinchActive }
+        XCTAssertTrue(settled, "endGridPinch reopened the reactive gate once the release settle landed")
         XCTAssertEqual(model.zoomScale, coordinator.livePinchScale, accuracy: 1e-9,
-                       "the live scale is committed into the model exactly once, on `.ended`")
+                       "the live scale is committed into the model exactly once, on the settle")
         withExtendedLifetime(cv) {}
     }
 
