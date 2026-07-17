@@ -1640,6 +1640,11 @@
               "id": "AJ-T1",
               "text": "Open an enrolled person's card. A second dashed Surname field sits beside the name. Type a surname and tap away - it saves silently, no Save button. [#813]",
               "status": "Pending"
+            },
+            {
+              "id": "AJ-T2",
+              "text": "Force-quit, relaunch, reopen that person's card - the surname is still there. Recapture their looks - it survives that too. [#813]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1671,7 +1676,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "58099183",
+      "tip": "a8d587d6",
       "deviceBuild": null
     }
   ],
