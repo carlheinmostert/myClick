@@ -1611,7 +1611,8 @@
             {
               "id": "AF-T26",
               "text": "Zoom the Stream OUT and look at the gutter where the faint irregular lines used to be (Carl circled them on build 1895): they are GONE. Zoom fully IN: the gutter stays clear, as it already was - the control. THEN THE TRAP CHECK: scroll and confirm the bucket cue ('Yesterday · Evening · 2 photos') STILL WORKS. Those hairlines and that cue shared a helper (StreamBucketBoundaries) - the hairline half died, the bucketIndex half is live and drives the cue and the group spotlight. If the cue is gone or wrong, the deletion took a live symbol with it. [AF71]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1896 - Carl: pass. The bucket-boundary hairlines are gone; the bucket cue survives (bucketIndex + scrubBucketLabel green, all 9 tests). Carl disambiguated the two tick kinds himself with a zoom test in ~10 seconds - the analysis could describe both but not tell which was on screen."
             }
           ],
           "stack": {
@@ -1763,7 +1764,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "83fc7512",
+      "tip": "315c98ba",
       "deviceBuild": null
     }
   ],
