@@ -1645,6 +1645,11 @@
               "id": "AJ-T2",
               "text": "Force-quit, relaunch, reopen that person's card - the surname is still there. Recapture their looks - it survives that too. [#813]",
               "status": "Pending"
+            },
+            {
+              "id": "AJ-T3",
+              "text": "Opt that child into a school Click and open its recognised people. The same surname shows and the school never asked you to type it. Correct it on the family card, reopen the school Click - the correction is there, nothing synced. [#813]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1676,7 +1681,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a8d587d6",
+      "tip": "67e5239b",
       "deviceBuild": null
     }
   ],
