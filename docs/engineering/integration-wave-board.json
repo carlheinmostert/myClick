@@ -1571,6 +1571,11 @@
               "text": "Launch the Light Table glaze tuner on the simulator. You will see the real Light Table with a photo on the table, the STREAMS panel at the bottom with its Click pills, and two sliders across the top: Fuzz and Darken. Tap the toolbar open the way you would on the phone - the STREAMS panel goes out of focus behind it, the same glaze you saw in build 1851. Now drag the sliders while the toolbar stays open: the panel updates live under your finger, nothing rebuilds, and opening the sliders does not snap the toolbar shut. PASS = you find a pair where you can still tell there is a panel down there (you see its top edge, the shape of the pills, the rain behind them) but you cannot read a single word on it - then you give us the two numbers and we bake them in. Expect to pull Darken most of the way down: the panel's background is already black (RGB 7,8,9), so darkening buys nothing and only dims the pills and the top edge - the very things that make it read as a panel. Fuzz is what kills the words. Your eye decides, not that reasoning. [AF69]",
               "status": "Pending",
               "notes": "sim rig, not yet built"
+            },
+            {
+              "id": "AF-T20",
+              "text": "THE 30-SECOND A/B (no build needed - use build 1851 as it sits on the phone). Drag the bean handle on each of the three surfaces in turn: Light Table, Camera, Stream. Only one heavy surface is ever mounted, so each surface is a natural filter for which periodic tick is live: Light Table = MemoryWatchdog only (2s beat); Camera = MemoryWatchdog + the 18Hz camera publish; Stream = MemoryWatchdog + 18Hz + the ViewTime 1Hz tick. REPORT WHICH: (a) stutters IDENTICALLY on all three = MemoryWatchdog is the culprit (the only tick common to all three, and a 2s beat matches Carl's 'rhythmic, very consistent'); (b) Light Table CLEAN and the other two stutter = the camera/Stream publish storm; (c) Stream DISTINCTLY WORSE than the other two = the ViewTime 1Hz tick on top. This is a behavioural A/B, not a question about timers - whichever it is, it closes AF68's only empirical gap. [AF68]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1722,7 +1727,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c1dad1ac",
+      "tip": "9e804a00",
       "deviceBuild": null
     }
   ],
