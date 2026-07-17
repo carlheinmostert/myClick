@@ -1575,7 +1575,8 @@
             {
               "id": "AF-T20",
               "text": "THE 30-SECOND A/B (no build needed - use build 1851 as it sits on the phone). Drag the bean handle on each of the three surfaces in turn: Light Table, Camera, Stream. Only one heavy surface is ever mounted, so each surface is a natural filter for which periodic tick is live: Light Table = MemoryWatchdog only (2s beat); Camera = MemoryWatchdog + the 18Hz camera publish; Stream = MemoryWatchdog + 18Hz + the ViewTime 1Hz tick. REPORT WHICH: (a) stutters IDENTICALLY on all three = MemoryWatchdog is the culprit (the only tick common to all three, and a 2s beat matches Carl's 'rhythmic, very consistent'); (b) Light Table CLEAN and the other two stutter = the camera/Stream publish storm; (c) Stream DISTINCTLY WORSE than the other two = the ViewTime 1Hz tick on top. This is a behavioural A/B, not a question about timers - whichever it is, it closes AF68's only empirical gap. [AF68]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 1851 - zero-build diagnostic A/B"
             }
           ],
           "stack": {
@@ -1727,7 +1728,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9e804a00",
+      "tip": "96314978",
       "deviceBuild": null
     }
   ],
