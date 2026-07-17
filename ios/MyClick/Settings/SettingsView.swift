@@ -330,11 +330,13 @@ struct SettingsView: View {
                 }
                 devCaption("Memory breakdown splits the footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler. At peak explains the peak number above; Current (live) walks the present moment. The breakdown is also written to files in the app's Documents so it can be pulled off the device.")
 
-                // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
-                // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
-                // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
-                Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
-                devCaption("Rides a small \u{201C}peak NNN MB\u{201D} readout on the bottom-left of the viewfinder, updating ~twice a second, so a rapid-fire burst's footprint can be watched live on device.")
+                // Memory watchdog MASTER SWITCH (wave-lazy-render). When ON, the DEBUG watchdog samples the
+                // process footprint on a ~0.5s background timer, tracks + persists the session peak (survives a
+                // kill), and rides a small "current / peak MB" readout on the bottom-LEFT of the viewfinder and
+                // the Light Table. When OFF the timer is not scheduled at all — no sampling, no VM walks, no
+                // HUD. Flips live (no relaunch). DEBUG-only (the watchdog is). Default OFF.
+                Toggle("Memory watchdog", isOn: $settings.memoryWatchdog)
+                devCaption("Master switch for the DEBUG memory watchdog. On: it samples the process footprint ~twice a second, tracks and persists the session peak (the value above survives a kill), and rides a small \u{201C}current / peak MB\u{201D} readout on the bottom-left of the viewfinder and the Light Table. Off: it does not run at all. Flips live, no relaunch. The persisted peak is kept across an off/on.")
                 #endif
 
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)

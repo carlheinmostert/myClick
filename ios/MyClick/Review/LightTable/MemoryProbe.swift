@@ -81,11 +81,19 @@ struct MemoryPeakTracker: Equatable {
 /// THE SESSION MEMORY WATCHDOG (wave-suspend-detect — the measurement instrument that finally lets the LIVE,
 /// camera-on memory effect be measured, not just the synthetic `CaptureBurstProbe`).
 ///
-/// WHAT IT DOES. Samples `MemoryProbe.physFootprintMB()` (the `phys_footprint` metric Jetsam scores) on a
-/// ~0.5s timer for the app's whole lifetime, tracks the SESSION PEAK via `MemoryPeakTracker`, and PERSISTS
-/// the peak to a small JSON file in Documents on every change — so the value SURVIVES a Jetsam kill: after a
-/// crash, the last-written peak is still readable on the next launch (the watchdog re-loads it at start, so a
-/// kill's high-water mark is not lost). Started at app launch from the `ViewfinderModel` init.
+/// WHAT IT DOES, WHEN ARMED. Samples `MemoryProbe.physFootprintMB()` (the `phys_footprint` metric Jetsam
+/// scores) on a ~0.5s timer, tracks the SESSION PEAK via `MemoryPeakTracker`, and PERSISTS the peak to a small
+/// JSON file in Documents on every change — so the value SURVIVES a Jetsam kill: after a crash, the
+/// last-written peak is still readable on the next launch (the watchdog re-loads it at construction, so a
+/// kill's high-water mark is not lost). `ViewfinderModel` calls `start()` at app launch.
+///
+/// IT IS NOT UNCONDITIONAL, AND THE GATE IS ON THE WORK. The Settings > Developer "Memory watchdog" toggle
+/// (`AppSettings.memoryWatchdog`, DEFAULT OFF) decides whether the timer is SCHEDULED AT ALL — not whether its
+/// output is displayed. `start()` honours it and keeps honouring it as it flips, so arming and disarming are
+/// live. Disarmed, this class costs one construction (a file read and one Mach call) and nothing else: no
+/// wakeups, no VM walks, no writes. That distinction is the whole point — an earlier design gated only the
+/// viewfinder READOUT (`showPeakMemory`), which left the sampler running for everyone forever in order to
+/// serve a HUD that was off by default. An off switch for the picture is not an off switch.
 ///
 /// NUMBERS ONLY (never image content — privacy law), DEBUG only. A developer measurement aid surfaced
 /// read-only in Settings > Developer, with a Reset button. The whole file is `#if DEBUG`, so none of what
@@ -150,8 +158,24 @@ final class MemoryWatchdog {
     private var tracker: MemoryPeakTracker
 
     /// The sampler's timer — GCD's own periodic primitive rather than a `Timer` on the main runloop. The
-    /// distinction IS this file's fix; `start()` carries the reasoning. Touched only in `start()`.
+    /// distinction IS this file's fix; `start()` carries the reasoning. NON-NIL IFF THE WATCHDOG IS ARMED:
+    /// disarming CANCELS the source and drops it, rather than leaving it scheduled over a `sample()` that
+    /// early-returns — a skipped body still pays for every wakeup, which is the cost the switch exists to
+    /// remove. TOUCHED ONLY ON `queue` (`startTimerOnQueue` / `stopTimerOnQueue`), since a live toggle can
+    /// arrive on any thread.
     private var timer: DispatchSourceTimer?
+
+    /// The `UserDefaults.didChangeNotification` registration that makes the toggle LIVE — flipping the switch
+    /// in Settings arms or disarms the sampler with no relaunch. Foundation's own change signal rather than a
+    /// bespoke callback: it fires however the key is written, so no writer can arm the watchdog without the
+    /// watchdog noticing, and `AppSettings` needs no knowledge that this class exists.
+    ///
+    /// The notification fires for EVERY defaults key, not just ours (a pill drag writes its rest position on
+    /// every tick). The handler is therefore a bool read plus a compare that is already in the right state —
+    /// deliberately trivial, so the noise costs nothing. Touched only on `queue`. Never unregistered: `shared`
+    /// is a process-lifetime singleton and `private init` makes another instance impossible, so there is no
+    /// deinit to remove it from.
+    private var settingObserver: NSObjectProtocol?
 
     /// The private serial queue the sampler ticks on, and the ONLY queue that writes either JSON file. Serial
     /// is load-bearing twice over. It keeps the sampler off main (the fix). And it orders the sampler's write
@@ -203,8 +227,49 @@ final class MemoryWatchdog {
         self.tracker = MemoryPeakTracker(seed: max(stored, current))
     }
 
-    /// Start the lifetime sampler. Idempotent — a second call is a no-op (the app root may touch `shared`
-    /// more than once).
+    /// ARM the watchdog: honour the Settings > Developer "Memory watchdog" switch from now on, and keep
+    /// honouring it as it flips. Idempotent — a second call re-applies the switch and registers nothing twice
+    /// (the app root may touch `shared` more than once). `ViewfinderModel` calls this once at launch.
+    ///
+    /// THIS IS NOT "BEGIN SAMPLING". With the switch OFF — its default — arming schedules NOTHING and the
+    /// process carries no sampler at all. The old shape started the timer unconditionally here and let a
+    /// separate toggle decide whether anyone LOOKED at the result, which is how a diagnostic nobody had
+    /// enabled still spent two wakeups a second (and, before the move off main, two frame-budget hits a
+    /// second) in every session for months. The switch now reaches the work: `stopTimerOnQueue` cancels the
+    /// source rather than letting `sample()` return early, because a body that early-returns has already paid
+    /// for the wakeup that called it.
+    ///
+    /// LIVE, VIA THE DEFAULTS CHANGE NOTIFICATION. Registering the observer here (rather than only reading the
+    /// switch once) is what makes the flip take effect without a relaunch — see `settingObserver`.
+    func start() {
+        // The whole lifecycle — `settingObserver` and `timer` — is confined to `queue`, so `start()` is safe
+        // from any thread and the toggle's notification (which arrives on whichever thread wrote the key)
+        // cannot race the launch call. `queue` is serial, so this block and every later `applyEnabledSetting`
+        // are ordered against each other by construction, with no lock of their own.
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.settingObserver == nil {
+                self.settingObserver = NotificationCenter.default.addObserver(
+                    forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+                ) { [weak self] _ in self?.applyEnabledSetting() }
+            }
+            self.applyEnabledSettingOnQueue()
+        }
+    }
+
+    /// Re-read the switch and make the sampler match it. Safe from ANY thread — it only hops to `queue`, where
+    /// the timer lives. This is the notification handler, so it runs on whatever thread wrote a defaults key.
+    private func applyEnabledSetting() {
+        queue.async { [weak self] in self?.applyEnabledSettingOnQueue() }
+    }
+
+    /// The switch, applied. Both arms are idempotent, so the every-key notification noise settles to a compare.
+    /// CALL ONLY FROM `queue`.
+    private func applyEnabledSettingOnQueue() {
+        if AppSettings.storedMemoryWatchdog() { startTimerOnQueue() } else { stopTimerOnQueue() }
+    }
+
+    /// Schedule the sampler. Idempotent. CALL ONLY FROM `queue` — it mutates `timer`.
     ///
     /// WHY A `DispatchSourceTimer` AND NOT A `Timer`. This was `Timer(timeInterval:repeats:)` +
     /// `RunLoop.main.add(t, forMode: .common)`, and the `.common` was deliberate — "so it keeps firing during
@@ -225,22 +290,33 @@ final class MemoryWatchdog {
     /// THE ONE ACCEPTED TRADE (founder-approved): an at-peak breakdown is now snapshotted a moment (sub-ms)
     /// after the read that detected the peak, rather than in the same main-thread turn. The PEAK NUMBER — the
     /// thing Jetsam actually scores — is unaffected; only the explanatory breakdown drifts by that sliver.
-    func start() {
+    private func startTimerOnQueue() {
         guard timer == nil else { return }
-        // Persist the launch reading up front so even a watchdog killed before its first tick has a value on
-        // disk. This is now enqueued rather than written inline — it lands within milliseconds, and it is
-        // ordered ahead of the first tick because `queue` is serial. The window it opens is a Jetsam kill in
-        // those milliseconds, which would merely leave the PREVIOUS session's peak on disk un-refreshed (the
-        // tracker seeds from it either way); the inline version's cost was a whole VM walk + JSON + atomic
-        // write on main during `ViewfinderModel` init, i.e. on the launch path. Enqueued is the better trade.
-        persistCurrentPeak()
+        persistArmPeakIfHigher()
         let t = DispatchSource.makeTimerSource(queue: queue)
         // Leeway lets the kernel align this wakeup with others it already has to make (battery). It shifts a
         // tick by up to 100ms; it never DROPS one, which is the only property a peak-catcher needs.
         t.schedule(deadline: .now() + sampleInterval, repeating: sampleInterval, leeway: .milliseconds(100))
         t.setEventHandler { [weak self] in self?.sample() }
+        // A fresh source is born SUSPENDED, so this `resume()` is the one that starts it. It is also the ONLY
+        // resume this class ever issues, which is what keeps the lifecycle safe: `startTimerOnQueue` is
+        // guarded on `timer == nil`, so a source is created, resumed once, and never resumed again.
         t.resume()
         timer = t
+    }
+
+    /// Stop the sampler DEAD — no wakeups, no VM walks, no writes. Idempotent. CALL ONLY FROM `queue`.
+    ///
+    /// THE `DispatchSourceTimer` CONTRACT, WHICH IS SHARP. `cancel()` + drop is the only safe disarm here, and
+    /// the two adjacent shapes both crash libdispatch rather than misbehave quietly: releasing a SUSPENDED
+    /// source traps ("BUG IN CLIENT OF LIBDISPATCH: Release of a suspended object"), and an unbalanced
+    /// `resume()` on an already-running source traps too. Both are avoided by never suspending: this class
+    /// resumes exactly once per source (in `startTimerOnQueue`, under the `timer == nil` guard) and disarms by
+    /// cancelling. A cancelled source is spent — it cannot be re-scheduled — so re-arming builds a NEW one,
+    /// which is why `timer` is nil'd here rather than parked for reuse.
+    private func stopTimerOnQueue() {
+        timer?.cancel()
+        timer = nil
     }
 
     /// The current session peak in binary MB, for the Settings readout.
@@ -301,9 +377,15 @@ final class MemoryWatchdog {
     /// breakdown is written to its own file, so a burst + delete that did NOT crash still leaves the stuck
     /// breakdown on disk.
     ///
-    /// RUNS ON `queue`, never on main — that is the whole point of `start()`'s timer choice. Both writes below
-    /// are therefore already on the serialising queue and go out INLINE: no further hop is needed, and a
-    /// `queue.sync` from here would deadlock.
+    /// RUNS ON `queue`, never on main — that is the whole point of `startTimerOnQueue`'s timer choice. Both
+    /// writes below are therefore already on the serialising queue and go out INLINE: no further hop is
+    /// needed, and a `queue.sync` from here would deadlock.
+    ///
+    /// NO ENABLED CHECK HERE, DELIBERATELY. The "Memory watchdog" switch is enforced by cancelling the timer
+    /// (`stopTimerOnQueue`), not by returning early from its body: this method only ever runs while the
+    /// watchdog is armed, because while it is disarmed nothing is scheduled to call it. A guard here instead
+    /// would be the same bug in a smaller font — the wakeup is the cost, and it is paid before the first line
+    /// of the body runs.
     private func sample() {
         guard let mb = MemoryProbe.physFootprintMB() else { return }
         lock.lock()
@@ -324,9 +406,34 @@ final class MemoryWatchdog {
         }
     }
 
-    /// Write the current peak to disk (used at start and on reset), with the breakdown captured now. Hops to
+    /// Persist the peak at ARM time — but ONLY when arming actually raised the high-water mark above what is
+    /// already on disk. CALL ONLY FROM `queue` (it is called from `startTimerOnQueue`, already on it, so it
+    /// writes inline rather than hopping).
+    ///
+    /// THIS GUARD IS WHAT PRESERVES A PREVIOUS SESSION'S PEAK ACROSS AN ARM. The peak NUMBER was never at
+    /// risk: `init` seeds the tracker from `max(stored, current)`, so a disarmed spell, a relaunch, or a
+    /// Jetsam kill all leave the high-water mark intact. The BREAKDOWN was. `writePersistedPeak` writes both,
+    /// and an unconditional write here — which is what the old `start()` did on EVERY launch — replaced a true
+    /// at-peak breakdown (walked mid-burst, quite possibly by the session a kill ended) with a fresh walk of a
+    /// freshly-launched, idle app. The peak file kept the number and lost the only thing that explained it,
+    /// while `peakBreakdown()` went on presenting the idle walk as "at peak". Adding a switch would have made
+    /// that fire on every flip rather than once per launch.
+    ///
+    /// With the guard, the file's number and its breakdown always agree. If we write, the footprint we just
+    /// read IS the new high-water mark, so a snapshot taken now IS its at-peak breakdown. If we don't, the
+    /// file already holds a peak this arm cannot improve on, together with the walk that explains it — so the
+    /// honest thing is to leave Carl's data alone.
+    private func persistArmPeakIfHigher() {
+        lock.lock(); let peak = tracker.peakMB; lock.unlock()
+        guard peak > (Self.loadPersistedPeak() ?? 0) else { return }
+        Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot())
+    }
+
+    /// Write the current peak to disk (the Settings "Reset" button), with the breakdown captured now. Hops to
     /// `queue` so the write is ORDERED against the sampler's write rather than racing it, and so a caller on
-    /// main never pays for the VM walk it triggers.
+    /// main never pays for the VM walk it triggers. Reset is the one caller that must write UNCONDITIONALLY —
+    /// it deliberately LOWERS the peak, so `persistArmPeakIfHigher`'s "only if higher" guard would swallow
+    /// exactly the write reset exists to make.
     ///
     /// The tracker is re-read INSIDE the block, deliberately. Reading it on the caller and shipping the value
     /// across the hop would make the queue's last-writer-wins a last-STALE-value-wins: a reset dispatched while

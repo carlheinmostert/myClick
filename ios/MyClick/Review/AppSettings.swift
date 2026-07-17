@@ -32,7 +32,10 @@ final class AppSettings: ObservableObject {
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
     private static let lastSeenReleaseVersionKey = "lastSeenReleaseVersion"
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
-    private static let showPeakMemoryKey = "showPeakMemory"
+    /// Renamed from the retired `showPeakMemory` (which gated only the HUD while the sampler ran regardless).
+    /// A NEW key deliberately: the old one's stored value meant "show the readout", not "run the instrument",
+    /// so carrying it over would have silently armed the watchdog for anyone who had once wanted the HUD.
+    private static let memoryWatchdogKey = "memoryWatchdog"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
     private static let pillRestsKey = "pillRests"
     private static let beanHandlePositionsKey = "beanHandlePositions"
@@ -153,13 +156,23 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(pauseDetectionDuringBurst, forKey: Self.pauseDetectionDuringBurstKey) }
     }
 
-    /// Developer-only: show a LIVE peak-memory readout at the bottom-left of the viewfinder (wave-lazy-render —
-    /// the burst-memory measurement HUD). Reads `MemoryWatchdog.shared` (the `phys_footprint` high-water mark
-    /// the system scores for a memory kill) and updates ~twice a second, so Carl can watch a rapid-fire burst's
-    /// footprint live and confirm the lazy-render fix keeps it flat. Gated on this toggle AND `#if DEBUG` (the
-    /// watchdog is DEBUG-only). Default OFF — the default viewfinder corner stays clean.
-    @Published var showPeakMemory: Bool {
-        didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
+    /// Developer-only: the MASTER SWITCH for the DEBUG memory watchdog — the whole instrument, not its face.
+    /// When ON, `MemoryWatchdog` samples the process `phys_footprint` (the metric the system scores for a
+    /// memory kill) on a ~0.5s background timer, tracks the session peak, persists it so the value survives a
+    /// kill, AND rides a live "current / peak" readout on the bottom-left of the viewfinder and the Light
+    /// Table. When OFF the watchdog's timer is not scheduled at all: no sampling, no VM walks, no file writes,
+    /// no HUD. Gated on this toggle AND `#if DEBUG` (the watchdog is DEBUG-only).
+    ///
+    /// ONE SWITCH, DELIBERATELY. The retired `showPeakMemory` gated only the HUD, so the sampler ran for
+    /// everyone forever to serve a readout that was off by default — an off switch for the picture with none
+    /// for the work. Splitting the two back apart would let them disagree ("off" meaning two things); the
+    /// instrument and its readout arm together.
+    ///
+    /// Default OFF: this is a diagnostic Carl arms when hunting a leak, not a permanent resident. Flipping it
+    /// live starts/stops the sampler without a relaunch (`MemoryWatchdog` observes the defaults change), and
+    /// the peak persisted by the last armed session is preserved across the flip — see `MemoryWatchdog.start`.
+    @Published var memoryWatchdog: Bool {
+        didSet { defaults.set(memoryWatchdog, forKey: Self.memoryWatchdogKey) }
     }
 
     /// Developer-only: the LIVE-PREVIEW orientation diagnosis harness (item 5). When ON, the camera stands up a
@@ -430,7 +443,7 @@ final class AppSettings: ObservableObject {
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
-        self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
+        self.memoryWatchdog = defaults.bool(forKey: Self.memoryWatchdogKey) // absent key -> false (watchdog OFF)
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would
@@ -558,10 +571,13 @@ final class AppSettings: ObservableObject {
         return defaults.bool(forKey: pauseDetectionDuringBurstKey)
     }
 
-    /// Construction-free reader for the peak-memory HUD toggle, so surfaces without an `AppSettings` in hand
-    /// (the Light Table) can gate the HUD too. Absent key reads back as `false` (HUD OFF by default).
-    static func storedShowPeakMemory(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: showPeakMemoryKey)
+    /// Construction-free reader for the memory-watchdog master switch, for call sites that hold no
+    /// `AppSettings` — the Light Table's HUD, and `MemoryWatchdog` itself, which reads this to decide whether
+    /// to schedule its timer at all. NOT dev-gated: `MemoryWatchdog` is `#if DEBUG` but not
+    /// `#if MYCLICK_DEVELOPER`, so its gate cannot live behind the developer flag (only the Settings UI does).
+    /// Absent key reads back as `false` — the watchdog is OFF on a fresh install and stays off until armed.
+    static func storedMemoryWatchdog(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: memoryWatchdogKey)
     }
 
     /// Construction-free reader for the app-default obscure style, for call sites without an

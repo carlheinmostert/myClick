@@ -705,10 +705,11 @@ struct ViewfinderView: View {
         // bottom-LEADING corner, so the two diagnostics never collide. Reads `MemoryWatchdog.shared` (the
         // `phys_footprint` high-water mark the system scores) and ticks ~twice a second via a periodic
         // `TimelineView`, so Carl can watch a rapid-fire burst's footprint live. Gated on BOTH `#if DEBUG` (the
-        // watchdog is DEBUG-only) and the Settings > Developer "Peak memory HUD" toggle (default OFF), so the
-        // default viewfinder corner stays clean. Non-hit-testing — it never blocks the shutter.
+        // watchdog is DEBUG-only) and the Settings > Developer "Memory watchdog" master switch (default OFF) —
+        // the SAME switch that decides whether the watchdog samples at all, so the HUD never shows a reading the
+        // sampler has stopped producing. Non-hit-testing — it never blocks the shutter.
         .overlay(alignment: .bottomLeading) {
-            if settings.showPeakMemory {
+            if settings.memoryWatchdog {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                     // "current / peak" — current is the LIVE footprint, peak the high-water mark. If current
                     // keeps climbing and never falls between shots, the growth is a real per-photo leak.

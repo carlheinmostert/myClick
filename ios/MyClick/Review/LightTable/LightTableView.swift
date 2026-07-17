@@ -1034,8 +1034,11 @@ struct LightTableView: View {
     private func coverFlowScale(effectiveX: CGFloat) -> CGFloat { 1.0 }
 
     /// The dev peak-memory HUD ("current / peak"), shown on the Light Table too. Gated on the Settings >
-    /// Developer "Peak memory HUD" toggle (read straight from UserDefaults — the Light Table holds no
-    /// `AppSettings`) and `#if DEBUG` (the watchdog is DEBUG-only).
+    /// Developer "Memory watchdog" master switch (read straight from UserDefaults — the Light Table holds no
+    /// `AppSettings`) and `#if DEBUG` (the watchdog is DEBUG-only). SAME SWITCH as the one that decides whether
+    /// the watchdog samples at all, deliberately: "off" is one concept, so the HUD can never draw a reading the
+    /// sampler is no longer producing. With the switch off, `MemoryWatchdog.currentMB`/`peakMB` would just
+    /// return a stale last value, so gating the HUD on the same key is what keeps the two honest together.
     ///
     /// THE GATE IS OUTSIDE THE `TimelineView`, deliberately, matching `ViewfinderView`'s shape. It used to be
     /// inside: the `TimelineView` mounted unconditionally and only the `Text` was gated, so with the HUD OFF —
@@ -1043,7 +1046,7 @@ struct LightTableView: View {
     /// An ungated tick contradicting its own stated intent.
     ///
     /// The trade this makes, since the old shape's "re-reads the toggle each ~0.5s tick" was load-bearing here
-    /// in a way it is not in `ViewfinderView`: that view gates on `settings.showPeakMemory`, an `@Published` on
+    /// in a way it is not in `ViewfinderView`: that view gates on `settings.memoryWatchdog`, an `@Published` on
     /// an observed `AppSettings`, so its gate re-evaluates reactively. This view has no `AppSettings` and reads
     /// UserDefaults statically, so the toggle is now sampled when the body evaluates rather than twice a second.
     /// In practice the HUD is reached by leaving the Light Table for Settings and coming back, which remounts
@@ -1051,7 +1054,7 @@ struct LightTableView: View {
     /// to serve a toggle that flips approximately never.
     @ViewBuilder private var memoryHUD: some View {
         #if DEBUG
-        if AppSettings.storedShowPeakMemory() {
+        if AppSettings.storedMemoryWatchdog() {
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 Text("\(Int(MemoryWatchdog.shared.currentMB.rounded())) / \(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
                     .font(.system(size: 7, weight: .regular, design: .monospaced))
