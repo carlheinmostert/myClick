@@ -1713,8 +1713,8 @@
             {
               "id": "AF-T43",
               "text": "YOUR CALL, NOT A PASS/FAIL - and an apology owed. You said 'discuss when you get to it so I can sign off on the icon and the concept'. It got built without you; this is us bringing it back. Open the Light Table toolbar. Two changes: (1) Styles has moved INSIDE Faces, so it reads Faces > Blur / Markers / Styles, and a style variant sits one level deeper again. (2) There is a NEW top-level heading called 'EDIT' carrying a PENCIL icon, holding Remove someone + Create a focus - the two tools that actually alter the photo's pixels and go on the undo stack, as opposed to Faces which only changes how faces are portrayed. The name 'Edit' and the pencil glyph were both picked for you, from a TBD list that also had Retouch and Alter, and a wand glyph. Tell us: does 'Edit' read right for 'edits that change the actual photo', and is a pencil the glyph you want? If not, name what you want and we change it. [AF27]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: 'keep'. The reserved sign-off is now given - 'Edit' label + pencil glyph ratified as shipped (PillChromeBuilders). Concept and icon both approved; the unilateral build happened to land on what Carl wanted, but the gate is now satisfied by his actual call, not assumed."
             },
             {
               "id": "AF-T44",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "66d93cb1",
+      "tip": "d37fb07b",
       "deviceBuild": null
     }
   ],
