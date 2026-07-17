@@ -193,15 +193,36 @@ final class ViewTimeSamplerTests: XCTestCase {
 
     func test_isFlat_thresholdClassifier() {
         let (sampler, _) = makeSampler(shares: { [] })
-        // Default threshold is 0.8. abs(gravity.z) > 0.8 ⇒ flat (face-up/face-down on a table).
+        // EVERY probe below is DERIVED from the tunable — no re-pinned literals. The dial has already moved
+        // once (0.8 -> 0.94, C13) and left this test behind; deriving means the next retune moves the probes
+        // with it instead of turning them red or, worse, leaving them green for the wrong reason. What is
+        // under test is the SHAPE of the classifier — `abs(gravity.z) > threshold`, symmetric about zero and
+        // STRICT at the boundary — never one particular dial value.
+        let dial = ViewTimeSampler.defaultFlatGravityThreshold
+        // The derivations are only meaningful for a dial strictly inside the physical range of `abs(gravity.z)`
+        // (a fraction of the 1g vector): at >= 1 nothing could ever read flat, at <= 0 everything would. Guard
+        // the dial itself so a nonsense retune fails HERE, loudly, rather than silently voiding the probes.
+        XCTAssertTrue(dial > 0 && dial < 1, "the flat threshold is a fraction of 1g, strictly inside (0, 1)")
+
+        // Strictly ABOVE the dial ⇒ flat (lying face-up/face-down on a table): ViewTime PAUSES. The probe sits
+        // midway between the dial and a perfectly flat phone, so it stays above the dial at any sane retune.
+        let aboveDial = (dial + 1.0) / 2
         XCTAssertTrue(sampler.isFlat(gravityZ: 1.0), "perfectly face-up (z=+1) is flat")
         XCTAssertTrue(sampler.isFlat(gravityZ: -1.0), "perfectly face-down (z=-1) is flat")
-        XCTAssertTrue(sampler.isFlat(gravityZ: 0.9), "9/10 of gravity through the screen is flat")
-        // abs(gravity.z) <= 0.8 ⇒ NOT flat (tilted toward a face / held upright).
+        XCTAssertTrue(sampler.isFlat(gravityZ: aboveDial), "just past the dial is flat")
+        XCTAssertTrue(sampler.isFlat(gravityZ: -aboveDial), "symmetric — just past the dial face-down is flat too")
+
+        // Strictly BELOW the dial ⇒ NOT flat (tilted toward a face / held upright): ViewTime keeps ACCRUING.
+        let belowDial = dial / 2
         XCTAssertFalse(sampler.isFlat(gravityZ: 0.0), "held perfectly vertical is not flat")
-        XCTAssertFalse(sampler.isFlat(gravityZ: 0.5), "a relaxed hand-held tilt is not flat")
-        XCTAssertFalse(sampler.isFlat(gravityZ: -0.5), "tilt the other way is still not flat")
-        XCTAssertFalse(sampler.isFlat(gravityZ: 0.8), "exactly at the threshold is not flat (strict >)")
+        XCTAssertFalse(sampler.isFlat(gravityZ: belowDial), "a hand-held tilt short of the dial is not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: -belowDial), "tilt the other way is still not flat")
+
+        // The boundary itself. `>` is STRICT, so exactly-at-the-dial reads NOT flat and keeps accruing. Derived,
+        // so it stays the REAL boundary probe across a retune — the old hardcoded 0.8 quietly stopped being one
+        // the moment the dial moved to 0.94, and went on passing as an ordinary interior point.
+        XCTAssertFalse(sampler.isFlat(gravityZ: dial), "exactly at the threshold is not flat (strict >)")
+        XCTAssertFalse(sampler.isFlat(gravityZ: -dial), "exactly at the threshold face-down is not flat either")
     }
 
     func test_isFlat_honoursCustomThreshold() {
