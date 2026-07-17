@@ -1819,6 +1819,12 @@
               "text": "Ten seconds. Open the Stream grid: there is NO green matrix rain behind the photos. Now double-tap a photo to open it 1-up: the rain IS there, behind the popup. PASS = grid clean, popup rains. That split is deliberate and it is yours - the rain came out from behind the grid only, because full-bleed made it near-invisible while still costing battery; you asked for it kept behind the popup. [AF3]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T30",
+              "text": "Stream grid, on a still PHOTO - not a video, not a Live Photo. Those two genuinely still fail to save and we know it; testing them here would just re-find a bug we have already logged. Tap the photo's heart so it fills. No red banner appears at the bottom. Now leave the Stream completely, come back, and find that photo: the heart is STILL filled. Repeat with the eye. PASS = the state survives leaving and returning. FAIL = a 'Couldn't save the heart' banner, or the heart is empty again when you come back. [AF44]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1988,7 +1994,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2739c8b9",
+      "tip": "9dccd3ef",
       "deviceBuild": null
     }
   ],
