@@ -1619,6 +1619,12 @@
               "text": "START HERE - it is 20 seconds and three other tests below depend on it. Stream grid at 2-across, look at any photo. A HEART sits on the RIGHT edge, vertically centred; an EYE sits on the LEFT edge. BOTH are on EVERY photo, whether or not it is loved or hidden - the eye used to only show up once a photo was already hidden. Gone: the little white media-type circle, and the info bar along the bottom of the cell. Pinch to 3-across and 4-across - heart and eye still on every photo, still tappable. Tap the heart: it toggles and the photo does NOT open. Tap the eye: same. Only a double-tap on the photo itself opens it. [AF10][AF22]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T28",
+              "text": "Ten seconds. Open the Stream grid and scroll slowly. The photos in the group at the TOP of the screen stay bright and full-colour; every other photo goes gently dimmer and washed-out. Scroll on and a new group reaches the top - the bright band GLIDES across rather than snapping. TWO THINGS THAT MUST BE GONE: the old per-photo 'N of total' number, and any SIZE change - lit photos must NOT grow. Pinch out to 4-across and confirm the bright ones still do not swell into their neighbours (that swell was the bad bit you called out). [AF1][AF20]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1774,7 +1780,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a8f1c5ff",
+      "tip": "ff57db18",
       "deviceBuild": null
     }
   ],
