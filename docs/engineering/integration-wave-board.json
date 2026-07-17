@@ -1660,6 +1660,11 @@
               "id": "AJ-T5",
               "text": "Sign in on a device that already has people enrolled. Their structured names backfill quietly on launch - no prompt, nothing to do. [#813]",
               "status": "Pending"
+            },
+            {
+              "id": "AJ-T6",
+              "text": "Create a Click and pick School, then another and pick Peer, and let a fresh install auto-create the family Click. All three behave exactly as before - no new screen, no purposes prompt. [#812]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1691,7 +1696,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6399a439",
+      "tip": "854a7fbb",
       "deviceBuild": null
     }
   ],
