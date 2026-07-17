@@ -1709,6 +1709,12 @@
               "text": "Five seconds, on the screen you trust for feel. Settings > Developer > Feel, find 'Stream zoom gain'. Its reset button must read 'Reset to default (4.00)' - 4, the gain you actually picked when you tuned it live. It used to say 2.0 and reset to 4.0, which meant the one screen where you judge feel by eye was lying to you about its own dial. Tap it: the slider lands on the number the button names. [AF73]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T43",
+              "text": "YOUR CALL, NOT A PASS/FAIL - and an apology owed. You said 'discuss when you get to it so I can sign off on the icon and the concept'. It got built without you; this is us bringing it back. Open the Light Table toolbar. Two changes: (1) Styles has moved INSIDE Faces, so it reads Faces > Blur / Markers / Styles, and a style variant sits one level deeper again. (2) There is a NEW top-level heading called 'EDIT' carrying a PENCIL icon, holding Remove someone + Create a focus - the two tools that actually alter the photo's pixels and go on the undo stack, as opposed to Faces which only changes how faces are portrayed. The name 'Edit' and the pencil glyph were both picked for you, from a TBD list that also had Retouch and Alter, and a wand glyph. Tell us: does 'Edit' read right for 'edits that change the actual photo', and is a pencil the glyph you want? If not, name what you want and we change it. [AF27]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1864,7 +1870,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4a92060e",
+      "tip": "795955a0",
       "deviceBuild": null
     }
   ],
