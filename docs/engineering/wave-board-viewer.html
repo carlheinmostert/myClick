@@ -1781,8 +1781,8 @@
             {
               "id": "AF-T23",
               "text": "Zoom the Stream OUT until your WHOLE stream fits on screen. The strip shows NO white treatment at all and the full heatmap is visible - the way a scrollbar disappears when there is nothing to scroll. (Without this the strip would go 100% white and destroy the heatmap exactly when you want to scan it.) [AF70]",
-              "status": "Pending",
-              "notes": "build 1893"
+              "status": "Fail",
+              "notes": "build 1893 - MY DEFAULT WAS WRONG. I chose 'everything in view = no treatment' on the native-scrollbar convention. Carl (screenshot, fully zoomed out): 'The gutter on the left is completely red. Everything is love, but they all really should be white because we have zoomed out that far, so it breaks at the edge there.' The correct rule is the LITERAL one: every mark in view is white, so all-in-view = ALL WHITE. The scrollbar analogy was mine, not his - the strip answers 'which photos are you looking at', and when the answer is 'all of them' it should say so."
             },
             {
               "id": "AF-T24",
@@ -1940,7 +1940,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ca90c79c",
+      "tip": "865732a6",
       "deviceBuild": null
     }
   ],
