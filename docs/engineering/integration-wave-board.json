@@ -1675,6 +1675,11 @@
               "id": "AJ-T8",
               "text": "Take a photo with a new Click active and develop it. Capture, recognition and develop behave exactly as before this wave. [#812 #813]",
               "status": "Pending"
+            },
+            {
+              "id": "AJ-T9",
+              "text": "BENCH, BLOCKS SHIP. On the labelled bench a genuine fresh sample of an enrolled child clears the 0.55 verification threshold while a different child, especially a sibling, stays under it. PASS is a clean gap, precision favoured over recall. Then tune the constant. [#814]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1706,7 +1711,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b331190b",
+      "tip": "d9b18b18",
       "deviceBuild": null
     }
   ],
