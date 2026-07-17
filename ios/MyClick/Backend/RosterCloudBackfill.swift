@@ -157,7 +157,7 @@ final class RosterCloudBackfill {
          writer: EnrolmentWriting = Backend.enrolmentWriter,
          modelVersion: String = Backend.embedderModelVersion,
          reason: @escaping (Error) -> String = {
-             AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning)
+             AuthDiagnostics.userFacingMessage(for: $0, context: .rosterBackfill)
          }) {
         self.roster = roster
         self.writer = writer
