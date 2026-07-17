@@ -1670,6 +1670,11 @@
               "id": "AJ-T7",
               "text": "Delete a Click you just made. It deletes cleanly with no error. This is the cascade the purpose-set immutability guard must not block. [#812]",
               "status": "Pending"
+            },
+            {
+              "id": "AJ-T8",
+              "text": "Take a photo with a new Click active and develop it. Capture, recognition and develop behave exactly as before this wave. [#812 #813]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1701,7 +1706,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "083cbf2d",
+      "tip": "b331190b",
       "deviceBuild": null
     }
   ],
