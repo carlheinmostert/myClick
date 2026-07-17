@@ -1671,8 +1671,8 @@
             {
               "id": "AF-T36",
               "text": "Two halves, both yours. FIRST: publish a photo of your own, then turn the Unseen filter on - YOUR OWN just-published photo now appears there. It did not before; Unseen only ever counted what other people sent you. TRAP CHECK: your app-icon badge must NOT tick up for your own publish - it appears under the filter but must never badge you. SECOND, the sticky half: with Unseen still on, look at one of the photos long enough that it counts as seen. It must STAY PUT - it must not vanish out from under you while you are working through the list. Now pull down to refresh: NOW it drops out. PASS = the filter is a stable inbox you can work through, not a list that dissolves as you read it. [AF5][AF17]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Fail",
+              "notes": "Carl, build 1907, device. Repro (his real-use order): switch Stream filter to Unseen FIRST, then publish a photo, return to Stream. 'I briefly see that picture loading and then disappearing. It immediately gets filtered out as a seen picture. It's not sticky. I couldn't do the second half.' So AF17 half (own photo enters Unseen) WORKS - it appears - but the AF5 sticky half FAILS: the photo is marked seen the instant it renders and self-filters before he can dwell on it. Badge trap (must not tick for own publish) UNTESTED - it dropped out before that could be checked."
             },
             {
               "id": "AF-T37",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d2e50ef1",
+      "tip": "66d93cb1",
       "deviceBuild": null
     }
   ],
