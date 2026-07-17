@@ -1565,6 +1565,11 @@
               "text": "THE FALSIFIER (ten-second check, high leverage). In the Stream grid, look at a VIDEO and a LIVE PHOTO. PASS = they lay out 1:1 SQUARE (AF64's analysis predicts this, because displayAspect rides the same missing display-cache record as the heart). FAIL = they lay out at their true aspect — which means AF64's analysis has a hole and MUST NOT be built on. [AF64]",
               "status": "Pass",
               "notes": "build 1851 - videos + Live Photos lay out 1:1 SQUARE. AF64 premise CONFIRMED: the display-cache record is genuinely absent for non-image media, so displayAspect falls back to square. Analysis is not holed; safe to build AF64 on."
+            },
+            {
+              "id": "AF-T19",
+              "text": "Launch the Light Table glaze tuner on the simulator. You will see the real Light Table with a photo on the table, the STREAMS panel at the bottom with its Click pills, and two sliders across the top: Fuzz and Darken. Tap the toolbar open the way you would on the phone - the STREAMS panel goes out of focus behind it, the same glaze you saw in build 1851. Now drag the sliders while the toolbar stays open: the panel updates live under your finger, nothing rebuilds, and opening the sliders does not snap the toolbar shut. PASS = you find a pair where you can still tell there is a panel down there (you see its top edge, the shape of the pills, the rain behind them) but you cannot read a single word on it - then you give us the two numbers and we bake them in. Expect to pull Darken most of the way down: the panel's background is already black (RGB 7,8,9), so darkening buys nothing and only dims the pills and the top edge - the very things that make it read as a panel. Fuzz is what kills the words. Your eye decides, not that reasoning. [AF69]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1716,7 +1721,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9ec64ee5",
+      "tip": "719ba586",
       "deviceBuild": null
     }
   ],
