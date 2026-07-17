@@ -428,13 +428,23 @@ enum TimelineSpineGeometry {
 // MARK: - SpineHandleTuning — the scrubber handle's five feel values, live-tunable on glass (AF71)
 
 /// The handle's five feel values — how WIDE, how SOLID (`fill`), how heavy the RIM, how strong the GLOSS, and
-/// how dark the SHADOW — held in one shared observable so the `-StreamSpineHandleRepro` rig can move them with
-/// on-screen sliders while the REAL spine renders. AF71's remaining question is TASTE, not mechanism: Carl has
-/// settled the DIRECTION of every one of these ("more handle-like", "not as transparent", "a bit more glazed")
-/// but not the AMOUNT. Feel values never get the build → iPhone → guess loop; they get a variant flipper.
+/// how dark the SHADOW — held in one shared observable so on-screen sliders can move them while the REAL spine
+/// renders. AF71's remaining question is TASTE, not mechanism: Carl has settled the DIRECTION of every one of
+/// these ("more handle-like", "not as transparent", "a bit more glazed") but not the AMOUNT. Feel values never
+/// get the build → iPhone → guess loop; they get a variant flipper.
 ///
-/// THE DEFAULTS ARE THE SHIPPED VALUES. Production reads this object and never mutates it, so the spine renders
-/// bit-identically to the constants these replaced until a slider actually moves.
+/// TWO SURFACES MOVE THESE, and the second one is the one that gets used (AF80):
+///   * Settings > Developer > Feel — on the REAL app, on the REAL Stream, reachable on a signed-in device.
+///     Persisted via `AppSettings.spineHandleWidth` / `.spineHandleFill` / `.spineHandleRim` /
+///     `.spineHandleGloss` / `.spineHandleShadow`, which seed this object at launch and write through on every
+///     slider move. THIS is the reachable one.
+///   * The `-StreamSpineHandleRepro` rig (AF71) — a sim rig. The sim cannot sign in (AF75), so Carl has never
+///     touched these five sliders. Kept, but redundant; see AF80's report.
+///
+/// THE DEFAULTS ARE THE SHIPPED VALUES — the `default*` statics, the single home for all five numbers.
+/// Production never mutates this object EXCEPT through `AppSettings`'s seed + write-through, and that seed is
+/// the default itself until a slider actually moves, so the spine renders bit-identically to the constants these
+/// replaced on any install where Carl has not tuned it.
 ///
 /// AN OBSERVABLE, DELIBERATELY — the same reasoning `GlazeTuning` (AF69) records, and it applies harder here:
 /// `TimelineSpine.body` and `StreamView.body` both sit ON the type-checker's expression budget, so threading
@@ -443,19 +453,34 @@ enum TimelineSpineGeometry {
 final class SpineHandleTuning: ObservableObject {
     static let shared = SpineHandleTuning()
 
-    /// How WIDE the thumb is. The shipped value: 38, down from 42 (AF71). This is what "overhang" meant — the
+    // THE DEFAULTS LIVE HERE, ONCE — read by the `@Published` seeds below, by `AppSettings`'s persisted
+    // override, by the Settings > Developer > Feel resets and their labels, and by the AF71 rig's header. Never
+    // restate one of these literals; derive it. See the AF73 note on `GlazeTuning`.
+
+    /// How WIDE the thumb is. THE SHIPPED VALUE: 38, down from 42 (AF71). This is what "overhang" meant — the
     /// gutter is `Metrics.spineWidth` (46) and the spine `.clipped()`s anything past its bounds, so a 42pt thumb
     /// left 2pt a side and the old white glow was ~75% clipped away. 38 leaves the dark shadow 4pt a side to
     /// read INSIDE the clip. Carl declined widening the gutter, so the thumb gives up the room instead.
-    @Published var width: CGFloat = 38
-    /// How SOLID the interior is — white's opacity at rest. The shipped value.
-    @Published var fill: Double = 0.22
-    /// How heavy the RIM is, in points of `Palette.lit` stroke. The shipped value.
-    @Published var rim: CGFloat = 1.5
-    /// How strong the GLOSS is — the specular face's white at the top edge. The shipped value.
-    @Published var gloss: Double = 0.22
-    /// How dark the SHADOW is — black's opacity in the outer shadow. The shipped value.
-    @Published var shadow: Double = 0.55
+    static let defaultWidth: CGFloat = 38
+    /// How SOLID the interior is — white's opacity at rest. THE SHIPPED VALUE.
+    static let defaultFill: Double = 0.22
+    /// How heavy the RIM is, in points of `Palette.lit` stroke. THE SHIPPED VALUE.
+    static let defaultRim: CGFloat = 1.5
+    /// How strong the GLOSS is — the specular face's white at the top edge. THE SHIPPED VALUE.
+    static let defaultGloss: Double = 0.22
+    /// How dark the SHADOW is — black's opacity in the outer shadow. THE SHIPPED VALUE.
+    static let defaultShadow: Double = 0.55
+
+    /// The LIVE width — starts at `defaultWidth`, moved by Settings > Developer > Feel or the AF71 rig.
+    @Published var width: CGFloat = SpineHandleTuning.defaultWidth
+    /// The LIVE fill — starts at `defaultFill`, moved by Settings > Developer > Feel or the AF71 rig.
+    @Published var fill: Double = SpineHandleTuning.defaultFill
+    /// The LIVE rim — starts at `defaultRim`, moved by Settings > Developer > Feel or the AF71 rig.
+    @Published var rim: CGFloat = SpineHandleTuning.defaultRim
+    /// The LIVE gloss — starts at `defaultGloss`, moved by Settings > Developer > Feel or the AF71 rig.
+    @Published var gloss: Double = SpineHandleTuning.defaultGloss
+    /// The LIVE shadow — starts at `defaultShadow`, moved by Settings > Developer > Feel or the AF71 rig.
+    @Published var shadow: Double = SpineHandleTuning.defaultShadow
 
     private init() {}
 }

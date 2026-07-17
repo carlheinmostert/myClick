@@ -181,11 +181,11 @@ enum StreamZoomScale {
     ///
     /// RESPONSIVENESS + LIVE SLIDER (2026-07-14): the gain is now `cumulativeGain` (default 4.0) rather than the
     /// old hard-wired ~1.0 taper, so the live grid pinch responds proportionally more per unit of finger travel (it
-    /// was under-responsive) AND the Developer "Stream zoom gain" slider — which writes `cumulativeGain` — actually
-    /// moves the live feel. Previously that slider only touched the (unused) cumulative path while the live grid ran
-    /// this function's fixed gain: a silent disconnect. The soft cap scales WITH the gain (`0.16 * gain`, = 0.64 at
-    /// the 4.0 default) so a snappier slider setting raises the per-tick ceiling proportionally while a runaway tick
-    /// is still tanh-damped.
+    /// was under-responsive) AND the Developer > Feel "Stream zoom gain" slider — which writes `cumulativeGain` —
+    /// actually moves the live feel. Previously that slider only touched the (unused) cumulative path while the
+    /// live grid ran this function's fixed gain: a silent disconnect. The soft cap scales WITH the gain
+    /// (`0.16 * gain`, = 0.64 at the 4.0 default) so a snappier slider setting raises the per-tick ceiling
+    /// proportionally while a runaway tick is still tanh-damped.
     static func tunedPinchFactor(_ factor: CGFloat) -> CGFloat {
         guard factor > 0 else { return 1 }
         let raw = log2(factor)
@@ -206,9 +206,10 @@ enum StreamZoomScale {
     /// snappier (fewer mm per column stop), lower = calmer (wider stops). It now drives BOTH pinch paths off the
     /// SAME dial: the LIVE grid pinch (the incremental `tunedPinchFactor` → `applyPinch` the Coordinator runs every
     /// tick) and the cumulative `tunedCumulativePinchFactor`. Default 4.0 — Carl's on-glass pick (2026-07-15,
-    /// tuned live from the earlier 2.0, which was still under-responsive). Live-tunable from Settings > Developer
-    /// (the "Stream zoom gain" slider writes straight through `AppSettings.streamZoomGain`, which sets this on
-    /// every change), so the slider now moves the ACTUAL live feel with no rebuild AND tunes from this default.
+    /// tuned live from the earlier 2.0, which was still under-responsive). Live-tunable from
+    /// Settings > Developer > Feel (the "Stream zoom gain" slider writes straight through
+    /// `AppSettings.streamZoomGain`, which sets this on every change), so the slider now moves the ACTUAL live
+    /// feel with no rebuild AND tunes from this default.
     ///
     /// MUTABLE SHARED STATE — this line used to claim "unit tests pin their own gain explicitly so a device-tuned
     /// value can never skew them". That was never true, and it is a trap: this is a `static var`, the suite runs in
@@ -217,7 +218,12 @@ enum StreamZoomScale {
     /// PRE-2026-07-15 default, not this one — so it does not restore this value either. Every other test that drives
     /// a pinch path just reads whatever is ambient. A test that depends on the feel must pin the gain itself; one
     /// that does not should be written so the gain cannot change its outcome.
-    static var cumulativeGain: CGFloat = 4.0
+    /// DERIVED, not restated: this seed used to be a second literal `4.0` alongside
+    /// `AppSettings.defaultStreamZoomGain`, i.e. a second home for one number — the same drift that had the
+    /// gain's reset button announcing 2.0 while resetting to 4.0 (AF73). `AppSettings.init` overwrites this at
+    /// launch anyway, so the seed only matters before that (and to tests that never build an `AppSettings`) —
+    /// which is exactly when a silently-diverged copy would be hardest to spot.
+    static var cumulativeGain: CGFloat = CGFloat(AppSettings.defaultStreamZoomGain)
 
     /// Cumulative grid-pinch feel curve. Work in log space so spread and pinch are symmetric; the gain maps
     /// finger-distance ratio to scale ratio with no per-frame cap (the cap made hot-device dropped frames feel

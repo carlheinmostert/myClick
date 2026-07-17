@@ -307,4 +307,113 @@ final class AppSettingsTests: XCTestCase {
         let b = AppSettings(defaults: d)
         XCTAssertTrue(b.micEnabled)
     }
+
+    // MARK: - Feel values (AF80) — Settings > Developer > Feel
+    //
+    // These write through to PROCESS-GLOBAL tuning singletons, so every test here restores them afterwards:
+    // a leaked 12.0 blur would be invisible here and confusing three test files away.
+
+    private func restoreFeelDefaults() {
+        GlazeTuning.shared.blur = GlazeTuning.defaultBlur
+        GlazeTuning.shared.dim = GlazeTuning.defaultDim
+        SpineHandleTuning.shared.width = SpineHandleTuning.defaultWidth
+        SpineHandleTuning.shared.fill = SpineHandleTuning.defaultFill
+        SpineHandleTuning.shared.rim = SpineHandleTuning.defaultRim
+        SpineHandleTuning.shared.gloss = SpineHandleTuning.defaultGloss
+        SpineHandleTuning.shared.shadow = SpineHandleTuning.defaultShadow
+    }
+
+    /// A fresh install renders the SHIPPED values. This is the whole safety claim of AF80: exposing the dials
+    /// changed no default, so an untuned install is bit-identical to before.
+    func test_feelValuesDefaultToTheShippedConstants() {
+        defer { restoreFeelDefaults() }
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.glazeBlur, Double(GlazeTuning.defaultBlur))
+        XCTAssertEqual(s.glazeDim, GlazeTuning.defaultDim)
+        XCTAssertEqual(s.spineHandleWidth, Double(SpineHandleTuning.defaultWidth))
+        XCTAssertEqual(s.spineHandleFill, SpineHandleTuning.defaultFill)
+        XCTAssertEqual(s.spineHandleRim, Double(SpineHandleTuning.defaultRim))
+        XCTAssertEqual(s.spineHandleGloss, SpineHandleTuning.defaultGloss)
+        XCTAssertEqual(s.spineHandleShadow, SpineHandleTuning.defaultShadow)
+    }
+
+    /// The point of persisting rather than holding rig state: a feel value's real question is "can I live with
+    /// it?", which a force-quit must not erase.
+    func test_feelValuesPersistAcrossInstances() {
+        defer { restoreFeelDefaults() }
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.glazeBlur = 7.5
+        a.glazeDim = 0.33
+        a.spineHandleWidth = 42
+        a.spineHandleFill = 0.44
+        a.spineHandleRim = 2.5
+        a.spineHandleGloss = 0.66
+        a.spineHandleShadow = 0.77
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.glazeBlur, 7.5)
+        XCTAssertEqual(b.glazeDim, 0.33)
+        XCTAssertEqual(b.spineHandleWidth, 42)
+        XCTAssertEqual(b.spineHandleFill, 0.44)
+        XCTAssertEqual(b.spineHandleRim, 2.5)
+        XCTAssertEqual(b.spineHandleGloss, 0.66)
+        XCTAssertEqual(b.spineHandleShadow, 0.77)
+    }
+
+    /// Moving a slider must reach the LIVE render with no re-open — the observables are what the real
+    /// `PublishBandRack` / `ScrubberHandle` draw from.
+    func test_feelValuesWriteThroughToTheLiveObservables() {
+        defer { restoreFeelDefaults() }
+        let s = AppSettings(defaults: suite())
+        s.glazeBlur = 11
+        s.glazeDim = 0.5
+        s.spineHandleWidth = 30
+        s.spineHandleFill = 0.6
+        s.spineHandleRim = 3
+        s.spineHandleGloss = 0.7
+        s.spineHandleShadow = 0.8
+        XCTAssertEqual(GlazeTuning.shared.blur, 11)
+        XCTAssertEqual(GlazeTuning.shared.dim, 0.5)
+        XCTAssertEqual(SpineHandleTuning.shared.width, 30)
+        XCTAssertEqual(SpineHandleTuning.shared.fill, 0.6)
+        XCTAssertEqual(SpineHandleTuning.shared.rim, 3)
+        XCTAssertEqual(SpineHandleTuning.shared.gloss, 0.7)
+        XCTAssertEqual(SpineHandleTuning.shared.shadow, 0.8)
+    }
+
+    /// A tuned value must survive the relaunch it was persisted for: `init` seeds the live observables, because
+    /// `didSet` does not fire during init.
+    func test_feelValuesSeedTheLiveObservablesOnInit() {
+        defer { restoreFeelDefaults() }
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.glazeBlur = 9
+        a.spineHandleWidth = 24
+        restoreFeelDefaults()   // simulate a fresh process: the singletons start at their in-code defaults
+        _ = AppSettings(defaults: d)
+        XCTAssertEqual(GlazeTuning.shared.blur, 9)
+        XCTAssertEqual(SpineHandleTuning.shared.width, 24)
+    }
+
+    /// The missing-key trap: `UserDefaults.double(forKey:)` returns 0.0 for an absent key, which for these
+    /// dials is a live value (a 0 handle width is an invisible scrubber). Absence must read as the default.
+    func test_feelValuesTreatAnAbsentKeyAsDefaultNotZero() {
+        defer { restoreFeelDefaults() }
+        let s = AppSettings(defaults: suite())
+        XCTAssertNotEqual(s.spineHandleWidth, 0)
+        XCTAssertNotEqual(s.glazeBlur, 0)
+        XCTAssertEqual(SpineHandleTuning.shared.width, SpineHandleTuning.defaultWidth)
+    }
+
+    /// A real stored ZERO is not absence and must round-trip — the flip side of the trap above. Dim, gloss and
+    /// shadow all have 0 as a legitimate, reachable slider position.
+    func test_feelValueOfZeroRoundTripsRatherThanRereadingAsDefault() {
+        defer { restoreFeelDefaults() }
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.glazeDim = 0
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.glazeDim, 0)
+        XCTAssertEqual(GlazeTuning.shared.dim, 0)
+    }
 }

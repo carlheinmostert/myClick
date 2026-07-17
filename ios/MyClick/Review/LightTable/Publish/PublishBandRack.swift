@@ -22,12 +22,22 @@ import SwiftUI
 
 // MARK: - GlazeTuning — the STREAMS glaze's two feel values, live-tunable on glass (AF69)
 
-/// The glaze's two feel values — how FUZZY (`blur`) and how DARK (`dim`) — held in one shared observable so the
-/// `-LightTableGlazeRepro` rig can move them with on-screen sliders while the REAL band renders. Feel values are
-/// never allowed the build → iPhone → guess loop; they get a variant flipper.
+/// The glaze's two feel values — how FUZZY (`blur`) and how DARK (`dim`) — held in one shared observable so
+/// on-screen sliders can move them while the REAL band renders. Feel values are never allowed the
+/// build → iPhone → guess loop; they get a variant flipper.
 ///
-/// THE DEFAULTS ARE THE SHIPPED VALUES. Production reads this object and never mutates it, so the band renders
-/// bit-identically to the constants these replaced until a slider actually moves.
+/// TWO SURFACES MOVE THESE, and the second one is the one that gets used (AF80):
+///   * Settings > Developer > Feel — on the REAL app, on the REAL Light Table, reachable on a signed-in device.
+///     Persisted via `AppSettings.glazeBlur` / `.glazeDim`, which seed this object at launch and write through
+///     on every slider move. THIS is the reachable one.
+///   * The `-LightTableGlazeRepro` rig (AF69) — a sim rig. It renders the real band, but the sim cannot sign in
+///     (AF75), so Carl never reached it and the value it exists to settle got two build-and-guess cycles
+///     instead. Kept, but redundant; see AF80's report.
+///
+/// THE DEFAULTS ARE THE SHIPPED VALUES — `defaultBlur` / `defaultDim`, the single home for both numbers.
+/// Production never mutates this object EXCEPT through `AppSettings`'s seed + write-through, and that seed is
+/// the default itself until a slider actually moves, so the band renders bit-identically to the constants these
+/// replaced on any install where Carl has not tuned it.
 ///
 /// AN OBSERVABLE, DELIBERATELY — not init params, not `@Environment`:
 ///   * INIT PARAMS would thread `LightTableView` → `PublishBandRackMount` → `PublishBandRack`, because the
@@ -41,7 +51,13 @@ import SwiftUI
 final class GlazeTuning: ObservableObject {
     static let shared = GlazeTuning()
 
-    /// How FUZZY — the Gaussian radius the band content recedes behind. The shipped value.
+    // THE DEFAULTS LIVE HERE, ONCE. Every other mention of these numbers — the `@Published` seeds below,
+    // `AppSettings`'s persisted override, the Settings > Developer > Feel reset buttons and their labels, the
+    // AF69 rig's header — READS these statics rather than restating the literal. A restated constant is how
+    // "Reset to default (2.0)" ended up resetting to 4.0 (AF73): the label was typed, the constant moved, and
+    // nothing connected them. Deriving costs one static and makes that drift structurally impossible.
+
+    /// How FUZZY — the Gaussian radius the band content recedes behind. THE SHIPPED VALUE.
     ///
     /// 5.0, down from 8 (Carl, build 1897: "it's better, but it's still too illegible. I definitely can't see
     /// any rain moving or movement on it, for sure, so a little bit less would be good"). MOTION is the first
@@ -51,8 +67,8 @@ final class GlazeTuning: ObservableObject {
     /// is preserved as UNREADABLE because the pills set 10-12pt — a radius of ~4+ already destroys glyph
     /// structure, while streak motion survives to roughly half that again. Carl's acceptance is the boundary
     /// between those two facts: "recognise the panel but not read the content".
-    @Published var blur: CGFloat = 5
-    /// How DARK — the black dim's opacity over the band. The shipped value.
+    static let defaultBlur: CGFloat = 5
+    /// How DARK — the black dim's opacity over the band. THE SHIPPED VALUE.
     ///
     /// 0.10, down from 0.50 (Carl, build 1851: "It is too unreadable. I want the element to go out of the focus
     /// to the point where you can still recognise the panel but not read the content"). The dim CANNOT darken the
@@ -60,9 +76,16 @@ final class GlazeTuning: ObservableObject {
     /// and spends 100% of its effect on the only two things that are NOT already black: the pills (`ink`, near
     /// white) and the `hairline` (white@0.14, halved to ~0.07 at 0.5). The hairline is the band's top edge — its
     /// silhouette, and the whole cue that a panel is there at all. So dim is near-pure downside against Carl's
-    /// acceptance, and `blur` stays at 8 because blur is what actually destroys 10-12pt text while preserving the
-    /// gross luminance shape a panel reads by.
-    @Published var dim: Double = 0.10
+    /// acceptance, and `blur` carries the load instead because blur is what actually destroys 10-12pt text while
+    /// preserving the gross luminance shape a panel reads by.
+    static let defaultDim: Double = 0.10
+
+    /// The LIVE fuzziness — starts at `defaultBlur`, moved by Settings > Developer > Feel (persisted via
+    /// `AppSettings.glazeBlur`) or the AF69 rig's slider.
+    @Published var blur: CGFloat = GlazeTuning.defaultBlur
+    /// The LIVE dim — starts at `defaultDim`, moved by Settings > Developer > Feel (persisted via
+    /// `AppSettings.glazeDim`) or the AF69 rig's slider.
+    @Published var dim: Double = GlazeTuning.defaultDim
     /// RIG ONLY — pin the glaze on regardless of the toolbar's state; never set in production. The tuner's
     /// sliders mount ABOVE the table precisely so the toolbar's dismiss scrim can't eat them, but any tap that
     /// does reach the table collapses the open branch and un-glazes the surface being tuned. This is the

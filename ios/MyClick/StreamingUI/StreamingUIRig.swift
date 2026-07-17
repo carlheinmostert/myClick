@@ -733,6 +733,13 @@ struct SpineHandleTunerPanel: View {
 
     @ObservedObject private var tuning = SpineHandleTuning.shared
 
+    /// The five shipped defaults, formatted from the constants themselves so the header cannot go stale.
+    private static var shippedSummary: String {
+        String(format: "%.0f / %.2f / %.1f / %.2f / %.2f",
+               SpineHandleTuning.defaultWidth, SpineHandleTuning.defaultFill, SpineHandleTuning.defaultRim,
+               SpineHandleTuning.defaultGloss, SpineHandleTuning.defaultShadow)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
@@ -777,7 +784,9 @@ struct SpineHandleTunerPanel: View {
                 .font(.system(size: 10, weight: .bold)).tracking(1.2)
                 .foregroundStyle(.white.opacity(0.8))
             Spacer(minLength: 0)
-            Text("38 / .22 / 1.5 / .22 / .55 = shipped")
+            // DERIVED, never typed: a header that restates the defaults as literals is exactly the drift that
+            // made "Reset to default (2.0)" reset to 4.0 (AF73). Move a `default*` static and this line follows.
+            Text("\(Self.shippedSummary) = shipped")
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.white.opacity(0.4))
         }

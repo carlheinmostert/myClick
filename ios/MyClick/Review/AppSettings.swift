@@ -15,6 +15,16 @@ enum CardAdvanceStyle: String, CaseIterable, Identifiable {
 /// App-level settings. UserDefaults-backed and injectable for tests.
 final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
+
+    /// Read a stored `Double`, falling back to `fallback` when the key is ABSENT.
+    ///
+    /// `UserDefaults.double(forKey:)` returns 0.0 for a missing key, which is indistinguishable from a real
+    /// stored zero and is a live value for every dial in here — a 0.0 gain kills the pinch, a 0.0 handle width
+    /// makes the scrubber invisible. The `object(forKey:) == nil` probe is the only honest absence test, so it
+    /// lives in ONE place rather than being re-derived at each seed.
+    private static func seeded(_ defaults: UserDefaults, _ key: String, _ fallback: Double) -> Double {
+        defaults.object(forKey: key) == nil ? fallback : defaults.double(forKey: key)
+    }
     private static let captureDebugKey = "showCaptureDebug"
     private static let shutterLatencyKey = "showShutterLatency"
     private static let cameraDiagnosticKey = "showCameraDiagnostic"
@@ -312,8 +322,85 @@ final class AppSettings: ObservableObject {
     }
 
     /// The default zoom-feel gain — Carl's on-glass pick (2026-07-15): tuned live to 4.0 (snappier than the
-    /// earlier 2.0, which was still under-responsive). The Developer "Stream zoom gain" slider tunes from here.
+    /// earlier 2.0, which was still under-responsive). The Developer > Feel "Stream zoom gain" slider tunes from
+    /// here, and its reset button DERIVES its label from this constant — see `FeelSlider` (AF73).
     static let defaultStreamZoomGain: Double = 4.0
+
+    // MARK: - Feel values (AF80) — the persisted overrides behind Settings > Developer > Feel
+    //
+    // WHY PERSISTED, not in-memory rig state. A feel value's real question is "can I live with it?", and a
+    // slider that resets on every force-quit can only answer "does it look right for the next thirty seconds".
+    // Gain 4.0 got settled because Carl LIVED with it between launches; that is the precedent these copy.
+    //
+    // THE SHAPE MIRRORS `streamZoomGain` EXACTLY: a `Double` here (UserDefaults' native currency), seeded from
+    // the observable's own `default*` constant when the key is absent, writing through to the live shared
+    // observable on every change so the next render reads it with no re-open. The tuning observables' in-code
+    // defaults are untouched, so an install where Carl has never opened Feel renders bit-identically to before.
+    //
+    // NEVER RESTATE A DEFAULT HERE. Each seed reads `GlazeTuning.default*` / `SpineHandleTuning.default*`, the
+    // single home for those numbers. AF73 is what a second home costs.
+
+    /// The STREAMS glaze's blur radius — how FUZZY the Light Table's publish band goes when it recedes.
+    /// Writes through to `GlazeTuning.shared.blur`, which the real `PublishBandRack` renders from.
+    @Published var glazeBlur: Double {
+        didSet {
+            defaults.set(glazeBlur, forKey: Self.glazeBlurKey)
+            GlazeTuning.shared.blur = CGFloat(glazeBlur)
+        }
+    }
+
+    /// The STREAMS glaze's dim opacity — how DARK the band's black wash goes.
+    /// Writes through to `GlazeTuning.shared.dim`.
+    @Published var glazeDim: Double {
+        didSet {
+            defaults.set(glazeDim, forKey: Self.glazeDimKey)
+            GlazeTuning.shared.dim = glazeDim
+        }
+    }
+
+    /// The Stream scrubber handle's WIDTH in points. Writes through to `SpineHandleTuning.shared.width`, which
+    /// the real `ScrubberHandle` renders from. Capped at the 46pt gutter by the slider's range — past that the
+    /// spine's `.clipped()` eats the thumb's edges and the dial would be lying about what it set.
+    @Published var spineHandleWidth: Double {
+        didSet {
+            defaults.set(spineHandleWidth, forKey: Self.spineHandleWidthKey)
+            SpineHandleTuning.shared.width = CGFloat(spineHandleWidth)
+        }
+    }
+
+    /// The Stream scrubber handle's FILL — white's opacity at rest. Writes through to `SpineHandleTuning.shared`.
+    @Published var spineHandleFill: Double {
+        didSet {
+            defaults.set(spineHandleFill, forKey: Self.spineHandleFillKey)
+            SpineHandleTuning.shared.fill = spineHandleFill
+        }
+    }
+
+    /// The Stream scrubber handle's RIM weight in points. Writes through to `SpineHandleTuning.shared`.
+    @Published var spineHandleRim: Double {
+        didSet {
+            defaults.set(spineHandleRim, forKey: Self.spineHandleRimKey)
+            SpineHandleTuning.shared.rim = CGFloat(spineHandleRim)
+        }
+    }
+
+    /// The Stream scrubber handle's GLOSS — the specular face's white at the top edge. Writes through to
+    /// `SpineHandleTuning.shared`.
+    @Published var spineHandleGloss: Double {
+        didSet {
+            defaults.set(spineHandleGloss, forKey: Self.spineHandleGlossKey)
+            SpineHandleTuning.shared.gloss = spineHandleGloss
+        }
+    }
+
+    /// The Stream scrubber handle's SHADOW — black's opacity in the outer shadow. Writes through to
+    /// `SpineHandleTuning.shared`.
+    @Published var spineHandleShadow: Double {
+        didSet {
+            defaults.set(spineHandleShadow, forKey: Self.spineHandleShadowKey)
+            SpineHandleTuning.shared.shadow = spineHandleShadow
+        }
+    }
 
     /// Developer-only: on-screen HUD on the Stream tab showing `streamBeansHidden` and its inputs (E2/E7/E10
     /// third-failure debug). Also logs every flip to os_log (subsystem camera.myclick, category stream-beans).
@@ -349,11 +436,35 @@ final class AppSettings: ObservableObject {
         // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would
         // kill the pinch entirely), so seed explicitly. Push the seeded value onto the live gain too — property
         // observers don't fire during init, and the pinch math reads the static.
-        let seededZoomGain = defaults.object(forKey: Self.streamZoomGainKey) == nil
-            ? Self.defaultStreamZoomGain
-            : defaults.double(forKey: Self.streamZoomGainKey)
+        let seededZoomGain = Self.seeded(defaults, Self.streamZoomGainKey, Self.defaultStreamZoomGain)
         self.streamZoomGain = seededZoomGain
         StreamZoomScale.cumulativeGain = CGFloat(seededZoomGain)
+
+        // The Feel values (AF80) — same seed-then-push shape as the gain above, for the same two reasons: a
+        // missing key reads 0.0 (which would ship an invisible handle and an unblurred glaze), and `didSet`
+        // never fires during init, so the live observables have to be pushed by hand. Each fallback reads the
+        // observable's OWN constant, so there is exactly one home per default.
+        let seededGlazeBlur = Self.seeded(defaults, Self.glazeBlurKey, Double(GlazeTuning.defaultBlur))
+        let seededGlazeDim = Self.seeded(defaults, Self.glazeDimKey, GlazeTuning.defaultDim)
+        let seededHandleWidth = Self.seeded(defaults, Self.spineHandleWidthKey, Double(SpineHandleTuning.defaultWidth))
+        let seededHandleFill = Self.seeded(defaults, Self.spineHandleFillKey, SpineHandleTuning.defaultFill)
+        let seededHandleRim = Self.seeded(defaults, Self.spineHandleRimKey, Double(SpineHandleTuning.defaultRim))
+        let seededHandleGloss = Self.seeded(defaults, Self.spineHandleGlossKey, SpineHandleTuning.defaultGloss)
+        let seededHandleShadow = Self.seeded(defaults, Self.spineHandleShadowKey, SpineHandleTuning.defaultShadow)
+        self.glazeBlur = seededGlazeBlur
+        self.glazeDim = seededGlazeDim
+        self.spineHandleWidth = seededHandleWidth
+        self.spineHandleFill = seededHandleFill
+        self.spineHandleRim = seededHandleRim
+        self.spineHandleGloss = seededHandleGloss
+        self.spineHandleShadow = seededHandleShadow
+        GlazeTuning.shared.blur = CGFloat(seededGlazeBlur)
+        GlazeTuning.shared.dim = seededGlazeDim
+        SpineHandleTuning.shared.width = CGFloat(seededHandleWidth)
+        SpineHandleTuning.shared.fill = seededHandleFill
+        SpineHandleTuning.shared.rim = CGFloat(seededHandleRim)
+        SpineHandleTuning.shared.gloss = seededHandleGloss
+        SpineHandleTuning.shared.shadow = seededHandleShadow
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -584,6 +695,16 @@ final class AppSettings: ObservableObject {
     private static let streamUnseenFilterKey = "stream.unseenFilter"
     private static let streamZoomGainKey = "stream.zoomGain"
     private static let streamBeansDiagnosticKey = "stream.showBeansDiagnostic"
+
+    // The Feel values (AF80). Namespaced `feel.*` — they are on-device taste dials, never a server seam and
+    // never a protocol value.
+    private static let glazeBlurKey = "feel.glazeBlur"
+    private static let glazeDimKey = "feel.glazeDim"
+    private static let spineHandleWidthKey = "feel.spineHandleWidth"
+    private static let spineHandleFillKey = "feel.spineHandleFill"
+    private static let spineHandleRimKey = "feel.spineHandleRim"
+    private static let spineHandleGlossKey = "feel.spineHandleGloss"
+    private static let spineHandleShadowKey = "feel.spineHandleShadow"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
     /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a
