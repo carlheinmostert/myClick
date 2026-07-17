@@ -1497,8 +1497,8 @@
             {
               "id": "AF-T7",
               "text": "Open any toolbar level over the STREAMS band — the band goes properly fuzzy, near unreadable but still visibly there (before: only dimmed) [AF51]",
-              "status": "Partial",
-              "notes": "build 1851 - Carl + screenshot: 'It is too unreadable. I want the element to go out of the focus to the point where you can still recognise the panel but not read the content.' The blur IS a real blur now (AF51's actual claim holds) but the combined glaze is too aggressive - the band reads as an obliterated dark region, not a recognisable panel. NOT verified. Refinement stacked. NOTE: Carl's wording is a SHARPER acceptance than the original 'near unreadable but still visibly there' - retire that phrasing, use his."
+              "status": "Pass",
+              "notes": "Settled by AF-T19 - Carl's own dial landed Blur 2 / Dim 0, meeting his acceptance ('recognise the panel but not read the content'). Took three build-and-guess cycles before the on-device Feel dial existed; the dial settled it in one."
             },
             {
               "id": "AF-T8",
@@ -1768,7 +1768,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3ec53453",
+      "tip": "3afec974",
       "deviceBuild": null
     }
   ],
