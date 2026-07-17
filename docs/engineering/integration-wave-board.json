@@ -1635,7 +1635,13 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-gdpr-popi-wave-1",
-          "tests": [],
+          "tests": [
+            {
+              "id": "AJ-T1",
+              "text": "Open an enrolled person's card. A second dashed Surname field sits beside the name. Type a surname and tap away - it saves silently, no Save button. [#813]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -1665,7 +1671,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0c799be5",
+      "tip": "58099183",
       "deviceBuild": null
     }
   ],
