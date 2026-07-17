@@ -36,6 +36,10 @@ final class AppSettings: ObservableObject {
     /// A NEW key deliberately: the old one's stored value meant "show the readout", not "run the instrument",
     /// so carrying it over would have silently armed the watchdog for anyone who had once wanted the HUD.
     private static let memoryWatchdogKey = "memoryWatchdog"
+    /// Master switch for the DEBUG/MYCLICK_DEVELOPER lens DECISION LEDGER (`LensDecisionLedger`). Ungated (not
+    /// behind `#if MYCLICK_DEVELOPER`) so the ledger's construction-free reader can gate its file writes — its
+    /// records carry typed display names, so it must stay OFF unless a developer explicitly arms it.
+    private static let lensDecisionLedgerKey = "lt.lensDecisionLedger"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
     private static let pillRestsKey = "pillRests"
     private static let beanHandlePositionsKey = "beanHandlePositions"
@@ -312,7 +316,24 @@ final class AppSettings: ObservableObject {
     static func storedLensDecisionOverlay(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: lensDecisionOverlayKey)
     }
+
+    /// Developer-only: the MASTER SWITCH for the lens DECISION LEDGER file (`LensDecisionLedger`), distinct
+    /// from the on-screen overlay above. When OFF (its DEFAULT) the ledger writes NOTHING — no display name
+    /// ever reaches disk. This exists because the ledger's records include typed names and `MYCLICK_DEVELOPER`
+    /// ships in Release (ADR-0047), so the instrument must be armed deliberately, exactly like `memoryWatchdog`.
+    /// Reading it stays construction-free (`storedLensDecisionLedger`) since the ledger holds no `AppSettings`.
+    @Published var lensDecisionLedger: Bool {
+        didSet { defaults.set(lensDecisionLedger, forKey: Self.lensDecisionLedgerKey) }
+    }
     #endif
+
+    /// Construction-free reader for the lens-decision-LEDGER master switch, so `LensDecisionLedger` (which
+    /// holds no `AppSettings`) can gate its file writes — the same idiom as `storedMemoryWatchdog`. Ungated so
+    /// the ledger, compiled under DEBUG || MYCLICK_DEVELOPER, can read it either way. Absent key -> false
+    /// (ledger OFF by default: a diagnostic that records typed names must not run unasked).
+    static func storedLensDecisionLedger(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: lensDecisionLedgerKey)
+    }
 
     // NOTE (2026-07-03): `streamUseCollectionViewGrid` is GONE — the UICollectionView grid IS the Stream and
     // the legacy eager grid + its Developer toggle were retired (a device stuck on a persisted `false` was how
@@ -546,6 +567,8 @@ final class AppSettings: ObservableObject {
         }
         // Absent key -> false (the lens decision overlay is a diagnostic; the default lens stays clean).
         self.lensDecisionOverlay = defaults.bool(forKey: Self.lensDecisionOverlayKey)
+        // Absent key -> false: the lens decision LEDGER (which writes typed names to disk) stays OFF unarmed.
+        self.lensDecisionLedger = defaults.bool(forKey: Self.lensDecisionLedgerKey)
         #endif
         // Absent key -> muted, so a fresh install never seizes the audio channel.
         self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false

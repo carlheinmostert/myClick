@@ -106,6 +106,9 @@ enum StreamDecryptDiagnostic {
         } else {
             try? data.write(to: url, options: .atomic)
         }
+        // ADR-0005 scratch posture: NSFileProtectionComplete + backup exclusion, so this on-device diagnostic
+        // never rides out to iCloud. Best-effort.
+        try? FileProtection.protectExisting(url)
     }
     #endif
 }

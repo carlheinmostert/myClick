@@ -393,7 +393,14 @@ struct SettingsView: View {
                 // SAME pure function the pixels come from. A badge that disagrees with the visible render
                 // means the presented pixels were computed from DIFFERENT inputs than the current ones.
                 Toggle("Lens decision overlay", isOn: $settings.lensDecisionOverlay)
-                devCaption("While viewing a destination lens on the Light Table, badges each face with its live verdict — e.g. \"L: member -> keep\", \"L: no-mem -> obscure\", \"L: id? -> obscure\" — plus the destination's consent-map status. Every lens resolve is also appended to lens-decisions.jsonl in Application Support (dev builds always; this toggle only controls the on-screen badges).")
+                devCaption("While viewing a destination lens on the Light Table, badges each face with its live verdict — e.g. \"L: member -> keep\", \"L: no-mem -> obscure\", \"L: id? -> obscure\" — plus the destination's consent-map status. On-screen only; the on-disk ledger is armed by the separate toggle below.")
+
+                // Lens decision LEDGER (build-1513) — the ON-DISK companion to the overlay. OFF by default:
+                // its records carry typed display names, and MYCLICK_DEVELOPER ships in Release (ADR-0047),
+                // so the writer must be armed deliberately. The file carries the ADR-0005 scratch posture
+                // (complete-protection + backup-excluded) so it never reaches iCloud.
+                Toggle("Lens decision ledger", isOn: $settings.lensDecisionLedger)
+                devCaption("When ON, every lens resolve is appended to lens-decisions.jsonl in Application Support (opaque ids, typed names, keep/obscure verdicts) for a devicectl pull. OFF by default — no name ever reaches disk unless you arm it. The file is complete-protection + excluded from iCloud backup.")
 
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being

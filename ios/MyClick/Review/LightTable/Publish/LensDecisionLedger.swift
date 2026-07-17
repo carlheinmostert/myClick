@@ -36,6 +36,15 @@ import Foundation
 /// Records carry opaque UUIDs, display names the user already typed on this device, booleans, and hashes —
 /// NEVER image bytes, embeddings, or any biometric. Best-effort: any IO error is swallowed (a diagnostic
 /// must never alter the flow it observes), and all IO runs on a serial background queue.
+///
+/// ## Off by default (the names gate)
+///
+/// The Settings > Developer flag `MYCLICK_DEVELOPER` ships ON in Release (ADR-0047), so this whole type
+/// ships. Because its records include DISPLAY NAMES the user typed, the `shared` ledger is additionally
+/// gated behind the Settings > Developer "Lens decision ledger" toggle (`AppSettings.storedLensDecisionLedger`,
+/// DEFAULT OFF) — it writes NOTHING until a developer explicitly arms it, mirroring the memory-watchdog
+/// off-switch. When it does write, the file carries the ADR-0005 scratch posture (`NSFileProtectionComplete`
+/// + backup exclusion via `FileProtection.protectExisting`), so it can never ride out to iCloud.
 final class LensDecisionLedger {
 
     /// The relative on-device path of the ledger file, under Application Support. Public so the pull
@@ -44,7 +53,9 @@ final class LensDecisionLedger {
 
     #if DEBUG || MYCLICK_DEVELOPER
 
-    static let shared = LensDecisionLedger()
+    /// The process ledger the engine writes to. Armed only when the Settings > Developer "Lens decision
+    /// ledger" toggle is ON (default OFF) — a diagnostic that records typed display names must not run unasked.
+    static let shared = LensDecisionLedger(isEnabled: { AppSettings.storedLensDecisionLedger() })
 
     /// One per-face decision record inside a resolve event — the ledger's projection of
     /// `DestinationRender.FaceVerdict` plus the display name (Carl's own device diagnostic; ids/names only).
@@ -97,8 +108,13 @@ final class LensDecisionLedger {
     private var lineCount: Int?
     private var nextSeq = Int.random(in: 1_000...9_999) // per-launch base so seqs don't collide across runs
 
-    init(directory: URL? = nil, capacity: Int = 500) {
+    /// The arming gate, evaluated per record. `shared` wires this to the Settings toggle; the default `{ true }`
+    /// keeps directly-constructed test ledgers writing unconditionally (they inject their own temp directory).
+    private let isEnabled: () -> Bool
+
+    init(directory: URL? = nil, capacity: Int = 500, isEnabled: @escaping () -> Bool = { true }) {
         self.capacity = max(10, capacity)
+        self.isEnabled = isEnabled
         let dir = directory
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         self.fileURL = dir?.appendingPathComponent(Self.relativePath, isDirectory: false)
@@ -112,6 +128,10 @@ final class LensDecisionLedger {
     func recordResolve(key: DestinationLensEngine.Key, faces: [FaceRecord],
                        distribute: [PersonID: Bool], distributeSource: String,
                        cacheState: String) -> Int {
+        // The names gate: with the "Lens decision ledger" toggle OFF (its default) nothing is recorded — no
+        // display name ever reaches disk. Return the seq base unincremented; the matching `recordComplete`
+        // short-circuits on the same gate, so the unused seq is harmless.
+        guard isEnabled() else { return nextSeq }
         let seq = nextSeq
         nextSeq += 1
         let verdicts = DestinationRender.verdicts(faces: faces, distributeByPerson: distribute)
@@ -134,6 +154,7 @@ final class LensDecisionLedger {
 
     /// Record the completion of the async resolve started under `seq`.
     func recordComplete(seq: Int, duration: TimeInterval, ok: Bool, superseded: Bool) {
+        guard isEnabled() else { return }
         append(CompleteEvent(seq: seq, ts: Self.timestamp(),
                              ms: Int((duration * 1000).rounded()), ok: ok, superseded: superseded))
     }
@@ -175,6 +196,10 @@ final class LensDecisionLedger {
             if let count = lineCount, count > capacity + capacity / 5 {
                 rotate(url: url)
             }
+            // ADR-0005 scratch posture: whether this was an append, a first-write, or a rotation rewrite, the
+            // file now exists — stamp it complete-protection + backup-excluded so display names never sync to
+            // iCloud. Best-effort (a diagnostic must not alter the flow it observes); idempotent per call.
+            try? FileProtection.protectExisting(url)
         }
     }
 

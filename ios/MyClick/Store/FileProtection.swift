@@ -28,4 +28,26 @@ enum FileProtection {
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
     }
+
+    /// Apply the same at-rest posture — `NSFileProtectionComplete` + iCloud/iTunes backup exclusion — to a
+    /// file that ALREADY EXISTS on disk (`writeProtected` gives a FRESH file both properties in one atomic
+    /// write; this retrofits an existing one).
+    ///
+    /// It exists for the append-mode writers that cannot route every write through `writeProtected`: the
+    /// on-device diagnostic ledgers (`LensDecisionLedger`, `ShareDiagnostic`, `StreamScrollPerfProbe`,
+    /// `StreamDecryptDiagnostic`) create their file with `FileHandle`/append and grow it in place, and the
+    /// memory / capture probes rewrite a small JSON atomically (which drops the attributes a prior write set).
+    /// Calling this after the write re-establishes the posture so those diagnostics never ride out to iCloud.
+    ///
+    /// Idempotent — safe to call on every append. Throws on any attribute-set failure (a diagnostic caller
+    /// that must stay best-effort wraps it in `try?`; a load-bearing store lets it propagate). The file must
+    /// exist; call after the bytes have landed.
+    static func protectExisting(_ url: URL) throws {
+        var url = url
+        try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
 }

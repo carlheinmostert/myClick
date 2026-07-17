@@ -7,10 +7,13 @@ import CoreGraphics
 @MainActor
 final class LensDecisionLedgerTests: XCTestCase {
 
-    private func tempLedger(capacity: Int = 500) -> LensDecisionLedger {
-        let dir = FileManager.default.temporaryDirectory
+    private func tempDir() -> URL {
+        FileManager.default.temporaryDirectory
             .appendingPathComponent("lens-ledger-tests-\(UUID().uuidString)", isDirectory: true)
-        return LensDecisionLedger(directory: dir, capacity: capacity)
+    }
+
+    private func tempLedger(capacity: Int = 500) -> LensDecisionLedger {
+        LensDecisionLedger(directory: tempDir(), capacity: capacity)
     }
 
     private func image() -> CGImage {
@@ -91,6 +94,46 @@ final class LensDecisionLedgerTests: XCTestCase {
         XCTAssertLessThanOrEqual(lines.count, 60, "bounded: capacity + slack, never unbounded growth")
         // The newest record always survives rotation.
         XCTAssertEqual(json(lines[lines.count - 1])["seq"] as? Int, 199)
+    }
+
+    // MARK: On-disk privacy posture (ADR-0005 scratch) + the off-by-default names gate
+
+    /// The ledger file — which carries typed display names — must land with the ADR-0005 scratch posture:
+    /// excluded from iCloud/iTunes backup, and (on a device) `NSFileProtectionComplete`. The simulator does
+    /// not enforce data protection, so the protection-class assertion is conditional; backup exclusion is the
+    /// property that actually stops the leak and it is asserted unconditionally.
+    func test_ledgerFile_carriesScratchPosture() {
+        let dir = tempDir()
+        let ledger = LensDecisionLedger(directory: dir, capacity: 500)   // default isEnabled == { true }
+        ledger.recordComplete(seq: 1, duration: 0, ok: true, superseded: false)
+        _ = ledger.snapshotLines()   // sync barrier over the IO queue: the append + posture write have run
+
+        let url = dir.appendingPathComponent(LensDecisionLedger.relativePath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        let backup = try? url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(backup?.isExcludedFromBackup, true, "ledger must be excluded from iCloud backup")
+        if let prot = try? FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey]
+            as? FileProtectionType {
+            XCTAssertEqual(prot, .complete, "when the platform reports protection, it must be complete")
+        }
+    }
+
+    /// With the master switch OFF (the default), the names ledger writes NOTHING — no file, no line, no
+    /// display name on disk. This is the gate that closes the production leak.
+    func test_disabledLedger_writesNothingToDisk() {
+        let dir = tempDir()
+        let ledger = LensDecisionLedger(directory: dir, capacity: 500, isEnabled: { false })
+        let lauren = UUID()
+        let faces = [face(name: "Lauren", personID: lauren)]
+        let key = DestinationLensEngine.Key(photoID: UUID(), destinationID: UUID(), style: .mosaic(.square),
+                                            faces: faces, distribute: [lauren: true], reviewed: image())
+        _ = ledger.recordResolve(key: key, faces: faces, distribute: [lauren: true],
+                                 distributeSource: "cached(1)", cacheState: "miss")
+        ledger.recordComplete(seq: 1, duration: 0.1, ok: true, superseded: false)
+
+        XCTAssertEqual(ledger.snapshotLines(), [], "disabled ledger records nothing")
+        let url = dir.appendingPathComponent(LensDecisionLedger.relativePath)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "disabled ledger writes no file")
     }
 
     // MARK: Engine hooks

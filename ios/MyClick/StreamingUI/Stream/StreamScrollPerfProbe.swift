@@ -105,6 +105,9 @@ final class StreamScrollPerfProbe {
         } else {
             try? stamped.data(using: .utf8)?.write(to: url)
         }
+        // ADR-0005 scratch posture: NSFileProtectionComplete + backup exclusion, so this on-device perf
+        // diagnostic never rides out to iCloud. Best-effort.
+        try? FileProtection.protectExisting(url)
     }
 }
 #endif

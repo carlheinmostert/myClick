@@ -105,6 +105,9 @@ enum CaptureBurstProbe {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(result)
             try data.write(to: url, options: .atomic)
+            // ADR-0005 scratch posture: numbers-only, but a Documents-dir file is backed up — exclude from
+            // iCloud + complete-protection so no diagnostic file ever rides out. Best-effort.
+            try? FileProtection.protectExisting(url)
             print("[CaptureBurstProbe] wrote probe result to \(url.path)")
             return url
         } catch {
