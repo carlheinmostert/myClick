@@ -1727,6 +1727,12 @@
               "text": "The word 'school' must not appear ANYWHERE you can see in the app - the product is for any organization, not just schools. Walk the places a Click's kind surfaces: create or open a Click and look at its category, and open an invite link and read the 'You have been invited to...' line - that one used to read 'a school Click' and must now read 'an organization Click'. SCOPE, so you do not fail this on the wrong thing: this covers the APP only. The website's help pages still say 'school' in about 2,000 places and that sweep is a separate job still outstanding - not this test. [AF29]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T46",
+              "text": "Enrol a person and go through the guided face capture. Read the directional prompts as they come up, and listen to them spoken: every one that asks for a head movement must LEAD with 'Slowly' - 'Slowly turn your head to the left', 'Slowly tip your head up', 'Slowly turn left and tip your chin up'. This exists because people were following the old prompts too eagerly and snapping their head over hard enough that the viewfinder lost both eyes and the enrolment failed. Best check: hand it to someone who has not enrolled before and watch whether they move gently. [AF26]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1882,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6afb760d",
+      "tip": "3e4b8da5",
       "deviceBuild": null
     }
   ],
