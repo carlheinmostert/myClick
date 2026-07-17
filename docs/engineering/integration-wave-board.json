@@ -1731,8 +1731,8 @@
             {
               "id": "AF-T46",
               "text": "Enrol a person and go through the guided face capture. Read the directional prompts as they come up, and listen to them spoken: every one that asks for a head movement must LEAD with 'Slowly' - 'Slowly turn your head to the left', 'Slowly tip your head up', 'Slowly turn left and tip your chin up'. This exists because people were following the old prompts too eagerly and snapping their head over hard enough that the viewfinder lost both eyes and the enrolment failed. Best check: hand it to someone who has not enrolled before and watch whether they move gently. [AF26]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Enrolment guided-capture prompts lead with 'Slowly' on every head-movement instruction, written and spoken - the fix for eager head-snaps that lost both eyes and failed enrolment."
             }
           ],
           "stack": {
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e03a6145",
+      "tip": "13639c33",
       "deviceBuild": null
     }
   ],
