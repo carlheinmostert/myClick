@@ -10,6 +10,20 @@ import XCTest
 @MainActor
 final class StreamAutoplayControllerTests: XCTestCase {
 
+    // `StreamViewModel.autoplayEnabled`'s didSet PERSISTS to UserDefaults.standard (the Settings toggle is a
+    // standing preference). So `model.autoplayEnabled = false` below leaks `stream.autoplay = false` into the
+    // shared defaults; without this restore it poisons every later test that builds a model expecting the
+    // default-on (e.g. StreamGridViewTests' autoplay-slot preconditions). Reset to the default around each test.
+    override func setUp() {
+        super.setUp()
+        AppSettings.storeStreamAutoplay(AppSettings.streamAutoplayDefault)
+    }
+
+    override func tearDown() {
+        AppSettings.storeStreamAutoplay(AppSettings.streamAutoplayDefault)
+        super.tearDown()
+    }
+
     private func makeModel() -> StreamViewModel {
         StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
     }
