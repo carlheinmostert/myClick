@@ -1583,6 +1583,11 @@
               "text": "Open the Stream and look at the thin timeline strip on the left edge. The marks matching the photos CURRENTLY ON SCREEN turn SOLID WHITE; every other mark keeps its red/black heat. COUNT THE WHITE: with a long stream and ~3 photos on screen you should see a HAIR of white, roughly 3 marks' worth. If you see a chunky white block covering ten photos' worth of strip, the old lie is still in (that is the bug this fixes). Scroll - the white band tracks smoothly and always sits where the on-screen photos actually are. [AF70]",
               "status": "Pending",
               "notes": "build 1893"
+            },
+            {
+              "id": "AF-T22",
+              "text": "Touch the left edge to EXPAND the spine. Zoomed OUT (chunky marks): the on-screen marks get a WHITE OUTLINE - a border you can see the heat through. Zoomed IN at the photo floor (hair-thin marks): they turn SOLID WHITE instead, because there is no room to draw a border inside a 2pt mark (your own answer, applied in both places). Drag the grab handle: the white treatment steps GLYPH BY GLYPH under your finger - it snaps to whole marks, never lands half-on-a-mark, never jumps a mark early. The handle stays centred on the white marks at every zoom, portrait and landscape. [AF70]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1734,7 +1739,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "55093693",
+      "tip": "9c666ade",
       "deviceBuild": null
     }
   ],
