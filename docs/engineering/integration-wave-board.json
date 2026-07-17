@@ -1701,8 +1701,8 @@
             {
               "id": "AF-T41",
               "text": "Ten seconds. Light Table toolbar > Faces > Styles. Look at the Painterly tile's subtitle: it reads '2 variants', matching how its siblings read ('3 variants'). It must NOT list the variant NAMES running off the edge with a '...' - that was the overflow you spotted. [AF8]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Painterly tile subtitle reads '2 variants' like its siblings; no variant-name overflow with an ellipsis."
             },
             {
               "id": "AF-T42",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6d105aa3",
+      "tip": "5098011d",
       "deviceBuild": null
     }
   ],
