@@ -27,16 +27,16 @@ import SwiftUI
 //      `ScrollViewReader` now reads to `scrollTo`. A drag-vs-auto-track guard (`isDragging`) stops the
 //      feed-driven thumb update and the drag handler from fighting each other.
 //
-//   3. AF70 — the on-screen extent is PER-GLYPH TREATMENT, not a box. The white viewport BOX (a bordered
+//   3. AF70/AF71 — the on-screen extent is PER-GLYPH TREATMENT, not a box. The white viewport BOX (a bordered
 //      rectangle bracketing the visible span) is GONE as a drawn view; `viewportBoxOnHeightAxis` survives only
 //      as the source of the handle's / sliver tick's CENTRE. Instead the marks that are actually on screen are
-//      TREATED white, so the extent is read off the heatmap itself. The treatment is chosen by ONE renderability
-//      predicate over the glyph's OWN rect (`TimelineSpineGeometry.canOutline`) — never by spine mode: a glyph
-//      big enough to hold two borders and a readable interior gets the WHITE BORDER language; anything thinner
-//      (the ~5pt collapsed sliver on width; a squeezed expanded mark on height) gets a WHITE FILL, because at
-//      that size a border is all border and no interior. Both of the founder's renderings fall out of the one
-//      predicate. When EVERY mark is in view there is NO treatment at all (the native-scrollbar convention —
-//      nothing to point at, and a 100%-white strip would destroy the heatmap exactly when you are scanning it).
+//      FILLED WHITE, so the extent is read off the heatmap itself. ONE rule, no exceptions and no spine-mode
+//      flag: IN VIEW ⇒ WHITE, out of view ⇒ its own heat. The collapsed sliver and the expanded spine therefore
+//      paint IDENTICALLY (AF71 — an outline language for marks fat enough to hold a border used to live here,
+//      chosen off the glyph's rect; the ~5pt sliver could never hold a border and past ~115 photos the expanded
+//      marks are too thin either, so the fill was already the common case and the second language earned
+//      nothing). Fully zoomed out EVERY mark is in view, so the whole strip goes white — the honest read of the
+//      rule, and what the founder asked for looking at it.
 //
 // PRIVACY (ADR-0022 §3): `viewTimes` is on-device-only attention data the view-model reads from the encrypted
 // display-cache sidecars. The Spine only RENDERS it; nothing here touches a server seam or a developed photo.
@@ -304,9 +304,13 @@ enum TimelineSpineGeometry {
     ///   last visible photo), so it needs `.rounded(.up) - 1`, with `-photoEpsilon` pushing the same way: away
     ///   from spuriously swallowing the next glyph. Both epsilons widen nothing; each only cancels float noise.
     ///
-    /// Returns an EMPTY range when every mark is in view — the native-scrollbar convention (§2.5 names it): a
-    /// scrollbar shows no thumb when there is nothing to scroll to. Without this the strip goes 100% white and
-    /// destroys the heatmap exactly when the user is scanning it.
+    /// EVERY in-view mark is returned, with NO all-in-view special case (AF71). A `firstMark == 0 && lastMark ==
+    /// n-1 ⇒ empty` guard used to close this function, borrowed from the native-scrollbar convention (no thumb
+    /// when there is nothing to scroll to). It was wrong twice over: the founder wants the strip WHITE when
+    /// zoomed fully out ("they all really should be white because we've zoomed out that far"), and — the latent
+    /// bug it concealed — with UNEQUAL buckets a viewport can SPAN the first and last mark while showing almost
+    /// nothing (counts [100, 1, 100]: photos 99/100/101 land in marks 0, 1 and 2), so it blanked the treatment
+    /// for a viewport showing 1.5% of the feed. The literal rule — in view ⇒ white — has no such hole.
     static func inViewMarkRange(topFraction: CGFloat, lengthFraction: CGFloat,
                                 memberCounts: [Int], limit: Int) -> Range<Int> {
         let n = min(limit, memberCounts.count)
@@ -326,34 +330,7 @@ enum TimelineSpineGeometry {
 
         let firstMark = markAt(photoPosition: CGFloat(firstPhoto), memberCounts: memberCounts, limit: n).index
         let lastMark = markAt(photoPosition: CGFloat(lastPhoto), memberCounts: memberCounts, limit: n).index
-        guard !(firstMark == 0 && lastMark == n - 1) else { return 0..<0 }
         return firstMark ..< (lastMark + 1)
-    }
-
-    // MARK: - AF70 — the ONE treatment predicate (geometric, never modal)
-
-    /// The white stroke width for an OUTLINE-treated mark — the same 1.5pt border language the (now-deleted)
-    /// viewport box drew, so "the white border language" reads identically where it still applies.
-    static let outlineStrokeWidth: CGFloat = 1.5
-
-    /// The smallest mark dimension that can carry a READABLE outline: both borders (`2 * outlineStrokeWidth`)
-    /// plus an interior at least as thick again, so the ring reads as a ring rather than a smudge. 6pt at a
-    /// 1.5pt stroke — comfortably clear of the ~5pt sliver, so the sliver's treatment does not balance on an
-    /// exact float equality at the boundary.
-    static let outlineMinDimension: CGFloat = 4 * outlineStrokeWidth
-
-    /// Can this glyph carry a white OUTLINE, or must it be a white FILL? (AF70.)
-    ///
-    /// The founder's answer was phrased per MODE — "on minimised mode, dont do a outline, just change the colour
-    /// to white; in expanded mode use the white border language" — but his REASON was GEOMETRIC: at ~5pt wide,
-    /// 1.5 + 1.5pt of border leaves ~2pt of interior, so the "outline" is all border and reads as a smudge. So
-    /// the mode never enters here: this asks the GLYPH'S OWN RECT whether an outline is renderable at that size,
-    /// and both of his renderings fall out of it. The collapsed sliver fails on WIDTH (~5pt). A squeezed expanded
-    /// mark fails on HEIGHT — which is the common case, not an edge: past ~115 photos the marks are thinner than
-    /// this and the expanded spine fills too (approved). Deliberately `min(width, height)`: a glyph that is 8pt
-    /// one way and 2pt the other cannot hold a border on the thin axis, whichever axis that is.
-    static func canOutline(_ rect: CGRect) -> Bool {
-        min(rect.width, rect.height) >= outlineMinDimension
     }
 
     /// The VIEWPORT SPAN on the marks' HEIGHT axis (A3): its top/bottom are the index-axis `topFraction` and
@@ -548,10 +525,10 @@ struct TimelineSpine: View {
                     // the closure (the prior shape) let SwiftUI reuse its cached drawing — a LOVED photo never
                     // repainted hot. Driving the Canvas from a diffable draw list ties the redraw to the colour.
                     //
-                    // AF70 — the on-screen marks are TREATED (here: filled white, because a ~5pt-wide sliver mark
-                    // cannot hold a border — `treatment` asks the rect, not the mode). This is what replaced the
-                    // drawn white viewport box, and it rides in the SAME diffable draw list, so the AF13 property
-                    // above still holds for the treatment: the list changes exactly when the treated set changes.
+                    // AF71 — the on-screen marks are FILLED WHITE (the same one rule the expanded spine uses; the
+                    // sliver and the spine paint identically). This is what replaced the drawn white viewport
+                    // box, and it rides in the SAME diffable draw list, so the AF13 property above still holds
+                    // for the treatment: the list changes exactly when the treated set changes.
                     let inView = TimelineSpineGeometry.inViewMarkRange(
                         topFraction: scrollFraction, lengthFraction: thumbHeightFraction,
                         memberCounts: memberCounts, limit: min(layout.count, memberCounts.count))
@@ -560,10 +537,9 @@ struct TimelineSpine: View {
                         let rect = CGRect(x: 0, y: layout[i].y,
                                           width: geo.size.width,
                                           height: max(1.5, layout[i].height - 1))
-                        let t = treatment(rect: rect, isInView: inView.contains(i),
-                                          heat: markColor(for: marks[i], peak: peak))
-                        return SpineMarkDraw(rect: rect, fill: t.fill, glow: .clear, cornerRadius: 0,
-                                             stroke: t.stroke, strokeWidth: t.strokeWidth)
+                        let fill = treatment(isInView: inView.contains(i),
+                                             heat: markColor(for: marks[i], peak: peak))
+                        return SpineMarkDraw(rect: rect, fill: fill, glow: .clear, cornerRadius: 0)
                     }
                     SpineHeatmapCanvas(marks: draws, dayTicks: [], tickColor: .clear)
                         .equatable()
@@ -703,11 +679,10 @@ struct TimelineSpine: View {
                     // the colour, so a love change repaints the mark hot immediately. `x` centres the 8pt mark in
                     // the live width (`geo.size.width`, == the Canvas `size.width` since it fills the spine).
                     //
-                    // AF70 — the on-screen marks are TREATED in this same draw list (the white viewport box that
-                    // used to bracket them is gone). `treatment` asks each glyph's RECT whether it can hold a
-                    // border: a fat mark gets the white border language, a squeezed one (past ~115 photos, so the
-                    // common case) goes white-filled. No mode flag, no second walk — `inView` is off the same
-                    // traversal the handle's centre uses.
+                    // AF71 — the on-screen marks are TREATED in this same draw list (the white viewport box that
+                    // used to bracket them is gone): an in-view mark is FILLED WHITE, everything else keeps its
+                    // heat. No rect predicate, no mode flag, no second walk — `inView` is off the same traversal
+                    // the handle's centre uses.
                     let markWidth: CGFloat = 8
                     let x = (geo.size.width - markWidth) / 2
                     let inView = TimelineSpineGeometry.inViewMarkRange(
@@ -717,11 +692,10 @@ struct TimelineSpine: View {
                         guard i < layout.count else { return nil }
                         let h = max(2, layout[i].height - 1)
                         let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
-                        let t = treatment(rect: rect, isInView: inView.contains(i),
-                                          heat: markColor(for: marks[i], peak: peak))
-                        return SpineMarkDraw(rect: rect, fill: t.fill,
-                                             glow: glow(for: marks[i], peak: peak), cornerRadius: 2,
-                                             stroke: t.stroke, strokeWidth: t.strokeWidth)
+                        let fill = treatment(isInView: inView.contains(i),
+                                             heat: markColor(for: marks[i], peak: peak))
+                        return SpineMarkDraw(rect: rect, fill: fill,
+                                             glow: glow(for: marks[i], peak: peak), cornerRadius: 2)
                     }
                     let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
                     let dayTicks: [SpineDayTickDraw] = firstOfDay.compactMap { i in
@@ -817,25 +791,18 @@ struct TimelineSpine: View {
         }
     }
 
-    // MARK: AF70 — the in-view treatment (ONE function, both renderings)
+    // MARK: AF71 — the in-view treatment (ONE rule, both renderings)
 
-    /// How one mark paints given whether it is ON SCREEN — the whole of AF70's render decision, called by BOTH
-    /// the collapsed sliver and the expanded spine.
+    /// How one mark paints given whether it is ON SCREEN: in view ⇒ WHITE, otherwise its own heat. The whole of
+    /// the render decision, called by BOTH the collapsed sliver and the expanded spine, which therefore paint
+    /// identically — collapsing or expanding never changes the language the extent is written in.
     ///
-    /// Note what is NOT a parameter: `collapsed`. The founder's answer was mode-keyed, but his reason was the
-    /// GEOMETRY of a border at 5pt, so the mode is not the thing that decides — the glyph's own rect is
-    /// (`TimelineSpineGeometry.canOutline`). The sliver comes out FILLED because it is ~5pt wide, not because it
-    /// is the sliver; the expanded spine comes out OUTLINED when its marks are fat enough and FILLED when they
-    /// are not. Both of his renderings, one predicate, no mode flag — and a future `sliverWidth` change re-decides
-    /// itself honestly instead of silently keeping a stale answer.
-    ///
-    /// An OUTLINED mark keeps its HEAT fill and gains a ring, so the ring never tints the heatmap it brackets. A
-    /// FILLED mark goes white outright, because at that size a ring would be all border and no interior.
-    private func treatment(rect: CGRect, isInView: Bool,
-                           heat: Color) -> (fill: Color, stroke: Color, strokeWidth: CGFloat) {
-        guard isInView else { return (heat, .clear, 0) }
-        guard TimelineSpineGeometry.canOutline(rect) else { return (StreamingTheme.Palette.lit, .clear, 0) }
-        return (heat, StreamingTheme.Palette.lit, TimelineSpineGeometry.outlineStrokeWidth)
+    /// Note what is NOT a parameter: the glyph's `rect`. An outline language for marks fat enough to hold a
+    /// border used to be chosen here off the rect; AF71 deleted it. A ~5pt sliver could never hold a border, and
+    /// past ~115 photos the expanded marks are too thin as well, so the fill was already the common case — the
+    /// second language earned nothing and cost a stroke pass, two constants and a predicate.
+    private func treatment(isInView: Bool, heat: Color) -> Color {
+        isInView ? StreamingTheme.Palette.lit : heat
     }
 
     // MARK: Heatmap marks (§2.2–§2.4 on inbound; soonest-to-expire on outbound)
@@ -904,19 +871,17 @@ struct TimelineSpine: View {
 // changes, so a love toggle repaints the mark hot immediately. As a bonus the `.equatable()` skips the redraw
 // when the draw list is unchanged (a settled feed), strictly better than the prior redraw-on-every-body-eval.
 
-/// One heatmap mark to paint: its rect, fill colour, optional glow (`.clear` ⇒ no glow pass), corner radius
-/// (2 for the rounded expanded marks, 0 for the sharp compressed sliver), and — AF70 — its optional white
-/// OUTLINE (`strokeWidth == 0` ⇒ no stroke pass). The stroke rides in the draw LIST rather than as stacked
-/// `RoundedRectangle` views precisely because the list is what SwiftUI can diff: keeping it here preserves AF13's
-/// diffable-draw-list property and AUDIT #2's single draw pass, both of which a per-mark border view would undo.
+/// One heatmap mark to paint: its rect, fill colour, optional glow (`.clear` ⇒ no glow pass) and corner radius
+/// (2 for the rounded expanded marks, 0 for the sharp compressed sliver). The AF71 in-view treatment needs no
+/// field of its own — it IS the `fill` (WHITE when the mark is on screen, the heat colour otherwise), which is
+/// why a treated mark stays a pure entry in the draw LIST rather than gaining a stacked border view: the list is
+/// what SwiftUI can diff, preserving AF13's diffable-draw-list property and AUDIT #2's single draw pass.
 /// `Equatable` so the enclosing Canvas re-renders precisely when a mark's geometry, colour OR treatment changes.
 struct SpineMarkDraw: Equatable {
     let rect: CGRect
     let fill: Color
     let glow: Color
     let cornerRadius: CGFloat
-    let stroke: Color
-    let strokeWidth: CGFloat
 }
 
 /// One day tick to paint on the expanded spine: the glyph ("T" for Today, "·" for a later day) and its origin.
@@ -943,20 +908,10 @@ struct SpineHeatmapCanvas: View, Equatable {
                     layer.fill(Path(roundedRect: m.rect, cornerRadius: m.cornerRadius), with: .color(m.glow))
                 }
             }
-            // The mark bodies.
+            // The mark bodies. AF71 — an in-view mark is simply WHITE here (its `fill` already carries the
+            // treatment), so there is no second stroke pass over the list: one fill per mark, one draw pass.
             for m in marks {
                 ctx.fill(Path(roundedRect: m.rect, cornerRadius: m.cornerRadius), with: .color(m.fill))
-            }
-            // AF70 — the OUTLINE pass for in-view marks big enough to hold a border, drawn OVER the body so the
-            // heat colour shows through the ring (the deleted viewport box had a transparent fill for the same
-            // reason: the bracket must never tint the marks it brackets). `ctx.stroke` CENTRES the line on the
-            // path, so the rect is inset by half the width — and the radius reduced by the same half — to land
-            // the `strokeBorder` result: a border wholly INSIDE the mark's rect, not straddling its edge.
-            for m in marks where m.strokeWidth > 0 {
-                let inset = m.rect.insetBy(dx: m.strokeWidth / 2, dy: m.strokeWidth / 2)
-                let radius = max(0, m.cornerRadius - m.strokeWidth / 2)
-                ctx.stroke(Path(roundedRect: inset, cornerRadius: radius),
-                           with: .color(m.stroke), lineWidth: m.strokeWidth)
             }
             // DAY TICKS — resolved to a sized `Text` in the same Canvas.
             for t in dayTicks {

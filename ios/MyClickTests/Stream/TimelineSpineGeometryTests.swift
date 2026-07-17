@@ -745,32 +745,49 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertEqual(c, 2..<3, "a viewport starting exactly on a bucket boundary lights that bucket, not the prior")
     }
 
-    func test_inViewMarkRange_everythingInView_isNoTreatmentAtAll() {
-        // THE NATIVE-SCROLLBAR CONVENTION (§2.5's own model names it): nothing to scroll => no thumb. An empty
-        // range means NO glyph is treated. Without this the strip goes 100% white and destroys the heatmap
-        // exactly when the user is scanning it.
+    func test_inViewMarkRange_everythingInView_isEveryMarkWhite() {
+        // THE LITERAL RULE (AF71): in view => white, with NO all-in-view exception. Zoomed fully out every mark is
+        // on screen, so the whole strip is white — "they all really should be white because we've zoomed out that
+        // far". A native-scrollbar convention (nothing to scroll => no thumb) used to blank the range here; it was
+        // never asked for, and it also concealed a real defect (see the unequal-buckets test below).
         let total = 12
         let all = TimelineSpineGeometry.inViewMarkRange(
             topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 0, total: total),
             lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: total, total: total),
             memberCounts: feedCounts(total), limit: total)
-        XCTAssertTrue(all.isEmpty, "every photo on screen => NO treatment (not a fully-white strip)")
+        XCTAssertEqual(all, 0..<total, "every photo on screen => EVERY mark white")
         // Also when the feed reports MORE visible than total (the clamped everything-fits state).
         let over = TimelineSpineGeometry.inViewMarkRange(
             topFraction: 0,
             lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 99, total: total),
             memberCounts: feedCounts(total), limit: total)
-        XCTAssertTrue(over.isEmpty, "an over-reported visible count is still the everything-fits no-op")
+        XCTAssertEqual(over, 0..<total, "an over-reported visible count is still every mark white")
         // And zoomed out, where "every MARK in view" is what counts (not every photo).
         let buckets = TimelineSpineGeometry.inViewMarkRange(topFraction: 0, lengthFraction: 1,
                                                             memberCounts: [2, 14, 4], limit: 3)
-        XCTAssertTrue(buckets.isEmpty, "all three bucket marks in view => no treatment")
+        XCTAssertEqual(buckets, 0..<3, "all three bucket marks in view => all three white")
         // But one glyph short of everything IS treated — the convention must not swallow a real range.
         let almost = TimelineSpineGeometry.inViewMarkRange(
             topFraction: 0,
             lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: total - 1, total: total),
             memberCounts: feedCounts(total), limit: total)
         XCTAssertEqual(almost, 0..<(total - 1), "all but the last mark in view => a real, treated range")
+    }
+
+    func test_inViewMarkRange_unequalBuckets_viewportSpanningFirstAndLastMark_isNotBlanked() {
+        // THE DEFECT THE ALL-IN-VIEW GUARD CONCEALED (AF71). The deleted guard keyed off the MARK indices
+        // (`firstMark == 0 && lastMark == n-1 => empty`), which is NOT the same question as "is every photo on
+        // screen?" once the buckets are UNEQUAL. Counts [100, 1, 100] is 201 photos in three marks: photos
+        // 99/100/101 — THREE of them, 1.5% of the feed — land in marks 0, 1 and 2 respectively, so the guard's
+        // condition is true and it blanked the strip outright while the user was scrolled to the middle of a long
+        // feed. The literal rule has no such hole: all three marks genuinely do contain an on-screen photo.
+        let counts = [100, 1, 100]
+        let total = 201
+        let r = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 99, total: total),
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 3, total: total),
+            memberCounts: counts, limit: counts.count)
+        XCTAssertEqual(r, 0..<3, "three photos spanning all three marks light all three — never a blanked strip")
     }
 
     func test_inViewMarkRange_degenerateInputs_areEmptyNoCrash() {
@@ -796,50 +813,4 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertLessThanOrEqual(over.upperBound, 4, "an out-of-range fraction clamps inside the marks")
     }
 
-    // MARK: - AF70 — the ONE treatment predicate (geometric, never modal)
-
-    func test_canOutline_theFounderSApprovedRenderings() {
-        // Carl's answer was mode-keyed ("minimised => white fill; expanded => the white border language") but his
-        // REASON was geometric: 1.5+1.5pt of border leaves ~2pt of interior at 5pt wide. So ONE predicate over the
-        // glyph's own rect must reproduce BOTH renderings with no mode flag in sight.
-        //
-        // 1. The collapsed sliver (~5pt wide) => FILL. It fails on WIDTH, whatever its height.
-        XCTAssertFalse(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: 5, height: 40)),
-                       "a 5pt-wide sliver mark cannot hold a 1.5pt border each side — FILL, per the founder")
-        XCTAssertFalse(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: 5, height: 5)),
-                       "still fill at 5pt square — the threshold is clear of 5, not balanced exactly on it")
-        // 2. An expanded mark with real height => OUTLINE (the white border language).
-        XCTAssertTrue(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: 8, height: 40)),
-                      "a fat 8pt expanded mark gets the white border language, per the founder")
-        // 3. An expanded mark at the photo floor => FILL. The predicate fails on HEIGHT here, with no mode flag:
-        //    this is the approved default for any stream long enough to squeeze the marks.
-        XCTAssertFalse(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: 8, height: 1.4)),
-                       "an 8pt-wide mark only 1.4pt tall cannot hold a border on the THIN axis — fill")
-        XCTAssertFalse(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: 8, height: 3)),
-                       "still fill at 3pt tall (the ~1.4-3pt floor of any stream past ~140 photos)")
-    }
-
-    func test_canOutline_isSymmetricInTheThinAxis() {
-        // `min(width, height)` by design: a glyph that is fat one way and thin the other cannot hold a border,
-        // whichever axis is thin. The predicate must not privilege width (which is what a mode flag would encode).
-        let wide = CGRect(x: 0, y: 0, width: 40, height: 2)
-        let tall = CGRect(x: 0, y: 0, width: 2, height: 40)
-        XCTAssertEqual(TimelineSpineGeometry.canOutline(wide), TimelineSpineGeometry.canOutline(tall),
-                       "a thin axis is a thin axis — the predicate is symmetric")
-        XCTAssertFalse(TimelineSpineGeometry.canOutline(wide), "and both are FILL")
-    }
-
-    func test_canOutline_thresholdLeavesAReadableInterior() {
-        // The constant is not arbitrary: it is derived from the stroke so that an outlined mark keeps an interior
-        // at least as thick as the two borders it carries — otherwise the "outline" is all border (the founder's
-        // ~2pt-interior objection). Guard the relationship, not the magic number.
-        let w = TimelineSpineGeometry.outlineStrokeWidth
-        let minDim = TimelineSpineGeometry.outlineMinDimension
-        XCTAssertGreaterThanOrEqual(minDim - 2 * w, 2 * w,
-                                    "at the threshold the interior is at least as thick as both borders combined")
-        XCTAssertGreaterThan(minDim, 5, "the ~5pt sliver is strictly below the threshold, not equal to it")
-        // The threshold is exactly renderable: at minDim the outline is allowed, a hair under it is not.
-        XCTAssertTrue(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: minDim, height: minDim)))
-        XCTAssertFalse(TimelineSpineGeometry.canOutline(CGRect(x: 0, y: 0, width: minDim - 0.01, height: minDim)))
-    }
 }
