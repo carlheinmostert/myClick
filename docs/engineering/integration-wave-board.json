@@ -1554,6 +1554,11 @@
               "text": "In the Stream grid, compare the layout against build 1849 — it must look IDENTICAL. 217 lines of dead masonry / justified-square layout were deleted; nothing should move, resize, or reflow. [AF63]",
               "status": "Pending",
               "notes": "build 1851"
+            },
+            {
+              "id": "AF-T18",
+              "text": "THE FALSIFIER (ten-second check, high leverage). In the Stream grid, look at a VIDEO and a LIVE PHOTO. PASS = they lay out 1:1 SQUARE (AF64's analysis predicts this, because displayAspect rides the same missing display-cache record as the heart). FAIL = they lay out at their true aspect — which means AF64's analysis has a hole and MUST NOT be built on. [AF64]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1659,7 +1664,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "117a637c",
+      "tip": "5f3b3e71",
       "deviceBuild": null
     }
   ],
