@@ -44,7 +44,16 @@ final class GlazeTuning: ObservableObject {
     /// How FUZZY — the Gaussian radius the band content recedes behind. The shipped value.
     @Published var blur: CGFloat = 8
     /// How DARK — the black dim's opacity over the band. The shipped value.
-    @Published var dim: Double = 0.5
+    ///
+    /// 0.10, down from 0.50 (Carl, build 1851: "It is too unreadable. I want the element to go out of the focus
+    /// to the point where you can still recognise the panel but not read the content"). The dim CANNOT darken the
+    /// band's ground — `StreamingTheme.Palette.bg` is already RGB(7,8,9) — so a black wash over it buys nothing
+    /// and spends 100% of its effect on the only two things that are NOT already black: the pills (`ink`, near
+    /// white) and the `hairline` (white@0.14, halved to ~0.07 at 0.5). The hairline is the band's top edge — its
+    /// silhouette, and the whole cue that a panel is there at all. So dim is near-pure downside against Carl's
+    /// acceptance, and `blur` stays at 8 because blur is what actually destroys 10-12pt text while preserving the
+    /// gross luminance shape a panel reads by.
+    @Published var dim: Double = 0.10
     /// RIG ONLY — pin the glaze on regardless of the toolbar's state; never set in production. The tuner's
     /// sliders mount ABOVE the table precisely so the toolbar's dismiss scrim can't eat them, but any tap that
     /// does reach the table collapses the open branch and un-glazes the surface being tuned. This is the
