@@ -57,15 +57,6 @@ final class StreamGridLayout: UICollectionViewLayout {
     /// zones lay out through the same flow-in.
     var isFeedZone: Bool { appliedIsFeedZone }
 
-    /// DEPRECATED as a layout input — retained only so existing call sites that set it still compile (exactly as
-    /// `sectionItemCounts` below is). A closure mapping an `IndexPath` to the photo's `width / height`, installed
-    /// by `StreamGridView`'s `installAspectProvider()`. The layout no longer READS it: X59 replaced the
-    /// true-aspect feed 1-up + the 2-column masonry with the one continuous flow-in, which lays hard 1:1 SQUARES
-    /// at EVERY column count, so no per-photo aspect is consulted anywhere. Setting it is a no-op beyond storage.
-    /// PRIVACY (unchanged, and moot while unread): the aspect rides ONLY in the local encrypted display-cache
-    /// sidecar — never synced, never sent to the relay, never EXIF/XMP; the server never sees photo dimensions.
-    var aspectProvider: ((IndexPath) -> CGFloat?)?
-
     /// DEPRECATED as a layout input — retained only so existing call sites that set it still compile. The layout
     /// no longer READS this in `prepare()`: per-section item counts now come STRAIGHT from the data source
     /// (`collectionView.numberOfItems(inSection:)`), which is the single source of truth for what is vended, so

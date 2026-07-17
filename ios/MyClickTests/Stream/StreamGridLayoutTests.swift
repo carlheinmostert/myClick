@@ -83,9 +83,10 @@ final class StreamGridLayoutTests: XCTestCase {
 
     // MARK: Layout item size + columns read from StreamLayoutEstimate
 
-    /// At the Feed floor (rungPosition 0) the layout lays out ONE full-width cell per row. With NO aspect provider
-    /// installed (the helper's default), an unknown aspect falls back to a 1:1 SQUARE (the true-aspect crop-relax
-    /// fallback) — NOT the old forced 4:3. The full-width + stacked-rows contract is unchanged.
+    /// At the Feed floor (rungPosition 0) the layout lays out ONE full-width cell per row, and that cell is a hard
+    /// 1:1 SQUARE — the CONFIRMED design (Carl, 2026-07-17), not a fallback: the layout consults no per-photo
+    /// aspect at any column count, so a tall portrait sits in the square with its top/bottom cropped. NOT the old
+    /// forced 4:3. The full-width + stacked-rows contract is unchanged.
     func test_layout_feedZone_isOneFullWidthColumn() {
         let width: CGFloat = 390
         let layout = preparedLayout(rungPosition: 0, sectionCounts: [3], width: width, height: 800)
@@ -95,9 +96,9 @@ final class StreamGridLayoutTests: XCTestCase {
         let first = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
         XCTAssertNotNil(first)
         XCTAssertEqual(first?.frame.width ?? 0, feedWidth, accuracy: 0.5, "feed cell is full content width")
-        // No aspect provider => 1:1 fallback (true-aspect crop-relax: 1-up is NO forced 4:3; an unknown-aspect
-        // photo is a square until its first decrypt records the real shape).
-        XCTAssertEqual(first?.frame.height ?? 0, feedWidth, accuracy: 0.5, "unknown aspect => 1:1 square fallback")
+        // The Feed floor is the flow-in at its widest: `itemsPerRow` is 1 and the lone SQUARE fills the content
+        // width. No aspect is consulted here, or anywhere else in the layout.
+        XCTAssertEqual(first?.frame.height ?? 0, feedWidth, accuracy: 0.5, "the 1-up feed cell is a 1:1 square")
         // All three cells exist, stacked.
         XCTAssertNotNil(layout.layoutAttributesForItem(at: IndexPath(item: 2, section: 0)))
         let second = layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))
@@ -377,67 +378,6 @@ final class StreamGridLayoutTests: XCTestCase {
                          "no supplementary header in the continuous grid — every attribute is a plain cell")
             XCTAssertEqual(a.representedElementCategory, .cell)
         }
-    }
-
-    // MARK: True-aspect crop-relax — the <=2-column zones read the per-photo aspect (cached => true on first paint)
-
-    /// Build a layout with a per-photo aspect provider installed (the Coordinator does this in production from the
-    /// model's persisted display-cache aspect). `aspects` maps a FLAT item index (across the single section) to a
-    /// `w/h` aspect; an absent index returns nil (the layout falls back to 1:1). Lays out at `pos` over one
-    /// section of `count` items.
-    private func preparedAspectLayout(rungPosition pos: CGFloat, count: Int, feedZone: Bool? = nil,
-                                      aspects: [Int: CGFloat], width: CGFloat = 390,
-                                      height: CGFloat = 2400) -> StreamGridLayout {
-        let layout = StreamGridLayout()
-        layout.rungPosition = pos
-        layout.appliedIsFeedZone = feedZone ?? (pos < 1)
-        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: width, height: height),
-                                  collectionViewLayout: layout)
-        let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Int> { _, _, _ in }
-        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: cv) { cv, indexPath, id in
-            cv.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
-        }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(Array(0..<count), toSection: 0)
-        source.applySnapshotUsingReloadData(snapshot)
-        heldDataSource = source
-        // Install the aspect provider keyed by the item index (single section). The provider IS the layout's only
-        // window onto the per-photo aspect (resolving IndexPath -> the persisted display-cache aspect in prod).
-        layout.aspectProvider = { indexPath in aspects[indexPath.item] }
-        layout.prepare()
-        return layout
-    }
-
-    /// 1-up (Feed zone): each photo is a full-width TRUE-ASPECT cell — a portrait is taller than a landscape, NO
-    /// forced 4:3. A photo with a KNOWN aspect lays out true on the FIRST paint (the cached-aspect path), so a
-    /// relaunch with warmed aspects paints correctly with no reflow.
-    func test_feed1Up_trueAspect_portraitTallerThanLandscape() {
-        let width: CGFloat = 390
-        let feedWidth = width - StreamView.contentHPadding * 2
-        // item 0 = 3:4 portrait (w/h 0.75), item 1 = 3:2 landscape (w/h 1.5).
-        let layout = preparedAspectLayout(rungPosition: 0, count: 2, feedZone: true,
-                                          aspects: [0: 0.75, 1: 1.5], width: width)
-        let portrait = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
-        let landscape = layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))
-        XCTAssertEqual(portrait?.frame.width ?? 0, feedWidth, accuracy: 0.5, "1-up is full content width")
-        XCTAssertEqual(landscape?.frame.width ?? 0, feedWidth, accuracy: 0.5, "1-up is full content width")
-        // height = width / aspect: portrait 0.75 => taller; landscape 1.5 => shorter. NO 4:3 (which would be equal).
-        XCTAssertEqual(portrait?.frame.height ?? 0, feedWidth / 0.75, accuracy: 0.5, "portrait true-aspect height")
-        XCTAssertEqual(landscape?.frame.height ?? 0, feedWidth / 1.5, accuracy: 0.5, "landscape true-aspect height")
-        XCTAssertGreaterThan(portrait?.frame.height ?? 0, landscape?.frame.height ?? 0,
-                             "the portrait is TALLER than the landscape (true aspect, not forced 4:3)")
-    }
-
-    /// 1-up with an UNKNOWN aspect (never-yet-decrypted photo) falls back to a 1:1 SQUARE — full-width, height ==
-    /// width. The single cell relayouts to true-aspect when its first decrypt records the aspect.
-    func test_feed1Up_unknownAspect_fallsBackToSquare() {
-        let width: CGFloat = 390
-        let feedWidth = width - StreamView.contentHPadding * 2
-        let layout = preparedAspectLayout(rungPosition: 0, count: 1, feedZone: true, aspects: [:], width: width)
-        let cell = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
-        XCTAssertEqual(cell?.frame.width ?? 0, feedWidth, accuracy: 0.5)
-        XCTAssertEqual(cell?.frame.height ?? -1, feedWidth, accuracy: 0.5, "unknown aspect => 1:1 square fallback")
     }
 
     // MARK: AF59 — `itemsPerRow` IS the layout's row break (the spine partitions its marks by the same call)

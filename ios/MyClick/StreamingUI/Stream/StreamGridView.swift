@@ -104,9 +104,6 @@ struct StreamGridView: UIViewRepresentable {
         let refreshControl = UIRefreshControl()
         refreshControl.addTarget(context.coordinator, action: #selector(Coordinator.handlePullToRefresh), for: .valueChanged)
         collectionView.refreshControl = refreshControl
-        // Install the per-photo aspect provider (true-aspect crop-relax) so the <=2-column zones read each
-        // photo's persisted display-cache aspect. ON-DEVICE ONLY — sourced from the encrypted sidecar.
-        context.coordinator.installAspectProvider()
 
         // INTERACTIVE PINCH-ZOOM (Slice 1) — a `UIPinchGestureRecognizer` on the collection view. The
         // coordinator is its delegate so it can run SIMULTANEOUSLY with the scroll pan (zoom + scroll coexist,
@@ -211,11 +208,6 @@ struct StreamGridView: UIViewRepresentable {
         // This is the reactive-fan-out gate that makes the pinch smooth (Apple Photos does none of this per frame).
         guard !model.gridPinchActive else { return }
         context.coordinator.syncLayoutRungPosition()
-        // TRUE-ASPECT crop-relax: a NEW per-photo aspect landing (a never-yet-cached photo's first decrypt
-        // recorded its real shape) must reshape just that <=2-column cell in place — invalidate the layout when
-        // the `@Published displayAspects` map moved. A cached-aspect feed (the common case after first view /
-        // warmEntireFeed / relaunch) painted true-aspect on the first frame, so this is a no-op there.
-        let aspectsChanged = context.coordinator.invalidateLayoutIfAspectsChanged()
         let snapshotApplied = context.coordinator.rebuildSnapshot(animatingDifferences: true)
         // After any structural re-grain, re-assert the cell SHAPE for the current zone. `updateUIView` fires on
         // every `@Published zoomScale` tick of the zoom animation, so this idempotently catches the Feed<->grid
@@ -232,11 +224,11 @@ struct StreamGridView: UIViewRepresentable {
         // (the section set + heights changed). Re-publishing here keeps the spine's thumb proportion + the heatmap
         // mark heights in lock-step with the live layout WITHOUT waiting for the next scroll. Deferred to the next
         // runloop so it reads the SETTLED layout (the snapshot apply + the layout invalidate above commit first).
-        // #608 — gate this to REAL layout moves (a structural apply / an aspect reshape / a zoom-rung change). Pure
-        // background churn — a decrypt landing, the ~1 Hz ViewTime tick, a selection / peek / selectMode flip — no
-        // longer fans out the O(all-items) `publishVisibleBlocks` walk here. The scroll hooks keep the spine synced
-        // on scroll settle (`scrollViewDidEndDragging` / `...DidEndDecelerating` publish `publishVisibleBlocks`).
-        if aspectsChanged || snapshotApplied || context.coordinator.spineRungMovedSinceLastPublish() {
+        // #608 — gate this to REAL layout moves (a structural apply / a zoom-rung change). Pure background churn —
+        // a decrypt landing, the ~1 Hz ViewTime tick, a selection / peek / selectMode flip — no longer fans out the
+        // O(all-items) `publishVisibleBlocks` walk here. The scroll hooks keep the spine synced on scroll settle
+        // (`scrollViewDidEndDragging` / `...DidEndDecelerating` publish `publishVisibleBlocks`).
+        if snapshotApplied || context.coordinator.spineRungMovedSinceLastPublish() {
             DispatchQueue.main.async { context.coordinator.publishSpineState() }
         }
         // AUTOPLAY reconcile. A real change — a new arrival (`snapshotApplied`) or a zoom-rung move — re-resolves
@@ -391,40 +383,6 @@ struct StreamGridView: UIViewRepresentable {
         /// invalidates only when it actually changed, so this is cheap to call every update tick.
         func syncLayoutRungPosition() {
             gridLayout?.rungPosition = model.visibleRungPosition
-        }
-
-        /// Install the per-photo ASPECT PROVIDER onto the layout (true-aspect crop-relax). It resolves an
-        /// `IndexPath` -> `BlobID` (via the applied section model) -> the model's persisted display-cache aspect.
-        /// The layout reads it ONLY in the <=2-column zones; at >=3 columns the grid is uniform 1:1 and this is
-        /// never consulted. PRIVACY: the aspect lives ONLY in the local encrypted display-cache sidecar — the
-        /// provider reads `model.displayAspect`, which is sourced from that sidecar; nothing crosses a server
-        /// boundary. Installed once (the closure captures `self` weakly + reads the live model each `prepare`).
-        func installAspectProvider() {
-            gridLayout?.aspectProvider = { [weak self] indexPath in
-                guard let self, let id = self.blobID(at: indexPath) else { return nil }
-                return self.model.displayAspect(id)
-            }
-        }
-
-        /// The last `displayAspects` identity we relayed-out for — so a NEW aspect landing (a never-yet-cached
-        /// photo's first decrypt records its true shape) drives ONE invalidate of the <=2-column layout, while
-        /// pure churn that didn't touch the aspect map is a cheap no-op. We compare by the SET of ids that carry
-        /// an aspect plus a coarse value fingerprint, both cheap for the page-ish feed. `nil` until the first sync.
-        private var lastAspectFingerprint: [BlobID: Double]?
-
-        /// Re-assert the layout when the per-photo aspect map MOVED (a first-decrypt aspect record), so a masonry
-        /// / 1-up cell that fell back to 1:1 reshapes to its true aspect IN PLACE. A no-op when the map is
-        /// unchanged (pure churn) or the zone is >=3 columns (square grid never reads aspect). Driven from
-        /// `updateUIView`, which re-runs on the `@Published displayAspects` mutation.
-        @discardableResult
-        func invalidateLayoutIfAspectsChanged() -> Bool {
-            let now = model.displayAspects
-            guard now != lastAspectFingerprint else { return false }
-            lastAspectFingerprint = now
-            // Only the <=2-column zones read aspect; a >=3-column square grid is unaffected, but invalidating is
-            // cheap (a no-op reflow at the same square frames) so we don't branch on the zone here.
-            gridLayout?.invalidateLayout()
-            return true
         }
 
         /// #608 — the rung the spine was last published at, so pure background churn (a decrypt landing, the ~1 Hz
