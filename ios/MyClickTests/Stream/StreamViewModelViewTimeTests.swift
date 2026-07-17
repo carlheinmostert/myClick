@@ -574,8 +574,112 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                       "AF5: a new inbound unseen arrival surfaces under the active Unseen filter immediately")
         XCTAssertTrue(ids.contains(pinned),
                       "STICKY preserved: the just-seen photo stays put across the arrival — it did not vanish")
-        XCTAssertEqual(vm.unseenStickySet, [pinned],
-                       "an automatic reload does NOT re-capture the sticky set (only entry / pull-to-refresh does)")
+        XCTAssertEqual(vm.unseenStickySet, [pinned, arrival],
+                       "AF95: an automatic reload does NOT re-CAPTURE (replace) the sticky set — the now-seen pinned is "
+                       + "kept, never dropped — but it does GROW it by unioning the currently-unseen arrival in, so the "
+                       + "arrival stays put once it is later seen (only entry / pull-to-refresh fully replaces)")
+    }
+
+    // MARK: AF95 — grow (union) the sticky set at reload so a photo published AFTER entry sticks
+
+    func test_unseenFilter_arrivalAfterEntry_becomesSeen_staysVisibleUntilRefresh() async throws {
+        // AF95 THE BUG: with the Unseen filter on, a photo that ARRIVES after filter entry appears (isUnseen arm),
+        // then the ~1 Hz ViewTime sampler marks it seen the instant it renders — and it self-filtered and VANISHED,
+        // because it was in the isUnseen arm only and never in the frozen sticky snapshot. The grow step unions the
+        // currently-unseen arrival into the sticky set at reload, so once it is seen the STICKY arm keeps it visible
+        // until an explicit pull-to-refresh.
+        let click = UUID()
+        let pinned = UUID(), arrival = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [pinned, arrival] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(pinned, click: click, at: now)])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        vm.unseenFilterOn = true   // ENTRY captures the sticky set over the loaded feed
+        XCTAssertEqual(vm.unseenStickySet, [pinned], "entry captures the currently-unseen feed")
+
+        // A photo published/arriving AFTER entry lands via reload; the grow step unions it into the sticky set.
+        api.simulateArrival(entry(arrival, click: click, at: now.addingTimeInterval(1)))
+        await vm.reload()
+        XCTAssertTrue(vm.isUnseen(arrival), "the fresh arrival is unseen on arrival")
+        XCTAssertEqual(vm.unseenStickySet, [pinned, arrival],
+                       "AF95 grow: the currently-unseen arrival is unioned into the sticky set at reload")
+
+        // The sampler marks the arrival SEEN the instant it renders (accrue ViewTime + republish `viewTimes`).
+        try userState.addViewTime(arrival, delta: 5)
+        vm.refreshViewTimes()
+        XCTAssertFalse(vm.isUnseen(arrival), "the arrival is now seen (ViewTime > 0)")
+        XCTAssertTrue(vm.visible.contains { $0.id == arrival },
+                      "AF95 FIX: a just-seen arrival STAYS put via the sticky arm — it does NOT vanish under your finger")
+
+        // Only a deliberate pull-to-refresh re-baselines: the now-seen arrival then drops.
+        await vm.refresh()
+        XCTAssertEqual(vm.unseenStickySet, [pinned], "refresh fully REPLACES — the seen arrival drops, still-unseen pinned stays")
+        XCTAssertFalse(vm.visible.contains { $0.id == arrival }, "the worked-through arrival clears on the explicit refresh")
+    }
+
+    func test_unseenFilter_grow_ownOutboundPublish_doesNotBumpInboundBadge() async throws {
+        // AF95 BADGE TRAP: growing the sticky set must NOT touch the app-icon badge. The badge is `inboundUnseenCount`
+        // / `isInboundUnseen`, `.inbound`-gated and independent of `unseenStickySet`. An OWN (outbound) publish is
+        // unseen for the FILTER (AF17) and gets grown into the sticky set, but must never bump the inbound badge.
+        let click = UUID()
+        let mine = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        try cache.store(blobID: mine, displayJPEG: bytes(0xF2), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let outbound = StreamEntry(id: mine, clickID: click, side: .outbound, uploadedAt: Date(),
+                                   expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
+        AppSettings.storeStreamSide(.outbound)
+        let api = CountingFakeRelay(entries: [outbound])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        vm.unseenFilterOn = true
+        await vm.reload()   // drive the grow step over the own-outbound feed
+        XCTAssertEqual(vm.unseenStickySet, [mine], "AF95 grow admits the own-outbound unseen publish to the sticky set")
+        XCTAssertTrue(vm.visible.contains { $0.id == mine }, "AF17: the own publish still APPEARS under the filter")
+        XCTAssertEqual(vm.inboundUnseenCount, 0,
+                       "AF95 badge trap: growing the sticky set with an own (outbound) publish never bumps the inbound badge")
+    }
+
+    func test_unseenFilter_workedThroughPhoto_notReadmittedByGrow_clearsOnRefresh() async throws {
+        // AF95 CONTRACT unregressed: a photo worked through (dwelt on ⇒ seen) must never be RE-ADMITTED by the grow
+        // step (grow only unions CURRENTLY-unseen ids) and must clear on the next pull-to-refresh (only `refresh`
+        // replaces the baseline). It stays visible via the sticky arm until then (grow never removes), then drops.
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [a, b] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xF3), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: now),
+                                              entry(b, click: click, at: now.addingTimeInterval(-1))])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [a, b], "entry captures both unseen")
+
+        // Work through `a` (dwell ⇒ seen), then a reload drives the grow step.
+        try userState.addViewTime(a, delta: 7)
+        vm.refreshViewTimes()
+        await vm.reload()
+        XCTAssertFalse(vm.isUnseen(a), "a is seen (worked through)")
+        XCTAssertEqual(vm.unseenStickySet, [a, b],
+                       "grow never REMOVES a — it stays sticky until refresh — and does not double-add (only b is currently unseen)")
+        XCTAssertTrue(vm.visible.contains { $0.id == a }, "the seen photo stays put until the explicit refresh")
+
+        // Pull-to-refresh re-baselines: the worked-through `a` clears, still-unseen `b` remains.
+        await vm.refresh()
+        XCTAssertEqual(vm.unseenStickySet, [b], "refresh recomputes — the worked-through photo drops")
+        XCTAssertFalse(vm.visible.contains { $0.id == a }, "AF95: a worked-through photo is not re-admitted; it clears on refresh")
     }
 
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)

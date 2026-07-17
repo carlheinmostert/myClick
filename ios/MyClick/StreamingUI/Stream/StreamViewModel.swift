@@ -797,6 +797,25 @@ final class StreamViewModel: ObservableObject {
         unseenStickySet = Set(entries.filter { isUnseen($0.id) }.map { $0.id })
     }
 
+    /// AF95 — GROW the sticky unseen membership by UNIONING the currently-unseen ids into it. This COMPLEMENTS
+    /// `captureUnseenStickySet` (which REPLACES the snapshot at filter entry / pull-to-refresh): called at the
+    /// tail of every `reload()` (which also covers `handleLivePoke`), it admits a photo PUBLISHED AFTER filter
+    /// entry into the sticky set while it is still unseen — so when its ViewTime later flips it to seen, the
+    /// sticky clause in `displayFiltered` keeps it visible until the next pull-to-refresh, instead of it
+    /// self-filtering the instant it renders (the AF95 bug: a just-published photo appears then vanishes under
+    /// the Unseen filter). GROW NEVER REMOVES — a photo already worked through (now seen) is not re-admitted,
+    /// because only *currently-unseen* ids are unioned in. Guards mirror `captureUnseenStickySet`:
+    ///   • only while the filter is ON (else the grow is meaningless);
+    ///   • only when a real snapshot already exists (`unseenStickySet != nil`) — preserving the nil = pure-
+    ///     `isUnseen` FAIL-CLOSED contract when the filter was never entered on a loaded feed;
+    ///   • skip an EMPTY feed (nothing to union, and never mint a set an entry didn't).
+    /// ON-DEVICE ONLY — derived from `viewTimes` / `favourites` / hide state, never a server seam.
+    private func growUnseenStickySet() {
+        guard unseenFilterOn, !entries.isEmpty, let existing = unseenStickySet else { return }
+        let currentlyUnseen = entries.filter { isUnseen($0.id) }.map { $0.id }
+        unseenStickySet = existing.union(currentlyUnseen)
+    }
+
     /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).
     /// `@Published` so dimming + the hide filter re-derive when hide toggles. ON-DEVICE ONLY.
     @Published private(set) var hiddenPhotoIDs: Set<BlobID> = []
@@ -1738,6 +1757,13 @@ final class StreamViewModel: ObservableObject {
             ensureDecryptedForDisplay(priority, priority: .userInitiated)
             priorityDisplayBlobID = nil
         }
+        // AF95 — GROW (union) the sticky unseen set with whatever is currently unseen after this reload. This is
+        // the return-to-Stream and live-poke path (`handleLivePoke` → `reload`), so a photo published AFTER the
+        // filter was entered is admitted while it is still unseen and then STAYS put once ViewTime marks it seen,
+        // until an explicit pull-to-refresh (`refresh` still fully REPLACES the baseline). Runs after the seen
+        // flags / ViewTimes were refreshed above so `isUnseen` reads the just-settled state. No-op unless the
+        // filter is on and a real snapshot already exists (fail-closed nil contract preserved).
+        growUnseenStickySet()
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
