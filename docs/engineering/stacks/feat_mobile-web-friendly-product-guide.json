@@ -1,0 +1,38 @@
+{
+  "workline": "AB",
+  "branch": "feat/mobile-web-friendly-product-guide",
+  "items": [
+    {
+      "id": "AB1",
+      "text": "Help: if you use acronyms (e.g. ACL), always underline them with a popup definition — never bare acronyms in user-facing Help.",
+      "type": "task",
+      "state": "done",
+      "link": null,
+      "ts": "2026-07-09T19:59:27.447273+00:00"
+    },
+    {
+      "id": "AB2",
+      "text": "Help interactive diagrams: tapping a hotspot navigates away with no way back — add breadcrumb or return-to-origin so you can get back to where you started.",
+      "type": "task",
+      "state": "done",
+      "link": null,
+      "ts": "2026-07-09T19:59:41.590388+00:00"
+    },
+    {
+      "id": "AB3",
+      "text": "Rewrite Help atom where-photos-go: process → Light Table pocket first; then deliberate My Photos vs Publish to Click stream(s). Fix false 'stays in-ecosystem until external' framing. Also review related atoms: finished-photo-and-originals, post-shutter-review, mode-a-capture, mode-b-import, mode-b-school-workhorse.",
+      "type": "task",
+      "state": "done",
+      "link": null,
+      "ts": "2026-07-09T20:08:03.227410+00:00"
+    },
+    {
+      "id": "AB4",
+      "text": "Help: product concepts like Mode A (and similar coined terms) need special definitions — underlined with a popup that may link to the most relevant atom/article. Related to AB1 acronyms but broader than acronyms.",
+      "type": "task",
+      "state": "done",
+      "link": null,
+      "ts": "2026-07-09T20:10:44.630757+00:00"
+    }
+  ]
+}

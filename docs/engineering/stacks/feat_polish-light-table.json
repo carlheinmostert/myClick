@@ -1,0 +1,843 @@
+{
+  "workline": "AF",
+  "branch": "feat/polish-light-table",
+  "items": [
+    {
+      "id": "AF1",
+      "text": "Stream group indication rework: remove the per-card 'N of total' group badge; replace it with a visual highlight/de-highlight on the grid so the current top-of-screen group's photos stand out and non-members recede. Options being marked up: spotlight-dim, desaturate-others, lift-members, neutral ring.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T06:00:33.706423+00:00"
+    },
+    {
+      "id": "AF2",
+      "text": "Stream floating toolbar: convert the Selection button from a direct toggle into an L2 menu opener (like the filter menu). The real Selection toggle moves INTO that second-level menu, alongside ALL selection-sensitive actions (e.g. Retract, Download, plus any others). Net: selection-sensitive actions live under the former Selection toggle, which becomes a menu-open, not a toggle.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:01:57.500270+00:00"
+    },
+    {
+      "id": "AF3",
+      "text": "Stream UI: remove the Matrix Rain backdrop (the animated matrix-style rain behind the grid — MatrixBackdrop / MatrixFlowView and its mount). With the new full-bleed grid layout it is barely visible and just drains battery. Remove the effect + its wiring; confirm nothing else depends on it and no render/layout regression.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:03:30.887719+00:00"
+    },
+    {
+      "id": "AF4",
+      "text": "Review chrome consistency (film strip vs loop): the loop (full-bleed single-photo view) must carry the SAME bottom chrome bar as the film-strip view — the Lens switcher (As Taken / Provenance) + the N/N photo counter — instead of the stray N/N indicator floating in the loop's top-right corner. Film strip is the reference pattern; apply its bottom bar to the loop; move the top-right-corner counter down into that bar or delete it. (The TOOLS pill is separate, not in scope.)",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:05:37.280398+00:00"
+    },
+    {
+      "id": "AF5",
+      "text": "Stream Unseen filter behaviour (bug + design). OBSERVED: Stream filtered on Unseen (Unseen=0 -> empty); publishing new photos surfaces nothing under the still-active Unseen filter. DESIGN INTENT: the Unseen filter is an inbox-management tool, so a photo becoming SEEN or being DOWNLOADED must NOT be excluded from the current filtered view immediately. Use STICKY filter membership: evaluate the filtered set on entry/refresh, not live per state-change, so a just-seen photo stays put (state can update quietly) and only drops out on the next re-evaluation (leave+return / pull-to-refresh). Investigate: (a) why newly published/arrived photos do not surface under the filter (and whether the photographer's OWN outbound photos should count as unseen for them, vs inbound-unseen semantics), (b) make seen/downloaded not instantly exclude from the active Unseen-filtered session.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:16:49.186465+00:00"
+    },
+    {
+      "id": "AF6",
+      "text": "Stream toolbar consolidation, pairs with AF2. Move the Direction toggle (In / Out / Both) off the toolbar as a standalone control and INTO the Filter tab. Structure: Filter tab -> Level 2 shows a Direction button (up-down arrow icon) -> pressing it drills to Level 3 listing the options In / Out / Both. Rationale: consolidate the toolbar into two consistent multi-level scopes — selection-sensitive ACTIONS under Select (AF2), FILTER options under Filter (Direction, per-Click pills, Heart, Unseen) — compact menu-openers that drill as deep as needed, so the bar scales horizontally forever instead of sprawling standalone toggles.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:19:18.819305+00:00"
+    },
+    {
+      "id": "AF7",
+      "text": "Stream grid media autoplay + tap model. TODAY: Live Photos show a Live icon, videos a Play icon; tapping is inconsistent (video gets play affordance in 1-up, Live Photo does NOT). DESIRED: (1) In the grid the Live/Play button CONSUMES the tap and plays the media IN PLACE; a tap OUTSIDE the button opens the item in 1-up, which must ALSO offer play affordances — FIX the missing Live-Photo play in 1-up. (2) DEFAULT: Live Photos and videos AUTOPLAY in the grid and LOOP (Live loops its paired movie; video loops). (3) User can STOP autoplay (control now; potentially a Settings toggle later). RATIONALE: a moving 'kaleidoscope' for casual scrolling without drilling into 1-up; accepted extra battery. CONSTRAINT: needs a concurrency/visibility cap policy — cannot decode/decrypt all visible media at once (device decoder limit + DecryptLimiter + MemoryWatchdog); autoplay only the most-visible N, pause off-screen, muted in grid, likely only at larger zoom rungs.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:24:40.942671+00:00"
+    },
+    {
+      "id": "AF8",
+      "text": "Light Table > Styles menu: the 'Painterly' variant container shows its variant NAMES (e.g. 'Watercolour, ...') as its subtitle, which overflows and truncates with an ellipsis (doesn't fit). It should show the variant COUNT instead, matching the sibling containers (which read 'three variants' etc.) — i.e. 'two variants' (Painterly has 2). Update the Painterly subtitle to the count form (match the siblings' exact wording) so it fits and reads consistently.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:30:57.906926+00:00"
+    },
+    {
+      "id": "AF9",
+      "text": "Stream one-column feed: after one-column -> zoomed-in (1-up/Focus) -> back, the per-photo metadata chrome (StreamGridCellMetadataBean: Click name 'A Click' + incrementing ViewTime seconds + capture timestamp, overlaid on the photo) gets stuck PERSISTENTLY shown on top of the photo in the one-column state instead of being transient. This temporary chrome must be removed/dismissed in this state — its auto-hide isn't firing after the zoom round-trip. Fix the lifecycle so it doesn't persist. PIN AT BUILD: whether the intended behaviour is transient-then-auto-hide, or the metadata bean should not appear in one-column at all.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:33:38.316263+00:00"
+    },
+    {
+      "id": "AF10",
+      "text": "Grid cell chrome = mirror the one-up view. (1) REMOVE the media-type glyph (ShutterModeIcon / white circle) from grid cells entirely — redundant (video/Live already show their centre play / Live buttons; a photo needs no glyph). (2) Reposition grid state icons to MATCH one-up: HEART on the right edge, vertically CENTRED (not bottom); EYE (hide/unhide) on the LEFT, the same affordance as one-up. (3) Both heart + eye are TAPPABLE in grid and SWALLOW the tap (UIControls) — tapping them acts on the photo and does NOT open one-up; the rest of the cell still opens one-up (same tap-consume principle as AF7). NET: the bottom info bar dissolves into edge-centred controls shared with one-up. OVERLAPS AF1 (same StreamCellInfoBar / StreamPhotoStateCorner it already reworked) — build together; verify exact one-up heart/eye positions at build.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:40:21.339357+00:00"
+    },
+    {
+      "id": "AF11",
+      "text": "Grid pinch/zoom responsiveness. The grid pinch-to-zoom is smooth but too SLOW to respond (under-sensitive gain). Suspected NOT wired to the dev-environment slider, so it can't be tuned live. Plan: (a) double the pinch-zoom responsiveness as a starting point (2x gain — grid scale moves ~2x per unit of pinch magnification; CONFIRM the exact knob: pinch gain/sensitivity vs settle-animation duration — Carl means responsiveness), and (b) wire it to a LIVE dev slider (Settings > Developer) so Carl tunes the exact value on-device and iterates on feel with NO rebuilds. Then iterate on feedback.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:45:55.643422+00:00"
+    },
+    {
+      "id": "AF12",
+      "text": "Stream scroll cue: expand the grouping-bucket indicator shown while scrolling (e.g. 'Today Morning · 15 photos' — the scrub/spine label) to ALSO reflect ACTIVE FILTERS. No filters applied -> show nothing extra (just the bucket, as today). Any filter on -> reflect it compactly in that cue: Heart/'hot' (hearted-only), Show Hidden, Unseen (and likely the per-Click + Direction filters too once AF6 lands). Cue reads as 'you're viewing [bucket], filtered by [active filters]'. Keep it compact (icon chips) so the transient cue doesn't clutter. Relates to AF5 (unseen), AF6 (direction/filter tab), and the existing filter chips.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-14T11:47:05.014601+00:00"
+    },
+    {
+      "id": "AF13",
+      "text": "Stream slider/spine heatmap doesn't reflect love. Screenshot: most visible photos are fully loved (red hearts) but the left-edge timeline slider/heatmap doesn't look like it reflects that. Carl's expectation: (1) the slider BUTTON (thumb) HEIGHT represents the CURRENT VIEWPORT (proportion of timeline visible), and (2) the slider/heatmap reflects the AVERAGE LOVE SCORE. Task: map out + confirm how the slider mapping currently works (thumb-height source + what the heatmap encodes — ViewTime vs love vs coverage), then align to Carl's expectation (thumb=viewport, heatmap=average love).",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-14T13:25:38.680905+00:00",
+      "confidence": 100,
+      "gap": null
+    },
+    {
+      "id": "AF14",
+      "text": "Expanded timeline slider (spine) gutters obscure the photo. When the spine is EXPANDED it has wide GREY GUTTERS (the track background) that dim/obscure the photo behind it. Make those gutter sections almost fully transparent so the photo reads through — keep only the heatmap marks + the thumb + a hairline for legibility. Suggestion: drop the gutter background from grey to ~10-15% opacity (or a thin edge scrim behind the marks only), so marks stay legible over a bright photo without a full grey band.",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-15T06:52:55.043799+00:00"
+    },
+    {
+      "id": "AF15",
+      "text": "Direction filter L3 (In / Out / Both): each of the three option buttons should show a NUMBER BADGE = how many photos that direction represents (Inbound count on 'In', Outbound on 'Out', total on 'Both'), so the user previews the counts before selecting. Pairs with AF6. Decide whether Heart/Unseen/per-Click filters should show counts too for consistency.",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-15T06:54:12.334718+00:00"
+    },
+    {
+      "id": "AF16",
+      "text": "Stream current-group bucket cue (the 'Today Morning · N' scroll indicator, pairs with AF12): (1) DOUBLE the font size; (2) CENTER-aligned (horizontally centred on screen); (3) must LINGER for 3 seconds after the scroll STOPS (currently vanishes when scrolling stops) — hold it visible ~3s after scroll-stop, then fade out.",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-15T06:55:40.148546+00:00"
+    },
+    {
+      "id": "AF17",
+      "text": "AF5 resolution (founder decision 2026-07-15): the Unseen filter should ALSO include the photographer's OWN just-published (outbound) photos, for consistency — not stay inbound-only. Today Unseen = inbound-only (a received-from-others photo not yet viewed); Carl wants his own freshly-published photos to appear under Unseen too, so 'publish then see them under the filter' works. Extend the unseen predicate so own-outbound-just-published photos count as unseen until viewed; keep the sticky-membership behaviour intact.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T09:07:09.493536+00:00"
+    },
+    {
+      "id": "AF18",
+      "text": "Light Table Floating Toolbar — fold the Click-based filter into the Filter section (L2/L3), the same consolidation done for Direction (AF6). Removes the Click filter from the Level-1 toolbar to simplify it. Mirror the Stream Direction-into-Filter pattern, applied to the Light Table toolbar.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:27:20.844216+00:00"
+    },
+    {
+      "id": "AF19",
+      "text": "Filter menu must NEVER collapse on a filter toggle — hard rule. Currently, toggling a filter randomly collapses the open L2/L3 filter menu on some interactions, losing access to the filters mid-adjustment. Required: toggling any filter keeps the current filter menu (whichever level, L2 or L3) OPEN; the ONLY dismissal is a tap OUTSIDE the menu. You must be able to play with filters without losing access. Applies to the Light Table floating toolbar filter menu; check the Stream pill filter menu for parity.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:27:22.018467+00:00"
+    },
+    {
+      "id": "AF20",
+      "text": "Bucket highlight — drop the scale-up on highlight, keep ONLY the brightness highlight/grey-out. The current-group bucket indicator (AF1) is pretty: in-bucket photos highlight, out-of-bucket photos grey out. BUT highlighted photos also slightly ENLARGE (scale up), and when zoomed in the enlarged photos OVERLAP — bad aesthetic. Remove the size/scale (lift-members) component; keep only the highlight/de-highlight (spotlight-dim + desaturate-others). No geometry change on highlight.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:28:40.339718+00:00"
+    },
+    {
+      "id": "AF21",
+      "text": "1-up auto-advance should follow SCROLL DIRECTION, not always assume newer/above. In 1-up, after you love or hide a photo it auto-advances to the next photo — currently it always assumes the next is the NEWER one (the one above). Wrong when moving the other way. If scrolling top->bottom (toward OLDER photos) and you love/hide, it should bring in the next OLDER photo; if moving toward newer, the next NEWER one. Remember the current scroll/travel direction and advance in THAT direction after a love/hide. Applies to 1-up love + hide auto-advance.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:28:41.437337+00:00"
+    },
+    {
+      "id": "AF22",
+      "text": "Heart and eye (hide toggle) must ALWAYS be visible and tappable, in every state and at every zoom level — stop hiding the eye under conditions. TODAY: the left-edge hide EYE only shows in one-column (feed) mode, and at thumb/>=2-col levels it only appears when the photo is already HIDDEN (state == .hidden) — so you cannot toggle hide from the visible state or when zoomed out. DESIRED: both the HEART (right, shows how loved) and the EYE (left, shows visible-vs-hidden) are ALWAYS rendered on every cell at every zoom level, always reflect the current STATE, and are always TAPPABLE toggles. Never conditionally hide them. Relates to round-3 FIX 1 (tap-consume at >=2 col) and AF10 chrome — this adds the always-SHOW-in-all-states requirement on top of always-tappable.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:30:24.403888+00:00"
+    },
+    {
+      "id": "AF23",
+      "text": "Filters drop-down — add a 'Clear All Filters' button at the top-LEFT corner of the Level-2 filter menu, for an easy one-tap reset. Behaviour: clears every active filter (Heart, Unseen, Direction, per-Click pills, Show Hidden, etc.) back to the default unfiltered state. Placement: top-left of the L2 filter menu.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:30:57.535637+00:00"
+    },
+    {
+      "id": "AF24",
+      "text": "Drilled filter menu — selecting a toggle pops back exactly ONE level, never closes the whole menu stack. When you drill into a Level-2 filter submenu (e.g. Direction) and select one of its toggle options, it must NOT dismiss all menus — it goes back ONE level to the parent. Apply uniformly to ALL toggles at Level 2, Level 3, and any deeper level. Refines AF19 (never fully collapse; outside-tap is the only full dismissal): AF24 specifies the exact nav on select = pop one level up, menu stays open at the parent. Reconcile AF19 + AF24 when building the filter-menu behaviour.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:33:01.399828+00:00"
+    },
+    {
+      "id": "AF25",
+      "text": "Select menu — selection-sensitive actions (Download, Retract, etc.) must ALWAYS appear in the Select menu, DISABLED when nothing is selected and enabled once a selection exists. TODAY they only appear when something is already selected (appear/disappear pattern) — wrong: the action isn't discoverable. DESIRED: always present so the user knows it exists; greyed/disabled on an empty selection, enabled when items are selected. Relates to AF2 (Select as an L2 menu of actions).",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T10:35:08.557232+00:00"
+    },
+    {
+      "id": "AF26",
+      "text": "Onboarding / face-enrolment voice prompts — add 'slowly' to prevent over-eager head movement. PROBLEM: during enrolment the voice/text commands tell people to move their head; some follow too eagerly and SNAP their head (e.g. hard to the left), so the viewfinder loses both eyes and enrolment fails. FIX: soften the directional prompt language to encourage slow, controlled movement, e.g. 'Slowly move your head to the left', 'Slowly move your head to the top right' — apply to ALL directional enrolment prompts. Founder-voice copy. Surface: the face-enrolment capture flow (NOT Light Table / Stream).",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T11:19:23.155468+00:00"
+    },
+    {
+      "id": "AF27",
+      "text": "Light Table toolbar consolidation (DESIGN-GATED — needs concept + icon sign-off from Carl BEFORE build). TWO moves: (1) The 'Faces' Level-1 menu absorbs the current 'Styles' menu (styles always apply to faces) -> Faces drills Faces -> Styles -> variant, i.e. support up to LEVEL 3. (2) The two remaining actions — 'remove someone' (person removal / inpaint) and 'create a focus' — group under ONE new heading. These differ in KIND from Faces: they go on the UNDO STACK and ALTER the actual photo (destructive pixel edits), vs Faces which only changes how faces are portrayed / whose face is whose. Need a CONCEPT + NAME + ICON for 'edits that alter the photo' (Edit / Retouch / Alter family; wand or edit-mark glyph — TBD). OWED: workshop concept + icon with Carl and get sign-off BEFORE building the grouping (his words: 'discuss when you get to it so I can sign off on the icon and the concept'). Surface: Light Table toolbar / pill. Coordinate with the AF18-25 menu wave (same LT pill) so the toolbar restructure is coherent.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T11:22:49.654166+00:00"
+    },
+    {
+      "id": "AF28",
+      "text": "Stream per-stream face-count indicator — add a face icon + green/red status. In the Stream ('Light Board' / stream section), each stream shows a NUMBER = how many of that stream's faces are actually present on the photo currently in focus. CHANGE: (1) follow the number with a FACE ICON; (2) colour BOTH the number and the icon GREEN when the count is >=1, RED when the count is 0. DESIGN FLAG: green/red is the app's first semantic colour and cuts against the no-colour-coding house rule (UI is monochrome + single blue accent; blue=actions, white=data). Treat as a deliberate status exception to confirm at build — OR consider a monochrome present/absent form (filled vs hollow face icon) that reads the same without colour. Surface: Stream section.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T11:23:59.410549+00:00"
+    },
+    {
+      "id": "AF29",
+      "text": "Terminology — user-facing frontend must say 'organization', NEVER 'school'. Product is positioned as organization-AGNOSTIC, not school-specific. HARD RULE (no exceptions — Carl: 'this excludes nothing'): the word 'school' must never appear anywhere on the UI frontend. Sweep and replace all user-facing 'school' -> 'organization' across BOTH the iOS app UI strings/copy AND the marketing site copy. INTERNAL use stays fine: code identifiers, internal comments, and internal docs (founding brief, ADRs, CLAUDE.md) may keep 'school'. Mirrors the existing 'photographer not capture' convention (user-facing renamed, internal identifiers kept). Verify on-device + on-site that no screen or page renders 'school'.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-15T13:03:37.204079+00:00"
+    },
+    {
+      "id": "AF30",
+      "text": "BUG: My Family roster not syncing to cloud. OBSERVED 2026-07-15 during bench testing: the LIVE device roster (Settings 'My Family': Mekenzie 10 captures, Lauren 12, Carl 11, mary anne 10) does NOT match ANY cloud/exported roster. The iCloud 'cloud-synced' recovery file (myclick-roster-recovery.json, Jun 7) and every local Downloads export (Jun 7-18) are stale/different — they hold {Carl,lauren,Adams,gem,Cat} or {lauren,Cat,Carl,Member 0B8E} or {lauren,Carl}; NONE contain Mekenzie or mary anne, and capture counts are lower (6 vs 10-12). So the current enrolment state has never propagated to the cloud-synced roster. Investigate the roster/enrolment device->cloud sync path: why new/updated enrolments (added people + added captures) aren't reaching the synced copy. Impact: made a bench run meaningless (can't match the actual enrolled people); also a real user-facing E2EE-roster-sync concern. Distinct area from the AF Light-Table polish (different feature: enrolment/roster sync).",
+      "type": "bug",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T19:51:22.892376+00:00"
+    },
+    {
+      "id": "AF31",
+      "text": "Recognition FALSE-ACCEPT at the 0.40 threshold. Repro: a stranger (a child, not enrolled) is RECOGNISED as enrolled 'mary anne' at cosine 0.456 (over the 0.40 ship threshold) on BOTH viewfinder + post-shutter. Bench: ios/testbench IMG_3260.jpeg = case 10, ground-truth 'stranger'; CI FAILS (expected stranger, got recognised). Alignment clean (eyes-aligned 1/1, no fallback crop) => genuine embedding-space collision, not a detection/crop artifact. Correctly rejected only at threshold >= 0.46 (0.40 accepts by 0.056). PRIVACY-CRITICAL direction: stranger's child reads recognised => NOT obscured. Investigate operating threshold + discriminative power, but do NOT move the threshold off one collision (needs AF32 corpus first).",
+      "type": "bug",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T20:04:12.195079+00:00"
+    },
+    {
+      "id": "AF32",
+      "text": "Build the bench's labelled corpus to actually tune the recognition threshold. Today the bench has 1 labelled stranger (IMG_3260=case 10) and 0 labelled true-positives present in input/ (cases 1-8 photos absent), so the threshold sweep can't compute precision/recall. Load a batch of labelled photos — genuine true-positives of the enrolled people AND strangers, across hard angles/lighting — into ios/testbench/input/ + ground-truth, then sweep for the real precision/recall sweet spot. Prereq for acting on AF31.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T20:04:13.203535+00:00"
+    },
+    {
+      "id": "AF33",
+      "text": "Recognition threshold is hand-calibrated on an under-powered bench set — and a real collision falsifies it (supersedes AF31). Matcher.swift documents defaultThreshold=0.40 as 'calibrated on test bench #104: strangers <=~0.32, genuine >=~0.47, 0.40 in the clean gap (precision 1.00, recall 0.67 on the labelled set)'. But IMG_3260 (a stranger, a CHILD) scored 0.456 — inside the 'genuine' band, way past the claimed 0.32 stranger ceiling. The 'clean gap' isn't clean; the calibration set was too thin and had no hard child-on-child case. Tier thresholds (occluded 0.55, corrected 0.50) are explicitly 'TUNABLE FIRST GUESS, not calibrated', with TODO(tune-on-bench). ROOT CONCERN: CHILDREN are myClick's whole population and are a known model weak-spot (face models are adult-trained; kids are less separable), so an adult-ish calibration under-estimates child false-accepts. Privacy-critical (stranger's child not obscured). This is a false-accept characterisation problem, NOT a knob to nudge on more family photos.",
+      "type": "bug",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T20:22:14.824297+00:00"
+    },
+    {
+      "id": "AF34",
+      "text": "Pin the recognition threshold to a MEASURED false-accept rate, not a hand-tuned sweep (supersedes AF32). The code already names the right target — a <=0.1% false-accept CEILING (Matcher tier comments) — but it is ASSERTED, not measured. To do it properly: assemble a real genuine/impostor evaluation set (thousands of pairs, HEAVY on children, across angles/lighting) and MEASURE the FAR/FRR curve for OUR pipeline (Vision crop + alignment + CoreML-converted MobileFaceNet — which can shift the operating point vs the paper), then set the base + tier thresholds to hit the <=0.1% child false-accept ceiling under the fail-closed asymmetry (a stranger-not-obscured is far worse than own-kid-blurred; do NOT optimise F1, which weighs them equally). If the shipped model can't hit that on kids, that's a model/pipeline finding (retrain/child-tune/stronger fail-closed), not a threshold dial. Retire the 'sweep 8 family photos for F1' approach; anchor to the model's known behaviour. Also fix the stale bench README (says 0.7; canonical is 0.40).",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T20:22:15.949606+00:00"
+    },
+    {
+      "id": "AF35",
+      "text": "Add a live DEV SLIDER (Settings > Developer) to tune the recognition MATCH THRESHOLD on-device, and set the DEFAULT to 0.5 (up from 0.40 — fail-closed bias, closes the AF33 false-accept hole). Threshold lives in RecognitionKit Matcher.defaultThreshold (single source of truth; app RecognitionConfig.matchThreshold + the test bench both derive from it). Wire the slider to it, mirroring the AF11 pinch-gain live-slider pattern, so Carl can dial the threshold live and watch recognise/obscure behaviour with no rebuilds. Stopgap + tuning tool; AF34 sets the principled final number via measurement. CARE: the tier thresholds (occluded 0.55, corrected 0.50) must stay >= base (they only ever tighten; Matcher traps otherwise) — decide whether the slider moves the tiers proportionally with the base or clamps the base to <= the tiers.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T20:33:04.483814+00:00"
+    },
+    {
+      "id": "AF36",
+      "text": "Light Table face marker — show the cosine MATCH SCORE in brackets after the recognised person's NAME (e.g. 'mary anne (0.46)'). Dev/diagnostic affordance to see actual match scores on-device; pairs with the AF35 threshold slider so Carl watches score-vs-threshold live while tuning. Confirm gating: dev-mode/Settings>Developer only, or always-on in dev builds. Surface: the Light Table face-marker label overlay.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T20:33:39.955109+00:00"
+    },
+    {
+      "id": "AF37",
+      "text": "Recognition: add MARGIN / second-best gating (open-set 'none-of-the-above' reject). Only recognise a face if the best-matching roster person clearly BEATS (a) the second-best roster person AND (b) a stranger/impostor reference, by a margin — not merely clears the absolute threshold. Open-set FR uses double thresholds (distance + confidence) + a reject option; likely the single strongest kill for a borderline collision like IMG_3260 (stranger 0.456, close to mary anne). On-device, fail-closed. See the child-FR research doc in the Library. Pairs with AF34/AF35.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T21:11:30.996872+00:00"
+    },
+    {
+      "id": "AF38",
+      "text": "Recognition: add QUALITY GATING — reject low-quality faces (small / blurry / extreme-pose / motion) BEFORE matching, obscuring them by default (fail-closed). Kids are exactly where quality is worst. Bonus path: adopt a QUALITY-AWARE embedding loss (AdaFace=MIT, MagFace=Apache-2.0) on the SAME MobileFaceNet backbone — keeps 4MB / Neural-Engine speed AND yields a free per-face quality signal (feature norm) to gate on. On-device, fail-closed. See the child-FR research doc in the Library.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T21:11:32.031839+00:00"
+    },
+    {
+      "id": "AF39",
+      "text": "Recognition: add MULTI-FRAME AGREEMENT — require consistent recognition across multiple frames before keeping a face visible; a single-frame borderline match does NOT recognise. Natural fit for the video + Live Photo pipeline; reduces child false-accepts by demanding agreement, not one lucky frame. On-device, fail-closed. See the child-FR research doc in the Library.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-15T21:11:33.074689+00:00"
+    },
+    {
+      "id": "AF40",
+      "text": "Clicks filter: adopt the new grid-based drilled-menu pattern (2-col Stream / 3-col Light Table) with the back icon in cell 0 (row1/col1), matching the Filter and Faces->Styles menus (R6). The Clicks filter currently does not use the grid pattern.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T07:41:42.987396+00:00"
+    },
+    {
+      "id": "AF41",
+      "text": "Clicks button shows a nonsensical caption 'Wrapping cloud...' — remove or fix it. Find where that caption string comes from (some placeholder/animation label?); it makes no sense to the user.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T07:41:44.203155+00:00"
+    },
+    {
+      "id": "AF42",
+      "text": "BUG (device-observed, build 1817): ViewTime accrues ONLY in 1-up mode; it does NOT increase in any grid/column mode (2-col, 3-col, etc.). Expected per ViewTimeSampler / ADR-0022 §2.6: grid viewing should accrue AREA-WEIGHTED — each on-screen photo earns (screen-area share) x elapsed each ~1Hz tick, so browsing a 2-col grid should slowly redden marks / fill hearts across all visible photos. Observed: only 1-up (peek, share 1.0) increases ViewTime; grid dwell accrues nothing. Likely suspects: the areaShares provider not reporting grid cells on device (setVisibleBlocks / currentOnScreenBlocks / scroller on-screen-blocks not firing in grid mode), OR the grid layout never feeding shares to the sampler, OR a gate pausing (flat-gate). SIGNIFICANCE: foundational — if the grid never accrues, the whole seen/heart/spine attention model only works via 1-up: grid-browsed photos stay ViewTime=0 -> empty heart, black spine mark, stuck in Unseen no matter how long browsed in-grid. Directly interacts with R4 (Seen=ViewTime>0): under this bug, grid viewing never marks anything seen. Needs on-device investigation of the areaShares wiring in grid mode (add a diag like the autoplay one).",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T08:27:22.516480+00:00"
+    },
+    {
+      "id": "AF43",
+      "text": "BUG (device-observed, build 1817, screenshot): in a multi-COLUMN/grid layout (e.g. 2x2) the Timeline Spine renders ENTIRELY RED — every mark saturated hot — even though the on-screen photos have accrued NO ViewTime (not 'mapped'; see AF42). Under the absolute black->red ramp, all-red implies every photo has ViewTime >= ~15s, which is false. So the spine's ViewTime PROJECTION is inaccurate in column layouts: it saturates to full red regardless of near-zero actual attention. Likely suspects: (a) PEAK-RELATIVE normalization — if markColor's value is normalized by 'peak' (marks' peak / bucket average) and peak is tiny, every value saturates red. NOTE the contradiction found earlier: ViewTimeHeatmap.color doc claims 'pure absolute, peak unused' but TimelineSpine.markColor doc says 'relative to peak' — prime suspect. (b) bucket/block aggregation in column mode SUMMING member ViewTimes into an inflated SpineMark.viewTime. (c) SpineMark.viewTime set to a wrong/max value when photos wrap into buckets. RELATED to AF42 (grid accrual broken): together the whole COLUMN-MODE ViewTime pipeline (accrual + projection) is broken; only 1-up behaves. Investigate SpineMark construction + markColor + ViewTimeHeatmap.color's actual peak behaviour in bucket layouts; a spine diag dumping per-mark viewTime + peak would confirm.",
+      "type": "bug",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T08:30:19.114373+00:00"
+    },
+    {
+      "id": "AF44",
+      "text": "BUG (device-observed, build 1817, screenshot banner 'Couldn't save the heart'): tapping the HEART (love) and/or the EYE (hide) on a photo IN THE GRID fails to persist — an error banner appears at the bottom ('Couldn't save the heart', and presumably the same for the eye/hide). So love/hide FROM THE GRID does not save. AF22 made heart+eye always-visible+tappable in the grid; this is the SAVE path failing, not visibility. Investigate the grid cell's heart/eye tap -> persist path (favourite sidecar / hidden sidecar write) and the error surfaced in the banner; compare to the 1-up path which saves fine. STRONG PATTERN: AF42 (grid ViewTime doesn't accrue), AF43 (spine all-red in column mode), and now AF44 (grid heart/eye won't save) are ALL grid/column-mode failures while 1-up works — increasingly points to a COMMON ROOT in the grid cell's per-photo state/context/id wiring (the grid path not resolving the right blob id / model context that 1-up does). Dig should look for that shared root first.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T08:31:18.414299+00:00"
+    },
+    {
+      "id": "AF45",
+      "text": "Clear cell (Filter L2 menu, R1C1) — restructure to MATCH the other cells' pattern for equal spatial weight. As of build 1821 (round-3 center fix landed) 'Clear' is a centered TEXT PILL, but every other cell (Direction, Heart, Show hidden, Unseen, Clicks) is a ROUND icon button with its label UNDERNEATH. Make Clear identical: (1) a ROUND/circular button, same diameter + weight as the others; (2) the word 'Clear' as a LABEL BENEATH the circle (not text-inside-a-pill); (3) put a sensible default ICON inside the circle meaning 'clear everything / reset all filters' — lead candidate arrow.counterclockwise (reset), alternatives xmark / xmark.circle / line.3.horizontal.decrease.circle with a slash. Net: R1C1 becomes structurally identical to R1C2 (Direction). Supersedes the interim center-only text-pill treatment from round-3.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T08:48:13.967792+00:00"
+    },
+    {
+      "id": "AF46",
+      "text": "Streaming-panel Click pills (Light Table STREAMS band) — TIGHTEN excess horizontal space. After AF28 added the face glyph + recognized-count to each Click pill, there's too much space AFTER the face/text (the gap between the label+face group and the LIVE toggle / pill trailing edge), making each pill too WIDE — so they can't fit two-per-line and several wrap to full-width alone instead of pairing (screenshot: Apple Photos / A Click / Sankia full-width, only B click+Wow and Kakak+Notify manage to pair). Carl annotated the excess-space zone (the gap after each face glyph) on the mockup. Fix: reduce the trailing/internal padding after the face glyph (and/or between the label group and the LIVE toggle) so pills are compact enough to reliably pair two-across. Follow-on to AF28 (face count addition introduced the slack). Component: the streaming-panel Click pill / publish-destination button in the Light Table publish band.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-16T08:59:24.391986+00:00"
+    },
+    {
+      "id": "AF47",
+      "text": "Light Table — when the Floating Toolbar is EXPANDED at ANY level (any drilled menu: Remove/Focus L2, filter menus, etc.), GLAZE OVER the STREAMS backdrop behind/below it (frosted/dimmed scrim) to cut UI noise. Currently the busy STREAMS panel (the Click pills list) stays fully visible and competes with the open menu. Desired: while any toolbar level is open, the STREAMS band recedes (glazed/dimmed); restore on collapse. Gate the glaze on the toolbar-expanded state (any level). CAVEAT (round-2 A4 lesson): SwiftUI glassEffect CANNOT sample the UIKit collection-view layer (it samples near-black Palette.bg) — but the STREAMS pills panel is likely a SwiftUI layer (not the CV grid), so a material/scrim overlay should work here; verify the STREAMS backdrop is a compositable SwiftUI layer — if any of it is the CV grid, use a plain dim scrim, not glassEffect. Light Table environment only.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-16T09:00:08.961083+00:00"
+    },
+    {
+      "id": "AF48",
+      "text": "BUG (device-observed, screenshot, 1-column grid): the TOP (newest) photo's spine mark is a MASSIVE block — vastly taller than every other photo's mark (small ticks). Carl suspects the bottom photo too. ROOT CAUSE ALREADY IDENTIFIED by the grid-cluster agent (left unfixed to avoid scope-creep on the spine-height path during the AF42/43/44 build): feedFloorBlocks files the WHOLE visible-feed union height under the NEWEST id, so the newest feed-level spine mark's height is the entire visible-feed union instead of that one photo's own rendered height. The spine weights each mark by its rendered block height (spineMarkWeights / TimelineSpineGeometry.markLayout), so the ballooned height -> a giant mark for the top photo. FIX: in feedFloorBlocks, file each photo's OWN rendered height under its OWN id (not the whole union under the newest id), so every mark's height is proportional to its own photo. FILES: StreamViewModel feedFloorBlocks + the setVisibleBlocks / currentOnScreenBlocks block-height path feeding spineMarks, and the spine mark-height weighting in TimelineSpine. Pre-existing (NOT caused by AF42/43/44). Targeted fix, root cause known.",
+      "type": "bug",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T10:25:05.580445+00:00",
+      "confidence": 100,
+      "gap": null
+    },
+    {
+      "id": "AF49",
+      "text": "Clicks filter cells — add a COUNT BADGE (overlay # icon) on each Click's tile showing the NUMBER OF STREAM PHOTOS allocated to (recognized under / attributed to) that Click. Mirrors the other filter cells' count badges (Heart 46, Show hidden 14, Unseen 3). Follows AF40 (Clicks filter now uses the grid pattern) — each Click in the grid shows how many stream photos belong to it. Component: the per-Click node in the Clicks filter drilled-menu grid (PillChromeBuilders clicks branch). Data: per-Click stream-photo allocation/attribution count.",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T10:34:23.167600+00:00"
+    },
+    {
+      "id": "AF50",
+      "text": "AF46 refinement (streaming Click pills — T7 device feedback, build 1837): better but not optimal. TWO fixes. (1) LEFT section (name + count + face): still large GAPS after the face. Make it VARIABLE WIDTH, HUGGING its content (size-to-fit name/count/face), with a sensible MAXIMUM (truncate a very long name so the pill can't grow absurd). Kill the trailing slack. (2) RIGHT '·LIVE' on/off section: must be STANDARDIZED / FIXED width — it must NOT resize. Currently coupled to the lens width (AF46 set LIVE width = max(50, lensSectionWidth*0.44)), so full-width/wider pills get a MUCH bigger LIVE area (screenshot: the two bottom 'New school Click' pills have huge LIVE sections vs the standard-size top ones — the TOP pills are the target 'standard' size). Decouple LIVE to a fixed constant width. Component: PublishBandRack.swift StreamChip (lensSection width + LIVE width). Follows AF46.",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T10:38:36.245471+00:00",
+      "gap": "SETTLED by Carl 2026-07-17 (no action, recorded so it is not silently reverted): nameMaxWidth STAYS AT 140 (~23 chars). The rejected alternative was ~78, which would fit two pills per row but truncate mid-length Click names, not just rambling ones. Carl chose FULL NAMES over rack density. A future session that finds 140 'wasteful' and drops it to fit pairing is reverting a decision, not optimising. Land this rationale as a code comment at PublishBandRack.swift:492-494 next time that file is touched (AF69 touches it - fold it in)."
+    },
+    {
+      "id": "AF51",
+      "text": "AF47 refinement (STREAMS glaze — T8 device feedback, build 1837): the glaze WORKS but is too weak. Carl wants the STREAMS backdrop ALMOST NOT READABLE, with a FUZZINESS to it — a real BLUR, not just a dim. Currently a plain black dim scrim (Color.black.opacity(0.5)) chosen per the glassEffect-cannot-sample-the-UIKit-grid caveat — BUT the STREAMS band is confirmed entirely SwiftUI (PublishBandRack), so a blur/material CAN sample it. FIX: when dimmed, apply a real blur to the band (e.g. .blur(radius: ~8) on the band content, or an .ultraThinMaterial/.regularMaterial frost) IN ADDITION to the dim, so the pills read fuzzy + near-unreadable while any toolbar level is open; restore cleanly on collapse. Tune radius/opacity so it is clearly fuzzy but the band is still THERE (recedes, not disappears). Component: PublishBandRack.swift (the dimmed scrim overlay ~line 123).",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T10:50:08.555258+00:00"
+    },
+    {
+      "id": "AF52",
+      "text": "Bean handle DRAG IS JERKY (T10 device feedback, build 1837) — it works (drags + persists, L/R independent, survives relaunch) but the motion is jerky/stuttery, not smooth; Carl: 'really not professional'. LIKELY CAUSE: the LIVE drag update propagates through a @Published / shell-level @State so the WHOLE RingNavShell re-renders on every drag tick (the shell is huge — camera + overlays), instead of only the handle moving. Impl: DragGesture(minimumDistance: 8) at RingNavShell:1257 (interactiveTab) -> beanDragChanged (:843, 'live, 1:1, un-animated') -> beanDragEnded (:850, clamp/normalise/persist on END). Persistence on END is correct; the live per-tick update path is the suspect. FIX: hold the live drag offset in a LOCAL @GestureState/@State ON THE HANDLE view so ONLY the handle re-renders during the drag; commit to the model/persistence only on END. ALSO CHECK: (a) no implicit/parent animation is catching the drag (a withAnimation ancestor animates every tick -> stutter); (b) beanVerticalOffset(key:) isn't doing per-render work through the persisted dict; (c) the double-tap (onTapGesture count:2, :1263) gesture disambiguation isn't hitching the drag (Agent D flagged a ~0.25s tap delay from it). ACCEPTANCE: handle tracks the finger 1:1, buttery, no stutter.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T10:52:03.902773+00:00"
+    },
+    {
+      "id": "AF53",
+      "text": "AUTOPLAY ROOT-CAUSE FIX (device-trace-proven, build 1837) — autoplay is gated on a CHROME-visibility flag. StreamGridView:819 , and streamBeansHidden = (peekedID != nil) || streamFocusActive || (timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav) (StreamViewModel.syncStreamBeansHidden ~905-908). So EVERY SPINE EXPAND (constant while scrolling/brushing near it) drops the autoplay zone -> setTarget([]) -> players torn down. TRACE (1837): ap_create=35, ap_grace=39, ap_gracefire=19, ap_reuse=1 — players are created, reach .playing, then grace-parked and released ~1.5s later while their id IS a target (currentTarget was emptied by the zone-inactive path). Videos therefore play ~1.5s and NEVER LOOP. The round-3 zone debounce + the grace-period reuse only DELAY a teardown that should never fire. FIX: decouple the autoplay zone from the spine-chrome term — add a dedicated model flag e.g. autoplaySuppressed = (peekedID != nil) || streamFocusActive (NO spine term), recomputed SYNCHRONOUSLY at the same call sites as syncStreamBeansHidden (mirror that file's synchronous-recompute discipline; its comment explains why Combine was one tick too late), then zoneActive = !model.autoplaySuppressed && cols <= 2. Leave streamBeansHidden EXACTLY as-is for the beans chrome (other code depends on it). KEEP the grace-period reuse + zone debounce (belt-and-braces for genuine peek/Focus/cols transitions) and ALL ap_* instrumentation. ACCEPTANCE: expanding/collapsing the spine on a settled 2-across grid no longer kills autoplay; the video keeps playing and LOOPS; peek/Focus still suspend it; beans unchanged. Next trace: far fewer ap_create, ap_gracefire ~0 while settled. NOTE: a sub-agent was MID-IMPLEMENTATION on branch af/autoplay-zone when this session handed over — check  for a commit before redoing the work.",
+      "type": "bug",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-16T11:01:09.726985+00:00"
+    },
+    {
+      "id": "AF54",
+      "text": "AUTOPLAY AT ALL GRID LEVELS (Carl confirmed he wants this). TWO SEPARATE limits, keep them straight: (1) StreamGridView:819  — a ZONE GATE that switches autoplay OFF entirely at 3+ columns. THIS is what makes it '2-column only'; REMOVE it for all-levels. (2) StreamAutoplayPolicy:26  — a HARD device protection (each player = an E2EE decrypt + a decode stream; that file calls unbounded players 'a decoder / battery / thermal bonfire' and says NEVER raise without a device thermal retest). DECISION: drop the cols<=2 gate so autoplay runs at every column count; KEEP maxConcurrent=2. ACCEPTED CONSEQUENCE: at e.g. 4-across with 6 videos visible only the 2 best-placed play (the policy already picks top-N by prominence); the rest stay posters. If that reads as noise at small tile sizes, re-gate at cols <= 3. Raising maxConcurrent is a SEPARATE, thermal-tested decision — do NOT slip it in. Same file + same trip as the AF53 zone decoupling.",
+      "type": "task",
+      "state": "dropped",
+      "link": null,
+      "ts": "2026-07-16T11:01:10.976736+00:00"
+    },
+    {
+      "id": "AF55",
+      "text": "AUTOPLAY ROOT-CAUSE FIX (device-trace-proven, build 1837). Autoplay is gated on a CHROME-VISIBILITY flag. StreamGridView line 819 reads: zoneActive = !model.streamBeansHidden && cols <= 2. And StreamViewModel.syncStreamBeansHidden (~905-908) computes: streamBeansHidden = (peekedID != nil) || streamFocusActive || (timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav). So EVERY SPINE EXPAND (constant while scrolling or brushing near it) drops the autoplay zone -> setTarget([]) -> players torn down. TRACE EVIDENCE (1837): ap_create=35, ap_grace=39, ap_gracefire=19, ap_reuse=1 — players are created, reach .playing, then get grace-parked and released ~1.5s later while their id IS still a target (currentTarget had been emptied by the zone-inactive path). Videos therefore play ~1.5s and NEVER LOOP. The round-3 zone debounce and the grace-period reuse only DELAY a teardown that should never fire at all. FIX: decouple the autoplay zone from the spine-chrome term. Add a dedicated model flag, e.g. autoplaySuppressed = (peekedID != nil) || streamFocusActive, with NO spine term, recomputed SYNCHRONOUSLY at the same call sites as syncStreamBeansHidden (mirror that file's synchronous-recompute discipline — its comment explains why Combine was one tick too late and left the flag stale during a view update). Then set: zoneActive = !model.autoplaySuppressed && cols <= 2. Leave streamBeansHidden EXACTLY as-is for the beans chrome (other code depends on its current meaning). KEEP the grace-period reuse, the zone debounce, and ALL ap_* instrumentation. ACCEPTANCE: expanding/collapsing the spine on a settled 2-across grid no longer kills autoplay; the video keeps playing and LOOPS; peek/Focus still suspend it; beans chrome unchanged. Next trace should show far fewer ap_create and ap_gracefire near zero while settled. NOTE: a sub-agent was MID-IMPLEMENTATION on branch af/autoplay-zone when this session handed over — run: git branch -r | grep af/autoplay-zone — and check for a commit before redoing the work.",
+      "type": "bug",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T11:01:49.689230+00:00",
+      "confidence": 100,
+      "gap": null
+    },
+    {
+      "id": "AF56",
+      "text": "AUTOPLAY AT ALL GRID LEVELS (Carl confirmed he wants this). TWO SEPARATE limits — keep them straight. (1) StreamGridView line 819 has the clause: cols <= 2. That is a ZONE GATE which switches autoplay OFF entirely at 3+ columns — it is what makes autoplay '2-column only'. REMOVE this clause to get all-levels. (2) StreamAutoplayPolicy line 26: maxConcurrent = 2. That is a HARD device protection — each player is an E2EE decrypt PLUS a decode stream; that file calls unbounded players 'a decoder / battery / thermal bonfire' and says NEVER raise it without a device thermal retest. DECISION: drop the cols <= 2 gate so autoplay runs at every column count; KEEP maxConcurrent = 2. ACCEPTED CONSEQUENCE: at e.g. 4-across with 6 videos visible, only the 2 best-placed play (the policy already picks top-N by prominence) and the rest stay posters. If that reads as noise at small tile sizes, re-gate at cols <= 3. Raising maxConcurrent is a SEPARATE, thermal-tested decision — do NOT slip it in. Same file and same trip as the autoplay zone decoupling item.",
+      "type": "task",
+      "state": "verified",
+      "link": null,
+      "ts": "2026-07-16T11:01:50.805100+00:00",
+      "confidence": 100,
+      "gap": null
+    },
+    {
+      "id": "AF57",
+      "text": "AF55 FOLLOW-UP (cause device-trace-proven on 1847; Carl chose the approach). Grid videos play ~3s and never loop. Looping itself is FINE (AVQueuePlayer + AVPlayerLooper, StreamAutoplayController ~484-490). The spine expands on scroll and IDLE-COLLAPSES BY ITSELF after 1.5s (no touch) -> flips streamBeansHidden -> deletes+re-inserts every cell + reloadData (StreamGridView ~478-525) -> didEndDisplaying -> cellWentOffScreen -> grace park -> released 1.5s later WHILE STILL PLAYING. The stillVisible guard (~804) is false by construction for an in-place re-insert: it demands a DIFFERENT index path. AF55 also REMOVED the only repair by re-keying the refresh gate from streamBeansHidden (has spine) to autoplaySuppressed (no spine). Trace: ap_create=113 ap_grace=210 ap_gracefire=96 ap_reuse=17; 75 gracefires with no reuse. FIX (Carl chose BOTH halves, do NOT remove the delete+insert - load-bearing for #589/#590): make cellWentOffScreen robust to in-place re-insert, AND re-resolve after the beans rebuild apply completes.",
+      "type": "bug",
+      "state": "verified",
+      "confidence": 100,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T15:29:49.580133+00:00"
+    },
+    {
+      "id": "AF58",
+      "text": "GRID TAP MODEL (Carl 2026-07-16, blocking his testing). TODAY: a single tap on a grid cell selects it AND opens the 1-up, which makes the grid painful to work in. DESIRED: (1) tap an UNSELECTED cell -> SELECT it in the grid, do NOT open; (2) tap an ALREADY-SELECTED cell -> OPEN it ('I don't want a single tap on something opening it, except if it's the selected item'); (3) double tap -> select AND open. NOTE worth raising: (1)+(2) already YIELD (3) for free - two taps on an unselected cell = select then open - so a dedicated double-tap recogniser may be unnecessary, and adding one would introduce the ~0.25s tap-disambiguation latency that issue #823 is already about. Carl wants this deployed to the device as a hotfix.",
+      "type": "bug",
+      "state": "verified",
+      "confidence": 100,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T15:29:50.768666+00:00"
+    },
+    {
+      "id": "AF59",
+      "text": "SPINE LOVE HEATMAP DEAD AT >1 COLUMN (device-observed + screenshot, Carl 2026-07-16, build 1847; AF-T10 Partial). At 1-COLUMN the spine is correct: thumb height tracks the visible portion and the heatmap reflects average love. At 2-COLUMN it does NOT: Carl unhearted two visible cells and the spine beside them stayed DARK RED — love is not projected at the zoomed level. He suspects it is broken at every >1-column rung. LEAD (do not treat as proven): the feed level and the zoomed level run different block paths — AF48 fixed feedFloorBlocks at the FEED level only; the zoomed level falls through to StreamLayoutEstimate.zonedBlockHeight / bucket-level projection. STRONG SECOND LEAD: the test named test_spineMarks_zoomedOut_projectBucketMax_notAverage (StreamViewModelViewTimeTests ~546) covers EXACTLY this behaviour and is currently FAILING on a degenerate precondition ('10.0 is not less than 10.0') caused by ccf1d44f raising keepThresholdSeconds 15->10 without touching any test — so the test that would have caught this never reaches its assertion. Fixing that precondition may be the cheapest repro. See issue #824.",
+      "type": "bug",
+      "state": "verified",
+      "confidence": 100,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T15:38:48.072631+00:00"
+    },
+    {
+      "id": "AF60",
+      "text": "AUTO-LOVE BY DWELL SATURATES THE SPINE — AF43 RECURRENCE (Carl confirmed 2026-07-16 this is a regression to fix). ccf1d44f dropped StreamSettings.keepThresholdSeconds 15->10 AND set gridAttentionBoost = 3 (StreamSettings ~:22,:30). At 2-across a cell earns ~1/6 x 3 = 0.5/s, so a photo AUTO-LOVES after ~20s of merely being looked at (the file's own comment says so; auto-love-by-dwell at StreamHeart ~:38-40). Consequences: (a) every photo Carl browses at 2-column loves itself, pinning every bucket at max so the spine reads solid red and can carry no information; (b) a photo he deliberately UNHEARTS re-loves itself in ~20s while still on screen, making the unheart gesture useless. This is a near-exact recurrence of AF43 ('every photo crept past the keep threshold into an auto-loved all-red column spine', StreamViewModel ~:1369-1373), which AF42/AF43 had FIXED and this tuning partly undid. Carl's choice: NOT a design intent — dwell should not auto-love this fast. Blocks AF59: no spine aggregation can read anything while everything auto-loves. NOTE ccf1d44f has now caused THREE failures in one day: 2 broken ViewTime tests (issue #824) + this. It touched no tests.",
+      "type": "bug",
+      "state": "dropped",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T16:24:15.040320+00:00"
+    },
+    {
+      "id": "AF61",
+      "text": "STALE DOC COMMENT ON useGridFeed HID THE LIVE RENDER PATH (found 2026-07-16 when Carl said 'I have no such toggle'). StreamView.swift:571-578: the comment says 'Default false (the flag defaults OFF), so the wave's behaviour is untouched out of the box' and 'Reads the model's @Published mirror so a flip + Stream re-open re-renders the correct path'. BOTH ARE FALSE. The body is: !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty — it reads no flag and there is no toggle in SettingsView. For any normal user useGridFeed is TRUE, so the CV grid is the LIVE DEFAULT path and the eager LazyVStack branch is what is actually dead. COST: this comment caused two separate analyses today to conclude Carl was on the eager path, invalidating a full AF59 analysis and causing a WRONG retraction of a CORRECT AF60 finding. Fix: correct the comment to describe what the code does, and decide whether the eager branch is dead code to delete. Cheap, high-leverage — it is actively misinforming every reader.",
+      "type": "bug",
+      "state": "verified",
+      "confidence": 100,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T16:48:12.307927+00:00"
+    },
+    {
+      "id": "AF62",
+      "text": "1-UP DOES NOT AUTOPLAY THE VIDEO YOU OPENED (device-observed, Carl 2026-07-16, build 1849). Double-tap a video in the Stream grid — even one that is CURRENTLY PLAYING — and the 1-up opens showing it STATIC. It needs a further tap to start. Carl: 'if I double-click a playing video or any video, it should open up and start playing as well. It doesn't actually play. It needs to be tapped again.' WHY IT MATTERS: the grid now autoplays and loops (AF55/AF56/AF57, verified build 1849), so opening a playing clip visibly STOPS it — the 1-up is more static than the grid you opened it from, which inverts AF7's premise (grid = moving kaleidoscope you dip into for detail). LIKELY RELATED TO THE AF55 SPLIT, DO NOT ASSUME: autoplaySuppressed = (peekedID != nil) || streamFocusActive means the grid correctly stands down on peek because 'that surface owns playback' — the open question is whether the 1-up ever actually TAKES playback. Check whether the 1-up has its own player start path at all, whether it ever autoplayed (i.e. is this a regression or never-built), and whether handing off the grid's already-warm player is possible or whether the 1-up creates its own. NOTE AF7 explicitly specified play affordances in 1-up and called out a missing Live-Photo play there — this may be the same gap. Needs analysis + confidence before any build.",
+      "type": "bug",
+      "state": "verified",
+      "confidence": 95,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T16:55:01.812109+00:00"
+    },
+    {
+      "id": "AF63",
+      "text": "MAKE THE UNIFORM ROW GRID THE INTENDED DESIGN — DROP THE MASONRY (Carl 2026-07-16: 'I made it clear that I want a grid layout with rows'). TODAY: StreamGridLayout CODES a masonry at <=2 columns (packed shortest-first, true-aspect, 'ONE continuous masonry over the WHOLE feed', ~:378-396, :286-287) but it COMPUTES UNIFORM — StreamGridLayoutTests.test_2Up_masonry_staggeredTrueAspect_noOverlap fails with portrait AND landscape both = 182.27 (expected 365.0 and 114.06). So the layout Carl sees, and wants, is only there because the masonry does not work. CARL'S DECISION: rows are the intent. CONSEQUENCE: that failing test asserts a REJECTED design — fixing it would give him the staggered grid he does not want and destroy the row model AF59 depends on. It is one of the known 13 failures and is ALSO red on integ, so this is wave-wide, not AF-local. WORK: decide the grid is uniform rows by design; remove or rewrite the masonry layout + its test to assert uniform rows at every column count; correct the comments that promise staggering. UNBLOCKS AF59 (per-row spine marks then rest on intended design, not on a bug). Check first whether the masonry is wanted anywhere else (3+ columns is already uniform justified) before deleting.",
+      "type": "task",
+      "state": "verified",
+      "confidence": 100,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-16T16:57:25.686964+00:00"
+    },
+    {
+      "id": "AF64",
+      "text": "VIDEOS AND LIVE PHOTOS CANNOT BE LOVED OR HIDDEN (device-observed, Carl 2026-07-16, build 1850). Tapping the heart or the eye on a VIDEO or a LIVE PHOTO produces the banner \"Couldn't save the heart\" / \"Couldn't save the eye\" and the state does not persist. STILLS save fine. Also: when a video's heart AUTO-FILLS from dwell it RESETS TO EMPTY — presumably the same save throwing, so the brimmed state is never written and the next read shows empty. VIOLATES the house rule that anything touching media covers stills + video + Live Photos. RELATION TO AF44 (graduated): AF44 reported the SAME banner on build 1817 but framed it as a GRID save-path failure. Carl's framing is sharper and may be why AF44's fix missed: the axis is MEDIA TYPE, not surface. Re-read AF44's fix and check whether it only ever covered stills. LEAD (not a diagnosis - do not build on it): both save paths pass requireCached: true - StreamViewModel:1027 setHiddenFromStream(id, hidden, requireCached: true) and :1113 setFavourite(id, nil, requireCached: true) - and StreamDisplayCacheStore:250/:278 throw StreamDisplayCacheStoreError.sidecarNotCached(blobID) when the sidecar is not cached. If a video/Live Photo's sidecar is cached differently from a still's (or not at all), that throw IS the banner. Verify before believing it. QUESTIONS FOR ANALYSIS: is the sidecar cached for video/Live at all? why does the still path satisfy requireCached and the video path not? is requireCached: true even correct here - what is it protecting against? does the 1-up path fail the same way or only the grid? Needs analysis + confidence before any build.",
+      "type": "bug",
+      "state": "graduated",
+      "confidence": 96,
+      "gap": "CLEARED at 96. Carl closed both intent gaps. KEY FINDINGS: (1) NINE tests must change, not two - seven more pin the same forbidden semantics through different doors; a build fixing only the named two leaves seven traps. (2) TODAY'S CODE IS THE FORBIDDEN READING of 'go dead' - displayCache is optional, every user-state method opens 'guard let displayCache else { return }', openDefault() returns nil fail-soft = a TAPPABLE heart that silently does nothing. Must become an INERT control that does not accept the tap. (3) The dwell path DESTROYS seconds - quiet return reads as success, ViewTimeSampler.flushNow drains the accumulator. Exactly Carl's device observation. (4) requireCached=false is EXPLICITLY FORBIDDEN by 8.22 - converts a banner into silent loss. (5) AF44 documented video as unlovable and called it CORRECT parity with 1-up - Carl's media-type framing beat the surface framing. (6) 8.10.1 (53df821) does NOT touch this path - checked. FLAGGED TO CARL: a forgotten hide reappears; he priced re-love, maybe not re-hide.",
+      "link": null,
+      "ts": "2026-07-16T18:13:08.052496+00:00"
+    },
+    {
+      "id": "AF65",
+      "text": "DELETE THE UNREACHABLE EAGER FEED SUBTREE (~415 lines) — split out of AF61, needs Carl's go + a device build. PROVEN UNREACHABLE, not merely empty-in-practice: useGridFeed (StreamView:578) gates on !entitlementGated && !heartFilterEmpty && !constraintFilterEmpty; content() (:1323) tests THE SAME THREE IN THE SAME ORDER. Exact boolean complements => feedLevel (:1333) and clusteredLevels (:1335) are structurally impossible to reach. Call chain single-site throughout: feed(:1191) -> scrollBody(:1215) -> content(:1226, only caller) -> the if-chain. UNREACHABLE SYMBOLS (~415 lines, NON-CONTIGUOUS): feedLevel(1539-58), blockAreaReporter(1560-85), dividerIndices(1587-95), clusteredLevels(1597-1644), BigPhotoRow(1889-2010), ClusterBlock(2078-2212 incl cols/rows/cell), StreamCellTapGesture(2213-44, orphaned), BlockAreaShare/Key(1806-28)+consumer(1284-88). MUST NOT DELETE: feed/scrollBody/content/commonWiring/FeedContentHeightKey/ScrollOffsetReader/the three empty states/spineOverlay, and CRITICALLY HeartButton(2011-77) which is LIVE (StreamHide:75/79, StreamPhotoStateCorner:221) and sits SANDWICHED between BigPhotoRow and ClusterBlock. ZERO TEST DEPENDENCY (unlike StreamHeart's false branch): no test constructs any eager symbol; BigPhotoRow/ClusterBlock/StreamCellTapGesture are private structs, file-scoped, structurally untestable. Two cosmetic name-only hits: StreamZoomShrinkTests:105 (body only exercises StreamLayoutEstimate.columns), StreamWave2Tests:404 (a comment). NOT A ROLLBACK PATH: 94194f6d retired the flag BECAUSE a device stuck on a persisted false is how the F10 fixes silently missed their target (StreamViewModel:822-826 NOTE); the eager branch survives ONLY as a nesting accident around the empty states. ViewTime accrual is safe — StreamGridView:997 calls setVisibleBlocks from its own emitter. NEEDS A DEVICE BUILD: the three empty states must still render AND pull-to-refresh (.refreshable :1230) must still work on the gated screen. BONUS: StreamView has a documented body type-check budget problem (2 PendingChanges entries) — removing 415 lines of View code helps it.",
+      "type": "task",
+      "state": "verified",
+      "confidence": 97,
+      "gap": "CLEARED at 97. CARL DECIDED 2026-07-17: NARROW CUT (Cut B) - the 9 unreachable ranges, ~411 lines, stopping at the live-wiring boundary; ZERO live code touched. The leftover producer-less paint/ViewTime preference wiring (StreamView:502, :1345) is PARKED as its own item - it was already inert BEFORE this change (cellFrames' only producers sit inside the unreachable subtree, so paintCell(at:) always returns nil whenever the CV grid is mounted, which is always). MUST SURVIVE THE CUT (three live symbols sit inside the line span - the prior session named only one): HeartButton 2072-2137, StreamPaintGeometry 1927-1951 (+11 test refs), BucketScrollID 1850-1861 (+5 test refs). A range-based delete breaks 16 tests; a symbol-based delete breaks none. Pull-to-refresh (.refreshable :1291) and the 3 empty states (:1544/:1558/entitlementGate) are OUTSIDE the cut and survive by construction - the prior session's 'needs a device build' is OVERSTATED; it is a SIM probe. Also delete content()'s now-unused gridContentWidth param + its stale doc.",
+      "link": null,
+      "ts": "2026-07-16T18:30:27.391313+00:00"
+    },
+    {
+      "id": "AF66",
+      "text": "THE PILL'S 'N ACROSS' READOUT CAN LIE (found 2026-07-16 while deleting the dead masonry, AF63; NOT fixed - needs Carl's gate + a device check). StreamViewModel.renderedColumns models the PRE-X59 layout (round(continuousColumns) / floor) and cited prepareInterpolatedSquareZone as its authority - a function AF63 has now deleted, so the citation was already dangling. But the RENDERER wraps at StreamLayoutEstimate.itemsPerRow, which DELIBERATELY EXCEEDS columns() between whole-column stops - proven by the existing PASSING test test_itemsPerRow_exceedsColumns_midPinch. CONSEQUENCE: mid-pinch the pill can read '2 across' while THREE photos actually render. That is precisely the 'oracle lie' the comment's own #607 note says the readout exists to prevent - reintroduced by X59 (2026-07-13) and compounded by AF59 (tonight), which made itemsPerRow the renderer's rule. WHY NOT FIXED TONIGHT: repointing renderedColumns at itemsPerRow CHANGES WHAT THE PILL DISPLAYS to the user - a visible behaviour change needing Carl's call and a device pass, not a comment fix. The AF63 agent correctly left the code working and pointed the comment at the truth. SAME DISEASE AS THE WHOLE DAY: a readout describing a layout that was replaced underneath it.",
+      "type": "bug",
+      "state": "built",
+      "confidence": 96,
+      "gap": "CLEARED at 96. THE INTENT QUESTION DISSOLVED - it is NOT 'readout vs renderer', it is a float-floor bug. (1) The mid-pinch overshoot is NEVER DISPLAYED: endPinch (StreamGridView:1383-1404) snaps to a whole column on release, and settleZoom->flash(zoomReadout) is the ONLY path that prints 'N across' (no mid-pinch flash, by design, StreamViewModel:2288-2290). So test_itemsPerRow_exceedsColumns_midPinch describes a state the readout never shows. (2) THE REAL BUG is a float error AT REST: rungPosition(forColumns:)->scale->rungPosition(forScale:) round-trips continuousColumns to a hair BELOW the whole number (1.9999999999999998, 2.9999999999999991), floor drops to k-1, and 'guard floorCols >= 3 else return floorCols' routes exactly k=2/k=3 to that raw floor (k>=4 is accidentally rescued by round() in the other branch - which is why it hid). (3) THE DESIGN QUESTION COLLAPSES: at a snap stop the last thumb is EXACTLY flush (measured overhang 0.000000pt at fw=373/k=3), so 'thumbs on the row' and 'thumbs fully visible' are THE SAME NUMBER where the readout is displayed. The overshoot is deliberate and Carl-signed (X59 prepareFlowIn:170-180, the slide-in). (4) WIDTH-DEPENDENT - 272 of 781 widths 320-1100 are wrong. iPhone 15/16 (393): 3-col stop says 2, renders 3 (the exact reported claim). iPhone 14 (390): 2-col says 1. **iPhone 16/17 Pro (402) is CLEAN at every stop** - so it does NOT reproduce on Carl's own rig and the fix is a NO-OP there. THE UNIT TEST IS THE GATE, NOT CARL'S EYE. FIX: repoint renderedColumns (StreamViewModel:2372-2377) at StreamLayoutEstimate.itemsPerRow(feedWidth:rungPosition:) - verified correct at every rest stop at every width 320-1100, and numerically robust (ceil absorbs the float error floor trips on). One caller (zoomReadout:2361), no test asserts current values. The #607 note MUST change with it - it says 'Left as-is rather than repointed at itemsPerRow' (false after the fix) and frames the divergence as mid-pinch-only, which the probe disproves; a reader would conclude it is invisible. Add a stop-sweep test across 390/393/402/430. Residual gap is EMPIRICAL only (container width assumption affects WHICH sim repros the before-state, never the fix's correctness).",
+      "link": null,
+      "ts": "2026-07-16T19:53:57.422961+00:00"
+    },
+    {
+      "id": "AF67",
+      "text": "aspectProvider IS NOW WRITE-ONLY (found 2026-07-16 during AF63's masonry delete; deliberately KEPT, not deleted). StreamGridLayout.aspectProvider's only readers were aspect(at:) -> clampAspect/fallbackAspect, all of which AF63 removed as orphans of the four dead zone functions. It is now written by two live external callers (StreamGridView.installAspectProvider() and a test helper) and read by nothing. The AF63 agent correctly kept it rather than widening its cleared scope: deleting it means editing StreamGridView and removing two tests. It is re-documented as deprecated-but-retained, following the sectionItemCounts precedent already in that file. SMALL FOLLOW-UP, same family as AF65 (the 415-line eager-subtree delete): decide whether the aspect plumbing goes entirely. Note prepareFlowIn lays hard-coded squares and never consults an aspect, so nothing in the live layout wants it.",
+      "type": "task",
+      "state": "verified",
+      "confidence": 96,
+      "gap": "CLEARED at 96, and CARL CONFIRMED THE PERMANENT DECISION 2026-07-17: 'Yes - squares, that's what I asked for.' A tall portrait sitting in a SQUARE cell with top/bottom cropped at the Feed floor is intended (X59 + AF63 + this confirmation). Deleting the red test test_feed1Up_trueAspect_portraitTallerThanLandscape bakes that in permanently - authorised. Known failures drop by one. SCOPE: bundle the sibling dead code (invalidateLayoutIfAspectsChanged + lastAspectFingerprint, whose doc cites the deleted masonry; drop aspectsChanged from the #608 spine gate at :218/:237) INTO AF67 - unlike AF65's parked wiring (which was already inert beforehand), this sibling is made dead BY AF67 itself, so leaving it would mean AF67 creates the exact dead weight it exists to remove. Also fix the stale installAspectProvider() doc ('the layout reads it ONLY in the <=2-column zones' - it reads it at NO column count).",
+      "link": null,
+      "ts": "2026-07-16T19:53:58.447899+00:00"
+    },
+    {
+      "id": "AF68",
+      "text": "BEAN HANDLE DRAG STILL STUTTERS (AF-T4 device feedback, Carl, build 1851: 'it is much better but still carries a stutter'). AF52 moved the drag onto @GestureState and materially improved 1:1 tracking, but a residual stutter survives. AF52 is therefore built-not-verified. EMPIRICAL - root cause unknown, needs a device trace, do NOT grill Carl on it. Candidate leads worth checking before instrumenting: (1) AF57 established that a 'beans re-apply' path exists and was live enough to kill running players - if that re-apply fires during a drag it would re-render mid-gesture; (2) workline C13 pinned the Clicks-hub backdrop to ~1/sec rather than every camera frame - if any ~1/sec refresh overlaps the Light Table drag it would read as a periodic hitch; (3) SwiftUI drag starvation by descendant gestures is a known gotcha in this codebase (fixed elsewhere with .highPriorityGesture). Related open issue #823 (bean single-tap ~0.25s latency) targets the SAME handle - a shared gesture-recogniser cause is plausible and worth testing as one.",
+      "type": "bug",
+      "state": "graduated",
+      "confidence": 95,
+      "gap": "CLEARED. Mechanism was NOT a re-render - MemoryWatchdog has no publisher/observer at all. It is main-thread head-of-line blocking: Timer on RunLoop.main in .common mode (includes UITracking, i.e. finger-down) doing an unbounded vm_region_64 walk + ISO8601 formatter + prettyPrinted JSON + synchronous atomic file write every 2s ON MAIN. Fix = DispatchSourceTimer on a private serial utility queue. Whole file is #if DEBUG - never shipped.",
+      "link": null,
+      "ts": "2026-07-17T04:54:10.509622+00:00"
+    },
+    {
+      "id": "AF69",
+      "text": "AF51 REFINEMENT (STREAMS glaze - AF-T7 device feedback + screenshot, Carl, build 1851). TARGET, in Carl's words: 'go out of the focus to the point where you can still RECOGNISE THE PANEL but not READ THE CONTENT.' Panel presence must survive; content legibility must not. TODAY: PublishBandRack.swift has TWO deliberate feel constants, documented as 'tuned together' - glazeBlur=8 (line 54) and glazeDim=0.5 (line 55). This is NOT an accidental dim-plus-blur stack; I checked, and the code says it is intentional. DIAGNOSIS: blur destroys legibility while PRESERVING shape, which is exactly what Carl wants; a 50% black overlay is what destroys panel PRESENCE, which is what he does not want. So the dim is the likelier offender and the blur may be near-right or even reducible. This is a 2D feel space (blur x dim) and the values are INTENT - only Carl's eye closes it. DO NOT iterate via device builds: house rule (feedback_prototype_device_feel_animations) says feel values get an on-screen variant-flipping prototype, not build-to-iPhone-and-guess. Proposal: a prototype with live blur + dim sliders (or a small variant grid) over a real STREAMS band, so Carl picks the pair in one sitting. Relationship: AF50 refined AF46, AF51 refined AF47, this refines AF51 - same established chain.",
+      "type": "task",
+      "state": "verified",
+      "confidence": 95,
+      "gap": "CLEARED at 95. Rig: LightTableReproHarness + new -LightTableGlazeRepro arg (mounts the REAL LightTableView + PublishBandRack; no CameraSession so the sim camera-assert is not in play). Mechanism: GlazeTuning ObservableObject, NOT init params - LightTableView.swift:1853 records that the SINGLE dimmed: arg already blew the type-checker budget, so threading two more is a known failure; an observable needs zero call-site changes. HAZARD closed: showsDismissScrim mounts a full-glass scrim on an open branch, so sliders inside LightTableView would be eaten and Carl could never tune WHILE glazed - they mount as a sibling overlay above it, plus a forceOn pin. QUANTITATIVE FINDING: Palette.bg is RGB(7,8,9) - the band ground is ALREADY BLACK, so black@0.5 darkens it by nothing; 100% of the dim lands on the pills (ink RGB 243,243,241) and the hairline (white@0.14 -> ~0.07), and the hairline IS the panel's silhouette cue. glazeDim is near-pure downside. Predicted landing dim ~0-0.2, blur hold 8 or ease to 6 - PREDICTION ONLY, Carl's eye decides. Remaining gaps are intent (the pair itself - what the rig exists to close) + one cheap empirical (sim-vs-device fidelity; one confirming device build AFTER the pick, not a loop). Board test AF-T19.",
+      "link": null,
+      "ts": "2026-07-17T05:04:15.578665+00:00"
+    },
+    {
+      "id": "AF70",
+      "text": "BEAUTIFY THE SPINE/SLIDER - VIEWPORT BLOCK BREAKS INTO PER-GLYPH OUTLINES (Carl 2026-07-17, build 1851, with screenshot). Carl's words verbatim: 'I want to beatify the slider. when expanded i want the viewport block to break into a slider glyph icon outline for each of the glyps in the viewport. This should hold even when the slider is minimised.' READING (UNCONFIRMED - mockup requested to confirm before any build): today the spine's viewport indicator is ONE block/rectangle spanning the visible range; Carl wants it to decompose into one outline PER GLYPH inside that range, and the treatment must persist in the MINIMISED state too, not only expanded. Carl explicitly asked for a mockup to confirm understanding FIRST - do not build until the mockup is signed off (feedback_diagram_before_decision: show the visual, then ask). Related: AF59 established the spine = one mark per grid ROW coloured by the row's average heat, re-flowing with the pinch; AF14 = the ~12% transparent gutters (AF-T11 Pass). AF66 is a live warning in this exact area: the pill's 'N across' readout LIES because it models a stale layout - any per-glyph decomposition must derive from the SAME source the renderer uses, or it will drift the same way.",
+      "type": "task",
+      "state": "verified",
+      "confidence": 95,
+      "gap": "CLEARED at 95 on Carl's fill/border answer. KEY INSIGHT: Carl's answer is mode-keyed (minimised=white fill, expanded=white border) but his REASON is GEOMETRIC not modal - he chose fill because 1.5+1.5pt of border leaves ~2pt interior at 5pt wide. So the rule is canOutline(rect) = min(rect.width, rect.height) >= ~5pt -> outline, else fill. The 5pt sliver fails on WIDTH automatically; expanded marks gate on HEIGHT. The collapsed flag NEVER enters the treatment logic - both renderings fall out of ONE predicate. Strictly more faithful to his intent than branching on mode, and it closes the 3pt-dash gap in the same stroke. APPROACH: factor the existing heightYForIndexFraction walk (:204-221) into ONE private markAt(photoPosition:memberCounts:limit:); two thin callers (locate -> box centre, unchanged; inViewMarkRange -> the glyph set). One walk, no second oracle. VERIFIED EMPIRICALLY not by inspection: old-vs-new over 200k random cases = 0 mismatches, worst delta 0.0, so existing tests hold. CAUGHT AN AF66 CLONE IN MY OWN BRIEF: my .rounded() prescription is HALF-WRONG. Bottom edge fine; the TOP edge nobody checked - 14/97*97 = 13.999999999999998 and the walk's target<end returns mark 13 not 14, a WHOLE GLYPH WRONG. The bug CANNOT EXIST TODAY because topF only feeds the INTERPOLATING heightYForIndexFraction where the eps lands sub-pixel; taking .index off that same walk PROMOTES AN INVISIBLE EPSILON INTO A WRONG GLYPH - precisely AF66's shape (right in the continuous read, lies in the discrete one). The OBVIOUS patch (.rounded() on both edges) is WRONG ~50% OF THE TIME UNDER A THUMB DRAG (9926/20k) - it lights the next glyph past a midpoint. CORRECT: epsilon-tolerant floor/ceil - firstPhoto = Int((topF*total + 1e-6).rounded(.down)), lastPhoto = Int((botF*total - 1e-6).rounded(.up)) - 1. Scores 0 wrong integer-publish, 0/20k drag drift, 0/20k vs an independent oracle. eps 1e-6 sits ~7 orders above the real float error ~4e-13 and ~6 below one photo. THE DYING CLAMP IS ALSO A PRECONDITION, not just honesty: botF*total = firstVisibleIndex+visibleCount is an exact integer ONLY because both fractions share the denominator - a clamped length breaks that identity. Clamp alive at 500 photos/3 on screen paints marks 0...9 (10 glyphs for 3 photos, the AF66 clone); dead -> 0...2. Q1 minimised fill READS: Palette.lit == Color.white.opacity(0.95), IDENTICAL to what the expanded box already strokes (:646) and the sliver tick already fills (:433) - no new colour; ~4.3pt contiguous white at 500/3, double the 2pt tick Carl already accepts. Q2 fill destroys heat BY CONSTRUCTION but is NOT NEW - the shipped sliver ALREADY paints an opaque 2pt white tick over the marks at that exact position (:432-437); the fill widens it to the honest extent, and costs heat only for marks whose photos are LITERALLY ON SCREEN (the one window where the proxy is redundant). Expanded preserves heat fully. TEST IS A COMPILE BREAK NOT A FAILURE: test_viewportLengthFraction_isVisibleCountOverTotal :505 references minViewportFraction which the change DELETES - MyClickTests will not COMPILE until it is edited in the SAME commit. TWO DEFAULTED INTENT GAPS (one-line reversible, do not block): (1) expanded at the photo floor -> the predicate resolves to fill; (2) 'everything in view' -> the range covers EVERY mark so the strip goes 100% white and the heatmap dies exactly when scanning it - default NO treatment when the range covers all marks (native-scrollbar convention, already named in the code's own model :41-50). STALE ROT IS WORSE AND SPANS 3 FILES: 'blue' stale in SIX places (:9,:11,:362,:512,:578,:672) vs hotColour=(1,0,0); 'MAX' stale across TimelineSpine:12, ViewTimeHeatmap:19-20/76/82 AND StreamViewModel:1252 - whose SpineMark docstring says MAX while spineMarks' docstring 25 lines below says AVERAGE and the code calls bucketAverage (a file contradicting itself within one screen); ViewTimeHeatmap.bucketMax has ZERO production callers since AF59 yet its docstring insists it IS the live spine projection - a fully-documented, three-file, zero-caller fiction.",
+      "link": null,
+      "ts": "2026-07-17T05:12:43.675443+00:00"
+    },
+    {
+      "id": "AF71",
+      "text": "SPINE ROUND 2 (Carl, build 1893, 2 screenshots + AF70 device feedback). FOUR CHANGES, all his words: (1) EXPANDED MODE = WHITE-FILLED BLOCKS, not outlines - 'I would like to change that to be consistent with the Thin Mode and just make them white-filled blocks.' This KILLS the canOutline predicate and outlineStrokeWidth/outlineMinDimension entirely - both modes fill, simpler than what shipped. AF-T22 recorded Pass-then-superseded (the mechanism works; the design changed). (2) ALL-IN-VIEW = ALL WHITE (fixes AF-T23 Fail) - 'when I am completely zoomed out it kind of breaks. The gutter on the left is completely red. Everything is love, but they all really should be white because we have zoomed out that far.' MY DEFAULT WAS WRONG: I chose 'no treatment when everything is in view' on a native-scrollbar analogy that was mine, not his. The literal rule is right - every in-view mark is white, so all-in-view = all white. DELETE the all-in-view guard the AF70 build added. (3) REMOVE THE LEGACY TICKS on the expanded spine - Carl circled them, 'I think they are legacy and they should be removed'. AMBIGUOUS - TWO candidates, both expanded-only, Carl dismissed the disambiguation question so DO NOT GUESS: (a) SpineDayTickDraw day-glyphs at x=16 (TimelineSpine.swift:727-733), (b) the faint bucket-boundary hairlines from Stream Task 5 (:738-744, 'a subtle neutral hairline at each gap-cluster edge so a scrubber can see where one bucket ends'). Ask before cutting. (4) THE HANDLE: remove the two grip lines - 'those two lines should be removed, I don't like them'. That is DragGrip(horizontal:true,width:12) at TimelineSpine.swift:773 - its ONLY call site in the entire app, so DragGrip (public, StreamingComponents.swift:176-193) becomes a ZERO-CALLER ghost, same species as bucketMax/multiSelectCloud/currentColumnCount. Then WORKSHOP the handle: 'more handle-like, possibly not make it as transparent, make it a bit more glazed or something'. Today: RoundedRectangle(cornerRadius:7), white fill 0.10 (0.18 dragging), 1pt Palette.lit strokeBorder, 42pt wide, white shadow radius 8. THE CONSTRAINT THAT MUST SURVIVE THE WORKSHOP: the handle is FIXED-SIZE and does NOT carry the viewport extent - the AF70 marks do, and the handle sits centred ON them, so (a) opacity hides the very marks that answer 'where am I' (the code comment at :765-767 says exactly this) and (b) ANY cap/bracket/boundary treatment falsely implies an extent the handle does not have, re-creating the misread AF70 removed. Mockup shown 2026-07-17 with 4 variants (A Rail / B Glass / C Bracket / D Proud); A and C flagged as extent-confusion traps; recommended D+B (proud overhang + frosted interior). CARL DISMISSED the pick - unresolved, do not build.",
+      "type": "task",
+      "state": "verified",
+      "confidence": 95,
+      "gap": "PART 4 INTENT GAP CLOSED by Carl 2026-07-17: 'rail' = THE MARK RIBBON (the 14pt scrim / 8pt marks), not the 46pt gutter. So D means NARROW the thumb 42 -> ~38pt to give the dark shadow room to read inside the clip. Buildable today; no spineWidth change (Carl declined widening the gutter here, consistent with declining it for the sliver). FINAL HANDLE SPEC: (1) DragGrip removed - its only call site app-wide, so delete DragGrip + its :174 MARK from StreamingComponents.swift (ghost #4; its header 'used by the floating toolbar + scrubber handle' is already false). (2) width 42 -> ~38pt. (3) bright top-edge lip + a STATIC LinearGradient specular face - LensChipGlass cue (2) only. REJECT its TimelineView(.animation) sheen (per-frame redraw on a shell AF68 proves re-renders on a beat) and its cool blue tint (breaches no-new-colour: white = data). NO material/backdrop: SwiftUI cannot sample the UIKit collection-view layer so there is nothing to refract - a material has been ripped out of THIS gutter twice for exactly that. A gradient costs nothing at 120Hz. (4) rim 1pt -> ~1.5pt Palette.lit. (5) white glow -> DARK outer shadow. (6) interior MAY be less transparent - the tension dissolved (the handle is centred on the span, so the marks it covers are the in-view white ones it is redundant with; its POSITION carries the same answer). Fix the stale rationale at :765-767 with it. REMAINING GAP IS EMPIRICAL AND TASTE-ONLY: does highlights-only read as 'glazed' to Carl, and at what numbers? Mechanism settled. PROBE: fold the handle in as a variant row on AF69's EXISTING tuner rig (965a005b, whose own verdict is still open) - ONE sim session settles AF69's blur/dim AND AF71's handle, instead of two device round-trips. SEQUENCING: part 4 must build AFTER parts 1+2 land - both edit TimelineSpine.swift and 1+2 deletes heavily around the handle; concurrent agents in one file is the clobber class that cost two board verdicts and a scratch file today.",
+      "link": null,
+      "ts": "2026-07-17T06:50:34.083382+00:00"
+    },
+    {
+      "id": "AF72",
+      "text": "AUTOPLAY HAS NO OFF SWITCH - a genuinely unbuilt, user-facing requirement (found 2026-07-17 by the AF1-AF12 stack reconcile). AF7 had THREE parts: autoplay, loop, and 'the user can STOP autoplay'. Parts 1-2 landed and passed device tests under AF55/AF56/AF62 - which is exactly why part 3 got lost: the loud halves shipping made the whole item read as done, and it sat in 'graduated' for three days. THERE IS NO STOP CONTROL ANYWHERE: a full sweep of SettingsView, AppSettings, the Pill builders and StreamToolPillContent finds no autoplay toggle. Videos autoplay by default, LOOP, and burn battery BY DESIGN (AF7's own text says 'accepted extra battery'), and no user can turn it off. Constraint that must survive any fix: maxConcurrent = 2 is a HARD THERMAL CAP (Carl, settled) - never raise it. Design questions for Carl at graduation: where does the control live (Settings, or the floating pill as a toggle - cf. feedback_toggles_default_to_toolbar), and is it a global preference or per-session? Not analysed.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": 85,
+      "gap": "intent: WHERE does the autoplay toggle live? Recommend Misc L2 (icon-only toggle beside the Settings route). Mechanism is ~98% - the suppression path ALREADY EXISTS and ships (the Reduce Motion branch in StreamAutoplayController = 'autoplay off, tap still plays'); AF72 is only giving it a user-facing trigger. Do NOT route through autoplaySuppressed/zoneActive - requestPlay guards on zoneActive, so that seam would kill tap-to-play and break AF7 part 1. Other gaps have strong recommendations: persist globally YES; default ON (already settled - 4 passing tests assume it); grid only, not 1-up; drop per-Click.",
+      "link": null,
+      "ts": "2026-07-17T08:54:42.102170+00:00"
+    },
+    {
+      "id": "AF73",
+      "text": "THE DEV ZOOM-GAIN RESET BUTTON LIES ABOUT ITS OWN DEFAULT (found 2026-07-17 by the AF1-AF12 reconcile). SettingsView.swift:379 reads Button('Reset to default (2.0)') while AppSettings.swift:316 is defaultStreamZoomGain: Double = 4.0. Commit 9a99de65 bumped the default 2->4 AFTER Carl tuned the gain live and picked 4 ('Carl tuned the Stream zoom gain live and picked 4'), and left the label behind. So the button resets to 4.0 and TELLS YOU it reset to 2.0. WHY THIS ONE MATTERS MORE THAN ITS SIZE: it is on the Developer screen Carl uses to tune FEEL BY EYE - the single worst place in the app for a dial to misreport itself, because every judgement made there is downstream of trusting the readout. Same family as AF66 (the 'N across' oracle lie) and the ~40 stale comments corrected today. Trivial fix (one string), but it should read the constant rather than hardcode it, so it cannot drift again. Not analysed.",
+      "type": "bug",
+      "state": "built",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T08:54:43.267722+00:00"
+    },
+    {
+      "id": "AF74",
+      "text": "AF42 IS FOUNDATIONAL AND HAS NO DEVICE TEST (escalated 2026-07-17 by the AF40-47 reconcile, which called it 'the gap'). AF42's own text calls it foundational: the whole seen/heart/spine attention model in the GRID rests on it. It shipped in d22d23f6 (per-on-screen-cell area shares; StreamGridView:1050 currentOnScreenPhotoShares) + ccf1d44f (StreamSettings:22 keepThreshold 15->10, :30 gridAttentionBoost=3, wired at StreamViewModel:1394-1397 min(1.0, share*boost)). THE ROOT IT FIXED: the CV grid handed the model ONE block over the whole feed with members = every id and the share split EVENLY - so an off-screen photo earned the same 1/N as the one you were staring at. NOTHING TESTS IT: all 19 board tests checked; AF-T10 tests the heatmap reflecting LOVE, not DWELL - nothing watches a grid redden from attention. And its unit safety net is AMBIGUOUS: ccf1d44f's retune is what put #824's 4 tests red on this branch only. ccf1d44f makes a specific, cheap-to-falsify claim: 'brings 2-across to ~20s'. PROPOSED TEST ROW: 'Stream at 2-across. Put a photo on screen and do not touch the phone for ~20s. Its heart fills and its spine mark reddens. A photo scrolled off-screen stays black.' That closes AF42 and independently exercises gridAttentionBoost. NOTE the AF40-47 reconcile PROVED AF42 is NOT the same bug as AF64 (AF42 is grid-only, 1-up WORKS - its headline; AF64 fails in 1-up identically) nor as #824 (which is 4 tests correctly pinning retuned dials). They are causally CHAINED (AF42's fix -> ccf1d44f's tune -> #824's drift), which is what made them look identical.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T08:54:44.403054+00:00"
+    },
+    {
+      "id": "AF75",
+      "text": "THE SIM RIGS DO NOT SUPPRESS THE SIGN-IN GATE (Carl, 2026-07-17: 'the SIM is not allowing me to log in. I don't wanna debug this any further.'). THIS IS WHAT STOPPED HIM TUNING THE GLAZE, and it silently defeats the whole feel-values house rule (feedback_prototype_device_feel_animations: feel values get an on-screen variant flipper, NOT build->iPhone->guess) - with the rig unreachable, the ONLY path to Carl's eye is a device build, which is exactly the loop the rule exists to prevent. THE CODE SAYS IT SHOULD WORK: MyClickApp.swift:272-275 debugRigActive returns true for any launch arg with hasSuffix('Rig'/'Repro'/'Probe'), and :299 gates on 'session.isGateUp && !Self.debugRigActive'. '-LightTableGlazeRepro' ends in 'Repro', so the gate should be down. It is not. THE PROCESS FINDING: AF69's build agent reported this as 'verified' - it read the right lines and drew the wrong conclusion, because sim HID injection failed so it never got a touch INTO the app to test it. Reading a gate's source is not exercising it. Blocks AF-T19 (the glaze numbers) and AF71's handle tuner (-StreamSpineHandleRepro), which shares the same gate. Not analysed - Carl declined to debug it live, so this is a fresh look, not a continuation.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": "LARGELY MOOT as of AF80 (2a2e8c41, merged): the dev Feel toolbar puts blur/dim + the handle's five on Settings > Developer > Feel, on real glass, with no launch arg and no sign-in gate. That was the RIGHT answer from the start - the zoom-gain slider precedent was already in the app and is how Carl picked gain 4.0. The two sim rigs (-LightTableGlazeRepro, -StreamSpineHandleRepro) are now redundant; deleting them is a separate item. AF75 only still matters if a future sim rig is wanted: the gate SHOULD self-suppress (MyClickApp.swift:272-275 debugRigActive returns true for any arg with hasSuffix Rig/Repro/Probe; :299 gates on 'session.isGateUp && !Self.debugRigActive') and does not. NOTE the process finding that produced it: AF69's build agent reported the gate as 'verified' after READING those lines - it never got a touch into the app to test it. Reading a gate's source is not exercising it.",
+      "link": null,
+      "ts": "2026-07-17T08:54:45.468122+00:00"
+    },
+    {
+      "id": "AF76",
+      "text": "RE-PIN #824's FOUR VIEWTIME TESTS TO THE RETUNED DIALS - CARL'S PRODUCT CALL 2026-07-17: '10s is right - update the tests.' The tests are NOT wrong; they are correctly pinning a value someone deliberately changed. Commit ccf1d44f (UNTAGGED, 47 min after AF42's fix - which is why a tag-grep cannot see it) moved StreamSettings.swift:22 keepThresholdSeconds 15 -> 10 and added :30 gridAttentionBoost = 3, wired at StreamViewModel:1394-1397 as min(1.0, share * boost), WITHOUT touching any test. Carl has now ratified the retune: a 2-second glance scoring 0.297 at 10s (vs 0.24 at 15s) is correct. ACTION: re-pin the four tests to the new dials. THIS UNBLOCKS THE HARD CI GATE - #824 is the only open item that blocks promotion of feat/polish-light-table to integ (branch protection + enforce_admins on staging; runner on chm-mac-mini). NOT a product bug and NOT the same thing as AF42 or AF64 - the AF40-47 reconcile proved all three are distinct (AF42 = the sampler's even split, grid-only, 1-up works; AF64 = the missing display-cache record, fails in 1-up identically; #824 = tests pinning retuned dials). They are causally CHAINED (AF42's fix -> ccf1d44f's tune -> #824's drift), which is what made them look like one bug. Tests should reference the CONSTANTS rather than hardcode 15/10 where possible, so a future retune cannot drift them again - same lesson as AF73 (the Reset-to-default label that hardcoded 2.0 and lied when the default became 4.0). Cross-check AF74 (AF42's owed device test) - ccf1d44f's own claim is 'brings 2-across to ~20s', which AF74 falsifies or confirms; if AF74 later says the feel is wrong, this re-pin is what gets revisited.",
+      "type": "task",
+      "state": "built",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T08:57:36.317407+00:00"
+    },
+    {
+      "id": "AF77",
+      "text": "SWEEP 'school' -> 'organization' THROUGH web/help/* - CARL'S RULING 2026-07-17: 'No - excludes nothing means excludes nothing.' AF29 stated the hard rule (user-facing frontend says 'organization', NEVER 'school') with Carl's words 'this excludes nothing'. Its implementing commit eb0d07e5 swept 6 iOS files + web/index.html and then UNILATERALLY CARVED OUT web/help/* - 2,167 occurrences across index.html + 7 pack JSONs - as 'a separate governed task'. Carl has now overruled that: the help content is user-facing text and the rule covers it. THE POINT OF PRINCIPLE, worth recording: the carve-out may have been a defensible engineering call, but it was CARL'S RULE TO RELAX and the commit relaxed it without asking; policy was set by a commit body and would have stood by silence. CONSTRAINTS THE SWEEP MUST RESPECT (this is why it was deferred, and the reasons are real): the help packs are VERSIONED and CI-VALIDATED against help-contracts/ (help-contracts/generated/app-contracts.json; per-module help-contract.yaml files). A blind find-and-replace will break contract validation. ALSO: distinguish the two senses of the word - a Click of KIND .school (the internal enum case, which the terminology convention KEEPS) and prose about schools as INSTITUTIONS may both appear; only user-facing text naming the Click TYPE is in scope. Read before replacing. Related: the internal .school enum case stays (AF29's own convention); only user-visible strings change. Not analysed.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": 82,
+      "gap": "intent x2, both one-word: (1) Help URLs - do ?hub=school ids change too, or stay? Recommend STAY per AF29's own convention; changing them doubles blast radius and breaks every existing deep link. (2) The 1,542 hits in archived packs v0.1.0-v0.4.0 - never served by the shell; leave or rewrite? Recommend LEAVE. || PREMISE CORRECTION: web/help/* is VENDORED BUILD OUTPUT - generated in the separate myclick-help repo and copied here; a sweep committed here is silently overwritten by the next sync. Real work = 142 authored sentences in myclick-help, NOT 2,167 mechanical replacements (71% of that grep is dead archived packs). Contract gate is SAFE if ids are kept: web/help/pack/**/* is excluded from the inventory and matches no contract's owns glob. Spelling settled empirically: 'organization' (-z), 19 shipped precedents from AF29. || RISK: the word threads 41 of 83 atoms and 36 of those are NOT school atoms - schools are the corpus's worked example. Half-day editorial pass with real risk of flattening the school recruitment story into vagueness.",
+      "link": null,
+      "ts": "2026-07-17T09:00:22.312495+00:00"
+    },
+    {
+      "id": "AF78",
+      "text": "FIX THE RED TEST ASSERTING 'a school Click' - CARL 2026-07-17: 'Fix it - it's a wrong expectation.' JoinViewPreviewTitleTests.test_previewTitle_blankNamesFailClosed (JoinViewModelTests.swift:163-166) still asserts \"You've been invited to a school Click.\" while JoinView.swift:153 kindPhrase(.school) now returns 'an organization Click' per AF29. It is genuinely reached: JoinView.swift:164 trims '   ' to empty so the fail-closed guard at :166 fires and the kindPhrase branch executes. This is ONE OF THE 9 KNOWN DETERMINISTIC FAILURES on the branch and has been red for days - it is pure noise in every failing-set diff we run, and set-diffing is the only reliable regression signal (a count match is not a set match). Fixing it takes the baseline 9 -> 8. NOTE: the neighbouring tests pass .school but SUPPLY a Click name, so they never reach kindPhrase - meaning coverage of kindPhrase(.school) -> 'an organization Click' is OTHERWISE ZERO. Re-pin this test and it becomes the only thing pinning that mapping; consider whether it should assert the mapping directly rather than incidentally. Earlier CI triage saw this failure and mis-attributed it to 'terminology drift'; commit 9747fc39 is unrelated (three weeks earlier, 'peer cohort'->'peer Click'). Small, independent of the web/help sweep.",
+      "type": "bug",
+      "state": "built",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T09:00:23.403153+00:00"
+    },
+    {
+      "id": "AF79",
+      "text": "ROSTER CLOUD BACKFILL FAILS FOR EVERY PERSON - 'Couldn't set up your account' (Carl, device, build 1897, screenshot of Settings > Account). VERBATIM: 'Couldn't add Mekenzie (Couldn't set up your account - check your connection and try again.), Lauren (...), Carl (...), mary anne (...) to your family Click yet. Your camera still recognises them on this phone. We'll try again.' ALL FOUR people fail, each with the SAME wrapped error. CARL'S KEY OBSERVATION, which narrows it hard: RECOGNITION STILL WORKS - his camera recognises Carl as himself - so the LOCAL roster and embeddings are intact; this is purely the CLOUD backfill. THE MESSAGE IS ITSELF A CLUE: 'Couldn't set up your account' is an ACCOUNT-PROVISIONING error surfacing inside a ROSTER error - something is wrapping or mis-attributing the wrong failure. PRIME SUSPECT - THIS MAY BE A REGRESSION FROM TODAY'S BASE SYNC (e782a833), which I landed: it brought GDPR/POPI wave 1 from integ, including AccountProvisioner.swift, RosterCloudBackfill.swift, structured first-name+surname (#813, commit 668823e0 'feat(names): structured first name + surname, captured at the family'), 384f9dc2 'fix(roster): back-fill reads the shared store, so enrolled people reach the cloud', f717cf63 'test(#813): model the structured-name gap in the person-backfill fixture' - that last one MODELS A STRUCTURED-NAME GAP IN THE BACKFILL FIXTURE, i.e. someone already knew pre-#813 rosters lack surnames. The merge compiled clean with ZERO test regressions, but a backend contract change cannot show up in unit tests. HYPOTHESES TO TEST, not to assume: (a) #813 made surname required and Carl's roster predates it, so createPerson rejects every person (note his people are 'Mekenzie', 'Lauren', 'Carl', 'mary anne' - all FIRST NAMES ONLY, no surnames - which fits exactly, and cf. project_family_is_roster_source: a person is captured once at the family WITH a surname); (b) the merge brought migrations 0081/0082 + tests 0078-0081 that are NOT applied to STAGING (gjwsgizrruxhviuffhqj - migrations live there per project_supabase_branching_workflow), so the RPC 404s/errors; (c) gotcha_supabase_functions_decoder_not_date_aware - functions.invoke uses a PLAIN JSONDecoder and an edge-fn Date field THROWS unless PostgrestClient's jsonDecoder is passed (#796/#795); a decode throw could surface as exactly this generic 'check your connection' message; (d) a genuine auth/session problem - but 'Signed in', the account id, and 'End-to-end encryption is set up' all render fine, which argues against it. Carl: 'See if you can find the error to a 95% level, and if so, please fix.'",
+      "type": "bug",
+      "state": "verified",
+      "confidence": 96,
+      "gap": "ROOT CAUSE PROVEN AT THE WIRE (96; cause is 100%, the residual is the UNVALIDATED SQL, not the approach). STAGING IS MISSING MIGRATIONS 0078-0082. Applied migrations on gjwsgizrruxhviuffhqj stop at 20260714064536; the repo has 0078-0082 and NONE are applied (0079_structured_person_name.sql was authored 2026-07-16). Staging's live enrol_person (queried via pg_proc) has 10 params and NO p_first_name_ciphertext; only one overload exists. The client ALWAYS sends p_first_name_ciphertext - EnrolmentBackendWriter.write seals firstName: firstName.isEmpty ? person.name : firstName, so it is never empty for 'Mekenzie'/'Lauren'/'Carl'/'mary anne'; sealOptionalField returns nil only for nil/whitespace-only, so the ciphertext is non-nil and the key ships regardless of encodeIfPresent; ApiTypes:308 maps it to p_first_name_ciphertext. PostgREST cannot resolve a function for that key set -> PGRST202 / HTTP 404 -> a PostgrestError, NOT a URLError -> AuthDiagnostics.userFacingMessage takes the URLError branch ONLY at :80, so everything else falls through to context.failureMessage = the .provisioning string. Every person, identical error. Exactly Carl's four-name screenshot. Build 1897 confirmed (rev-list count = 1897, e782a833 an ancestor). BOTH writer branches break: the mint path via enrol_person AND the CK-REUSE path via update_person (staging has 3 params; client sends the structured pair). MY HYPOTHESIS (a) WAS WRONG: #813 did NOT make surname required - surname is OPTIONAL on every path (sealOptionalField returns nil for a blank surname; the RPC coalesces on resume). Carl's people lacking surnames is a RED HERRING. It is the FIRST NAME ciphertext, always present, that cannot find a matching function. The f717cf63 fixture I spotted was modelling the back-fill FLAG, not a rejection. Hypotheses (c) decoder and (d) auth are DEAD: the read-path row structs declare 'var firstNameCiphertextBase64: String? = nil' so READS TOLERATE the missing columns - which is precisely why recognition still works. CARL'S OBSERVATION WAS THE RIGHT CLUE: reads are tolerant, writes are not. REGRESSION FROM e782a833: YES, but precisely - pre-sync enrolPerson ended at modelVersion (10 params, matching staging) and would have resolved. The merge brought TWO commits that combine: 668823e0 (#813) broke the wire contract against an un-migrated DB, AND 384f9dc2 CREATED RosterCloudBackfill.swift + its Settings surface - before it, the back-fill read the wrong store and SILENTLY MIGRATED NOTHING. So the ERROR MESSAGE is new; the people-not-in-the-cloud STATE is NOT - it predates the sync and was silent. The sync did not break the cloud state, it made an already-broken one VISIBLE and added a genuine contract break on top. Fail-loud working as designed. NOT a reason to revert; the fix is to apply the migrations the code depends on. WIDER BLAST RADIUS - AF79 IS THE FIRST SYMPTOM, NOT THE ONLY BREAK: create_click - the client sends p_purposes ('var purposes: [ClickPurpose] = []' is NON-OPTIONAL so always encoded) while staging's create_click takes 2 params, so CREATING ANY NEW CLICK FAILS; Carl does not see it only because his family Click pre-exists. Also absent from staging entirely: get_click_purposes, record_biometric_verification, list_biometric_verifications, get_biometric_verification_status, get_click_member_verified_emails. SECOND FINDING - the misleading message is a real bug, DOUBLY wrong: RosterCloudBackfill.swift:159-161 defaults reason: to AuthDiagnostics.userFacingMessage(for:/bin/zsh, context:.provisioning) - a roster back-fill is NOT account provisioning and there is no .rosterBackfill context; worse, AuthDiagnostics.swift:50 bakes 'check your connection' INTO .provisioning, so a NON-NETWORK error tells the user to check their connection while a real URLError would have taken the other branch. The string actively misdirects AWAY from the true cause. FIX: (1) DB - apply supabase/migrations/0078_click_purpose_set.sql .. 0082_optin_distribute_default_backfit.sql IN ORDER to staging, with pgTAP tests 0078-0081. (2) App - add a back-fill context to AuthDiagnostics.swift and use it at RosterCloudBackfill.swift:159-161. NO other app-code change: THE SWIFT IS CORRECT, THE DB IS BEHIND. ACCEPTANCE: once migrations are on staging, Carl backgrounds+reopens the app (MyClickApp.swift:557 re-runs the back-fill after a successful hub sync - no sign-out needed) and opens Settings > Account; the 'Couldn't add...' line should be GONE (a .settled state renders no message). Recognition unchanged throughout - it never depended on this. GAP 1 (empirical, THE ONLY THING BETWEEN 96 AND 100): 0078-0082 have NEVER RUN AGAINST A LIVE DB - #813 itself says 'pgTAP 0079 ... unrun' and 'NOT validated: the SQL'. 0079 is a 709-LINE DROP+RECREATE OF 7 FUNCTIONS - exactly the class gotcha_migration_drop_recreate_from_true_latest warns SILENTLY REVERTS LATER SECURITY FIXES. PROBE: run 0078-0082 + pgTAP on a LOCAL stack (supabase db reset, per gotcha_supabase_local_stack_stale_volume) BEFORE touching staging. GAP 2 (intent): applying migrations is a DB WRITE to shared staging - CARL'S CALL. Not done.",
+      "link": null,
+      "ts": "2026-07-17T09:14:07.795142+00:00"
+    },
+    {
+      "id": "AF80",
+      "text": "DEV FEEL TOOLBAR - group the tuning dials into a Settings > Developer sub-screen (Carl 2026-07-17: 'build the toolbar in the sub-agent... I like your grouping idea for the developer menu. It is getting far too popular.'). CARL IS RIGHT AND THE PRECEDENT IS HIS OWN: the zoom-gain slider already lives in Settings > Developer and is how he picked gain 4.0 - commit 9a99de65 literally says 'Carl tuned the Stream zoom gain live and picked 4'. That worked. AF69/AF71 reached for the SIM-HARNESS pattern instead, and every failure since came from that choice: a launch arg to remember, a sign-in gate that turned out broken (AF75), a simulator that is not real glass, and TWO build-and-guess cycles for a value he could have dialled in 30 seconds. The house rule (feedback_prototype_device_feel_animations) says feel values get an on-screen variant flipper NOT build->iPhone - and we built a flipper he could not reach, which is the same as not building one. SCOPE: a GROUPED sub-screen ('Feel'), because Developer is a flat list and glaze(2) + handle(5) + gain(1) = 8 rows and climbing. Expose GlazeTuning.shared (blur, dim) and SpineHandleTuning (width, fill, rim, gloss, shadow) - both observables ALREADY EXIST with defaults = the shipped values, so production stays bit-identical until a slider moves. Move the zoom gain in with them (it is a feel value). PERSIST via AppSettings, following the zoom-gain precedent exactly: in-memory sliders lose the tuning on a force-quit and reduce tuning to a stopwatch exercise; persisting is what let Carl LIVE with gain 4.0 before committing. Show each value NUMERICALLY so he can report the number back. FOLD IN AF73: the existing reset says 'Reset to default (2.0)' while AppSettings.swift:316 defaultStreamZoomGain = 4.0 - the label was hardcoded and the constant moved. Every reset here must READ ITS CONSTANT, never hardcode, or this surface reproduces the exact bug it exists to avoid - on the one screen Carl uses to judge by eye. RETIRES (flag, do not delete in this change): AF69's -LightTableGlazeRepro rig, AF71's -StreamSpineHandleRepro rig, and AF75 (the sim sign-in gate) - all three become moot once the dials are on device. Related ghost: StreamZoomLadderTests.swift:9 declares defaultGain = 2.0 and its tearDown 'restores' that pre-2026-07-15 value, poisoning a static for every suite after it (benign today, same trap class).",
+      "type": "task",
+      "state": "verified",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T12:26:29.151833+00:00"
+    },
+    {
+      "id": "AF81",
+      "text": "BUILD THE ENCRYPTED VIDEO DISPLAY ENTRY + RE-SCOPE THE PLAYBACK LEASE (Carl chose Option A + the app-run lease, 2026-07-17). THREE SYMPTOMS, ONE ABSENCE - the encrypted video display entry that PROTOCOL 8.10 already mandates was never built, and everything below is what its absence causes: (1) StreamViewModelCacheTests.test_videoPayload_materializesProtectedPlayableMovie_notPosterImage is RED because the clear MOV survives discardAllDecryptedVideos() - the last of the 3 failures blocking the merge; (2) #836, the live violation of 8.10 ('No persistent cache entry is a clear MOV') and 8.10.1 cl.6 ('There is no persistent clear MOV path'); (3) AF-T18 / the SQUARE VIDEOS - displayAspect rides the same missing record, so StreamView.imageSize(for:) falls to CGSize(1,1). WHY THE CLEAR FILE IS CACHED AT ALL, and it is not recklessness: 8.10.1 rule 6 says the only copy permitted to survive a playback lease is the app-encrypted 8.10 cache entry - which does not exist for video. Someone needed persistence for performance, had NOWHERE ENCRYPTED to put it, and cached the clear file instead. Build the entry and the clear file can go back to being lease-bound. THE ASYMMETRY, so nobody 'simplifies' it later: photos NEVER need a clear file (decrypt in memory -> UIImage); AVPlayer requires a SEEKABLE FILE ON DISK, which is why 8.10.1 exists as a narrow exception at all. It is the API, not a design choice. CARL'S LEASE DECISION (a 8.10.1 AMENDMENT, spec first): the clear file lives FOR THE APP RUN, swept on DEVICE LOCK and on LAUNCH. NOT on surface exit, NOT on background. Rule 3 currently says 'removed and verified absent when that surface exits, when playback fails or is cancelled, WHEN THE APP BACKGROUNDS, WHEN THE DEVICE LOCKS' - the first and third of those go. HIS RATIONALE, and it is principled not merely convenient: the spec's current rule implicitly treats 'the app is not showing this video' as the threat boundary; it is not. The real boundary is 'someone other than the owner has the device', which is exactly what LOCKED means. While unlocked and in-hand, a clear file in a sandboxed container is readable by precisely one thing - the app. Dying on surface-exit buys almost nothing against that and costs ~100ms on every open. Rule 6 HOLDS - it still never survives a launch, so 'session-only' stays true to the section's own title. NOTE the title/rules tension that probably caused the original drift: the section is titled 'Session-only clear playback files' (Carl's natural reading: while the app runs) while rule 3 narrows it to per-playback-surface. The amendment resolves the title and the rules to the same meaning. PERFORMANCE, measured not guessed - owed: estimate is ~100ms decrypt+write per open on a capped video; Carl chose the app-run lease partly on that number, so MEASURE IT on device and correct the spec's prose if it is wrong. SEQUENCING: protocol spec first, code second (house rule). Draft the 8.10.1 amendment, show Carl, land it, THEN gate the code. Not analysed.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T12:40:26.842644+00:00"
+    },
+    {
+      "id": "AF82",
+      "text": "TEST PROBE - delete me",
+      "type": "task",
+      "state": "dropped",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:43:20.322931+00:00"
+    },
+    {
+      "id": "AF83",
+      "text": "Developer settings ship in PRODUCTION always. The compile flag stops being the gate. Hiding the menu becomes a runtime concern, mechanism TBD (Carl: We will find a way to hide that menu properly). Carl decision 2026-07-17, overrides ADR-0004 compile-out posture.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:43:54.262770+00:00"
+    },
+    {
+      "id": "AF84",
+      "text": "The Developer menu must be THE TRUTH: every dial shows (a) the default the CODE actually holds, read live from the constant so it cannot drift, (b) Carl current value, (c) a reset that adopts the code default. This IS the permanence protocol Carl asked for. Generalises AF73 (zoom-gain reset lying about its default) to EVERY dial.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:43:56.816588+00:00"
+    },
+    {
+      "id": "AF85",
+      "text": "Three live source comments claim the developer section is compiled out of release / PRODUCTION NEVER READS THIS. All false - project.yml sets MYCLICK_DEVELOPER for Release. Same FUTURE-read-as-fact error that reached a merge today. Fix every one.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:43:58.161285+00:00"
+    },
+    {
+      "id": "AF86",
+      "text": "Does the DEV ACCOUNT SWITCHER ship to production too, or stay gated? Unwinding the compile flag ships it by default. Already in TestFlight today by accident. Carl call - parked, not blocking.",
+      "type": "question",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:43:59.669461+00:00"
+    },
+    {
+      "id": "AF87",
+      "text": "Bake match threshold 0.47 (Carl real chosen value) into the code as the default. Code seeds 0.50 dev / 0.40 official. Carl 2026-07-17: If I tell you something is 0.47, that is what it is. No bench debate.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:44:01.069883+00:00"
+    },
+    {
+      "id": "AF88",
+      "text": "StreamVideoCacheStore persists CLEAR MOVs across cold relaunch - live breach of the just-landed 8.10.1 rules 4 and 6. Issue 836, open, unlabelled, on no lane. The app-run lease amendment does NOT cover it.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:44:02.815980+00:00"
+    },
+    {
+      "id": "AF89",
+      "text": "The device-lock sweep that the amended 8.10.1 makes PRIMARY does not exist for playback files. StreamView handles the lock notification but only tells the ViewTime sampler - it sweeps nothing. AF81 must build it.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:44:04.136799+00:00"
+    },
+    {
+      "id": "AF90",
+      "text": "The Developer section ships a USER-FACING footer reading 'Internal builds only. Triple-tap the Build row to reveal the tools.' Once Carl's decision lands (dev settings ship in production always), that sentence is a lie in front of real end users. Worse than the three false CODE comments - those only mislead engineers; this one misleads customers. SettingsView.swift:497. Found by the ADR-0004 amendment agent 2026-07-17.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:50:58.970486+00:00"
+    },
+    {
+      "id": "AF91",
+      "text": "The runtime hiding mechanism ALREADY EXISTS and ALREADY SHIPS: triple-tap the Build row reveals the dev tools (SettingsView.swift:192), default-hidden, re-collapses on every Settings reopen. Carl's 'we'll find a way to hide that menu properly' may just be ratifying the status quo. Decide whether triple-tap IS the answer or whether 'properly' means something stronger.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:51:00.105652+00:00"
+    },
+    {
+      "id": "AF92",
+      "text": "StreamSettings.gridAttentionBoost's doc comment is self-contradictory AND wrong, and it mis-seeded AF74's test row. Says '~6x longer' while its own worked example says '~90s vs ~10s' (= 9x). Says a 2-across tile is '~1/6 of the screen' - false: grid cells are SQUARE, so on a ~19.5:9 display a tile is ~1/9. Real time-to-full is ~30s, not the '~20s' the comment implies. Stale prose on a load-bearing dial. Fix when AF68/AF74 next touch it.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T13:59:14.525450+00:00"
+    },
+    {
+      "id": "AF93",
+      "text": "AUDIT EVERY DEVELOPER MENU TOOL - Carl 2026-07-17, and this is now URGENT because the menu is going to production. TWO questions per tool, both his: (1) Can it be turned OFF - and does OFF mean it STOPS RUNNING, not just stops displaying? (2) When it IS on, how should it behave (thread, cost, what it writes, where)? PROVEN BY TWO CASES ALREADY: (a) MemoryWatchdog - the off switch gated the READOUT while the measurement kept running on the main thread every 2s. (b) LensDecisionLedger - NO off switch at all; appends child display names + person UUIDs + per-face keep/obscure verdicts to Application Support/lens-decisions.jsonl on every lens resolve; ZERO NSFileProtectionComplete, ZERO backup exclusion, so it goes to iCloud; and its header falsely claims 'a public release build contains no call into this type'. Its defence ('NEVER image bytes, embeddings, or any biometric') misses the point - names + recognition verdicts is exactly what we promise not to accumulate. EVERY diagnostic writer needs the ADR-0005 scratch posture (file-protect + backup-exclude) and an honest gate. A diagnostic that always runs is a permanent production tax; one that writes names is a leak.",
+      "type": "task",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T14:29:03.816659+00:00"
+    },
+    {
+      "id": "AF94",
+      "text": "MemoryProbe.writePersistedPeak hardcodes topN: 8 instead of reading breakdownTopN - it is a static method and cannot reach the instance property. They agree only by coincidence; changing breakdownTopN would silently leave the peak file at 8. One-word fix. Found during the AF68 build 2026-07-17, parked as out of scope.",
+      "type": "bug",
+      "state": "stacked",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T14:29:05.009067+00:00"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "workline": "O",
+  "branch": "feat/video-live-photo-spine",
+  "items": [
+    {
+      "id": "O1",
+      "text": "Deferred video/Live polish (low priority, no impl agents): D13 thermal throttling, audio pass-through polish, video provenance metadata — park only until Carl prioritizes",
+      "type": "park",
+      "state": "stacked",
+      "link": null,
+      "ts": "2026-07-09T11:01:44.934689+00:00"
+    },
+    {
+      "id": "O2",
+      "text": "Video audio track: wire mic + AVAssetWriter audio passthrough (settings toggle currently no-ops; PROTOCOL: audio not obscured)",
+      "type": "park",
+      "state": "stacked",
+      "link": null,
+      "ts": "2026-07-09T12:43:57.081204+00:00"
+    }
+  ]
+}

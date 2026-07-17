@@ -1,0 +1,70 @@
+{
+  "workline": "AI",
+  "branch": "feat/recognition-fail-closed",
+  "items": [
+    {
+      "id": "AI1",
+      "text": "Recognition threshold is hand-calibrated on an under-powered bench set — and a real collision falsifies it (supersedes AF31). Matcher.swift documents defaultThreshold=0.40 as 'calibrated on test bench #104: strangers <=~0.32, genuine >=~0.47, 0.40 in the clean gap (precision 1.00, recall 0.67 on the labelled set)'. But IMG_3260 (a stranger, a CHILD) scored 0.456 — inside the 'genuine' band, way past the claimed 0.32 stranger ceiling. The 'clean gap' isn't clean; the calibration set was too thin and had no hard child-on-child case. Tier thresholds (occluded 0.55, corrected 0.50) are explicitly 'TUNABLE FIRST GUESS, not calibrated', with TODO(tune-on-bench). ROOT CONCERN: CHILDREN are myClick's whole population and are a known model weak-spot (face models are adult-trained; kids are less separable), so an adult-ish calibration under-estimates child false-accepts. Privacy-critical (stranger's child not obscured). This is a false-accept characterisation problem, NOT a knob to nudge on more family photos.",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T07:09:57.080081+00:00"
+    },
+    {
+      "id": "AI2",
+      "text": "Pin the recognition threshold to a MEASURED false-accept rate, not a hand-tuned sweep (supersedes AF32). The code already names the right target — a <=0.1% false-accept CEILING (Matcher tier comments) — but it is ASSERTED, not measured. To do it properly: assemble a real genuine/impostor evaluation set (thousands of pairs, HEAVY on children, across angles/lighting) and MEASURE the FAR/FRR curve for OUR pipeline (Vision crop + alignment + CoreML-converted MobileFaceNet — which can shift the operating point vs the paper), then set the base + tier thresholds to hit the <=0.1% child false-accept ceiling under the fail-closed asymmetry (a stranger-not-obscured is far worse than own-kid-blurred; do NOT optimise F1, which weighs them equally). If the shipped model can't hit that on kids, that's a model/pipeline finding (retrain/child-tune/stronger fail-closed), not a threshold dial. Retire the 'sweep 8 family photos for F1' approach; anchor to the model's known behaviour. Also fix the stale bench README (says 0.7; canonical is 0.40).",
+      "type": "task",
+      "state": "stacked",
+      "link": null,
+      "ts": "2026-07-16T07:09:58.324524+00:00"
+    },
+    {
+      "id": "AI3",
+      "text": "Add a live DEV SLIDER (Settings > Developer) to tune the recognition MATCH THRESHOLD on-device, and set the DEFAULT to 0.5 (up from 0.40 — fail-closed bias, closes the AF33 false-accept hole). Threshold lives in RecognitionKit Matcher.defaultThreshold (single source of truth; app RecognitionConfig.matchThreshold + the test bench both derive from it). Wire the slider to it, mirroring the AF11 pinch-gain live-slider pattern, so Carl can dial the threshold live and watch recognise/obscure behaviour with no rebuilds. Stopgap + tuning tool; AF34 sets the principled final number via measurement. CARE: the tier thresholds (occluded 0.55, corrected 0.50) must stay >= base (they only ever tighten; Matcher traps otherwise) — decide whether the slider moves the tiers proportionally with the base or clamps the base to <= the tiers.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T07:09:59.521764+00:00"
+    },
+    {
+      "id": "AI4",
+      "text": "Light Table face marker — show the cosine MATCH SCORE in brackets after the recognised person's NAME (e.g. 'mary anne (0.46)'). Dev/diagnostic affordance to see actual match scores on-device; pairs with the AF35 threshold slider so Carl watches score-vs-threshold live while tuning. Confirm gating: dev-mode/Settings>Developer only, or always-on in dev builds. Surface: the Light Table face-marker label overlay.",
+      "type": "task",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T07:10:00.764659+00:00"
+    },
+    {
+      "id": "AI5",
+      "text": "Recognition: add MARGIN / second-best gating (open-set 'none-of-the-above' reject). Only recognise a face if the best-matching roster person clearly BEATS (a) the second-best roster person AND (b) a stranger/impostor reference, by a margin — not merely clears the absolute threshold. Open-set FR uses double thresholds (distance + confidence) + a reject option; likely the single strongest kill for a borderline collision like IMG_3260 (stranger 0.456, close to mary anne). On-device, fail-closed. See the child-FR research doc in the Library. Pairs with AF34/AF35.",
+      "type": "task",
+      "state": "stacked",
+      "link": null,
+      "ts": "2026-07-16T07:10:02.122936+00:00"
+    },
+    {
+      "id": "AI6",
+      "text": "Recognition: add QUALITY GATING — reject low-quality faces (small / blurry / extreme-pose / motion) BEFORE matching, obscuring them by default (fail-closed). Kids are exactly where quality is worst. Bonus path: adopt a QUALITY-AWARE embedding loss (AdaFace=MIT, MagFace=Apache-2.0) on the SAME MobileFaceNet backbone — keeps 4MB / Neural-Engine speed AND yields a free per-face quality signal (feature norm) to gate on. On-device, fail-closed. See the child-FR research doc in the Library.",
+      "type": "task",
+      "state": "stacked",
+      "link": null,
+      "ts": "2026-07-16T07:10:03.352297+00:00"
+    },
+    {
+      "id": "AI7",
+      "text": "Recognition: add MULTI-FRAME AGREEMENT — require consistent recognition across multiple frames before keeping a face visible; a single-frame borderline match does NOT recognise. Natural fit for the video + Live Photo pipeline; reduces child false-accepts by demanding agreement, not one lucky frame. On-device, fail-closed. See the child-FR research doc in the Library.",
+      "type": "task",
+      "state": "stacked",
+      "link": null,
+      "ts": "2026-07-16T07:10:04.687935+00:00"
+    },
+    {
+      "id": "AI8",
+      "text": "BUG: My Family roster not syncing to cloud. OBSERVED 2026-07-15 during bench testing: the LIVE device roster (Settings 'My Family': Mekenzie 10 captures, Lauren 12, Carl 11, mary anne 10) does NOT match ANY cloud/exported roster. The iCloud 'cloud-synced' recovery file (myclick-roster-recovery.json, Jun 7) and every local Downloads export (Jun 7-18) are stale/different — they hold {Carl,lauren,Adams,gem,Cat} or {lauren,Cat,Carl,Member 0B8E} or {lauren,Carl}; NONE contain Mekenzie or mary anne, and capture counts are lower (6 vs 10-12). So the current enrolment state has never propagated to the cloud-synced roster. Investigate the roster/enrolment device->cloud sync path: why new/updated enrolments (added people + added captures) aren't reaching the synced copy. Impact: made a bench run meaningless (can't match the actual enrolled people); also a real user-facing E2EE-roster-sync concern. Distinct area from the AF Light-Table polish (different feature: enrolment/roster sync).",
+      "type": "bug",
+      "state": "built",
+      "link": null,
+      "ts": "2026-07-16T07:10:06.000806+00:00"
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "workline": "AJ",
+  "branch": "feat/gdpr-popi-wave-1",
+  "items": [
+    {
+      "id": "AJ1",
+      "text": "#812 slice 780-1 - the Click's immutable purpose set (migration 0078: enum + click_purpose join, deny-all RLS, depth-based immutability trigger; create_click gains defaulted p_purposes; member-gated get_click_purposes). No user-visible surface - the purposes screen is #817.",
+      "type": "task",
+      "state": "built",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T04:51:39.790702+00:00"
+    },
+    {
+      "id": "AJ2",
+      "text": "#813 slice 781-1 - structured first name + surname as two independent ciphertexts, captured once at the family and inherited by every other Click. The only user-visible change in the whole wave: a Surname field on the person card.",
+      "type": "task",
+      "state": "built",
+      "confidence": null,
+      "gap": "intent: should a recorded surname be clearable? today blank means leave-unchanged, not remove",
+      "link": null,
+      "ts": "2026-07-17T04:51:40.927722+00:00"
+    },
+    {
+      "id": "AJ3",
+      "text": "#814 slice 797-1 - on-device biometric identity verification + metadata-only record (migration 0080). Sample and embedding zeroed; ambiguity refused not guessed; a refusal is never recorded as a verdict. No UI - the tick is #819/#822.",
+      "type": "task",
+      "state": "built",
+      "confidence": null,
+      "gap": "empirical: 0.55 verification threshold is a placeholder - needs the bench run (AJ-T9) before ship",
+      "link": null,
+      "ts": "2026-07-17T04:51:42.060790+00:00"
+    },
+    {
+      "id": "AJ4",
+      "text": "#818 slice 781-2 - school-admin read of members' verified account emails (migration 0081). The named exception to no-contact-PII-in-the-app-schema; ADR-0046. Was dead on its allow path until a local Postgres run caught it. No UI - the badge is #819.",
+      "type": "task",
+      "state": "built",
+      "confidence": null,
+      "gap": null,
+      "link": null,
+      "ts": "2026-07-17T04:51:43.262581+00:00"
+    },
+    {
+      "id": "AJ5",
+      "text": "#827 the other half - make the distribution choice explicit at the RPC surface, which is what migration 0039 was actually reaching for. The 0082 backfit fixed the schema only; 0039 fused 'the column has no default' with 'the decision is explicit', and only the second protects anybody.",
+      "type": "question",
+      "state": "stacked",
+      "confidence": null,
+      "gap": "intent: explicit p_distribute on every insert path, or accept the committed default?",
+      "link": null,
+      "ts": "2026-07-17T04:51:44.397272+00:00"
+    }
+  ]
+}
