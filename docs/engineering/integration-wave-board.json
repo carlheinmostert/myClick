@@ -1725,8 +1725,8 @@
             {
               "id": "AF-T45",
               "text": "The word 'school' must not appear ANYWHERE you can see in the app - the product is for any organization, not just schools. Walk the places a Click's kind surfaces: create or open a Click and look at its category, and open an invite link and read the 'You have been invited to...' line - that one used to read 'a school Click' and must now read 'an organization Click'. SCOPE, so you do not fail this on the wrong thing: this covers the APP only. The website's help pages still say 'school' in about 2,000 places and that sweep is a separate job still outstanding - not this test. [AF29]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. No visible 'school' in the app - Click category and the invite 'You have been invited to an organization Click' line both read organization. Scoped to the app; the web/help sweep (~2,000 hits) is AF77, still outstanding."
             },
             {
               "id": "AF-T46",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "87e93e91",
+      "tip": "e03a6145",
       "deviceBuild": null
     }
   ],
