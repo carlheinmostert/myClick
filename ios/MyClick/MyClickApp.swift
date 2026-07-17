@@ -125,11 +125,13 @@ struct MyClickApp: App {
     /// the whole nav stack. See docs/engineering/offline-mode-design.md.
     @StateObject private var connectivity: ConnectivityModel
 
-    #if MYCLICK_DEVELOPER
-    // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
-    // two-user Clicks flow can be tested on a single device. Compiled out of the public App Store
-    // build (ADR-0004). The onOpenURL add-account branch below is the only production-path change,
-    // and it too is gated, so the non-developer onOpenURL is byte-identical to before.
+    #if MYCLICK_ACCOUNT_SWITCHER
+    // DEBUG-only multi-account switcher: holds N signed-in accounts on one phone so the two-user Clicks
+    // flow can be tested on a single device. Genuinely compiled OUT of the Release / App Store build via
+    // the dedicated DEBUG-only `MYCLICK_ACCOUNT_SWITCHER` condition (ADR-0047) — NOT `MYCLICK_DEVELOPER`,
+    // because it changes auth + deep-link behaviour and must not ship. The onOpenURL add-account branch
+    // below is the only production-path change, and it too is gated, so the Release onOpenURL is
+    // byte-identical to before.
     @StateObject private var accountSwitcher = DevAccountSwitcher()
     #endif
 
@@ -338,8 +340,9 @@ struct MyClickApp: App {
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
-                            #if MYCLICK_DEVELOPER
-                            // DEBUG add-account branch (gated). If the switcher armed an add-account,
+                            #if MYCLICK_ACCOUNT_SWITCHER
+                            // DEBUG-only add-account branch (gated on MYCLICK_ACCOUNT_SWITCHER, absent in
+                            // Release). If the switcher armed an add-account,
                             // this just-landed session is a NEW held account: mint its own suffixed
                             // Keychain tags, re-point the crypto core to them, provision under those
                             // keys, and store it — rather than the normal single-account path below.
@@ -413,7 +416,7 @@ struct MyClickApp: App {
                 // never crashes the app.
                 .task {
                     do {
-                        #if MYCLICK_DEVELOPER
+                        #if MYCLICK_ACCOUNT_SWITCHER
                         // BUG 1 (the serious one): before the launch-time provision runs, re-point the
                         // crypto core + local roster at the persisted ACTIVE switcher account. After a
                         // switch the Supabase SDK persists the (suffixed-tag) account as live, but
@@ -911,7 +914,7 @@ struct MyClickApp: App {
     /// The shared switcher in a developer build, `nil` otherwise. Read by the gated
     /// `injectDevAccountSwitcher` modifier below; the whole surface vanishes from the public build.
     private var devAccountSwitcher: DevAccountSwitcherRef? {
-        #if MYCLICK_DEVELOPER
+        #if MYCLICK_ACCOUNT_SWITCHER
         DevAccountSwitcherRef(accountSwitcher)
         #else
         nil

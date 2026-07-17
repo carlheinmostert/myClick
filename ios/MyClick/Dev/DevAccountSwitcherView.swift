@@ -1,8 +1,8 @@
 // MyClick/Dev/DevAccountSwitcherView.swift
-#if MYCLICK_DEVELOPER
+#if MYCLICK_ACCOUNT_SWITCHER
 import SwiftUI
 
-/// The DEBUG / internal-build account switcher screen (Settings -> Developer -> Accounts (dev)).
+/// The DEBUG-only account switcher screen (Settings -> Developer -> Accounts (dev)).
 ///
 /// Lists the accounts held on this one phone, marks the active (live RPC principal) one, and offers
 /// Switch / Add account / Remove. It exists so the two-user Clicks flow (admit / opt-in / approve)

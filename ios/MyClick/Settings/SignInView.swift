@@ -161,7 +161,8 @@ struct SignInView: View {
 
             #if MYCLICK_DEVELOPER
             // The raw account id (the JWT `sub` / `auth.uid()` every backend call resolves to) —
-            // a developer readout, compiled out of the public build.
+            // a developer readout; gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is
+            // present in the public build but hidden at runtime behind the triple-tap reveal — not compiled out.
             LabeledContent("Account id") {
                 Text(session.accountID?.uuidString ?? "—")
                     .font(.footnote.monospaced())

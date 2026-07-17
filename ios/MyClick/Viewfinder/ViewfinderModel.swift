@@ -401,8 +401,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// observes this and re-reads `store.all()` the instant it changes, so a switch shows the NEW
     /// account's people promptly instead of leaving the PREVIOUS account's people on screen for several
     /// seconds (BUG 2). `RosterStore` is a plain (non-observable) class shared by reference, so this is
-    /// the published signal a SwiftUI view can react to without polling. DEBUG-only — the production
-    /// single-account path never re-points the roster, so the public build has no such signal.
+    /// the published signal a SwiftUI view can react to without polling. Gated on MYCLICK_DEVELOPER (which
+    /// ships in Release, ADR-0047) rather than the switcher's own MYCLICK_ACCOUNT_SWITCHER flag because
+    /// RingNavShell reads it under MYCLICK_DEVELOPER; in Release it is inert — the only writer is the
+    /// account switcher, which IS compiled out of Release, so this stamp simply never advances there.
     @Published private(set) var localRosterGeneration: Int = 0
 
     /// Re-point the shared local `RosterStore` at a per-account file AND publish the change, so the
@@ -831,7 +833,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// The recognition match threshold the pipeline should use right now. Production: the calibrated
     /// `Matcher.defaultThreshold` constant via `RecognitionConfig`. Developer builds: the live
     /// Settings > Developer slider override (persisted in `UserDefaults`), read at camera-open time. The
-    /// override branch is compiled out of release, so the public build can only ever use the constant.
+    /// override branch is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is present in the
+    /// public build but only reachable via the runtime-hidden Developer slider; absent the flag (a build compiled
+    /// without it) the branch drops and the constant is used unconditionally.
     private static func currentThreshold() -> Double {
         #if MYCLICK_DEVELOPER
         return AppSettings.storedEffectiveMatchThreshold()
@@ -843,8 +847,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// The still path's tiled-detector `minFaceRatioInTile` floor to use right now (#130 / closing #51).
     /// Production: the calibrated `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06) via
     /// `RecognitionConfig`. Developer builds: the live Settings > Developer slider override, read at
-    /// camera-open time. The override branch is compiled out of release, so the public build can only
-    /// ever use the constant. Symmetric to `currentThreshold()`.
+    /// camera-open time. The override branch is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047),
+    /// so it is present in the public build but only reachable via the runtime-hidden Developer slider; absent
+    /// the flag the branch drops and the constant is used unconditionally. Symmetric to `currentThreshold()`.
     private static func currentMinFaceRatio() -> Double {
         #if MYCLICK_DEVELOPER
         return AppSettings.storedEffectiveMinFaceRatio()

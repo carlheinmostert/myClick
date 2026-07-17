@@ -31,8 +31,10 @@ import Foundation
 ///
 /// ## Gating + privacy
 ///
-/// Compiled in ONLY under DEBUG or MYCLICK_DEVELOPER (the same convention as `ShareDiagnostic`): a public
-/// release build contains no call into this type and the body is `#if`-guarded dead weight nowhere.
+/// Compiled in under DEBUG or MYCLICK_DEVELOPER (the same convention as `ShareDiagnostic`). MYCLICK_DEVELOPER
+/// ships in Release (ADR-0047), so a public release build DOES contain this type and the calls into it; it is
+/// hidden at runtime (armed only via the Developer toggle below), not compiled out. A build compiled without
+/// either flag would drop the body entirely.
 /// Records carry opaque UUIDs, display names the user already typed on this device, booleans, and hashes —
 /// NEVER image bytes, embeddings, or any biometric. Best-effort: any IO error is swallowed (a diagnostic
 /// must never alter the flow it observes), and all IO runs on a serial background queue.

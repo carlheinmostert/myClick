@@ -24,12 +24,14 @@ struct SettingsView: View {
     #if MYCLICK_DEVELOPER
     /// The SAME live `RosterStore` the recognition pipeline reads from (injected from the app root via
     /// `viewfinder.store`), so "Export roster" dumps exactly what is enrolled right now. Dev-only: this
-    /// reference exists solely to back the JSON-export affordance below and is compiled out of release.
+    /// reference exists solely to back the JSON-export affordance below; gated on MYCLICK_DEVELOPER, which
+    /// ships in Release (ADR-0047), so it is present in the public build but hidden at runtime — not compiled out.
     let rosterStore: RosterStore
 
     /// The shared viewfinder model, handed to the dev-only "Accounts (dev)" switcher so a switch can
-    /// refresh the camera roster for the now-active recognition context. Dev-only; compiled out of
-    /// release.
+    /// refresh the camera roster for the now-active recognition context. Dev-only; gated on MYCLICK_DEVELOPER,
+    /// which ships in Release (ADR-0047), so it is present in the public build but hidden at runtime — not
+    /// compiled out.
     let viewfinder: ViewfinderModel
 
     /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
@@ -43,7 +45,8 @@ struct SettingsView: View {
 
     /// Drives the `.fileImporter` for "Import roster (JSON)". Symmetric to Export: pick a plaintext
     /// `[EnrolledPerson]` JSON file (the same shape Export writes) and add each person via the encrypting
-    /// `RosterStore.add` so they land encrypted at rest. Dev-only; compiled out of release.
+    /// `RosterStore.add` so they land encrypted at rest. Dev-only; gated on MYCLICK_DEVELOPER, which ships in
+    /// Release (ADR-0047), so it is present in the public build but hidden at runtime — not compiled out.
     @State private var showImporter = false
     /// Outcome of the most recent import — a plain sentence (added N, skipped M duplicates) or a loud
     /// failure reason. No silent fallback; the dev always sees what happened.
@@ -170,8 +173,9 @@ struct SettingsView: View {
             }
             .cardSurface()
 
-            // Developer tooling. The whole section is compiled out of the public App Store build via the
-            // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
+            // Developer tooling. Gated on MYCLICK_DEVELOPER, which ships in the public App Store build (ADR-0047),
+            // so the whole section is present but HIDDEN AT RUNTIME behind the triple-tap-on-Build reveal — end
+            // users never see capture internals unless they deliberately unlock the section. Not compiled out.
             #if MYCLICK_DEVELOPER
             Section {
                 // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
@@ -193,14 +197,19 @@ struct SettingsView: View {
 
                 if devToolsRevealed {
 
-                // Multi-account switcher (dev only). Lets this one phone hold several signed-in
+                // Multi-account switcher (DEBUG-only). Lets this one phone hold several signed-in
                 // accounts and switch the live one, so the two-user Clicks flow (admit / opt-in /
                 // approve) can be tested on a single device. Each account keeps its own
                 // Secure-Enclave identity key, so a switch genuinely re-keys the principal.
+                // Gated on the dedicated DEBUG-only MYCLICK_ACCOUNT_SWITCHER condition (ADR-0047), NOT
+                // MYCLICK_DEVELOPER: unlike the rest of this section it must NOT ship in Release, because
+                // it changes auth + deep-link behaviour. So this row is genuinely absent from Release.
+                #if MYCLICK_ACCOUNT_SWITCHER
                 NavigationLink("Accounts (dev)") {
                     DevAccountSwitcherView(viewfinder: viewfinder)
                 }
                 devCaption("Hold several signed-in accounts on this one phone and switch the live one, so the two-user Clicks flow (admit / opt-in / approve) can be tested on a single device. Each account keeps its own Secure-Enclave identity key.")
+                #endif
 
                 #if DEBUG
                 // myClick Streaming (live) — the in-app entry into the PRODUCTION Streaming surfaces
@@ -335,13 +344,16 @@ struct SettingsView: View {
                 // kill), and rides a small "current / peak MB" readout on the bottom-LEFT of the viewfinder and
                 // the Light Table. When OFF the timer is not scheduled at all — no sampling, no VM walks, no
                 // HUD. Flips live (no relaunch). DEBUG-only (the watchdog is). Default OFF.
-                Toggle("Memory watchdog", isOn: $settings.memoryWatchdog)
+                FeelToggle(title: "Memory watchdog", isOn: $settings.memoryWatchdog,
+                           defaultValue: AppSettings.memoryWatchdogDefault, identifier: "dev-memory-watchdog")
                 devCaption("Master switch for the DEBUG memory watchdog. On: it samples the process footprint ~twice a second, tracks and persists the session peak (the value above survives a kill), and rides a small \u{201C}current / peak MB\u{201D} readout on the bottom-left of the viewfinder and the Light Table. Off: it does not run at all. Flips live, no relaunch. The persisted peak is kept across an off/on.")
                 #endif
 
-                Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                FeelToggle(title: "Capture quality readout", isOn: $settings.showCaptureDebug,
+                           defaultValue: AppSettings.showCaptureDebugDefault, identifier: "dev-capture-quality-readout")
                 devCaption("Shows the per-capture quality breakdown and set summary during enrolment.")
-                Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
+                FeelToggle(title: "Camera diagnostic", isOn: $settings.showCameraDiagnostic,
+                           defaultValue: AppSettings.showCameraDiagnosticDefault, identifier: "dev-camera-diagnostic")
                 devCaption("Shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result.")
 
                 // Camera orientation diagnosis (item 5 — instrument, not blind-fix). The live-preview landscape
@@ -351,7 +363,9 @@ struct SettingsView: View {
                 // rotates; the Cycle button below pins the preview to each of the four candidate orientations in
                 // turn so the correct landscape value can be read off in ONE build. The toggle drives the camera
                 // diagnostics directly; nothing about the default preview changes until the probe is used.
-                Toggle("Camera orientation diagnosis", isOn: $settings.showOrientationDiagnostics)
+                FeelToggle(title: "Camera orientation diagnosis", isOn: $settings.showOrientationDiagnostics,
+                           defaultValue: AppSettings.showOrientationDiagnosticsDefault,
+                           identifier: "dev-camera-orientation-diagnosis")
                     .onChange(of: settings.showOrientationDiagnostics) { _, on in
                         viewfinder.camera.setOrientationDiagnosticsEnabled(on)
                         if !on { orientationProbeLabel = viewfinder.camera.setPreviewOrientationOverride(candidateIndex: nil) }
@@ -368,7 +382,8 @@ struct SettingsView: View {
                     devCaption("Pins the LIVE preview to one of the four candidate orientations and cycles through them (off -> right -> up -> down -> left -> off). Whichever reads upright in landscape is the correct mapping for orientation(for:position:).")
                 }
 
-                Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+                FeelToggle(title: "Shutter latency", isOn: $settings.showShutterLatency,
+                           defaultValue: AppSettings.showShutterLatencyDefault, identifier: "dev-shutter-latency")
                 devCaption("Appends the capture time to the build readout.")
 
                 // FEEL (AF80) — the dials judged by EYE, on real glass, grouped behind one row. Developer is a
@@ -385,21 +400,25 @@ struct SettingsView: View {
                 }
                 devCaption("The feel values, tuned on real glass and persisted: the Light Table's STREAMS glaze (blur, dim), the Stream scrubber handle (width, fill, rim, gloss, shadow), and the Stream pinch gain. Every slider shows its number and applies live — read the value off the screen and report it back to bake it as the default.")
 
-                Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
+                FeelToggle(title: "Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic,
+                           defaultValue: AppSettings.showStreamBeansDiagnosticDefault,
+                           identifier: "dev-stream-beans-diagnostic")
                 devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
 
                 // Lens decision overlay (build-1513 verdict-nondeterminism root-cause). Badges every face
                 // in an ACTIVE destination lens with its live fail-closed verdict + reason, computed by the
                 // SAME pure function the pixels come from. A badge that disagrees with the visible render
                 // means the presented pixels were computed from DIFFERENT inputs than the current ones.
-                Toggle("Lens decision overlay", isOn: $settings.lensDecisionOverlay)
+                FeelToggle(title: "Lens decision overlay", isOn: $settings.lensDecisionOverlay,
+                           defaultValue: AppSettings.lensDecisionOverlayDefault, identifier: "dev-lens-decision-overlay")
                 devCaption("While viewing a destination lens on the Light Table, badges each face with its live verdict — e.g. \"L: member -> keep\", \"L: no-mem -> obscure\", \"L: id? -> obscure\" — plus the destination's consent-map status. On-screen only; the on-disk ledger is armed by the separate toggle below.")
 
                 // Lens decision LEDGER (build-1513) — the ON-DISK companion to the overlay. OFF by default:
                 // its records carry typed display names, and MYCLICK_DEVELOPER ships in Release (ADR-0047),
                 // so the writer must be armed deliberately. The file carries the ADR-0005 scratch posture
                 // (complete-protection + backup-excluded) so it never reaches iCloud.
-                Toggle("Lens decision ledger", isOn: $settings.lensDecisionLedger)
+                FeelToggle(title: "Lens decision ledger", isOn: $settings.lensDecisionLedger,
+                           defaultValue: AppSettings.lensDecisionLedgerDefault, identifier: "dev-lens-decision-ledger")
                 devCaption("When ON, every lens resolve is appended to lens-decisions.jsonl in Application Support (opaque ids, typed names, keep/obscure verdicts) for a devicectl pull. OFF by default — no name ever reaches disk unless you arm it. The file is complete-protection + excluded from iCloud backup.")
 
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
@@ -408,7 +427,9 @@ struct SettingsView: View {
                 // the process over the Jetsam ceiling; the preview image keeps drawing and capture-time
                 // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
                 // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
-                Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
+                FeelToggle(title: "Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst,
+                           defaultValue: AppSettings.pauseDetectionDuringBurstDefault,
+                           identifier: "dev-pause-detection-during-burst")
                 devCaption("Skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured). Turn it off to A/B against the old behaviour.")
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated

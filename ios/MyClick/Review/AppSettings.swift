@@ -72,6 +72,23 @@ final class AppSettings: ObservableObject {
     /// preference. A constant so the default lives in one place and the "absent key" seed below matches it.
     static let spokenPosePromptsDefault: Bool = true
 
+    // MARK: - Developer-toggle defaults (AF84)
+    //
+    // The shipped default for each Settings > Developer toggle, named ONCE so `FeelToggle` can display it and
+    // reset to it from a single source (the AF73/AF84 shape — the displayed default and the reset target can
+    // never disagree because there is one constant). Each of these currently seeds the matching stored property
+    // to `false` on a fresh install (an absent `UserDefaults` bool reads back false), so naming the constant
+    // `false` restates nothing — it gives the runtime-hidden Developer menu an honest "Default: Off" to show.
+    // The two TRUE-defaulting levers keep their existing `default*` constants above; FeelToggle reads those.
+    static let showCaptureDebugDefault: Bool = false
+    static let showCameraDiagnosticDefault: Bool = false
+    static let showOrientationDiagnosticsDefault: Bool = false
+    static let showShutterLatencyDefault: Bool = false
+    static let showStreamBeansDiagnosticDefault: Bool = false
+    static let lensDecisionOverlayDefault: Bool = false
+    static let lensDecisionLedgerDefault: Bool = false
+    static let memoryWatchdogDefault: Bool = false
+
     /// The OPACITY of the dark card surface (the `translucentCardList` rows). 0.65, i.e. 35% see-through
     /// (Carl's chosen default): the content panels read as solid-enough dark-grey boxes for legibility
     /// while the frosted backdrop still shows a touch through them. This is now the FIXED, designed value —
@@ -93,8 +110,8 @@ final class AppSettings: ObservableObject {
     let cardAdvanceStyle: CardAdvanceStyle = .expose
 
     /// Developer-only: show the per-capture quality breakdown and set summary during enrolment. The UI that
-    /// reads this is itself compiled out of release builds (`#if MYCLICK_DEVELOPER`), so this only gates the
-    /// readout inside an internal build. Default OFF.
+    /// reads this is gated on `#if MYCLICK_DEVELOPER`, which ships in Release (ADR-0047), so this is present in
+    /// the public build but HIDDEN AT RUNTIME behind the triple-tap-on-Build reveal — not compiled out. Default OFF.
     @Published var showCaptureDebug: Bool {
         didSet { defaults.set(showCaptureDebug, forKey: Self.captureDebugKey) }
     }
@@ -109,8 +126,9 @@ final class AppSettings: ObservableObject {
     /// Developer-only: show the live `cam` diagnostic line in the viewfinder (cached vs actual camera
     /// position, applied orientation, last camera-switch result). Its own toggle so the camera diagnostic
     /// can be turned on by name when a camera-flip issue recurs (issue #102), independent of the
-    /// capture-quality readout. The UI that reads this is itself compiled out of release builds
-    /// (`#if MYCLICK_DEVELOPER`), so this only gates the line inside an internal build. Default OFF.
+    /// capture-quality readout. The UI that reads this is gated on `#if MYCLICK_DEVELOPER`, which ships in
+    /// Release (ADR-0047), so the line is present in the public build but HIDDEN AT RUNTIME behind the
+    /// triple-tap-on-Build reveal — not compiled out. Default OFF.
     @Published var showCameraDiagnostic: Bool {
         didSet { defaults.set(showCameraDiagnostic, forKey: Self.cameraDiagnosticKey) }
     }
@@ -120,8 +138,9 @@ final class AppSettings: ObservableObject {
     /// but the value itself is NOT compiled out: `EnrolmentModel` (a production file) reads it every run,
     /// defaulting to `captureThresholdDefault` (0.5) when the key is unset. UserDefaults-backed so it
     /// survives relaunch, and `@Published` so the enrolment view can mirror live drags onto the model
-    /// without a re-arm. In a release build the slider is gone, so this simply stays at 0.5 unless a prior
-    /// developer build wrote a different value — acceptable, because the public default is the constant.
+    /// without a re-arm. The Developer slider ships in Release (ADR-0047) but is hidden at runtime behind the
+    /// triple-tap reveal, so on a public build this simply stays at 0.5 unless a developer surfaced the panel
+    /// and moved it — acceptable, because the public default is the constant.
     @Published var captureThreshold: Double {
         didSet { defaults.set(captureThreshold, forKey: Self.captureThresholdKey) }
     }
@@ -184,8 +203,9 @@ final class AppSettings: ObservableObject {
     /// applied, continuously as the phone rotates (`os_log`, category "session"), so the correct landscape mapping
     /// can be read from device evidence. It also reveals the "Cycle preview orientation" probe in Settings, which
     /// pins the live preview to each of the four candidate orientations in turn. Drives NOTHING by default — the
-    /// preview orientation is unchanged until the probe is used. Gated on this toggle AND `#if MYCLICK_DEVELOPER`
-    /// (the UI is compiled out of release). Default OFF.
+    /// preview orientation is unchanged until the probe is used. Gated on this toggle AND `#if MYCLICK_DEVELOPER`,
+    /// which ships in Release (ADR-0047), so the UI is present in the public build but hidden at runtime behind
+    /// the triple-tap reveal — not compiled out. Default OFF.
     @Published var showOrientationDiagnostics: Bool {
         didSet { defaults.set(showOrientationDiagnostics, forKey: Self.orientationDiagnosticsKey) }
     }
@@ -270,17 +290,21 @@ final class AppSettings: ObservableObject {
     /// operating point and the slider is a live DEVIATION from it, not a separate second constant.
     /// (Before AF87 a second `matchThresholdDevDefault` = 0.50 seeded this, creating a 0.40/0.50/0.47
     /// three-way split; that constant is deleted — there is now ONE number.)
-    /// PRODUCTION NEVER READS THIS — the whole property is compiled out of release via MYCLICK_DEVELOPER,
-    /// so the public build always uses the `Matcher.defaultThreshold` constant. Sourced into the
-    /// pipeline via `effectiveMatchThreshold` at camera-open / next-capture construction (not per-frame live).
+    /// This property is gated on `#if MYCLICK_DEVELOPER`, which ships in Release (ADR-0047), so it is present
+    /// in the public build — NOT compiled out — but its slider is hidden at runtime behind the triple-tap
+    /// reveal, so on a public build the value stays at the `Matcher.defaultThreshold` seed unless a developer
+    /// surfaced the panel and moved it. Sourced into the pipeline via `effectiveMatchThreshold` at
+    /// camera-open / next-capture construction (not per-frame live).
     @Published var matchThresholdOverride: Double {
         didSet { defaults.set(matchThresholdOverride, forKey: Self.matchThresholdOverrideKey) }
     }
 
-    /// The match threshold the recognition pipeline should actually use. In developer builds this is the
-    /// live slider override; in release builds this symbol does not exist and call sites fall back to the
+    /// The match threshold the recognition pipeline should actually use. This symbol exists wherever
+    /// `MYCLICK_DEVELOPER` is defined — which now includes Release (ADR-0047) — and returns the live slider
+    /// override. A build compiled WITHOUT the flag has no such symbol and its call sites fall back to the
     /// `Matcher.defaultThreshold` constant directly. Centralising the choice here keeps the production
-    /// guarantee legible: there is exactly one dev-only place the value can diverge from the constant.
+    /// guarantee legible: there is exactly one place the value can diverge from the constant, and on a public
+    /// build that divergence is only reachable via the runtime-hidden Developer panel.
     var effectiveMatchThreshold: Double { matchThresholdOverride }
 
     /// The single canonical operating point a fresh (unset) dev slider seeds to, and the reset target in
@@ -291,10 +315,11 @@ final class AppSettings: ObservableObject {
     /// Developer-only: a live override for the still path's tiled-detector `minFaceRatioInTile` floor
     /// (issue #130 / closing #51), surfaced as a slider in Settings > Developer. Lets Carl tune the
     /// small-face recall floor on-device without a rebuild. UserDefaults-backed so it survives relaunch;
-    /// defaults to `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06). PRODUCTION NEVER READS THIS — the
-    /// whole property is compiled out of release via MYCLICK_DEVELOPER, so the public build always uses
-    /// the constant. Sourced into the capture pipeline via the camera's `start()` re-source, so it applies
-    /// on the next camera open (same as the match-threshold slider).
+    /// defaults to `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06). This property is gated on
+    /// `#if MYCLICK_DEVELOPER`, which ships in Release (ADR-0047), so it is present in the public build — NOT
+    /// compiled out — but its slider is hidden at runtime behind the triple-tap reveal, so a public build stays
+    /// on the constant unless a developer surfaced the panel and moved it. Sourced into the capture pipeline via
+    /// the camera's `start()` re-source, so it applies on the next camera open (same as the match-threshold slider).
     @Published var minFaceRatioOverride: Double {
         didSet { defaults.set(minFaceRatioOverride, forKey: Self.minFaceRatioOverrideKey) }
     }

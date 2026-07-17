@@ -33,7 +33,8 @@ enum Announcement: Equatable {
 ///
 /// Fail-soft by construction: a missing or corrupt `releases.json` yields an empty `entries` (the screen
 /// shows a graceful empty state) — logged once, never a crash. The pending card is gated on the developer
-/// build flag AND a non-empty delta, so a public build never surfaces it.
+/// build flag (MYCLICK_DEVELOPER, which ships in Release per ADR-0047) AND a non-empty delta, so on a public
+/// build it is present but only surfaces via the runtime-hidden Developer surface — not compiled out.
 final class VersionHistory: ObservableObject {
 
     /// Shipped releases, newest first (sorted defensively regardless of file order).

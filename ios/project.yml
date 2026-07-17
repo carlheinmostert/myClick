@@ -256,12 +256,18 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
-        # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
-        # builds include it. Debug also keeps Xcode's default DEBUG condition.
-        # FUTURE: the public App Store configuration MUST OMIT MYCLICK_DEVELOPER so the readout and the
-        # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
+        # debug breakdown). It is set for BOTH configs so Carl's local Debug AND the shipped Release build
+        # include it. Debug also keeps Xcode's default DEBUG condition.
+        # DECIDED (ADR-0047): the Developer section SHIPS in Release. It is not compiled out; it is hidden at
+        # runtime behind the triple-tap-on-Build reveal, so the flag stays defined for Release deliberately.
+        # (This supersedes the earlier ADR-0004 plan to omit MYCLICK_DEVELOPER from the App Store build.)
+        # MYCLICK_ACCOUNT_SWITCHER gates the dev multi-account switcher ONLY. It is set for Debug and
+        # deliberately OMITTED from Release: unlike the rest of the Developer section (which ships in Release
+        # and is hidden at runtime, ADR-0047), the switcher changes auth + deep-link behaviour, so Carl's
+        # decision is that it must NOT ship. Keeping it on its own condition (never MYCLICK_DEVELOPER) means a
+        # future MYCLICK_DEVELOPER-guard sweep cannot accidentally re-expose it in a Release build.
         Debug:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER MYCLICK_ACCOUNT_SWITCHER"
           APS_ENVIRONMENT: development
           # Debug device builds ship under a separate .dev bundle + a build-number-
           # badged icon + "myClick dev" name, so they never collide with — or be
@@ -381,12 +387,12 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
       configs:
         # Mirror the MyClick app target's conditions so test files that are themselves gated behind
-        # `#if MYCLICK_DEVELOPER` (e.g. the DEBUG account-switcher tests) are actually COMPILED INTO
-        # the test bundle — otherwise the whole guarded file is dropped and its tests silently never
-        # run. The app's DEBUG-only symbols are still exported regardless; this only affects test
-        # files' own `#if` guards.
+        # `#if MYCLICK_DEVELOPER` or `#if MYCLICK_ACCOUNT_SWITCHER` (e.g. the account-switcher tests) are
+        # actually COMPILED INTO the test bundle — otherwise the whole guarded file is dropped and its tests
+        # silently never run. Tests run under Debug, which carries both conditions. The app's DEBUG-only symbols
+        # are still exported regardless; this only affects test files' own `#if` guards.
         Debug:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER MYCLICK_ACCOUNT_SWITCHER"
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
     dependencies:

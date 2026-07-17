@@ -330,7 +330,9 @@ struct EmbeddedRenderMovieLayer: UIViewRepresentable {
     /// DIAG-ONLY per-photo correlation for the autoplay reveal+render trace (`ap_layer`). The Stream grid cell
     /// passes its blob id + media kind; the Light Table / one-up callers leave them nil (logged as `-` / `?`).
     /// Carried unconditionally (a `UUID?` copy + an optional literal — no allocation) so the grid call site needs no
-    /// `#if`; only their CONSUMPTION (the `#if DEBUG || MYCLICK_DEVELOPER` layer log) is compiled out of release.
+    /// `#if`; only their CONSUMPTION (the `#if DEBUG || MYCLICK_DEVELOPER` layer log) is dev-gated. MYCLICK_DEVELOPER
+    /// ships in Release (ADR-0047), so that log is present in the public build but only ever emitted under the
+    /// runtime-hidden Developer surface — not compiled out.
     var diagBlobID: BlobID? = nil
     var diagKind: String? = nil
 

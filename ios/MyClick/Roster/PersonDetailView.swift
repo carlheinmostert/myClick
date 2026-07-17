@@ -21,7 +21,8 @@ struct PersonDetailView: View {
     @Environment(\.dismiss) private var dismiss
     // Injected over the same navigation stack as RosterListView (the app root provides it). Read ONLY to gate
     // the developer per-look cohesion readout (#282) behind the "Capture quality readout" toggle; the UI that
-    // reads it is itself compiled out of release via MYCLICK_DEVELOPER, so a public build never touches it.
+    // reads it is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so a public build contains it
+    // but keeps it hidden at runtime behind the triple-tap reveal — not compiled out.
     @EnvironmentObject private var settings: AppSettings
     // The signed-in auth session, injected at the app root over the whole nav stack (same source as
     // RosterListView). Read for the account id the biometric re-sync needs when a look is added /

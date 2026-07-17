@@ -16,7 +16,9 @@
 //   - hitches high + prepare fast + updateUIView fast + handler fast -> the stall is SwiftUI cell RESIZE/
 //     re-host as frames change (the cell chrome), not our callbacks.
 //
-// Dev-only (compiled out of release). Low overhead: timestamp math + one file append per gesture.
+// Dev-only. Gated on `#if DEBUG || MYCLICK_DEVELOPER`; MYCLICK_DEVELOPER ships in Release (ADR-0047), so this
+// is present in the public build but only reachable via the runtime-hidden Developer surface — not compiled out.
+// Low overhead: timestamp math + one file append per gesture.
 
 #if DEBUG || MYCLICK_DEVELOPER
 import UIKit
