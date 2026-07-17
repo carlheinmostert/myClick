@@ -407,12 +407,20 @@ final class AppSettingsTests: XCTestCase {
 
     /// A real stored ZERO is not absence and must round-trip — the flip side of the trap above. Dim, gloss and
     /// shadow all have 0 as a legitimate, reachable slider position.
+    ///
+    /// GLOSS IS THE VEHICLE BECAUSE ITS DEFAULT IS NON-ZERO (0.22). Glaze dim used to carry this test and no
+    /// longer can: `GlazeTuning.defaultDim` is itself 0 as of build 1907, so a dim that reads 0 proves nothing —
+    /// an absent key would read 0 too and the assertion would hold even with the seeding logic broken. The dim
+    /// assertions stay as a plain regression guard; gloss is what makes this test able to fail.
     func test_feelValueOfZeroRoundTripsRatherThanRereadingAsDefault() {
         defer { restoreFeelDefaults() }
         let d = suite()
         let a = AppSettings(defaults: d)
+        a.spineHandleGloss = 0
         a.glazeDim = 0
         let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.spineHandleGloss, 0)
+        XCTAssertEqual(SpineHandleTuning.shared.gloss, 0)
         XCTAssertEqual(b.glazeDim, 0)
         XCTAssertEqual(GlazeTuning.shared.dim, 0)
     }

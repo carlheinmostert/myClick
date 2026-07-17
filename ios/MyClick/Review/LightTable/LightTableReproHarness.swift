@@ -173,11 +173,14 @@ struct LightTableReproHarness: View {
 
 /// Two live sliders + a pin, bound straight to `GlazeTuning.shared`, which the REAL `PublishBandRack` reads —
 /// so a drag re-renders the real band at the new feel immediately. The readouts are the POINT: they are the
-/// values Carl reports back, which then become `GlazeTuning`'s defaults (and so the shipped values).
+/// values Carl reports back, which then become `GlazeTuning`'s defaults (and so the shipped values). That has
+/// now happened — blur 2 / dim 0 (build 1907) — though it happened on Settings > Developer > Feel rather than
+/// here, because the sim cannot sign in and Carl never reached this rig (AF75/AF80).
 ///
-/// BLUR ranges past the shipped 8 in both directions and DIM spans the full 0…1, because the two trade against
-/// each other: blur is what makes the content unreadable while the panel stays recognisable, dim is what erodes
-/// the hairline silhouette that makes the panel recognisable at all. Carl needs to be able to drive dim to 0.
+/// BLUR spans 0…20 and DIM the full 0…1 — both reach well past any shipped value, in both directions, because
+/// the two trade against each other: blur is what makes the content unreadable while the panel stays
+/// recognisable, dim is what erodes the hairline silhouette that makes the panel recognisable at all. Carl needed
+/// to be able to drive dim to 0; that is exactly where it ended up.
 private struct GlazeTunerPanel: View {
     @ObservedObject private var glaze = GlazeTuning.shared
 
