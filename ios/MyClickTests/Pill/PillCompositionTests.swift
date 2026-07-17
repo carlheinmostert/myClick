@@ -63,12 +63,90 @@ final class PillCompositionTests: XCTestCase {
         ))
         XCTAssertTrue(PillComposition.miscDuplicatesL1(chrome: chrome).isEmpty)
         let ids = chrome.nodes.map(\.id)
-        // Misc is the first surface tool; Hub is a direct trailing L1 anchor and Settings remains under Misc.
-        XCTAssertEqual(ids.first, "pill.surface.lightTable.shared.l1.misc")
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.faces"))
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.styles"))
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.depthOfField"))
-        XCTAssertTrue(ids.contains("pill.surface.lightTable.shared.l1.remove"))
+        // AF27 — the L1 scopes are Misc · Faces · Edit · Undo. Misc is the first surface tool; Hub is a direct
+        // trailing L1 anchor and Settings remains under Misc.
+        XCTAssertEqual(ids, [
+            "pill.surface.lightTable.shared.l1.misc",
+            "pill.surface.lightTable.shared.l1.faces",
+            "pill.surface.lightTable.shared.l1.edit",
+            "pill.surface.lightTable.shared.l1.undo",
+        ])
+        // AF27 MOVE 1 — Styles folded UNDER Faces; it is no longer a top-level L1 node.
+        XCTAssertFalse(ids.contains("pill.surface.lightTable.shared.l1.styles"))
+        let faces = chrome.nodes.first { $0.id.hasSuffix(".faces") }
+        XCTAssertEqual(faces?.children.map(\.id), [
+            "pill.surface.lightTable.shared.l1.faces.faceBlur",
+            "pill.surface.lightTable.shared.l1.faces.faceMarkers",
+            "pill.surface.lightTable.shared.l1.styles",
+        ])
+        // AF27 MOVE 2 — Remove + Focus grouped UNDER the new Edit branch; neither is a top-level L1 node.
+        XCTAssertFalse(ids.contains("pill.surface.lightTable.shared.l1.depthOfField"))
+        XCTAssertFalse(ids.contains("pill.surface.lightTable.shared.l1.remove"))
+        let edit = chrome.nodes.first { $0.id == "pill.surface.lightTable.shared.l1.edit" }
+        XCTAssertEqual(edit?.children.map(\.id), [
+            "pill.surface.lightTable.shared.l1.remove",
+            "pill.surface.lightTable.shared.l1.depthOfField",
+        ])
+    }
+
+    /// AF27 MOVE 2 — Remove + Focus consolidate under a new "Edit" branch (pencil glyph). The Edit L1 chip keeps
+    /// a COMPOSITE active-edit cue, and both child branches keep their own ids (incl. `.remove.eraseBrush`) plus
+    /// their teardown `onBranchClose` — the shared pill fires those on drill-back / ancestor-close (option b).
+    func test_lightTable_editBranchGroupsRemoveAndFocus_withCompositeCue() {
+        var dof = false
+        var removeArmed = false
+        var applied = false
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            stylesSelected: { .mosaic(.square) },
+            appDefaultStyle: { .mosaic(.square) },
+            applyStyle: { _ in },
+            dofOn: { dof }, applyFocus: {},
+            dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { removeArmed }, armRemovePerson: {}, disarmRemovePerson: {},
+            removeBrushOn: { false }, toggleRemoveBrush: {},
+            hasAppliedRemovals: { applied },
+            undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {},
+            shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+        let edit = chrome.nodes.first { $0.id == "pill.surface.lightTable.shared.l1.edit" }
+        XCTAssertEqual(edit?.kind, .branch)
+        XCTAssertEqual(edit?.label, "Edit")
+        // Pencil glyph, specified inline (there is no ToggleSpec.pencil).
+        if case .sfSymbol(let on, let off) = edit?.glyph {
+            XCTAssertEqual(on, "pencil")
+            XCTAssertNil(off)
+        } else {
+            XCTFail("Edit branch should use the pencil SF Symbol, got \(String(describing: edit?.glyph))")
+        }
+        // Children are Remove then Focus, each still a branch with its own (un-reprefixed) id.
+        XCTAssertEqual(edit?.children.map(\.id), [
+            "pill.surface.lightTable.shared.l1.remove",
+            "pill.surface.lightTable.shared.l1.depthOfField",
+        ])
+        let remove = edit?.children.first { $0.id == "pill.surface.lightTable.shared.l1.remove" }
+        let focus = edit?.children.first { $0.id == "pill.surface.lightTable.shared.l1.depthOfField" }
+        XCTAssertEqual(remove?.kind, .branch)
+        XCTAssertEqual(focus?.kind, .branch)
+        // Both keep their teardown side-effect (the shared pill fires these on drill-back / ancestor-close so a
+        // Focus / Remove plate brush cannot survive leaving the Edit group).
+        XCTAssertNotNil(remove?.onBranchClose, "Remove must keep its brush teardown when nested under Edit")
+        XCTAssertNotNil(focus?.onBranchClose, "Focus must keep its refinement teardown when nested under Edit")
+        // The `.remove.eraseBrush` id fragment is preserved (the keep-menu-open policy keys off it).
+        XCTAssertNotNil(
+            PillComposition.find(id: "pill.surface.lightTable.shared.l1.remove.eraseBrush", in: chrome.nodes),
+            "Nesting under Edit must not rename the eraseBrush child")
+        // Composite Edit L1 cue: off by default; on when Focus is applied OR Remove is armed OR a removal exists.
+        XCTAssertFalse(edit?.isOn() ?? true)
+        dof = true
+        XCTAssertTrue(edit?.isOn() ?? false, "Edit is lit while a Focus is applied")
+        dof = false; removeArmed = true
+        XCTAssertTrue(edit?.isOn() ?? false, "Edit is lit while Remove is armed")
+        removeArmed = false; applied = true
+        XCTAssertTrue(edit?.isOn() ?? false, "Edit stays lit once a removal has been applied")
     }
 
     func test_miscKeepsSettingsButMovesMyClickToDirectL1_onEverySurface() {
@@ -109,11 +187,12 @@ final class PillCompositionTests: XCTestCase {
         let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
-            clickChips: { [] },
+            clickChips: { [] }, clickCount: { _ in 0 },
             toggleClick: { _ in },
             selectionCount: { 0 },
             canDownload: { false }, onDownload: {},
@@ -143,8 +222,13 @@ final class PillCompositionTests: XCTestCase {
             chrome: chrome,
             env: PillComposeEnv(surface: .loupeAtFit, context: "loupeAtFit", undoStackNonEmpty: true)
         ).map(\.id)
-        XCTAssertEqual(toolIDs.count, 6)
-        XCTAssertTrue(toolIDs.contains("pill.surface.lightTable.shared.l1.undo"))
+        // AF27 — Misc · Faces · Edit · Undo (was six: Misc · Faces · Styles · DoF · Remove · Undo).
+        XCTAssertEqual(toolIDs, [
+            "pill.surface.lightTable.shared.l1.misc",
+            "pill.surface.lightTable.shared.l1.faces",
+            "pill.surface.lightTable.shared.l1.edit",
+            "pill.surface.lightTable.shared.l1.undo",
+        ])
         let loupeNavigationWidth = PillChromeL1Layout.navigationWidth(
             showsOutHandle: true,
             showsDepthBreadcrumb: true
@@ -160,7 +244,9 @@ final class PillCompositionTests: XCTestCase {
             )
             XCTAssertTrue(layout.fitsAvailableWidth, "Expected \(width)pt portrait width to fit")
             XCTAssertLessThanOrEqual(layout.totalWidth, width - 8)
-            XCTAssertGreaterThan(layout.rowCount, 1, "Constrained loupe should reflow instead of clipping")
+            // AF27 — consolidating six L1 tools to four (Misc · Faces · Edit · Undo) now fits every supported
+            // portrait width in a SINGLE row without clipping (the six-tool row previously had to reflow).
+            XCTAssertEqual(layout.rowCount, 1, "Four consolidated tools fit one row at \(width)pt")
             XCTAssertEqual(layout.anchors.suffix(2), [.myClicksHub, .collapse])
         }
     }
@@ -270,11 +356,13 @@ final class PillCompositionTests: XCTestCase {
         let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { [("a", "Alpha", true), ("b", "Beta", false)] },
+            clickCount: { _ in 0 },
             toggleClick: { _ in },
             selectionCount: { 0 },
             canDownload: { false }, onDownload: {},
@@ -283,18 +371,20 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(stream.nodes.first?.id, "pill.surface.stream.l1.misc")
     }
 
-    func test_streamClicks_multiSelectCloud_allChipSlot0() {
+    func test_streamClicks_captionGrid_allChipSlot0() {
         var chips: [(id: String, name: String, on: Bool)] = [
             ("a", "Alpha", true), ("b", "Beta", true)
         ]
         let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
             setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
             clickChips: { chips },
+            clickCount: { _ in 0 },
             toggleClick: { id in
                 if let i = chips.firstIndex(where: { $0.id == id }) {
                     chips[i].on.toggle()
@@ -304,8 +394,13 @@ final class PillCompositionTests: XCTestCase {
             canDownload: { false }, onDownload: {},
             canRetract: { false }, onRetract: {}
         ))
-        let clicks = chrome.nodes.first { $0.id.hasSuffix(".clicks") }
-        XCTAssertEqual(clicks?.l2Chrome, .multiSelectCloud)
+        // AF18 — Clicks is no longer a top-level L1 branch; it lives under Filters and drills open.
+        XCTAssertFalse(chrome.nodes.contains { $0.id.hasSuffix(".clicks") },
+                       "Clicks should not be a top-level L1 node any more")
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let clicks = filters?.children.first { $0.id.hasSuffix(".clicks") }
+        // AF40 — Clicks now drills to the shared caption-tile GRID (like Filter / Styles), not the chip cloud.
+        XCTAssertEqual(clicks?.l2Chrome, .captionStatus)
         let children = clicks?.children ?? []
         XCTAssertEqual(children.first?.id, "pill.surface.stream.l1.clicks.all")
         XCTAssertEqual(children.first?.statusKind, .contrastOnly)
@@ -314,6 +409,102 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(chips.allSatisfy { !$0.on })
         children.first?.activate() // select all
         XCTAssertTrue(chips.allSatisfy(\.on))
+        // AF18/AF40 — drilling Filters → Clicks resolves the caption-grid nodes (All + per-Click tiles).
+        let env = PillComposeEnv(surface: .stream)
+        let drilled = PillComposition.drilledChildren(
+            chrome: chrome,
+            openBranchID: "pill.surface.stream.l1.filters",
+            drillPath: ["pill.surface.stream.l1.clicks"],
+            env: env)
+        XCTAssertEqual(drilled?.nodes.first?.id, "pill.surface.stream.l1.clicks.all")
+        XCTAssertEqual(drilled?.canGoBack, true)
+    }
+
+    /// AF49 — every per-Click tile in the Clicks grid carries a count badge: how many Stream photos are
+    /// attributed to that Click, so the split reads at a glance before toggling one off. Mirrors the sibling
+    /// Heart / Hidden / Unseen chips' badges (and Direction's parameterised one); a 0 count hides the badge.
+    func test_streamClicks_perClickTiles_carryPhotoCountBadges() {
+        let chips: [(id: String, name: String, on: Bool)] = [
+            ("a", "Alpha", true), ("b", "Beta", false), ("c", "Gamma", true)
+        ]
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
+            setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { chips },
+            // Distinct per-Click counts so the badge assertions below are unambiguous; Gamma is empty.
+            clickCount: { ["a": 46, "b": 14][$0] ?? 0 },
+            toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {}
+        ))
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let clicks = filters?.children.first { $0.id.hasSuffix(".clicks") }
+        let tiles = clicks?.children ?? []
+        let alpha = tiles.first { $0.id == "pill.surface.stream.l1.clicks.a" }
+        let beta = tiles.first { $0.id == "pill.surface.stream.l1.clicks.b" }
+        let gamma = tiles.first { $0.id == "pill.surface.stream.l1.clicks.c" }
+        XCTAssertEqual(alpha?.badge?(), 46, "a Click tile badges its own attributed photo count")
+        XCTAssertEqual(beta?.badge?(), 14,
+                       "a Click toggled OFF still badges what switching it back on would surface")
+        XCTAssertEqual(gamma?.badge?(), 0, "an empty Click counts 0 — the renderer hides a 0 badge")
+        // The All master tile is slot 0 and carries no count of its own (it is a select-all, not a filter).
+        XCTAssertEqual(tiles.first?.id, "pill.surface.stream.l1.clicks.all")
+        XCTAssertNil(tiles.first?.badge)
+        // The badge must not disturb the tile's fill — that still tracks the Click's own on/off state alone
+        // (a badge only ever constrains a BRANCH chip, and these tiles are toggles).
+        XCTAssertEqual(alpha?.isOn(), true)
+        XCTAssertEqual(beta?.isOn(), false)
+    }
+
+    /// AF6 — Direction is no longer a standalone L1 branch; it lives under Filters and drills to an L3
+    /// In / Out / Both picker (Filters L1 → Direction L2 → options L3), reusing the nested-branch drill.
+    func test_stream_directionDrillsUnderFilters_toThreeOptions() {
+        var picked = "both"
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { picked.capitalized },
+            setDirection: { picked = $0 }, currentDirection: { picked },
+            // Distinct per-direction counts so the badge assertion below is unambiguous.
+            directionCount: { ["both": 5, "inbound": 3, "outbound": 2][$0] ?? 0 },
+            selectOn: { false }, setSelect: { _ in },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] }, clickCount: { _ in 0 }, toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { false }, onDownload: {},
+            canRetract: { false }, onRetract: {}
+        ))
+        // No standalone Direction control at L1 any more.
+        XCTAssertFalse(chrome.nodes.contains { $0.id == "pill.surface.stream.l1.direction" })
+        XCTAssertFalse(chrome.nodes.contains { $0.id == "pill.surface.stream.l1.filters.direction" })
+        // It sits under Filters as a drillable branch.
+        let filters = chrome.nodes.first { $0.id.hasSuffix(".filters") }
+        let dir = filters?.children.first { $0.id == "pill.surface.stream.l1.filters.direction" }
+        XCTAssertEqual(dir?.kind, .branch)
+        XCTAssertEqual(filters?.children.first?.id, "pill.surface.stream.l1.filters.direction",
+                       "Direction should lead the Filters scope")
+        // Drilling Filters → Direction yields the three options at L3.
+        let env = PillComposeEnv(surface: .stream)
+        let l3 = PillComposition.drilledChildren(
+            chrome: chrome,
+            openBranchID: "pill.surface.stream.l1.filters",
+            drillPath: ["pill.surface.stream.l1.filters.direction"],
+            env: env)
+        XCTAssertEqual(l3?.nodes.map(\.label), ["Both", "In", "Out"])
+        XCTAssertEqual(l3?.canGoBack, true)
+        // AF6 — each option carries a count badge = how many photos that direction represents
+        // (Both = whole feed, In = inbound, Out = outbound), in the same [Both, In, Out] order.
+        XCTAssertEqual(l3?.nodes.compactMap { $0.badge?() }, [5, 3, 2],
+                       "Direction options show their total/inbound/outbound counts as badges")
+        // Picking an option drives setDirection (same operation as the old standalone control).
+        l3?.nodes.first { $0.label == "Out" }?.activate()
+        XCTAssertEqual(picked, "outbound")
     }
 
     func test_stylesUseEffectPreviews_notEllipsis() {
@@ -332,7 +523,9 @@ final class PillCompositionTests: XCTestCase {
             shredEnabled: { true }, shredCount: { 1 }, onShred: {},
             onImport: {}
         ))
-        let styles = chrome.nodes.first { $0.id.hasSuffix(".styles") }
+        // AF27 — Styles now lives under Faces, not at L1.
+        let faces = chrome.nodes.first { $0.id.hasSuffix(".faces") }
+        let styles = faces?.children.first { $0.id.hasSuffix(".styles") }
         let mosaic = styles?.children.first { $0.label == "Mosaic" }
         let sticker = styles?.children.first { $0.label == "Sticker" }
         let appDefault = styles?.children.first { $0.label == "App default" }
@@ -406,48 +599,110 @@ final class PillCompositionTests: XCTestCase {
             onImport: {}
         ))
         let env = PillComposeEnv(surface: .table, context: "strip")
+        // AF27 — the real drill path is Faces (L1) -> Styles (L2) -> family (L3) -> variant (L4).
+        let facesID = "pill.surface.lightTable.shared.l1.faces"
         let stylesID = "pill.surface.lightTable.shared.l1.styles"
         let mosaicID = "pill.surface.lightTable.shared.l1.styles.mosaic"
-        let top = PillComposition.drilledChildren(
-            chrome: chrome, openBranchID: stylesID, drillPath: [], env: env)
-        XCTAssertEqual(top?.nodes.map(\.label), ["Mosaic", "Painterly", "Sticker", "App default"])
-        XCTAssertEqual(top?.canGoBack, false)
 
-        let drilled = PillComposition.drilledChildren(
-            chrome: chrome, openBranchID: stylesID, drillPath: [mosaicID], env: env)
-        XCTAssertEqual(drilled?.nodes.map(\.label), ["Square", "Hex", "Crystal"])
-        XCTAssertEqual(drilled?.canGoBack, true)
+        // Faces L2 = Blur · Markers · Styles.
+        let facesL2 = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: facesID, drillPath: [], env: env)
+        XCTAssertEqual(facesL2?.nodes.map(\.label), ["Face blur", "Face markers", "Styles"])
+        XCTAssertEqual(facesL2?.canGoBack, false)
 
-        let path = PillComposition.drill(path: [], into: mosaicID, kind: .branch)
-        XCTAssertEqual(PillComposition.drillBack(path), [])
+        // Drill Faces -> Styles: the three families + App default (family grouping KEPT, not flattened).
+        let families = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: facesID, drillPath: [stylesID], env: env)
+        XCTAssertEqual(families?.nodes.map(\.label), ["Mosaic", "Painterly", "Sticker", "App default"])
+        XCTAssertEqual(families?.canGoBack, true)
+
+        // Drill Faces -> Styles -> Mosaic: variants are reachable one level deeper (drillPath depth 2).
+        let variants = PillComposition.drilledChildren(
+            chrome: chrome, openBranchID: facesID, drillPath: [stylesID, mosaicID], env: env)
+        XCTAssertEqual(variants?.nodes.map(\.label), ["Square", "Hex", "Crystal"])
+        XCTAssertEqual(variants?.canGoBack, true)
+
+        // Back out one level: depth 2 -> depth 1 (families), then depth 1 -> depth 0.
+        let backToFamilies = PillComposition.drillBack([stylesID, mosaicID])
+        XCTAssertEqual(backToFamilies, [stylesID])
+        XCTAssertEqual(PillComposition.drillBack(backToFamilies), [])
     }
 
-    func test_stream_singleDownload_gatedBySelection() {
+    /// AF25 — Download is ALWAYS rendered under the Select menu (no selection-visibility gate); its ENABLED
+    /// state tracks `canDownload`, so it shows dim + disabled with an empty selection and enables once a pick
+    /// exists. Retract is likewise always present. (Supersedes the old visibility-gated behaviour.)
+    func test_stream_singleDownload_alwaysShown_disabledWhenEmpty() {
+        var canDL = false
         let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" },
             directionWord: { "Both" },
             setDirection: { _ in },
             currentDirection: { "both" },
+            directionCount: { _ in 0 },
             selectOn: { false }, setSelect: { _ in },
             heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
             showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
             unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
-            clickChips: { [] },
+            clickChips: { [] }, clickCount: { _ in 0 },
             toggleClick: { _ in },
-            selectionCount: { 0 },
-            canDownload: { false }, onDownload: {},
+            selectionCount: { canDL ? 2 : 0 },
+            canDownload: { canDL }, onDownload: {},
             canRetract: { false }, onRetract: {}
         ))
+        // AF2 — Download / Retract live under the Select menu, not Misc.
+        let selectOpen = "pill.surface.stream.l1.select"
         let none = PillComposeEnv(surface: .stream, selectionCount: 0)
-        let some = PillComposeEnv(surface: .stream, selectionCount: 2)
-        let miscOpen = "pill.surface.stream.l1.misc"
-        let noneL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: none)?
+        // Present with an EMPTY selection (no visibility gate any more), alongside Retract.
+        let l2 = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
             .map(\.id) ?? []
-        let someL2 = PillComposition.l2Children(chrome: chrome, openBranchID: miscOpen, env: some)?
-            .map(\.id) ?? []
-        XCTAssertFalse(noneL2.contains { $0.contains("download") })
-        XCTAssertTrue(someL2.contains { $0.contains("download") })
-        XCTAssertTrue(someL2.contains { $0.contains("retract") })
+        XCTAssertTrue(l2.contains { $0.contains("download") }, "Download is always shown under Select")
+        XCTAssertTrue(l2.contains { $0.contains("retract") })
+        // ENABLED state tracks canDownload: disabled when nothing is selected, enabled once a pick exists.
+        let download = PillComposition.l2Children(chrome: chrome, openBranchID: selectOpen, env: none)?
+            .first { $0.id.contains("download") }
+        canDL = false
+        XCTAssertFalse(download?.isEnabled() ?? true, "Download disabled when nothing is selected")
+        canDL = true
+        XCTAssertTrue(download?.isEnabled() ?? false, "Download enables once a selection exists")
+    }
+
+    /// AF2 — Select is a menu (branch), not a direct toggle. It holds the actual on/off toggle plus every
+    /// selection-sensitive action (Download + Retract); none of those live under Misc any more.
+    func test_stream_selectIsMenu_holdingToggleAndSelectionActions() {
+        var selectOn = false
+        let chrome = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
+            setDirection: { _ in }, currentDirection: { "both" },
+            directionCount: { _ in 0 },
+            selectOn: { selectOn }, setSelect: { selectOn = $0 },
+            heartOn: { false }, heartCount: { 0 }, setHeart: { _ in },
+            showHiddenOn: { false }, showHiddenCount: { 0 }, setShowHidden: { _ in },
+            unseenOn: { false }, unseenCount: { 0 }, setUnseen: { _ in },
+            clickChips: { [] }, clickCount: { _ in 0 }, toggleClick: { _ in },
+            selectionCount: { 0 },
+            canDownload: { true }, onDownload: {},
+            canRetract: { true }, onRetract: {}
+        ))
+        // Select is a branch (an L2 menu opener), not a top-level toggle.
+        let select = chrome.nodes.first { $0.id == "pill.surface.stream.l1.select" }
+        XCTAssertEqual(select?.kind, .branch)
+        // Its L1 fill still tracks select mode (the retired toggle's on-state cue is preserved).
+        XCTAssertFalse(select?.isOn() ?? true)
+        // The ACTUAL on/off toggle lives inside as a child and flips select mode.
+        let toggle = select?.children.first { $0.id == "pill.surface.stream.l1.select.toggle" }
+        XCTAssertEqual(toggle?.kind, .toggle)
+        toggle?.activate()
+        XCTAssertTrue(selectOn)
+        XCTAssertTrue(select?.isOn() ?? false)
+        // Every selection-sensitive action lives under Select.
+        let childIDs = select?.children.map(\.id) ?? []
+        XCTAssertTrue(childIDs.contains("pill.surface.stream.l1.select.download"))
+        XCTAssertTrue(childIDs.contains("pill.surface.stream.l1.select.retract"))
+        // …and none remain under Misc (Settings-only now).
+        let misc = chrome.nodes.first { $0.id.hasSuffix(".misc") }
+        let miscIDs = misc?.children.map(\.id) ?? []
+        XCTAssertFalse(miscIDs.contains { $0.contains("download") })
+        XCTAssertFalse(miscIDs.contains { $0.contains("retract") })
     }
 
     func test_captureModeSelection_collapses() {

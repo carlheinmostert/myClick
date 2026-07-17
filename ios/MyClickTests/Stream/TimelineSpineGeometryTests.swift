@@ -473,4 +473,344 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 90, handleTop: handleTop, handleHeight: handleHeight),
                        "10pt above (beyond the slop) is a cold spot ⇒ a jump target")
     }
+
+    // MARK: FIX 3 — the INDEX-AXIS handle + white viewport box (the marks-alignment fix)
+    //
+    // The handle + the new white viewport box now live on the SAME photo-index/count axis the marks use (fed by
+    // the top-most VISIBLE item's index + the on-screen item count), NOT the scroll-offset-in-points axis that
+    // drifted off the marks whenever tile heights varied.
+
+    func test_viewportTopFraction_isFirstVisibleIndexOverTotal() {
+        XCTAssertEqual(TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 0, total: 400),
+                       0, accuracy: 1e-9, "the top-visible item at index 0 => fraction 0 (top)")
+        XCTAssertEqual(TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 40, total: 400),
+                       0.1, accuracy: 1e-9, "40 / 400 == 0.1 (the index axis, NOT scroll offset)")
+        XCTAssertEqual(TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 380, total: 400),
+                       0.95, accuracy: 1e-9, "near the bottom the top-visible index is a high fraction")
+    }
+
+    func test_viewportTopFraction_clampsAndGuardsEmpty() {
+        XCTAssertEqual(TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 500, total: 400),
+                       1, accuracy: 1e-9, "an out-of-range index clamps to 1")
+        XCTAssertEqual(TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 5, total: 0),
+                       0, accuracy: 1e-9, "a non-positive total pins to 0 (no divide-by-zero)")
+    }
+
+    func test_viewportLengthFraction_isVisibleCountOverTotal() {
+        XCTAssertEqual(TimelineSpineGeometry.viewportLengthFraction(visibleCount: 20, total: 400),
+                       0.05, accuracy: 1e-9, "20 of 400 photos on screen => an extent 5% of the track")
+        XCTAssertEqual(TimelineSpineGeometry.viewportLengthFraction(visibleCount: 500, total: 400),
+                       1, accuracy: 1e-9, "everything on screen => the whole track (clamped to 1)")
+    }
+
+    func test_viewportLengthFraction_hasNoFloor_theExtentIsHonest() {
+        // AF70 — the `minViewportFraction` 0.02 FLOOR IS DELETED. It existed only to keep the drawn white box
+        // visible when zoomed in; that box is gone, and once the extent is decomposed onto the marks a floor is a
+        // countable lie (500 photos / 3 on screen: 0.006 floored to 0.02 lights ~10 glyphs for 3 photos). The
+        // length is now exactly visibleCount/total, however small.
+        XCTAssertEqual(TimelineSpineGeometry.viewportLengthFraction(visibleCount: 1, total: 100_000),
+                       1e-5, accuracy: 1e-12, "an enormous feed reports its TRUE tiny extent, not a floored one")
+        XCTAssertEqual(TimelineSpineGeometry.viewportLengthFraction(visibleCount: 3, total: 500),
+                       0.006, accuracy: 1e-12, "the 3-of-500 case that the old floor inflated to 0.02")
+    }
+
+    func test_viewportLengthFraction_sharesTheDenominator_soTheProductIsAnExactInteger() {
+        // The property `inViewMarkRange`'s integer recovery rests on: top and length share the `total`
+        // denominator, so (top + length) * total == firstVisibleIndex + visibleCount is an INTEGER. The deleted
+        // floor broke this outright — a floored length is not visibleCount/total at all.
+        for total in [7, 97, 500, 4096] {
+            for first in [0, 1, total / 3, total - 2] where first >= 0 && first < total {
+                let visible = max(1, min(total - first, total / 8))
+                let top = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: first, total: total)
+                let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: visible, total: total)
+                let product = (top + len) * CGFloat(total)
+                XCTAssertEqual(product, CGFloat(first + visible), accuracy: 1e-9,
+                               "(top+len)*total recovers the integer bound for \(first)+\(visible) of \(total)")
+            }
+        }
+    }
+
+    func test_viewportCentreFraction_isTopPlusHalfLength() {
+        XCTAssertEqual(TimelineSpineGeometry.viewportCentreFraction(topFraction: 0.1, lengthFraction: 0.2),
+                       0.2, accuracy: 1e-9, "centre == top + length/2 == 0.1 + 0.1")
+        XCTAssertEqual(TimelineSpineGeometry.viewportCentreFraction(topFraction: 0.95, lengthFraction: 0.2),
+                       1, accuracy: 1e-9, "clamped to 1 near the bottom")
+    }
+
+    // MARK: A3 — the HEIGHT-AXIS handle + white viewport box (the marks-alignment fix)
+    //
+    // The box + handle now map the index-axis scroll fraction (firstVisibleIndex/total, visibleCount/total) THROUGH
+    // the marks' weighted-height `markLayout`, so the box brackets EXACTLY the marks under the on-screen photos even
+    // when block heights vary (masonry / unequal buckets) — the drift the old index-axis box had.
+
+    func test_heightYForIndexFraction_feedLevel_landsOnTheMarkBoundary() {
+        // Feed level: every mark is one photo (memberCount 1). An index fraction lands exactly on a mark boundary.
+        let layout = TimelineSpineGeometry.markLayout(weights: [1, 1, 1, 1], trackHeight: 408, topInset: 8)
+        let counts = [1, 1, 1, 1]
+        XCTAssertEqual(TimelineSpineGeometry.heightYForIndexFraction(0, layout: layout, memberCounts: counts, topInset: 8),
+                       layout[0].y, accuracy: 1e-6, "fraction 0 => the top of mark 0")
+        XCTAssertEqual(TimelineSpineGeometry.heightYForIndexFraction(0.25, layout: layout, memberCounts: counts, topInset: 8),
+                       layout[1].y, accuracy: 1e-6, "index fraction 1/4 lands exactly on mark 1's top")
+        XCTAssertEqual(TimelineSpineGeometry.heightYForIndexFraction(1, layout: layout, memberCounts: counts, topInset: 8),
+                       layout[3].y + layout[3].height, accuracy: 1e-6, "fraction 1 lands at the bottom of the last mark")
+    }
+
+    func test_viewportBox_bracketsExactlyTheOnScreenMarks_onTheHeightAxis() {
+        // 3 photos on screen (indices 2,3,4) of 8, blocks of VARYING height (masonry). The box must bracket from the
+        // TOP of the first-visible mark to the BOTTOM of the last-visible mark on the HEIGHT axis — NOT an
+        // index-fraction position, which diverges from the marks when heights vary.
+        let weights: [CGFloat] = [300, 50, 50, 50, 50, 50, 50, 50]   // mark 0 is tall, the rest short (masonry)
+        let counts = Array(repeating: 1, count: 8)
+        let H: CGFloat = 408
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: H, topInset: 8)
+        let top = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 2, total: 8)     // 0.25
+        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 3, total: 8)        // 0.375
+        let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(topFraction: top, lengthFraction: len,
+                                                                layout: layout, memberCounts: counts, topInset: 8)
+        XCTAssertEqual(box.y, layout[2].y, accuracy: 1e-6, "box top == the TOP of the first on-screen mark (height axis)")
+        XCTAssertEqual(box.y + box.height, layout[4].y + layout[4].height, accuracy: 1e-6,
+                       "box bottom == the BOTTOM of the last on-screen mark (index 4), the true bracket")
+        // The OLD index-axis box would place the top at 0.25 * usable — which does NOT match the marks on masonry.
+        let usable = H - 16
+        XCTAssertNotEqual(box.y, 8 + 0.25 * usable, accuracy: 1.0,
+                          "the height-axis box top is NOT the index-fraction position (they diverge on masonry)")
+    }
+
+    func test_viewportBox_bucketLevel_interpolatesInsideTheCoveringBuckets() {
+        // Zoomed out: 3 buckets of sizes [2, 14, 4] (20 photos), weights ~ block heights. The first visible photo is
+        // #1 (2nd of bucket 0) and 6 are on screen (into bucket 1). The box brackets from inside bucket 0's mark to
+        // inside bucket 1's mark, interpolated by member position — on the height axis (unequal buckets).
+        let weights: [CGFloat] = [98, 341, 160]
+        let counts = [2, 14, 4]
+        let total = 20
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: 408, topInset: 8)
+        let top = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 1, total: total)   // 1/20
+        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 6, total: total)      // 6/20
+        let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(topFraction: top, lengthFraction: len,
+                                                                layout: layout, memberCounts: counts, topInset: 8)
+        XCTAssertEqual(box.y, layout[0].y + 0.5 * layout[0].height, accuracy: 1e-6,
+                       "box top interpolates to photo 1's position inside bucket 0's mark (2 photos => halfway)")
+        XCTAssertEqual(box.y + box.height, layout[1].y + (5.0 / 14.0) * layout[1].height, accuracy: 1e-6,
+                       "box bottom interpolates to photo 7's position inside bucket 1's mark (unequal buckets)")
+    }
+
+    func test_handleRectCentred_isFixedSizeConcentricWithBox_inTheInterior() {
+        // The handle is a FIXED grab centred on the box's centre. In the interior (not clamped) the handle centre
+        // EQUALS the box centre, so the two are concentric and can never diverge.
+        let box = TimelineSpineGeometry.MarkRect(y: 300, height: 40)
+        let handle = TimelineSpineGeometry.handleRectCentred(onBox: box, trackHeight: 800, topInset: 8)
+        XCTAssertEqual(handle.height, TimelineSpineGeometry.fixedHandlePts, accuracy: 1e-9,
+                       "the handle is the fixed grab size, not viewport-proportional")
+        XCTAssertEqual(handle.y + handle.height / 2, box.y + box.height / 2, accuracy: 1e-6,
+                       "in the interior the fixed handle is CONCENTRIC with the white box (a shared centre)")
+    }
+
+    func test_handleRectCentred_capsToTrack_andClampsWithinIt() {
+        let tiny = TimelineSpineGeometry.handleRectCentred(onBox: .init(y: 10, height: 5), trackHeight: 30, topInset: 8)
+        XCTAssertEqual(tiny.height, 14, accuracy: 1e-9, "the handle caps to the usable track (30 - 16) when tiny")
+        let H: CGFloat = 800   // usable = 784
+        let topHandle = TimelineSpineGeometry.handleRectCentred(onBox: .init(y: 8, height: 4), trackHeight: H, topInset: 8)
+        XCTAssertGreaterThanOrEqual(topHandle.y, 8, "the handle never rides above the top inset")
+        let botHandle = TimelineSpineGeometry.handleRectCentred(onBox: .init(y: 8 + 784, height: 0), trackHeight: H, topInset: 8)
+        XCTAssertLessThanOrEqual(botHandle.y + botHandle.height, 8 + 784 + 1e-6, "the handle never rides below the bottom inset")
+    }
+
+    func test_viewportBox_and_handle_emptyLayoutOrZeroTrack_isZeroNoNaN() {
+        let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(topFraction: 0.5, lengthFraction: 0.1,
+                                                                layout: [], memberCounts: [], topInset: 8)
+        XCTAssertEqual(box.height, 0, accuracy: 1e-9)
+        XCTAssertFalse(box.y.isNaN)
+        let handle = TimelineSpineGeometry.handleRectCentred(onBox: box, trackHeight: 0, topInset: 8)
+        XCTAssertEqual(handle.height, 0, accuracy: 1e-9)
+        XCTAssertFalse(handle.y.isNaN)
+    }
+
+    // MARK: - AF70 — the in-view mark RANGE (the glyph set that replaced the drawn white box)
+    //
+    // The box became per-glyph treatment, which turns a continuous span into a DISCRETE glyph set. That
+    // conversion is where a float epsilon stops being sub-pixel and starts being a whole wrong glyph, so these
+    // guard the recovery from both directions: the exact integers the feed publishes, and the continuous
+    // fractions a thumb drag writes.
+
+    /// Feed-level marks: one photo each.
+    private func feedCounts(_ n: Int) -> [Int] { Array(repeating: 1, count: n) }
+
+    func test_inViewMarkRange_topEdge_recoversTheIntegerThroughFloatError() {
+        // THE CASE THAT MOTIVATES THE EPSILON: 14/97 * 97 == 13.999999999999998, so a bare walk (`position < end`)
+        // answers mark 13 — a WHOLE GLYPH WRONG, and wrong in the invisible way (it cannot happen through
+        // `heightYForIndexFraction`, where the same error interpolates to a sub-pixel Y). Taking an INDEX off the
+        // walk is what promotes it. Assert the arithmetic really does lose the integer, then that we recover it.
+        let total = 97
+        let topF = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 14, total: total)
+        XCTAssertLessThan(topF * CGFloat(total), CGFloat(14),
+                          "precondition: the float product really does land BELOW the integer (14/97*97 < 14)")
+        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 5, total: total)
+        let range = TimelineSpineGeometry.inViewMarkRange(topFraction: topF, lengthFraction: len,
+                                                          memberCounts: feedCounts(total), limit: total)
+        XCTAssertEqual(range, 14..<19, "the first lit glyph is 14 (not 13), covering the 5 photos 14...18")
+    }
+
+    func test_inViewMarkRange_topEdge_recoversEveryIntegerPublish() {
+        // Sweep the whole publish space: whatever (firstVisibleIndex, visibleCount) the feed reports, the range
+        // must be EXACTLY those photos' marks. At the feed level mark index == photo index.
+        for total in [1, 2, 7, 97, 101, 500, 997] {
+            for first in 0..<min(total, 40) {
+                let visible = max(1, min(total - first, 1 + first % 9))
+                guard !(first == 0 && visible == total) else { continue }   // the all-in-view case is its own test
+                let topF = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: first, total: total)
+                let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: visible, total: total)
+                let range = TimelineSpineGeometry.inViewMarkRange(topFraction: topF, lengthFraction: len,
+                                                                  memberCounts: feedCounts(total), limit: total)
+                XCTAssertEqual(range, first..<(first + visible),
+                               "\(visible) photos from \(first) of \(total) => exactly those marks")
+            }
+        }
+    }
+
+    func test_inViewMarkRange_bottomEdgeIsExclusive() {
+        // `botFraction * total == firstVisibleIndex + visibleCount` is ONE PAST the last visible photo, so the
+        // bottom needs `.rounded(.up) - 1`. A photo whose mark merely ABUTS the bottom edge is NOT on screen and
+        // must stay unlit — the off-by-one that would light a glyph the user cannot see.
+        let total = 20
+        let topF = TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 0, total: total)
+        let len = TimelineSpineGeometry.viewportLengthFraction(visibleCount: 5, total: total)
+        let range = TimelineSpineGeometry.inViewMarkRange(topFraction: topF, lengthFraction: len,
+                                                          memberCounts: feedCounts(total), limit: total)
+        XCTAssertEqual(range, 0..<5, "photos 0...4 are lit; photo 5 abuts the bottom edge and is NOT")
+        XCTAssertFalse(range.contains(5), "the exclusive bottom edge never lights the abutting glyph")
+    }
+
+    func test_inViewMarkRange_isDragContinuous_coversTheViewportExactly() {
+        // A DRAG writes a CONTINUOUS topFraction, so `topFraction * total` is a genuine real (13.7, not 14±ε).
+        // `.rounded()` on the edges — the tempting patch — lights glyph 14 at 13.7 and drops 13, which is still
+        // half on screen; it flips at every midpoint, so a slow drag shimmers.
+        //
+        // These assert the COVERAGE PROPERTY rather than re-deriving the formula. That is deliberate: the obvious
+        // test ("lowerBound == floor(topF*total)") is a SECOND ORACLE, and it is a WRONG one — at
+        // topF*total == 28.999999999999996 a bare floor says 28 while the epsilon correctly recovers 29, so such a
+        // test would fail the build while asserting the very error this range exists to prevent. The properties
+        // below pin the behaviour exactly without duplicating (and mis-stating) the arithmetic.
+        let total = 200
+        let len: CGFloat = 0.1
+        var lastFirst = -1
+        var lastUpper = -1
+        for step in 0...900 {
+            let topF = CGFloat(step) / 1000.0
+            let a = topF * CGFloat(total)              // the viewport's top edge, in photos
+            let b = (topF + len) * CGFloat(total)      // its bottom edge, exclusive
+            let range = TimelineSpineGeometry.inViewMarkRange(topFraction: topF, lengthFraction: len,
+                                                              memberCounts: feedCounts(total), limit: total)
+            XCTAssertFalse(range.isEmpty, "a 10% viewport is never the all-in-view case")
+            // NOTHING VISIBLE IS DARK: the lit run starts at/before the top edge and ends at/after the bottom, so
+            // a partially-visible glyph at either edge is lit. This is what `.rounded()` breaks past a midpoint.
+            XCTAssertLessThanOrEqual(CGFloat(range.lowerBound), a + 1e-6,
+                                     "the first lit glyph starts at or before the viewport top (topF=\(topF))")
+            XCTAssertGreaterThanOrEqual(CGFloat(range.upperBound), b - 1e-6,
+                                        "the last lit glyph ends at or after the viewport bottom (topF=\(topF))")
+            // NOTHING DARK IS LIT: never light a glyph lying wholly outside the viewport.
+            XCTAssertGreaterThan(CGFloat(range.lowerBound), a - 1,
+                                 "no glyph wholly above the viewport is lit (topF=\(topF))")
+            XCTAssertLessThan(CGFloat(range.upperBound), b + 1,
+                              "no glyph wholly below the viewport is lit (topF=\(topF))")
+            // And the run only ever travels forwards as the finger does — no shimmer, no backtrack.
+            XCTAssertGreaterThanOrEqual(range.lowerBound, lastFirst, "the lit range never moves backwards")
+            XCTAssertGreaterThanOrEqual(range.upperBound, lastUpper, "the lit range never moves backwards")
+            lastFirst = range.lowerBound
+            lastUpper = range.upperBound
+        }
+    }
+
+    func test_inViewMarkRange_zoomedOutBuckets_mapPhotosOntoTheCoveringMarks() {
+        // Zoomed out a mark covers MANY photos, so the photo range must collapse onto the marks CONTAINING its
+        // ends — off the same walk `heightYForIndexFraction` uses, never a second oracle.
+        let counts = [2, 14, 4]      // 20 photos across 3 marks: [0,1] [2...15] [16...19]
+        let total = 20
+        // Photos 1...6 straddle mark 0 and mark 1.
+        let a = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 1, total: total),
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 6, total: total),
+            memberCounts: counts, limit: counts.count)
+        XCTAssertEqual(a, 0..<2, "photos 1...6 light marks 0 and 1 (the marks that CONTAIN them)")
+        // Photos 4...9 sit wholly INSIDE mark 1 — exactly one glyph lights, not its neighbours.
+        let b = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 4, total: total),
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 6, total: total),
+            memberCounts: counts, limit: counts.count)
+        XCTAssertEqual(b, 1..<2, "a viewport wholly inside one bucket lights exactly that one mark")
+        // Photo 16 is the FIRST of mark 2 — the bucket-boundary case the walk must not round off.
+        let c = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 16, total: total),
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 2, total: total),
+            memberCounts: counts, limit: counts.count)
+        XCTAssertEqual(c, 2..<3, "a viewport starting exactly on a bucket boundary lights that bucket, not the prior")
+    }
+
+    func test_inViewMarkRange_everythingInView_isEveryMarkWhite() {
+        // THE LITERAL RULE (AF71): in view => white, with NO all-in-view exception. Zoomed fully out every mark is
+        // on screen, so the whole strip is white — "they all really should be white because we've zoomed out that
+        // far". A native-scrollbar convention (nothing to scroll => no thumb) used to blank the range here; it was
+        // never asked for, and it also concealed a real defect (see the unequal-buckets test below).
+        let total = 12
+        let all = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 0, total: total),
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: total, total: total),
+            memberCounts: feedCounts(total), limit: total)
+        XCTAssertEqual(all, 0..<total, "every photo on screen => EVERY mark white")
+        // Also when the feed reports MORE visible than total (the clamped everything-fits state).
+        let over = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: 0,
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 99, total: total),
+            memberCounts: feedCounts(total), limit: total)
+        XCTAssertEqual(over, 0..<total, "an over-reported visible count is still every mark white")
+        // And zoomed out, where "every MARK in view" is what counts (not every photo).
+        let buckets = TimelineSpineGeometry.inViewMarkRange(topFraction: 0, lengthFraction: 1,
+                                                            memberCounts: [2, 14, 4], limit: 3)
+        XCTAssertEqual(buckets, 0..<3, "all three bucket marks in view => all three white")
+        // But one glyph short of everything IS treated — the convention must not swallow a real range.
+        let almost = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: 0,
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: total - 1, total: total),
+            memberCounts: feedCounts(total), limit: total)
+        XCTAssertEqual(almost, 0..<(total - 1), "all but the last mark in view => a real, treated range")
+    }
+
+    func test_inViewMarkRange_unequalBuckets_viewportSpanningFirstAndLastMark_isNotBlanked() {
+        // THE DEFECT THE ALL-IN-VIEW GUARD CONCEALED (AF71). The deleted guard keyed off the MARK indices
+        // (`firstMark == 0 && lastMark == n-1 => empty`), which is NOT the same question as "is every photo on
+        // screen?" once the buckets are UNEQUAL. Counts [100, 1, 100] is 201 photos in three marks: photos
+        // 99/100/101 — THREE of them, 1.5% of the feed — land in marks 0, 1 and 2 respectively, so the guard's
+        // condition is true and it blanked the strip outright while the user was scrolled to the middle of a long
+        // feed. The literal rule has no such hole: all three marks genuinely do contain an on-screen photo.
+        let counts = [100, 1, 100]
+        let total = 201
+        let r = TimelineSpineGeometry.inViewMarkRange(
+            topFraction: TimelineSpineGeometry.viewportTopFraction(firstVisibleIndex: 99, total: total),
+            lengthFraction: TimelineSpineGeometry.viewportLengthFraction(visibleCount: 3, total: total),
+            memberCounts: counts, limit: counts.count)
+        XCTAssertEqual(r, 0..<3, "three photos spanning all three marks light all three — never a blanked strip")
+    }
+
+    func test_inViewMarkRange_degenerateInputs_areEmptyNoCrash() {
+        XCTAssertTrue(TimelineSpineGeometry.inViewMarkRange(topFraction: 0.5, lengthFraction: 0.1,
+                                                            memberCounts: [], limit: 0).isEmpty,
+                      "no marks => no range")
+        // A zero-LENGTH viewport is an EMPTY interval, so it lights nothing — and it must do so CONSISTENTLY. The
+        // two edges are recovered independently, and independent edges disagree about an empty interval: without
+        // the explicit guard, topF 0.5 lights glyph 1 while topF 2/3 lights nothing, on the same input shape.
+        for topF in [CGFloat(0), 0.5, 2.0 / 3.0, 1] {
+            XCTAssertTrue(TimelineSpineGeometry.inViewMarkRange(topFraction: topF, lengthFraction: 0,
+                                                                memberCounts: [1, 1, 1], limit: 3).isEmpty,
+                          "a zero-length viewport lights nothing, at every position (topF=\(topF))")
+        }
+        // A `limit` shorter than the counts array must not read past it (mirrors the draw sites' guard, where
+        // `layout` can be shorter than `marks` for a frame).
+        let clipped = TimelineSpineGeometry.inViewMarkRange(topFraction: 0, lengthFraction: 0.5,
+                                                            memberCounts: [1, 1, 1, 1, 1, 1], limit: 2)
+        XCTAssertLessThanOrEqual(clipped.upperBound, 2, "the range never exceeds the limit")
+        // Out-of-range fractions clamp rather than trap.
+        let over = TimelineSpineGeometry.inViewMarkRange(topFraction: 5, lengthFraction: 5,
+                                                         memberCounts: [1, 1, 1, 1], limit: 4)
+        XCTAssertLessThanOrEqual(over.upperBound, 4, "an out-of-range fraction clamps inside the marks")
+    }
+
 }

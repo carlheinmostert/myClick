@@ -46,7 +46,7 @@ struct CreateClickView: View {
     }
 
     private let presets: [Preset] = [
-        Preset(category: .school, title: "School",
+        Preset(category: .school, title: "Organization",
                blurb: "Admins and chosen staff take photos; everyone else just opts their people in. The safe shape for a big group."),
         Preset(category: .peer, title: "Peer cohort",
                blurb: "Every adult member can take photos — a class parents' group or a team, where the grown-ups all share."),
@@ -193,7 +193,7 @@ struct CreateClickView: View {
     /// generic "New Click" rather than ever minting a "family"-named Click from this flow.
     static func defaultName(for category: ClickCategory) -> String {
         switch category {
-        case .school: return "New school Click"
+        case .school: return "New organization Click"
         case .peer:   return "New Click"
         case .family: return "New Click"
         }

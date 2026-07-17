@@ -10,6 +10,10 @@ final class StreamScrubBucketStripTests: XCTestCase {
                     expiresAt: at.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
     }
 
+    /// A 390pt phone minus the grid's gutters — `spineMarks` partitions by the rendered rows, so it needs the same
+    /// feed width the Spine hands it (AF59).
+    private var spineFeedWidth: CGFloat { 390 - StreamView.contentHPadding * 2 }
+
     func test_scrubStripTiming_settleIsAboutPointThreeSeconds() {
         XCTAssertEqual(StreamScrubBucketStripTiming.settleDuration, 0.3, accuracy: 1e-9)
         XCTAssertLessThan(StreamScrubBucketStripTiming.appearDuration,
@@ -74,7 +78,7 @@ final class StreamScrubBucketStripTests: XCTestCase {
         await vm.load()
         vm.setZoom(.feed)
         XCTAssertTrue(vm.isFeedLevel)
-        XCTAssertEqual(vm.spineMarks.count, 2)
+        XCTAssertEqual(vm.spineMarks(feedWidth: spineFeedWidth).count, 2, "feed level ⇒ one mark per photo")
         let top = vm.scrubBucketLabel(forFraction: 0)
         let bottom = vm.scrubBucketLabel(forFraction: 1)
         XCTAssertEqual(top, vm.bucketLabel([vm.visible[0]]),
@@ -104,7 +108,10 @@ final class StreamScrubBucketStripTests: XCTestCase {
         XCTAssertFalse(vm.isFeedLevel)
         let groups = vm.clusters()
         XCTAssertEqual(groups.count, 2, "Morning + Afternoon ⇒ two buckets")
-        XCTAssertEqual(vm.spineMarks.count, 2)
+        // AF59 — the SCRUB LABEL still reads `clusters()` (a label names a time bucket); only the spine's MARKS
+        // moved onto the rendered rows. So the mark count no longer tracks the bucket count, and must not be
+        // asserted to: what this test pins is the label's fraction → cluster mapping, below.
+        XCTAssertFalse(vm.spineMarks(feedWidth: spineFeedWidth).isEmpty, "the spine still projects marks when zoomed")
         let top = vm.scrubBucketLabel(forFraction: 0)
         let bottom = vm.scrubBucketLabel(forFraction: 1)
         XCTAssertEqual(top, vm.bucketLabel(groups[0].entries),
@@ -157,53 +164,70 @@ final class StreamScrubBucketStripTests: XCTestCase {
                        "bottom item resolves the last (oldest) bucket")
     }
 
-    // MARK: Stream Task 5 — spine bucket-boundary tick fractions (same clusters() source as the scrub label)
-
-    func test_bucketBoundaryFractions_feedLevel_isEmpty() async throws {
-        let click = UUID()
-        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 10))!
-        let api = CountingFakeRelay(entries: [
-            entry(UUID(), click: click, at: base),
-            entry(UUID(), click: click, at: base.addingTimeInterval(-600)),
-        ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore())
-        await vm.load()
-        vm.setZoom(.feed)
-        XCTAssertTrue(vm.isFeedLevel)
-        XCTAssertTrue(vm.bucketBoundaryFractions.isEmpty,
-                      "Feed level has no gap-cluster bucketing ⇒ the spine draws no boundary ticks")
-    }
-
-    func test_bucketBoundaryFractions_zoomedOut_matchesHelperOverClusterCounts() async throws {
-        // The same [3,2,8] fixture the scrub-label item-derivation test uses (Morning + Afternoon + Evening ⇒
-        // three day-period buckets).
-        let click = UUID()
-        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
-        var entries: [StreamEntry] = []
-        for i in 0..<8 { entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6))) }
-        let middle = base.addingTimeInterval(6 * 3600)   // 14:00 — Afternoon
-        for i in 0..<2 { entries.append(entry(UUID(), click: click, at: middle.addingTimeInterval(Double(i) * 6))) }
-        let newest = base.addingTimeInterval(10 * 3600)  // 18:00 — Evening
-        for i in 0..<3 { entries.append(entry(UUID(), click: click, at: newest.addingTimeInterval(Double(i) * 6))) }
-
-        let vm = StreamViewModel(api: CountingFakeRelay(entries: entries), readState: ReadStateStore())
-        await vm.load()
-        vm.setRung(3)
-        XCTAssertFalse(vm.isFeedLevel)
-        let counts = vm.clusters().map { $0.entries.count }
-        XCTAssertEqual(counts, [3, 2, 8], "newest-first cluster counts")
-        let got = vm.bucketBoundaryFractions
-        let want = StreamBucketBoundaries.bucketFractions(clusterCounts: counts)
-        XCTAssertEqual(got.count, want.count)
-        for (g, w) in zip(got, want) { XCTAssertEqual(g, w, accuracy: 1e-9) }
-        // Interior boundaries only (bucket 0's start at 0 omitted); strictly inside (0, 1).
-        XCTAssertEqual(got.count, 2, "two interior seams between three clusters")
-        for f in got { XCTAssertGreaterThan(f, 0); XCTAssertLessThan(f, 1) }
-    }
-
     func test_scrubBucketLabel_emptyFeed_isEmptyString() async throws {
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         await vm.load()
         XCTAssertEqual(vm.scrubBucketLabel(forFraction: 0.5), "")
+    }
+
+    // MARK: AF12 — the scrub cue reflects ACTIVE FILTERS (compact monochrome glyphs)
+
+    /// Reset every persisted display filter back to its default, so these tests neither read nor leak
+    /// cross-test UserDefaults pollution (this class has no shared setUp).
+    private func resetPersistedFilters() {
+        AppSettings.storeStreamHeartFilter(false)
+        AppSettings.storeStreamUnseenFilter(false)
+        AppSettings.storeStreamShowHiddenPhotos(false)
+        AppSettings.storeStreamSide(.both)
+        AppSettings.storeStreamHiddenClicks([])
+    }
+
+    func test_scrubActiveFilterGlyphs_noFilters_isEmpty() async throws {
+        defer { resetPersistedFilters() }
+        let click = UUID()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())]),
+                                 readState: ReadStateStore())
+        await vm.load()
+        vm.heartFilterOn = false; vm.unseenFilterOn = false; vm.showHiddenPhotos = false; vm.side = .both
+        XCTAssertTrue(vm.scrubActiveFilterGlyphs.isEmpty,
+                      "no active filter ⇒ the cue shows nothing extra beyond the bucket")
+    }
+
+    func test_scrubActiveFilterGlyphs_reflectActiveFilters_symbolsMirrorToolbar() async throws {
+        defer { resetPersistedFilters() }
+        let click = UUID()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())]),
+                                 readState: ReadStateStore())
+        await vm.load()
+        vm.side = .both
+        vm.heartFilterOn = true
+        vm.unseenFilterOn = true
+        vm.showHiddenPhotos = true
+        XCTAssertEqual(vm.scrubActiveFilterGlyphs.map { $0.symbol }, ["heart.fill", "circle.dotted", "eye"],
+                       "each active filter contributes its toolbar-matching monochrome glyph, in order")
+
+        // Direction contributes ONLY when not the default .both, and uses the shared StreamSide glyph.
+        vm.side = .inbound
+        XCTAssertEqual(vm.scrubActiveFilterGlyphs.map { $0.symbol },
+                       ["heart.fill", "circle.dotted", "eye", StreamSide.inbound.directionGlyph],
+                       "a non-default direction adds its arrow glyph")
+        vm.side = .both
+        XCTAssertFalse(vm.scrubActiveFilterGlyphs.contains { $0.symbol == StreamSide.both.directionGlyph },
+                       "the default Both direction adds no glyph")
+    }
+
+    func test_scrubActiveFilterGlyphs_hiddenClickAddsFilterGlyph() async throws {
+        defer { resetPersistedFilters() }
+        let click = UUID()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())]),
+                                 readState: ReadStateStore())
+        await vm.load()
+        vm.heartFilterOn = false; vm.unseenFilterOn = false; vm.showHiddenPhotos = false; vm.side = .both
+        XCTAssertTrue(vm.scrubActiveFilterGlyphs.isEmpty, "precondition: no filters")
+
+        vm.toggleHidden(click)   // hide the only subscribed Click ⇒ excludedClickCount > 0
+        XCTAssertGreaterThan(vm.excludedClickCount, 0)
+        XCTAssertEqual(vm.scrubActiveFilterGlyphs.map { $0.symbol }, ["line.3.horizontal.decrease.circle"],
+                       "a hidden Click surfaces the Clicks-filtered glyph")
     }
 }

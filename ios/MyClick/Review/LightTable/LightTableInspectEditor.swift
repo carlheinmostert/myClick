@@ -98,12 +98,13 @@ struct LightTableInspectEditor: View {
     /// / rigs that don't wire them stay harmless.
     var onKeepCurrent: () -> Void = {}
     var onCutCurrent: () -> Void = {}
-    /// §13 — the Publish BAND RACK for the loupe ("one large photo" surface). The host passes the same
-    /// `PublishBandRack` it mounts on the strip, so the loupe shows the photo's destination bands along its
-    /// bottom edge. Optional + defaulted to an empty view so existing call sites (previews / the repro harness)
-    /// compile unchanged. At full zoom (pixel-peek) the loupe SUPPRESSES the decision swipe (§13 full-zoom rule),
-    /// so Publish there is via the bands / Action toolbar, never an accidental flick.
-    var bottomBandRack: () -> AnyView = { AnyView(EmptyView()) }
+    /// The loupe's fixed BOTTOM CONTROL BAND slot ("one large photo" surface), fed the live loupe frame. The host
+    /// passes the SAME `LightTableControlBand` it mounts under the strip's centred plate (Lens · Provenance ·
+    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar under a
+    /// pixel-peeked photo would crowd the pan); defaulted to an empty view so existing call sites (previews / the
+    /// repro harness) compile unchanged. The loupe never mounts the Publish / streams rack — publishing is the
+    /// strip's flick only (build 896).
+    var bottomBandRack: (LightTableFrame) -> AnyView = { _ in AnyView(EmptyView()) }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -605,12 +606,28 @@ struct LightTableInspectEditor: View {
                 // inset by the threaded safe area so it clears the home indicator. DEVICE-ONLY-TRUTH: its overlap
                 // with the loupe's pan/zoom gesture lanes is first-pass and verified on device.
                 if zoom <= fitZoom + 0.001 {
-                    VStack {
-                        Spacer()
-                        bottomBandRack()
-                            .padding(.bottom, max(safeArea.bottom, 12))
-                    }
-                    .transition(.opacity)
+                    // AF4 — anchor the control band to the PHOTO'S aspect-fit BOTTOM EDGE, not the screen safe-area
+                    // bottom. On a letterboxed frame (a landscape photo in the portrait aperture) the picture ends
+                    // well above the home indicator, so a screen-pinned band floated far below the image. Reuse the
+                    // SAME aspect-fit geometry the marker layer + pan clamp read (`aspectFitRect` inside the
+                    // rebate/gutter-free aperture) so the band tracks the real picture bottom at ANY aspect — no
+                    // hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the region
+                    // bottom (`region.maxY`, already inside the safe inset), so the band is never worse-placed than
+                    // before, never over the home indicator.
+                    let bandAperture = apertureSize(in: region.size)
+                    let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
+                    let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
+                    bottomBandRack(frame)
+                        .frame(width: screen.width)
+                        // Seat the band's BOTTOM edge on the picture's bottom edge (`photoBottomY`, true-glass
+                        // space): a [0, photoBottomY]-tall wrapper pins the band to its own bottom, then a full
+                        // screen-tall wrapper pinned to the TOP places that band-bottom exactly at the picture bottom.
+                        .frame(width: screen.width, height: photoBottomY, alignment: .bottom)
+                        .frame(width: screen.width, height: screen.height, alignment: .top)
+                        // The SAME true-glass centring every other loupe surface uses (item 22) so screen-space Ys
+                        // map straight through the phantom `geo` — the band lines up with the photo, not the phantom.
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .transition(.opacity)
                 }
 
                 // THE REMOVE-PERSON UX OVERLAY (design spec section 4.2, brush-to-trace) — the "brush to remove"
@@ -976,7 +993,11 @@ struct LightTableInspectEditor: View {
         // feed the fit rect ALSO defines the marker projection and the tap un-projection, so they can never
         // disagree about the photo's dimensions.
         let shown = displayedImage
-        NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+        // The on-photo top-right counter is hoisted into the bottom control band whenever that band is shown (at
+        // fit), exactly as the strip empties its plate number when its band is up. Zoomed in (band hidden) the
+        // on-photo chip returns so the `index / total` position is never lost.
+        let bandCarriesCounter = zoom <= fitZoom + 0.001
+        NegativeTrimFrame(frameNumber: bandCarriesCounter ? "" : frameNumber, positionLabel: positionLabel,
                           captureMode: CaptureMode.forLightTableMedia(
                             isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
                           trimHidden: true,

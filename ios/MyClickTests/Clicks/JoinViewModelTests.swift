@@ -159,10 +159,25 @@ final class JoinViewPreviewTitleTests: XCTestCase {
         XCTAssertEqual(t, "You've been invited to a peer Click. You'll see its name once you're in.")
     }
 
+    /// The category -> user-facing phrase mapping, pinned DIRECTLY, every case. `previewTitle`'s name-free fallback
+    /// is `kindPhrase`'s only caller, and it reached just ONE case (`.school`) incidentally — through a test whose
+    /// real subject was the blank-input guard — so AF29's rename landed as a confusing failure over there while
+    /// `.family` went uncovered entirely. The terminology is a deliberate rule, so it gets a test that says so:
+    /// `.school` reads "organization", never "school" (a school is only one kind of organization running a Click).
+    func test_kindPhrase_mapsEachCategoryToItsUserFacingPhrase() {
+        XCTAssertEqual(JoinView.kindPhrase(.family), "a family Click")
+        XCTAssertEqual(JoinView.kindPhrase(.school), "an organization Click",
+                       "user copy frames the institutional category as an organization, never a school (AF29)")
+        XCTAssertEqual(JoinView.kindPhrase(.peer), "a peer Click")
+    }
+
     /// A blank/whitespace link value fails closed to the name-free form — never "join ." or "by .".
+    /// Reads the kind phrase back off `kindPhrase` instead of restating it: the subject here is the blank-input
+    /// GUARD, not the wording, so re-spelling the copy only re-arms the trap AF29 sprang — a terminology change
+    /// belongs to `test_kindPhrase_mapsEachCategoryToItsUserFacingPhrase` above, which exists to catch it.
     func test_previewTitle_blankNamesFailClosed() {
         let t = JoinView.previewTitle(clickName: "   ", inviterName: "  ", category: .school)
-        XCTAssertEqual(t, "You've been invited to a school Click. You'll see its name once you're in.")
+        XCTAssertEqual(t, "You've been invited to \(JoinView.kindPhrase(.school)). You'll see its name once you're in.")
     }
 
     /// A real Click name with a blank inviter drops only the inviter clause.

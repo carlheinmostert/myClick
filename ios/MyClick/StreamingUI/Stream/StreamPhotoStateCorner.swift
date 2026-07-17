@@ -1,15 +1,23 @@
 import SwiftUI
 
-// MARK: - StreamPhotoCornerState — the per-photo top-right state mnemonic (PURE resolver)
+// MARK: - StreamPhotoCornerState — the per-photo state mnemonic (PURE resolver)
 //
-// Founder-approved (2026-07-12): every Stream photo tells its state at a glance from ONE top-right cue, rendered
-// IDENTICALLY across the grid, the feed/1-up, and the small thumb. The dot and the heart SHARE the slot — the dot
-// shows BEFORE a photo is seen, the heart AFTER — so a photo never wears both at once. A hidden photo wears the
-// heart PLUS a crossed-out eye (tap the eye to unhide).
+// Founder-approved (2026-07-12; AF22 revision 2026-07-15): every Stream photo tells its state at a glance, and
+// BOTH of its controls are ALWAYS present and tappable at EVERY zoom level (grid, feed/1-up, small thumb):
+//   • the HEART (right) — ALWAYS shown, reflecting the love state (empty outline before loved, filling with
+//     ViewTime, solid once loved); a tap loves / unloves in place.
+//   • the EYE (left) — ALWAYS shown as a hide/unhide TOGGLE: a crossed eye (`eye.slash`) on a VISIBLE photo (tap
+//     to hide), an open eye (`eye`) on a HIDDEN one (tap to unhide). Mirrors the feed-level `HideButton` exactly.
+// The unseen "new" dot no longer REPLACES the heart (they used to share one slot); it rides along as a small
+// supplementary pip in the heart's corner while a photo is still unseen, so "new" stays glanceable without ever
+// hiding the heart or the eye.
 //
-//   - `.unseen` — an INBOUND photo not yet dwelt-on / loved / hidden ⇒ the white "new" dot (inbound-only cue).
-//   - `.seen`   — dwelt-on, loved, or OUTBOUND (and not hidden) ⇒ the filling heart (solid once loved).
-//   - `.hidden` — hidden from the timeline ⇒ the heart AND a crossed-out eye (`eye.slash`), tappable to unhide.
+//   - `.unseen` — a NEW photo ⇒ the heart PLUS the small supplementary pip. For an INBOUND photo that means not
+//     yet grid-watched (dwelt-on) / loved / hidden; for your OWN just-published OUTBOUND photo it stays unseen
+//     until you DELIBERATELY re-view it (a 1-up open) — passive top-of-feed dwell does not clear it (C13).
+//   - `.seen`   — grid-watched (inbound), loved, or deliberately re-viewed via a 1-up open (and not hidden) ⇒ the
+//     heart, no pip.
+//   - `.hidden` — hidden from the timeline ⇒ the heart AND the open-eye unhide toggle.
 //
 // The resolution is a pure function of two orthogonal facts so it is unit-tested without a SwiftUI host.
 enum StreamPhotoCornerState: Equatable {
@@ -17,12 +25,13 @@ enum StreamPhotoCornerState: Equatable {
     case seen
     case hidden
 
-    /// Resolve the top-right cue from the two orthogonal photo facts.
-    ///   - `hidden` wins (crossed-eye + heart),
-    ///   - then the inbound-`unseen` dot,
-    ///   - else the `seen` heart.
-    /// `isUnseen` already encodes inbound-only + zero-dwell + not-loved + not-hidden (see `StreamViewModel`),
-    /// so testing `hidden` first is defensive belt-and-braces rather than strictly load-bearing.
+    /// Resolve the state from the two orthogonal photo facts (the heart + eye are ALWAYS drawn regardless; this
+    /// only picks the supplementary cue and the eye's hide/unhide sense):
+    ///   - `hidden` wins (heart + open-eye unhide toggle),
+    ///   - then `unseen` (heart + the small supplementary "new" pip),
+    ///   - else `seen` (heart, no pip).
+    /// `isUnseen` already encodes new + zero-dwell + not-loved + not-hidden (see `StreamViewModel`), so testing
+    /// `hidden` first is defensive belt-and-braces rather than strictly load-bearing.
     static func resolve(isHidden: Bool, isUnseen: Bool) -> StreamPhotoCornerState {
         if isHidden { return .hidden }
         if isUnseen { return .unseen }
@@ -64,31 +73,57 @@ struct HeartGlyph: View {
     }
 }
 
-// MARK: - StreamPhotoStateCorner — the shared top-right cue view (grid / feed / thumb)
+/// Which EDGE of the grid cell a relocated state control is pinned to (Task 2 — the grid cell mirrors the
+/// one-up view). `.trailing` = the always-present heart (plus the supplementary unseen pip while new) on the
+/// RIGHT edge; `.leading` = the always-present hide/unhide eye on the LEFT edge. Both vertically centred, at the
+/// same 12pt inset the one-up `StreamHeartHUD` / `StreamHideHUD` use, so the grid cell and the one-up read alike.
+enum StreamStateEdge { case leading, trailing }
+
+// MARK: - StreamPhotoStateCorner — the shared state cue view (grid / feed / thumb)
 //
-// ONE component so the three render sites read identically. `isFeed` picks the presentation:
-//   - Feed sizes (feed/1-up + the grid's Feed-level cell): the INTERACTIVE `HeartButton` (tap toggles love,
-//     with the 100% pump) and, when hidden, an INTERACTIVE crossed-eye that unhides. Both are their own
-//     `Button` so a tap on them never selects / opens the photo (and the grid's tap arbitration yields to any
-//     `UIControl`).
-//   - Thumb sizes (zoomed-out grid cell + the cluster thumb): COMPACT, NON-INTERACTIVE glyphs — a pure
-//     at-a-glance state cue. The heart is a tap CONTROL only where it was before (feed), never a new tap target
-//     on a tiny thumb (which would starve the tap-to-peek gesture).
+// ONE component so the render sites read identically. Heart + eye are ALWAYS shown and tappable at every zoom
+// level (AF22). `isFeed` picks the presentation:
+//   - Feed sizes (feed/1-up + the grid's Feed-level cell): the INTERACTIVE `HeartButton` (tap toggles love, with
+//     the 100% pump) and the INTERACTIVE `HideButton` eye (tap hides a visible photo / unhides a hidden one).
+//     Both are their own `UIControl` so a tap never selects / opens the photo (the grid's tap arbitration yields
+//     to any `UIControl`).
+//   - Thumb sizes (zoomed-out grid cell + the cluster thumb): COMPACT glyphs that ALSO consume their own tap
+//     (FIX 1). At >=2 columns the cell mounts no interactive `HeartButton`, so a tap on a BARE glyph fell THROUGH
+//     the grid's single-tap arbitration (which yields only to a `UIControl`) and opened 1-up instead of loving /
+//     hiding / unhiding in place. Each thumb glyph now carries a COMPACT `.streamTapZone` (a real `UIControl`)
+//     sized to the glyph footprint — deliberately NOT the Feed-level `max(44, 2×glyph)` floor, whose two edge
+//     zones would blanket a ~80-110pt thumb and starve the central body-tap that opens 1-up. So the arbitration
+//     finds a control and the tap acts IN PLACE, while a centre body-tap still opens 1-up.
+//
+// PLACEMENT: `edge` pins ONE control to a vertically-centred screen edge, mirroring the one-up view (Task 2 —
+// heart right-centre, eye left). `edge == nil` keeps the default top-trailing corner CLUSTER (the feed/1-up row
+// + the cluster thumb still use that — eye + heart, with the unseen pip on the heart, stacked top-right).
 struct StreamPhotoStateCorner: View {
     @ObservedObject var model: StreamViewModel
     let id: BlobID
     /// Feed sizes render the interactive controls; thumbs render the compact non-interactive cue.
     var isFeed: Bool = true
 
-    /// INLINE placement (the grid cell's bottom info bar) drops the top-right corner framing + padding so the
-    /// cue can sit right-aligned inside an `HStack`; the default corner placement pins it top-trailing (the
-    /// feed/1-up + cluster thumb still use that). The glyph itself is identical either way.
-    var inline: Bool = false
+    /// EDGE placement (the grid cell, mirroring the one-up view): pins ONE control to a vertically-centred
+    /// screen edge — `.trailing` the heart on the RIGHT, `.leading` the hide/unhide eye on the LEFT. `nil`
+    /// keeps the default top-trailing corner cluster (the feed/1-up row + cluster thumb still use that).
+    var edge: StreamStateEdge? = nil
 
     /// The heart's footprint at this size — the interactive `HeartButton` is a 22 glyph + 12 tap padding;
-    /// the compact thumb heart is a 14 glyph in a 20 box. The unseen dot occupies the SAME footprint so the
-    /// dot and the heart share the slot exactly (dot before seen, heart after).
+    /// the compact thumb heart is a 14 glyph in a 20 box. The supplementary unseen pip rides in the heart's
+    /// corner within this footprint (AF22 — it no longer replaces the heart the way the old slot-sharing dot did).
     private var slot: CGFloat { isFeed ? 34 : 20 }
+
+    /// The one-up view insets its centred heart / eye by 12pt; match that at Feed level so the grid cell and the
+    /// one-up read identically. A tighter inset on the compact thumb.
+    private var edgeInset: CGFloat { isFeed ? 12 : 4 }
+
+    /// FIX 1 — the COMPACT tap-zone side (points) for a THUMB control. Deliberately NOT the Feed-level
+    /// `max(44, 2×glyph)` floor: at >=2 columns the cell is only ~80-110pt, so two 44pt edge zones (heart on the
+    /// right, unhide eye on the left) would blanket the thumb and starve the central body-tap that opens 1-up.
+    /// Sized to the compact glyph footprint (`slot` + a little), so a real `UIControl` exists for the grid's tap
+    /// arbitration to yield to while the cell centre stays open for tap-to-open. Used only on the `!isFeed` branches.
+    private var thumbTapDiameter: CGFloat { slot + 6 }
 
     private var state: StreamPhotoCornerState {
         // Gate `hidden` on `showHiddenPhotos` so the cue mirrors the retired top-leading hide HUD exactly: hidden
@@ -99,9 +134,8 @@ struct StreamPhotoStateCorner: View {
     }
 
     var body: some View {
-        if inline {
-            // Right-aligned inside the info bar's HStack — no corner framing, the HStack owns placement.
-            cluster
+        if let edge {
+            edgeContent(edge)
         } else {
             cluster
                 .padding(isFeed ? 8 : 4)
@@ -110,28 +144,75 @@ struct StreamPhotoStateCorner: View {
         }
     }
 
-    @ViewBuilder private var cluster: some View {
-        switch state {
-        case .unseen:
-            dot
-        case .seen:
-            heart
-        case .hidden:
-            // heart + crossed-eye as a small top-right cluster (the built-in tap padding on the feed controls
-            // already spaces them; the compact glyphs get a hair of spacing).
-            HStack(spacing: isFeed ? 0 : 2) {
+    /// EDGE placement — ONE control pinned to a vertically-centred screen edge (the grid cell mirrors the one-up
+    /// view). The control fills the cell and aligns to its edge so it sits mid-height, exactly like the one-up
+    /// `StreamHeartHUD` / `StreamHideHUD`.
+    ///   • `.trailing` — the ALWAYS-present heart (plus the small supplementary unseen pip while the photo is new).
+    ///   • `.leading` — the ALWAYS-present hide/unhide toggle at EVERY zoom level (AF22). At FEED level the full
+    ///     `HideButton` the one-up mounts; on a zoomed-out THUMB the compact eye toggle — both HIDE a visible photo
+    ///     and UNHIDE a hidden one straight from the grid, so hide is never gated behind opening the photo first.
+    @ViewBuilder private func edgeContent(_ edge: StreamStateEdge) -> some View {
+        switch edge {
+        case .trailing:
+            heartSide
+                .padding(.trailing, edgeInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        case .leading:
+            if isFeed {
+                // ALWAYS-present full hide/unhide toggle — the SAME `HideButton` the one-up view mounts (via
+                // `StreamHideHUD` at `.screenLeadingCenter`), so a visible photo can be HIDDEN (or a hidden one
+                // UNHIDDEN) straight from the grid. Its own `Button`/`UIControl`, so the grid's single-tap
+                // arbitration yields (the tap toggles hide, it does NOT open one-up). Left edge, vertically centred.
+                HideButton(hidden: model.isPhotoHidden(id)) {
+                    if model.isPhotoHidden(id) { model.unhidePhoto(id) } else { model.hidePhoto(id) }
+                }
+                .padding(.leading, edgeInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
+            } else {
+                // Zoomed-out thumb: the compact hide/unhide eye, now ALWAYS present (AF22 — no longer gated on
+                // `state == .hidden`). Its glyph reflects the live hidden state (crossed = visible ⇒ tap to hide,
+                // open = hidden ⇒ tap to unhide) and it carries a real tap-consuming `.streamTapZone`, so a tap
+                // toggles IN PLACE instead of falling through the grid's single-tap arbitration and opening 1-up.
                 eye
-                heart
+                    .padding(.leading, edgeInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
     }
 
-    /// The inbound-"new" dot, centered in the heart's slot so it lands exactly where the heart will replace it.
-    private var dot: some View {
-        let d: CGFloat = isFeed ? 8 : 5
-        return Circle().fill(Color.white).frame(width: d, height: d)
-            .shadow(color: .white.opacity(0.7), radius: isFeed ? 4 : 3)
-            .frame(width: slot, height: slot)
+    /// The RIGHT-edge control (AF22): the heart is ALWAYS shown so the love state is legible in every state and at
+    /// every zoom level. While the photo is still unseen the small supplementary "new" pip rides in the heart's
+    /// top-trailing corner — it no longer REPLACES the heart the way the old slot-sharing dot did.
+    @ViewBuilder private var heartSide: some View {
+        heart
+            .overlay(alignment: .topTrailing) {
+                if state == .unseen { unseenPip }
+            }
+    }
+
+    @ViewBuilder private var cluster: some View {
+        // AF22 — the eye AND the heart are ALWAYS shown together (no longer heart-only when seen / eye-only when
+        // hidden). The eye is a live hide/unhide toggle; the heart shows the love state. While the photo is still
+        // unseen the small supplementary "new" pip rides in the heart's corner. (The built-in tap padding on the
+        // feed controls spaces them; the compact thumb glyphs get a hair of spacing.)
+        HStack(spacing: isFeed ? 0 : 2) {
+            eye
+            heart
+                .overlay(alignment: .topTrailing) {
+                    if state == .unseen { unseenPip }
+                }
+        }
+    }
+
+    /// The small supplementary "new" pip that rides in the heart's corner while a photo is still unseen (AF22 — it
+    /// no longer replaces the heart). Non-interactive, so it never steals the heart's own tap.
+    private var unseenPip: some View {
+        let d: CGFloat = isFeed ? 7 : 5
+        return Circle().fill(Color.white)
+            .frame(width: d, height: d)
+            .shadow(color: .white.opacity(0.7), radius: isFeed ? 3 : 2)
+            .allowsHitTesting(false)
             .accessibilityIdentifier("stream-unseen-\(id.uuidString.prefix(4))")
     }
 
@@ -143,36 +224,53 @@ struct StreamPhotoStateCorner: View {
             }
             .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
         } else {
+            // FIX 1 — the compact thumb heart is now a real tap CONSUMER, not a bare glyph. A compact
+            // `.streamTapZone` (a real `UIControl` sized to the glyph footprint — NOT the Feed 44pt floor, which
+            // would blanket the thumb) makes the grid's single-tap arbitration YIELD, so a tap toggles love IN
+            // PLACE instead of falling through and opening 1-up. A centre body-tap still opens 1-up.
             HeartGlyph(filled: model.effectiveHearted(id),
                        fillFraction: model.heartFillFraction(id), size: 14)
                 .frame(width: slot, height: slot)
+                .streamTapZone(diameter: thumbTapDiameter,
+                               accessibilityLabel: model.effectiveHearted(id) ? "Loved — tap to unlove"
+                                                                              : "Tap to love") {
+                    model.toggleFavourite(id)
+                }
                 .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
         }
     }
 
     @ViewBuilder private var eye: some View {
         if isFeed {
-            // INTERACTIVE crossed-eye — tap to unhide. Its own Button (a UIControl) so the tap unhides WITHOUT
-            // selecting / opening the photo (the grid's single-tap arbitration yields to any UIControl).
-            Button { model.unhidePhoto(id) } label: {
-                eyeGlyph(size: 22)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+            // Feed-level: the SAME always-present hide/unhide toggle the one-up view mounts (`HideButton`) — a real
+            // `UIControl` so the grid's single-tap arbitration yields (a SwiftUI Button never surfaces as one). AF22
+            // — no longer unhide-only: a tap HIDES a visible photo and UNHIDES a hidden one, with the glyph flipping
+            // between the crossed (visible) and open (hidden) eye.
+            HideButton(hidden: model.isPhotoHidden(id)) {
+                if model.isPhotoHidden(id) { model.unhidePhoto(id) } else { model.hidePhoto(id) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Hidden — tap to unhide")
-            .accessibilityIdentifier("stream-unhide-\(id.uuidString.prefix(4))")
+            .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
         } else {
-            // Compact, non-interactive HIDDEN cue on a thumb (no unhide affordance existed on thumbs before).
-            eyeGlyph(size: 13)
+            // Thumb: the compact hide/unhide toggle. FIX 1 — a real tap-consuming `.streamTapZone` (glyph footprint,
+            // NOT the Feed 44pt floor which would blanket the thumb) so the tap toggles IN PLACE instead of falling
+            // through the grid arbitration and opening 1-up. AF22 — glyph + action reflect the live hidden state:
+            // crossed = visible ⇒ hide, open = hidden ⇒ unhide (no longer unhide-only).
+            eyeGlyph(size: 13, hidden: model.isPhotoHidden(id))
                 .frame(width: slot, height: slot)
-                .accessibilityIdentifier("stream-hidden-\(id.uuidString.prefix(4))")
+                .streamTapZone(diameter: thumbTapDiameter,
+                               accessibilityLabel: model.isPhotoHidden(id) ? "Hidden — tap to unhide"
+                                                                           : "Tap to hide") {
+                    if model.isPhotoHidden(id) { model.unhidePhoto(id) } else { model.hidePhoto(id) }
+                }
+                .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
         }
     }
 
-    /// The crossed-out eye glyph, styled to match the heart (white + subtle shadow) — the HIDDEN-state cue.
-    private func eyeGlyph(size: CGFloat) -> some View {
-        Image(systemName: "eye.slash")
+    /// The eye glyph, styled to match the heart (white + subtle shadow). `hidden` selects the sense, mirroring the
+    /// feed-level `HideButton`: an OPEN eye (`eye`) on a hidden photo (tap to reveal), a CROSSED eye (`eye.slash`)
+    /// on a visible one (tap to hide).
+    private func eyeGlyph(size: CGFloat, hidden: Bool) -> some View {
+        Image(systemName: hidden ? "eye" : "eye.slash")
             .resizable().scaledToFit()
             .frame(width: size, height: size)
             .foregroundStyle(.white)

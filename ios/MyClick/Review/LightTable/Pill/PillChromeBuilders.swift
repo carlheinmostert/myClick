@@ -140,13 +140,18 @@ enum PillChromeBuilders {
     }
 
     static func lightTable(_ i: LightTableInputs) -> PillChrome {
+        // AF27 MOVE 1 — Styles folds UNDER Faces (Faces -> Blur · Markers · Styles). The Mosaic / Painterly /
+        // Sticker family grouping stays intact: drilling Styles still lands on the three families, and each
+        // variant sits one level deeper (Faces -> Styles -> family -> variant, drillPath depth 2). `styleBranch`
+        // is built ahead of `faces` so it can be appended as the third Faces child.
+        let styles = styleBranch(i)
         let faces = PillNode(
             id: "pill.surface.lightTable.shared.l1.faces",
             kind: .branch,
             label: "Faces",
             glyph: .custom(.faces),
             statusKind: .branch,
-            statusExample: "Blur · Markers",
+            statusExample: "Blur · Markers · Styles",
             children: [
                 PillNode(
                     id: "pill.surface.lightTable.shared.l1.faces.faceBlur",
@@ -166,10 +171,10 @@ enum PillChromeBuilders {
                     isOn: i.markersOn,
                     activate: i.toggleMarkers
                 ),
+                // AF27 MOVE 1 — Styles now lives here as the third Faces child (families kept, variants one deeper).
+                styles,
             ]
         )
-
-        let styles = styleBranch(i)
 
         // X25 — L1 Focus = branch opener only. L2: Apply Focus · Refine · Apply refinements.
         var focusChildren: [PillNode] = [
@@ -280,6 +285,26 @@ enum PillChromeBuilders {
             }
         )
 
+        // AF27 MOVE 2 — a new "Edit" branch groups the two per-photo edit tools (Remove + Focus) under one L1
+        // chip, mirroring `styleBranch`'s shape (a branch whose children are themselves branches). Its L1 fill is
+        // a COMPOSITE active-edit cue: on when a Focus is applied, a Remove is armed, or a removal has already
+        // been applied to the inspected photo. `remove` and `dof` are reused verbatim, keeping their ids
+        // (`…l1.remove`, incl. the `.remove.eraseBrush` child the keep-menu-open policy keys off, and
+        // `…l1.depthOfField`) — the nesting does not re-prefix them. Teardown of the Remove / Focus plate brushes
+        // is handled by the shared pill (option b): `FloatingToolPill` fires a drilled branch's `onBranchClose`
+        // when the user drills back out of it or when this Edit ancestor closes, so no armed brush survives
+        // leaving the Edit group. That is why `edit` itself carries no `onBranchClose`.
+        let edit = PillNode(
+            id: "pill.surface.lightTable.shared.l1.edit",
+            kind: .branch,
+            label: "Edit",
+            glyph: .sfSymbol(on: "pencil", off: nil),
+            statusKind: .branch,
+            statusExample: "Remove · Focus",
+            children: [remove, dof],
+            isOn: { i.dofOn() || i.removeOn() || i.hasAppliedRemovals() }
+        )
+
         let undo = PillNode(
             id: "pill.surface.lightTable.shared.l1.undo",
             kind: .action,
@@ -346,7 +371,8 @@ enum PillChromeBuilders {
         )
 
         // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, faces, styles, dof, remove, undo])
+        // AF27 — the L1 scopes are now: Misc · Faces (Blur · Markers · Styles) · Edit (Remove · Focus) · Undo.
+        return PillChrome(nodes: [misc, faces, edit, undo])
     }
 
     private static func styleBranch(_ i: LightTableInputs) -> PillNode {
@@ -408,7 +434,7 @@ enum PillChromeBuilders {
             label: "Painterly",
             glyph: .effectSwatch(.painterly(.watercolor)),
             statusKind: .branch,
-            statusExample: "Watercolor · Dots",
+            statusExample: "2 variants",
             children: [
                 painterlyLeaf(.watercolor, id: "pill.surface.lightTable.shared.l1.styles.painterly.watercolor", label: "Watercolor"),
                 painterlyLeaf(.dots, id: "pill.surface.lightTable.shared.l1.styles.painterly.dots", label: "Dots"),
@@ -454,6 +480,10 @@ enum PillChromeBuilders {
         var directionWord: () -> String
         var setDirection: (String) -> Void  // "both" | "in" | "out"
         var currentDirection: () -> String
+        // AF6 — how many photos each Direction L3 option represents, keyed by the SAME id its `dirChild` uses
+        // ("both" | "inbound" | "outbound"). Drives each option tile's count badge (0 hides it, matching the
+        // sibling Heart / Hidden / Unseen filter chips). Read live from the model's loaded feed; no fetch.
+        var directionCount: (String) -> Int
         var selectOn: () -> Bool
         var setSelect: (Bool) -> Void
         var heartOn: () -> Bool
@@ -466,37 +496,177 @@ enum PillChromeBuilders {
         var unseenCount: () -> Int          // X50 — how many the Unseen filter would surface (badge; 0 hides)
         var setUnseen: (Bool) -> Void
         var clickChips: () -> [(id: String, name: String, on: Bool)]
+        // AF49 — how many Stream photos are attributed to each Click, keyed by the SAME id `clickChips` vends
+        // (the Click's `uuidString`). Drives each per-Click tile's count badge in the Clicks grid (0 hides it,
+        // matching the sibling Heart / Hidden / Unseen filter chips). Read live from the model's loaded feed; no
+        // fetch. Counted independent of the Click's own on/off state, so a Click switched OFF still shows what
+        // switching it back on would surface.
+        var clickCount: (String) -> Int
         var toggleClick: (String) -> Void
         var selectionCount: () -> Int
         var canDownload: () -> Bool
         var onDownload: () -> Void
         var canRetract: () -> Bool
         var onRetract: () -> Void
+        /// AF23 — reset every active filter (display toggles + per-Click + Direction) from the Filters L2
+        /// top-left "Clear all filters" control. Wired to `StreamViewModel.clearAllFilters`.
+        var clearFilters: () -> Void = {}
         var nav: NavInputs? = nil
     }
 
     static func stream(_ i: StreamInputs) -> PillChrome {
+        // AF6 — Direction is no longer a standalone L1 control. It lives INSIDE the Filters branch as an L2
+        // entry: a single up-down (↕) button that DRILLS to an L3 In / Out / Both picker (the same nested
+        // branch → leaves drill the Light Table Styles branch uses for Mosaic → Square/Hex/Crystal). The
+        // fixed up-down glyph names the axis; the current pick shows as the tile's status line + fill. The
+        // child ids keep the `.direction.` fragment so FloatingToolPill's radio-collapse rule (a picked
+        // option closes the open branch, like Capture mode) still fires unchanged. Each L3 option additionally
+        // carries a count BADGE (In = inbound, Out = outbound, Both = whole feed) so the split is visible before
+        // picking — see `dirChild` + `StreamInputs.directionCount`.
         let direction = PillNode(
-            id: "pill.surface.stream.l1.direction",
+            id: "pill.surface.stream.l1.filters.direction",
             kind: .branch,
             label: "Direction",
-            glyph: .sfSymbol(on: i.directionGlyph(), off: nil),
+            glyph: .sfSymbol(on: "arrow.up.arrow.down", off: nil),
             statusKind: .branch,
             statusExample: i.directionWord(),
             children: [
                 dirChild("both", "Both", "arrow.up.arrow.down", i),
                 dirChild("inbound", "In", "arrow.down", i),
                 dirChild("outbound", "Out", "arrow.up", i),
-            ]
+            ],
+            // Filled on its L2 tile when a non-default direction (In / Out) is active — the same
+            // constrained-fill signal the sibling filter entries use.
+            isOn: { i.currentDirection() != "both" }
         )
+        // AF2 — Select is no longer a direct L1 toggle; it is an L2 MENU opener (a branch, like the Light
+        // Table Focus / Remove branches). It gathers the ACTUAL Select on/off toggle plus EVERY
+        // selection-sensitive action (Download + Retract) under one scope. Turning select on becomes
+        // "open Select → tap the toggle" — the extra tap is intended (it is a menu now, not a switch) — and
+        // the actions that operate on the selection sit right beside the switch that produced it.
         let select = PillNode(
             id: "pill.surface.stream.l1.select",
-            kind: .toggle,
+            kind: .branch,
             label: "Select",
             glyph: .sfSymbol(on: "checkmark.circle.fill", off: "checkmark.circle"),
-            statusKind: .onOff,
-            isOn: i.selectOn,
-            activate: { i.setSelect(!i.selectOn()) }
+            statusKind: .branch,
+            statusExample: "Select · Download · Retract",
+            children: [
+                // The ACTUAL select on/off switch — the same toggle behaviour, now one level in.
+                PillNode(
+                    id: "pill.surface.stream.l1.select.toggle",
+                    kind: .toggle,
+                    label: "Select",
+                    glyph: .sfSymbol(on: "checkmark.circle.fill", off: "checkmark.circle"),
+                    statusKind: .onOff,
+                    isOn: i.selectOn,
+                    activate: { i.setSelect(!i.selectOn()) }
+                ),
+                // Selection-sensitive actions, moved here from Misc verbatim. AF25 — Download is now ALWAYS
+                // rendered (no selection-visibility gate); it is DISABLED via `isEnabled: i.canDownload` when
+                // nothing is selected and enables once a pick exists (Retract is likewise always shown). Both
+                // arm-confirm.
+                PillNode(
+                    id: "pill.surface.stream.l1.select.download",
+                    kind: .action,
+                    label: "Download",
+                    glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
+                    statusKind: .action,
+                    requiresConfirm: true,
+                    isEnabled: i.canDownload,
+                    activate: i.onDownload
+                ),
+                PillNode(
+                    id: "pill.surface.stream.l1.select.retract",
+                    kind: .action,
+                    label: "Retract",
+                    glyph: .sfSymbol(on: "arrow.uturn.up", off: nil),
+                    statusKind: .action,
+                    requiresConfirm: true,
+                    isEnabled: i.canRetract,
+                    activate: i.onRetract
+                ),
+            ],
+            // Filled on L1 while select mode is active (the closed-branch constrained signal), preserving
+            // the retired toggle's on-state cue on the bar.
+            isOn: i.selectOn
+        )
+        // AF18 — the per-Click display filter is nested UNDER Filters (mirroring AF6/Direction), so it is
+        // defined before `filters` and referenced in its children. AF40 — it now renders as the SAME
+        // caption-tile GRID (2-col Stream / 3-col Light Table, back cell 0) the Filter and Styles menus use,
+        // not the old wrapping chip cloud: All (#71) is slot 0, then a `person.2` tile per Click. The tile's
+        // white-disc fill carries the on/off state (contrast-only, no status text), matching the cloud it
+        // replaces.
+        let allChip = PillNode(
+            id: "pill.surface.stream.l1.clicks.all",
+            kind: .toggle,
+            label: "All",
+            // AF40 — a select-all check reads as the master toggle; filled when every Click is shown.
+            glyph: .sfSymbol(on: "checkmark.circle.fill", off: "checkmark.circle"),
+            statusKind: .contrastOnly,
+            isOn: {
+                let chips = i.clickChips()
+                return !chips.isEmpty && chips.allSatisfy(\.on)
+            },
+            activate: {
+                let chips = i.clickChips()
+                let allOn = !chips.isEmpty && chips.allSatisfy(\.on)
+                if allOn {
+                    for chip in chips where chip.on { i.toggleClick(chip.id) }
+                } else {
+                    for chip in chips where !chip.on { i.toggleClick(chip.id) }
+                }
+            }
+        )
+        let clickChildren: [PillNode] = [allChip] + i.clickChips().map { chip in
+            PillNode(
+                id: "pill.surface.stream.l1.clicks.\(chip.id)",
+                kind: .toggle,
+                label: chip.name,
+                // AF40 — a person-pair tile per Click; filled (white disc) when this Click is shown.
+                glyph: .sfSymbol(on: "person.2.fill", off: "person.2"),
+                statusKind: .contrastOnly,
+                // AF49 badge — how many Stream photos this Click holds, so the split across Clicks is visible
+                // before toggling one off. Reuses the sibling filter tiles' badge mechanism; 0 hides the badge.
+                // The tile's white-disc fill still tracks `isOn` alone (a badge only constrains a BRANCH chip).
+                badge: { i.clickCount(chip.id) },
+                isOn: {
+                    i.clickChips().first(where: { $0.id == chip.id })?.on ?? chip.on
+                },
+                activate: { i.toggleClick(chip.id) }
+            )
+        }
+        let clicks = PillNode(
+            id: "pill.surface.stream.l1.clicks",
+            kind: .branch,
+            label: "Clicks",
+            glyph: .sfSymbol(on: "person.2", off: nil),
+            statusKind: .branch,
+            // AF41 — the Clicks tile's status summarises the per-Click filter state (parallels its excluded
+            // badge), replacing the placeholder "Wrapping cloud …" render-hint that was leaking to the UI.
+            // Evaluated at build like Direction's `directionWord()`; `streamPillChrome` rebuilds each render.
+            statusExample: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return "No Clicks" }
+                let hidden = chips.filter { !$0.on }.count
+                return hidden == 0 ? "All shown" : "\(hidden) hidden"
+            }(),
+            // AF40 — the drilled Clicks menu renders as the shared caption-tile GRID (like Filter / Styles),
+            // NOT the old wrapping chip cloud. `FloatingToolPill.openBranchL2Chrome` reads this from the
+            // deepest drilled node, so drilling Filters → Clicks lays the All + per-Click tiles out in the grid.
+            l2Chrome: .captionStatus,
+            // X20 Option A — badge = excluded Click count when not all selected.
+            badge: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return 0 }
+                return chips.filter { !$0.on }.count
+            },
+            children: clickChildren,
+            isOn: {
+                let chips = i.clickChips()
+                guard !chips.isEmpty else { return false }
+                return chips.contains { !$0.on }
+            }
         )
         let filters = PillNode(
             id: "pill.surface.stream.l1.filters",
@@ -504,8 +674,11 @@ enum PillChromeBuilders {
             label: "Filters",
             glyph: .sfSymbol(on: "line.3.horizontal.decrease.circle", off: nil),
             statusKind: .branch,
-            statusExample: "Heart · Hidden · Unseen",
-            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON.
+            statusExample: "Direction · Heart · Hidden · Unseen · Clicks",
+            // X20 Option A — constrained when any of Heart / Unseen / Show Hidden is ON. Direction (a scope
+            // choice: In/Out/Both) and Clicks (a per-Click display filter with its own excluded-count badge on
+            // its L2 tile) both stay OUT of this count — like Direction, Clicks carries its own on-state cue,
+            // so the Filters badge/isOn tracks only the three applied display toggles, unchanged by AF18.
             badge: {
                 var n = 0
                 if i.heartOn() { n += 1 }
@@ -514,6 +687,8 @@ enum PillChromeBuilders {
                 return min(n, 3)
             },
             children: [
+                // AF6 — Direction drills to L3 (In / Out / Both); it leads the Filters scope.
+                direction,
                 PillNode(
                     id: "pill.surface.stream.l1.filters.heart",
                     kind: .toggle,
@@ -544,66 +719,18 @@ enum PillChromeBuilders {
                     isOn: i.unseenOn,
                     activate: { i.setUnseen(!i.unseenOn()) }
                 ),
+                // AF18/AF40 — the per-Click display filter drills to the caption-tile GRID (All + per-Click
+                // tiles, back cell 0), trailing the display-filter toggles. FloatingToolPill.openBranchL2Chrome
+                // resolves the L2 chrome from the DEEPEST drilled node so this nested branch renders as the grid.
+                clicks,
             ],
-            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() }
+            isOn: { i.heartOn() || i.unseenOn() || i.showHiddenOn() },
+            // AF23 — the Filters L2 shows a "Clear all filters" control in its top-left slot; this closure
+            // resets every active filter (display toggles + per-Click + Direction) via clearAllFilters.
+            l2ClearAction: i.clearFilters
         )
-        // multiSelectCloud: All (#71) slot 0 + per-Click chips. Contrast-only On/Off.
-        let allChip = PillNode(
-            id: "pill.surface.stream.l1.clicks.all",
-            kind: .toggle,
-            label: "All",
-            glyph: .unset,
-            statusKind: .contrastOnly,
-            l2Chrome: .multiSelectCloud,
-            isOn: {
-                let chips = i.clickChips()
-                return !chips.isEmpty && chips.allSatisfy(\.on)
-            },
-            activate: {
-                let chips = i.clickChips()
-                let allOn = !chips.isEmpty && chips.allSatisfy(\.on)
-                if allOn {
-                    for chip in chips where chip.on { i.toggleClick(chip.id) }
-                } else {
-                    for chip in chips where !chip.on { i.toggleClick(chip.id) }
-                }
-            }
-        )
-        let clickChildren: [PillNode] = [allChip] + i.clickChips().map { chip in
-            PillNode(
-                id: "pill.surface.stream.l1.clicks.\(chip.id)",
-                kind: .toggle,
-                label: chip.name,
-                glyph: .unset,
-                statusKind: .contrastOnly,
-                l2Chrome: .multiSelectCloud,
-                isOn: {
-                    i.clickChips().first(where: { $0.id == chip.id })?.on ?? chip.on
-                },
-                activate: { i.toggleClick(chip.id) }
-            )
-        }
-        let clicks = PillNode(
-            id: "pill.surface.stream.l1.clicks",
-            kind: .branch,
-            label: "Clicks",
-            glyph: .sfSymbol(on: "person.2", off: nil),
-            statusKind: .branch,
-            statusExample: "Wrapping cloud · All + per-Click",
-            l2Chrome: .multiSelectCloud,
-            // X20 Option A — badge = excluded Click count when not all selected.
-            badge: {
-                let chips = i.clickChips()
-                guard !chips.isEmpty else { return 0 }
-                return chips.filter { !$0.on }.count
-            },
-            children: clickChildren,
-            isOn: {
-                let chips = i.clickChips()
-                guard !chips.isEmpty else { return false }
-                return chips.contains { !$0.on }
-            }
-        )
+        // AF2 — Download + Retract moved OUT of Misc and under the Select scope (above), so every
+        // selection-sensitive action lives under Select. Misc keeps only its Settings route.
         let miscPrefix = "pill.surface.stream.l1.misc"
         let misc = PillNode(
             id: miscPrefix,
@@ -611,45 +738,26 @@ enum PillChromeBuilders {
             label: "Misc",
             glyph: .unset,
             statusKind: .branch,
-            statusExample: "Download · Retract",
-            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav) + [
-                PillNode(
-                    id: "\(miscPrefix).download",
-                    kind: .action,
-                    label: "Download",
-                    glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
-                    statusKind: .action,
-                    requiresConfirm: true,
-                    visibility: PillVisibility(
-                        default: .hidden,
-                        when: [PillEnvPredicate(selectionMin: 1)]
-                    ),
-                    isEnabled: i.canDownload,
-                    activate: i.onDownload
-                ),
-                PillNode(
-                    id: "\(miscPrefix).retract",
-                    kind: .action,
-                    label: "Retract",
-                    glyph: .sfSymbol(on: "arrow.uturn.up", off: nil),
-                    statusKind: .action,
-                    requiresConfirm: true,
-                    isEnabled: i.canRetract,
-                    activate: i.onRetract
-                ),
-            ]
+            statusExample: "Settings",
+            children: miscSettingsChild(prefix: miscPrefix, nav: i.nav)
         )
         // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, direction, select, filters, clicks])
+        // AF2 — Select is now a menu (actions live under it). AF6 — Direction lives under Filters. AF18 —
+        // Clicks now lives under Filters too. The L1 scopes are: Misc · Select (toggle + actions) ·
+        // Filters (Direction + Heart/Hidden/Unseen + Clicks).
+        return PillChrome(nodes: [misc, select, filters])
     }
 
     private static func dirChild(_ id: String, _ label: String, _ glyph: String, _ i: StreamInputs) -> PillNode {
         PillNode(
-            id: "pill.surface.stream.l1.direction.\(id)",
+            id: "pill.surface.stream.l1.filters.direction.\(id)",
             kind: .action,
             label: label,
             glyph: .sfSymbol(on: glyph, off: nil),
             statusKind: .action,
+            // AF6 badge — the count of photos this direction represents (In = inbound, Out = outbound,
+            // Both = whole feed). Reuses the sibling filter chips' badge mechanism; 0 hides the badge.
+            badge: { i.directionCount(id) },
             isOn: { i.currentDirection() == id },
             activate: { i.setDirection(id) }
         )

@@ -59,6 +59,22 @@ implemented:
       - ios/MyClick/Backend/EnrolmentBackendWriter.swift
       tests:
       - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
+  - id: roster-backfill-failure
+    statement: If people already enrolled on this device cannot be added to the family Click's cloud roster, the
+      app names the people it could not save and says it could not save them to the cloud. It does not report
+      this as a failure to set up the account, and it points at the connection only when the failure genuinely
+      was a connection failure.
+    load_bearing: false
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Backend/RosterCloudBackfill.swift
+      - ios/MyClick/Backend/AuthDiagnostics.swift
+      tests:
+      - ios/MyClickTests/Backend/RosterCloudBackfillTests.swift
   - id: premises-read-failure
     statement: If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable
       state.

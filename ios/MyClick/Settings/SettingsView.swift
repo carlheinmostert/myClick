@@ -369,17 +369,19 @@ struct SettingsView: View {
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
                 devCaption("Appends the capture time to the build readout.")
 
-                // Stream zoom-feel gain (#606). The ONE dial on the log-linear pinch ramp: rungs advanced per
-                // finger-distance doubling. Applies LIVE (the next pinch reads it — no Stream re-open).
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Stream zoom gain: \(settings.streamZoomGain, format: .number.precision(.fractionLength(1)))")
-                    Slider(value: $settings.streamZoomGain, in: 1.5...5.0, step: 0.1)
-                    Button("Reset to default (2.0)") {
-                        settings.streamZoomGain = AppSettings.defaultStreamZoomGain
-                    }
-                    .font(.footnote)
+                // FEEL (AF80) — the dials judged by EYE, on real glass, grouped behind one row. Developer is a
+                // flat list and "it is getting far too popular" (Carl): the glaze's 2, the scrubber handle's 5
+                // and the pinch gain are eight rows and climbing, so they group.
+                //
+                // The zoom-gain slider USED to sit right here as a flat row. It MOVED into the group rather
+                // than being duplicated there — it is a feel value, and collecting them is the point. Its
+                // reset button also used to read "Reset to default (2.0)" while the constant said 4.0; the
+                // group's `FeelSlider` derives every reset label from the constant it assigns, so that drift
+                // is now structurally impossible (AF73).
+                NavigationLink("Feel") {
+                    FeelTuningView(settings: settings)
                 }
-                devCaption("How fast the Stream pinch zooms: higher = snappier (less finger travel per column change), lower = calmer (wider, easier-to-hold column stops). Applies to the very next pinch.")
+                devCaption("The feel values, tuned on real glass and persisted: the Light Table's STREAMS glaze (blur, dim), the Stream scrubber handle (width, fill, rim, gloss, shadow), and the Stream pinch gain. Every slider shows its number and applies live — read the value off the screen and report it back to bake it as the default.")
 
                 Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
                 devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
@@ -408,10 +410,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Match threshold: \(settings.matchThresholdOverride, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.matchThresholdOverride, in: 0.20...0.70, step: 0.01)
-                    Button("Reset to default (0.50)") {
-                        settings.matchThresholdOverride = AppSettings.matchThresholdDevDefault
-                    }
-                    .font(.footnote)
+                    resetButton(AppSettings.matchThresholdDevDefault) { settings.matchThresholdOverride = $0 }
                 }
                 devCaption("The recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open.")
 
@@ -422,10 +421,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Min face-in-tile: \(settings.minFaceRatioOverride, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.minFaceRatioOverride, in: 0.0...0.30, step: 0.01)
-                    Button("Reset to default (0.06)") {
-                        settings.minFaceRatioOverride = TiledFaceDetector.defaultMinFaceRatioInTile
-                    }
-                    .font(.footnote)
+                    resetButton(TiledFaceDetector.defaultMinFaceRatioInTile) { settings.minFaceRatioOverride = $0 }
                 }
                 devCaption("The smallest a detected face may be relative to its tile before the still path's tiled detector rejects it. Lower = recovers smaller frontal faces (and risks edge-crop false positives). Applies on next camera open.")
 
@@ -435,10 +431,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Recognition confidence: \(settings.captureThreshold, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.captureThreshold, in: 0.0...1.0, step: 0.01)
-                    Button("Reset to default (0.50)") {
-                        settings.captureThreshold = AppSettings.captureThresholdDefault
-                    }
-                    .font(.footnote)
+                    resetButton(AppSettings.captureThresholdDefault) { settings.captureThreshold = $0 }
                 }
                 devCaption("The quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling.")
 
@@ -533,6 +526,22 @@ struct SettingsView: View {
         Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
+    }
+
+    /// A reset button whose LABEL IS DERIVED from the very value it assigns (AF73).
+    ///
+    /// The constant is named ONCE, at the call site, and feeds both the title and the action — so they cannot
+    /// disagree. The typed-literal version of this is what had the zoom gain's button announcing "Reset to
+    /// default (2.0)" while `defaultStreamZoomGain` had moved to 4.0: the label was typed, the constant moved,
+    /// and nothing connected them. On dev screens whose whole purpose is judging a value, a dial that misreports
+    /// itself is the worst possible failure. The three thresholds below were TRUTHFUL when this was written —
+    /// this is about making them unable to stop being truthful.
+    ///
+    /// (The `Feel` group's sliders get the same guarantee from `FeelSlider`, which additionally derives its
+    /// readout precision from the slider's own step.)
+    @ViewBuilder private func resetButton(_ value: Double, _ apply: @escaping (Double) -> Void) -> some View {
+        Button("Reset to default (\(value.formatted(.number.precision(.fractionLength(2)))))") { apply(value) }
+            .font(.footnote)
     }
 
     /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk

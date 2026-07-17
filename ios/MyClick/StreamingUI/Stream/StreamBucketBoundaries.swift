@@ -1,17 +1,19 @@
-import CoreGraphics
-
-// MARK: - StreamBucketBoundaries — bucket sizes → boundary positions (pure value logic)
+// MARK: - StreamBucketBoundaries — bucket sizes → the bucket owning an item (pure value logic)
 //
-// The continuous Stream grid lays every photo out in one flowing strip, but the underlying data is grouped
-// into day-period buckets (Morning / Afternoon / Evening — see `StreamDayPeriodBucket`). Three readers need to
-// know WHERE one bucket ends and the next begins, expressed against the flat item list:
-//   • the grid draws a soft break at each bucket start,
-//   • the timeline spine drops a tick at each bucket start,
-//   • the scrub label names the bucket under the current position.
+// The continuous Stream grid lays every photo out in one flowing strip (X59: no bucket sections, no header
+// lines, no per-bucket gaps — see `StreamGridLayout`), but the underlying data is grouped into day-period
+// buckets (Morning / Afternoon / Evening — see `StreamDayPeriodBucket`). Since the layout itself draws no
+// bucket seam, ONE reader needs this mapping: the scrub cue names the bucket under the current scroll position
+// ("Yesterday · Evening · 2 photos" — `StreamViewModel.scrubBucketLabel`), and the current-group spotlight
+// (`refreshCurrentTopGroup`) resolves its group through the same call so the two cannot disagree.
 //
-// This is the single home for that mapping so those three can't drift. It is pure arithmetic over the
-// per-bucket item counts (the cluster sizes, in feed order) — no UIKit, no view, no store, no clock, no
-// protocol/EXIF seam. Everything is derived with a running prefix sum.
+// This is the single home for that mapping. It is pure arithmetic over the per-bucket item counts (the cluster
+// sizes, in feed order) — no UIKit, no view, no store, no clock, no protocol/EXIF seam. Everything is derived
+// with a running prefix sum.
+//
+// AF71 (2026-07-17) removed `bucketFractions` and the spine's faint bucket-boundary hairlines it fed: the seams
+// only ever rendered zoomed out, and read as irregular noise in the gutter rather than as grouping. Naming the
+// bucket in words carries that job now.
 //
 // CONVENTIONS
 //   • A bucket's "start" is the global index of its first item. Bucket 0 always starts at item 0, so it is
@@ -64,13 +66,5 @@ enum StreamBucketBoundaries {
         }
         // Reached only when every bucket is empty (total 0) — return the last populated (or 0).
         return lastPopulated
-    }
-
-    /// Boundary positions as fractions (0…1) of the total item count — for spine tick placement. Empty and
-    /// single-bucket inputs have no interior boundary, so this is empty.
-    static func bucketFractions(clusterCounts: [Int]) -> [CGFloat] {
-        let total = totalItems(clusterCounts)
-        guard total > 0 else { return [] }
-        return boundaryItemIndices(clusterCounts: clusterCounts).map { CGFloat($0) / CGFloat(total) }
     }
 }

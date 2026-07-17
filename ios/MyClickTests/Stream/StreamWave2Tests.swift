@@ -185,14 +185,17 @@ final class StreamWave2Tests: XCTestCase {
 
     // MARK: - PEEK — enter / flip / exit-preserves-zoom + exclusive ViewTime
 
-    func test_peek_enter_setsPeekedAndSelected() {
+    func test_peek_enter_setsPeekedAndSelected_andRecordsDeliberateReview() {
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         let a = UUID()
         vm.peek(a)
         XCTAssertEqual(vm.peekedID, a)
         XCTAssertEqual(vm.selectedID, a, "peek keeps the card's one-photo target in step")
-        // Peek alone must not mark ReadStateStore seen — ViewTimeSampler / hide / love clear unseen.
-        XCTAssertFalse(vm.readState.isSeen(a), "peeking must not call legacy markSeen")
+        // C13 (reverses the earlier "peek must not mark seen" rule): a 1-up open is a DELIBERATE re-view, so peek
+        // now records `readState.seen`. This is the event that clears an own just-published photo out of Unseen —
+        // it is exempt from passive grid accrual until you deliberately look at it. (For inbound it is redundant
+        // with the ViewTime the peek then funnels 100% to it, but it also covers a glance too quick to accrue.)
+        XCTAssertTrue(vm.readState.isSeen(a), "a 1-up open records a deliberate re-view (C13)")
     }
 
     func test_peek_exit_preservesZoom() async throws {

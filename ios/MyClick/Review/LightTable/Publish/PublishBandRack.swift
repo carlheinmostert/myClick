@@ -20,6 +20,81 @@ import SwiftUI
 // FEEL IS DEVICE-ONLY-TRUTH: line height, sweep stagger, chip width, scroll feel are first-cut constants — Carl
 // tunes them on real glass.
 
+// MARK: - GlazeTuning — the STREAMS glaze's two feel values, live-tunable on glass (AF69)
+
+/// The glaze's two feel values — how FUZZY (`blur`) and how DARK (`dim`) — held in one shared observable so
+/// on-screen sliders can move them while the REAL band renders. Feel values are never allowed the
+/// build → iPhone → guess loop; they get a variant flipper.
+///
+/// TWO SURFACES MOVE THESE, and the second one is the one that gets used (AF80):
+///   * Settings > Developer > Feel — on the REAL app, on the REAL Light Table, reachable on a signed-in device.
+///     Persisted via `AppSettings.glazeBlur` / `.glazeDim`, which seed this object at launch and write through
+///     on every slider move. THIS is the reachable one.
+///   * The `-LightTableGlazeRepro` rig (AF69) — a sim rig. It renders the real band, but the sim cannot sign in
+///     (AF75), so Carl never reached it and the value it exists to settle got two build-and-guess cycles
+///     instead. Kept, but redundant; see AF80's report.
+///
+/// THE DEFAULTS ARE THE SHIPPED VALUES — `defaultBlur` / `defaultDim`, the single home for both numbers.
+/// Production never mutates this object EXCEPT through `AppSettings`'s seed + write-through, and that seed is
+/// the default itself until a slider actually moves, so the band renders bit-identically to the constants these
+/// replaced on any install where Carl has not tuned it.
+///
+/// AN OBSERVABLE, DELIBERATELY — not init params, not `@Environment`:
+///   * INIT PARAMS would thread `LightTableView` → `PublishBandRackMount` → `PublishBandRack`, because the
+///     values are spent inside `body`. Adding the SINGLE `dimmed:` arg already blew that body's type-checker
+///     budget and forced `LightTableView.streamsBandOverlayContent` to be extracted — two more args walk into a
+///     known failure, and would touch `TeleportSimRig` too (it passes no `dimmed:` today).
+///   * A CUSTOM `EnvironmentKey` has a device-confirmed propagation burn on this codebase (`MyClicksHubView`
+///     F6-H1: custom keys don't survive `.navigationDestination`). It would probably work here — there is no
+///     `NavigationStack` in `LightTableView` — but an observable cannot fail.
+/// An observable needs ZERO call-site changes.
+final class GlazeTuning: ObservableObject {
+    static let shared = GlazeTuning()
+
+    // THE DEFAULTS LIVE HERE, ONCE. Every other mention of these numbers — the `@Published` seeds below,
+    // `AppSettings`'s persisted override, the Settings > Developer > Feel reset buttons and their labels, the
+    // AF69 rig's header — READS these statics rather than restating the literal. A restated constant is how
+    // "Reset to default (2.0)" ended up resetting to 4.0 (AF73): the label was typed, the constant moved, and
+    // nothing connected them. Deriving costs one static and makes that drift structurally impossible.
+
+    /// How FUZZY — the Gaussian radius the band content recedes behind. THE SHIPPED VALUE.
+    ///
+    /// 5.0, down from 8 (Carl, build 1897: "it's better, but it's still too illegible. I definitely can't see
+    /// any rain moving or movement on it, for sure, so a little bit less would be good"). MOTION is the first
+    /// thing a Gaussian destroys: the matrix rain is fine vertical streaks, and at radius 8 they smear into a
+    /// flat wash — you lose the fact that the panel is ALIVE, which is a large part of recognising it as a panel
+    /// at all. Blur, not `dim`, was what remained: a black wash at 0.10 barely darkens anything. Text legibility
+    /// is preserved as UNREADABLE because the pills set 10-12pt — a radius of ~4+ already destroys glyph
+    /// structure, while streak motion survives to roughly half that again. Carl's acceptance is the boundary
+    /// between those two facts: "recognise the panel but not read the content".
+    static let defaultBlur: CGFloat = 5
+    /// How DARK — the black dim's opacity over the band. THE SHIPPED VALUE.
+    ///
+    /// 0.10, down from 0.50 (Carl, build 1851: "It is too unreadable. I want the element to go out of the focus
+    /// to the point where you can still recognise the panel but not read the content"). The dim CANNOT darken the
+    /// band's ground — `StreamingTheme.Palette.bg` is already RGB(7,8,9) — so a black wash over it buys nothing
+    /// and spends 100% of its effect on the only two things that are NOT already black: the pills (`ink`, near
+    /// white) and the `hairline` (white@0.14, halved to ~0.07 at 0.5). The hairline is the band's top edge — its
+    /// silhouette, and the whole cue that a panel is there at all. So dim is near-pure downside against Carl's
+    /// acceptance, and `blur` carries the load instead because blur is what actually destroys 10-12pt text while
+    /// preserving the gross luminance shape a panel reads by.
+    static let defaultDim: Double = 0.10
+
+    /// The LIVE fuzziness — starts at `defaultBlur`, moved by Settings > Developer > Feel (persisted via
+    /// `AppSettings.glazeBlur`) or the AF69 rig's slider.
+    @Published var blur: CGFloat = GlazeTuning.defaultBlur
+    /// The LIVE dim — starts at `defaultDim`, moved by Settings > Developer > Feel (persisted via
+    /// `AppSettings.glazeDim`) or the AF69 rig's slider.
+    @Published var dim: Double = GlazeTuning.defaultDim
+    /// RIG ONLY — pin the glaze on regardless of the toolbar's state; never set in production. The tuner's
+    /// sliders mount ABOVE the table precisely so the toolbar's dismiss scrim can't eat them, but any tap that
+    /// does reach the table collapses the open branch and un-glazes the surface being tuned. This is the
+    /// belt-and-braces second line: the glaze stays up whatever the toolbar does.
+    @Published var forceOn: Bool = false
+
+    private init() {}
+}
+
 struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
@@ -32,6 +107,16 @@ struct PublishBandRack: View {
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
+    /// AF47/AF51 — GLAZE the STREAMS backdrop while the Light Table floating toolbar is EXPANDED at any menu
+    /// level, to cut UI noise behind/below the open toolbar; restored to normal on collapse. The host
+    /// (`LightTableView`) derives this from the toolbar's branch open/close and passes it in; `body` spends it
+    /// on a blur over the band content plus a shape-matched dim above it.
+    var dimmed: Bool = false
+
+    /// AF69 — the glaze's two feel values, read LIVE from the shared tuning object rather than held as
+    /// constants here, so `-LightTableGlazeRepro` can move them on real glass. Defaults = the shipped values;
+    /// production never mutates them, so this is inert outside the rig.
+    @ObservedObject private var glaze = GlazeTuning.shared
 
     @State private var failureDragOffset: CGFloat = 0
     @State private var gateDragOffset: CGFloat = 0
@@ -39,20 +124,91 @@ struct PublishBandRack: View {
     /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
     /// `1 - headerShare` is the unified panel (lanes + wrap chips over matrix rain).
     private static let headerShare: CGFloat = 0.16
+    /// The band's silhouette — ONLY the top corners are rounded (the threshold edge into the room). Shared by the
+    /// content clip, the dark ground and the glaze dim so all three stay shape-matched.
+    private static let bandShape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
+                                                          bottomTrailingRadius: 0, topTrailingRadius: 16,
+                                                          style: .continuous)
+    // AF51 / AF47 / AF69 — the glaze's two feel values (`blur` = the Gaussian radius the content recedes behind,
+    // `dim` = a black overlay's opacity) USED to be two constants here. They now live on `GlazeTuning.shared`,
+    // where the rig can move them on glass; that object's defaults are the exact values this pair held.
+    //
+    // WHAT THEY DO — and no claim about how it reads. The pair was NOT "tuned so the pills read near-unreadable
+    // but the band is still plainly THERE": Carl's device verdict on the shipped 8 / 0.5 is that the glaze is too
+    // aggressive and the band is NOT plainly there. The acceptance being tuned toward, verbatim: "go out of the
+    // focus to the point where you can still RECOGNISE THE PANEL but not READ THE CONTENT." AF69 exists so Carl
+    // picks the values on glass — see `GlazeTuning` and `-LightTableGlazeRepro`.
+
+    /// The glaze is ON when the host reports the toolbar expanded — OR when the tuner pins it (rig only).
+    private var glazed: Bool { dimmed || glaze.forceOn }
 
     init(model: LightTablePublishModel,
          frame: LightTableFrame?,
          bandHeight: CGFloat,
          frameLookup: @escaping (UUID) -> LightTableFrame? = { _ in nil },
-         thumbnail: @escaping (UUID) -> CGImage?) {
+         thumbnail: @escaping (UUID) -> CGImage?,
+         dimmed: Bool = false) {
         self.model = model
         self.frame = frame
         self.bandHeight = bandHeight
         self.frameLookup = frameLookup
         self.thumbnail = thumbnail
+        self.dimmed = dimmed
     }
 
+    // The band is assembled from extracted pieces rather than one long chain: this body has twice blown the
+    // Swift type-checker's budget (cee3a24f, 6e9cad1b), and each piece below type-checks as its own expression.
     var body: some View {
+        bandContent
+            .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
+            // AF51 — the glaze's BLUR. It rides the CONTENT, inside the band's own clip: the ground, the top
+            // hairline and the threshold edge are all applied AFTER it, so the band's silhouette stays crisp
+            // while the rain and the chips go genuinely fuzzy. AF47 shipped the dim alone, on the belief that a
+            // sampling effect could not read this surface — that caveat is about the UIKit stream grid; the band
+            // is SwiftUI all the way down, so a real Gaussian works here, and it is what makes the backdrop
+            // RECEDE rather than merely darken. RADIUS, not identity, carries the state: the subtree never
+            // re-mounts, so the Matrix rain's `TimelineView` keeps its clock and the collapse restores clean.
+            .blur(radius: glazed ? glaze.blur : 0)
+            .animation(.easeInOut(duration: 0.2), value: glazed)
+            .clipShape(Self.bandShape)
+            // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
+            // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
+            // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
+            // over the light `.ultraThinMaterial` it used to sit on. The dark ground FORCES the F8 grey-on-frost
+            // treatment here: the header/helper/no-Click text and the chip labels are all pushed to palette INK so
+            // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
+            .background(StreamingTheme.Palette.bg.opacity(0.92), in: Self.bandShape)
+            .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
+            // AF47 — the glaze's DIM. It is layered over the blurred content, the ground AND the top hairline,
+            // but THE GROUND CANNOT DARKEN: `Palette.bg` is RGB(7,8,9) — already black, so black-over-black
+            // moves it ~3 of 255. So the earlier claim that the band "darkens as well as softens" is arithmetic
+            // that doesn't hold. Every visible point of this dim lands on the CONTENT (`ink` RGB(243,243,241),
+            // the matrix rain, the chip labels) and on the top `hairline` (white@0.14 → ~0.07 at dim 0.5) — and
+            // that hairline is the band's SILHOUETTE cue, the thing saying the band is still THERE. Dimming
+            // therefore trades away the very "plainly there" the glaze is supposed to keep, which is why the
+            // pair is tuned on glass (AF69) and not reasoned about here. Purely visual
+            // (`allowsHitTesting(false)`) so the band's arm/flick gestures and the toolbar's own dismiss scrim
+            // keep working beneath it; faded in/out on `glazed` on the same curve as the blur so the two move
+            // as one.
+            .overlay {
+                Self.bandShape
+                    .fill(Color.black.opacity(glazed ? glaze.dim : 0))
+                    .allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.2), value: glazed)
+            }
+            // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
+            // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
+            // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
+            .environment(\.colorScheme, .dark)
+            // Both sheets mount OUTSIDE the glaze: a delivery failure or the video gate has to stay sharp and
+            // readable even while the toolbar that triggered the glaze is still open.
+            .overlay { failureSheet }
+            .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
+            .overlay { videoCapGate }
+            .onChange(of: model.presentedVideoCapGate?.frameID) { _, _ in gateDragOffset = 0 }
+    }
+
+    @ViewBuilder private var bandContent: some View {
         let headerH = max(0, bandHeight * Self.headerShare)
         let panelH = max(0, bandHeight - headerH)
         VStack(alignment: .leading, spacing: 0) {
@@ -100,59 +256,42 @@ struct PublishBandRack: View {
             .clipped()
             .accessibilityIdentifier("lt-publish-unified-panel")
         }
-        .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
-        // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
-        // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
-        // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
-        // over the light `.ultraThinMaterial` it used to sit on. The dark ground FORCES the F8 grey-on-frost
-        // treatment here: the header/helper/no-Click text and the chip labels are all pushed to palette INK so
-        // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
-        .background(
-            StreamingTheme.Palette.bg.opacity(0.92),
-            in: UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
-                                       bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous)
-        )
-        .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
-        // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
-        // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
-        // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
-        .environment(\.colorScheme, .dark)
-        .overlay {
-            if let failure = model.presentedFailure {
-                PublishFailureSheet(detail: failure,
-                                    dragOffset: $failureDragOffset,
-                                    onRetry: {
-                                        if let frame = frameLookup(failure.frameID) {
-                                            model.retryPresentedFailure(frame: frame)
-                                        } else {
-                                            model.dismissFailure()
-                                            model.flash("That photo isn't on the Light Table anymore.")
-                                        }
-                                    },
-                                    onDismiss: { model.dismissFailure() })
-                .zIndex(1000)
-            }
+    }
+
+    @ViewBuilder private var failureSheet: some View {
+        if let failure = model.presentedFailure {
+            PublishFailureSheet(detail: failure,
+                                dragOffset: $failureDragOffset,
+                                onRetry: {
+                                    if let frame = frameLookup(failure.frameID) {
+                                        model.retryPresentedFailure(frame: frame)
+                                    } else {
+                                        model.dismissFailure()
+                                        model.flash("That photo isn't on the Light Table anymore.")
+                                    }
+                                },
+                                onDismiss: { model.dismissFailure() })
+            .zIndex(1000)
         }
-        .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
-        // The honest video-length gate (spec: "Publish gate") — presented BEFORE publishing an over-length clip.
-        .overlay {
-            if let gate = model.presentedVideoCapGate {
-                VideoCapGateSheet(gate: gate,
-                                  dragOffset: $gateDragOffset,
-                                  onPublishFirst: {
-                                      if let frame = frameLookup(gate.frameID) {
-                                          model.publishFirstSecondsFromGate(frame: frame)
-                                      } else {
-                                          model.dismissVideoCapGate()
-                                          model.flash("That video isn't on the Light Table anymore.")
-                                      }
-                                  },
-                                  onUpgrade: { model.requestVideoCapUpgrade() },
-                                  onDismiss: { model.dismissVideoCapGate() })
-                .zIndex(1001)
-            }
+    }
+
+    /// The honest video-length gate (spec: "Publish gate") — presented BEFORE publishing an over-length clip.
+    @ViewBuilder private var videoCapGate: some View {
+        if let gate = model.presentedVideoCapGate {
+            VideoCapGateSheet(gate: gate,
+                              dragOffset: $gateDragOffset,
+                              onPublishFirst: {
+                                  if let frame = frameLookup(gate.frameID) {
+                                      model.publishFirstSecondsFromGate(frame: frame)
+                                  } else {
+                                      model.dismissVideoCapGate()
+                                      model.flash("That video isn't on the Light Table anymore.")
+                                  }
+                              },
+                              onUpgrade: { model.requestVideoCapUpgrade() },
+                              onDismiss: { model.dismissVideoCapGate() })
+            .zIndex(1001)
         }
-        .onChange(of: model.presentedVideoCapGate?.frameID) { _, _ in gateDragOffset = 0 }
     }
 }
 
@@ -401,10 +540,10 @@ private struct StreamSelection: View {
 // ONE rounded rect per destination, split by a hairline into two sections (founder-approved mockup:
 // chip-two-section-2):
 //
-//   - LENS section (left, 2/3): Click name + recognised-count + a small eye glyph while this lens is
-//     active. Tap toggles the ACTIVE LENS (radio — same semantics as before).
-//   - LIVE section (right, 1/3, FULL chip height — not a pill): the arm toggle. Tap arms/disarms
-//     (unchanged semantics; arming stays sticky, INV-1).
+//   - LENS section (left, the variable one): Click name + recognised-count + a small eye glyph while this
+//     lens is active. Tap toggles the ACTIVE LENS (radio — same semantics as before).
+//   - LIVE section (right, a standard fixed width, FULL chip height — not a pill): the arm toggle. Tap
+//     arms/disarms (unchanged semantics; arming stays sticky, INV-1).
 //
 // ALL STATE LIVES IN THE SECTION BACKGROUNDS (`DestinationChipState`): armed LIVE = RED fill (the single
 // deliberate colour exception alongside blue = action — red = live); active lens = the eye glyph + a
@@ -414,8 +553,13 @@ private struct StreamSelection: View {
 // borders-as-state, no glass, no blue anywhere on the chip. (The active section was briefly LIQUID GLASS —
 // superseded 2026-07-08 on device feedback: no refractive content on the flat dark panel.)
 //
-// The 2/3 : 1/3 split: the lens section keeps its natural content width (eye space always reserved so
-// activation never re-wraps the row) and the LIVE section is sized to half of it.
+// WIDTH (AF50). The chip is VARIABLE, hugging its content: `ExposurePillWrap` measures every chip at
+// `sizeThatFits(.unspecified)` and places it at exactly that width, so the natural width of the two sections IS
+// the pill's width — every point of slack inside is a point of pill. The LENS hugs `name · count · face` with the
+// name capped at `nameMaxWidth`, past which it truncates rather than growing the pill toward the row width; the
+// LIVE section is a fixed `liveSectionWidth` and never derives from the lens. Deliberately NOT
+// `.fixedSize(horizontal:)`: that proposes nil width down the whole subtree, which would hand the name its
+// untruncated ideal and defeat the cap — the wrap's measure-then-place-at-that-size pass is what makes it hug.
 private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
@@ -432,17 +576,35 @@ private struct StreamChip: View {
     let onViewToggle: () -> Void
 
     @State private var pulse: CGFloat = 1
-    /// The lens section's measured natural width — the LIVE section is half of it (2/3 : 1/3 split).
-    @State private var lensSectionWidth: CGFloat = 0
 
     private static let neutralFill = Color(white: 0.11)
     /// The active lens section's SUBTLE brightened fill — quiet on purpose; the loud signal is on the photo.
     private static let lensBrightFill = Color(white: 0.24)
     /// Red = live (mockup #d3453b) — the deliberate colour exception.
     private static let liveRed = Color(red: 0.827, green: 0.271, blue: 0.231)
+    /// The LIVE section's STANDARD width — a constant, never derived from the lens (AF50). See `liveSection`.
+    private static let liveSectionWidth: CGFloat = 50
+    /// The lens name's ceiling — past it the name truncates rather than growing the pill (AF50). ~23 characters
+    /// at 12pt semibold, so ordinary Click names still read in full and only a rambling one is cut.
+    ///
+    /// 140 IS A DECISION, NOT AN UNTUNED DEFAULT — do not "optimise" it down for density. ~78pt was the
+    /// REJECTED alternative: it fits two pills per row at a standard width, but it truncates MID-LENGTH names,
+    /// and reading the full Click name beats packing the row (Carl, 2026-07-17). A future density pass has to
+    /// buy its room somewhere else.
+    private static let nameMaxWidth: CGFloat = 140
 
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
     private var state: DestinationChipState { DestinationChipState(lensActive: isViewing, armed: band.armed) }
+
+    /// The ONE functional-colour surface on the chip (INV-2): the per-photo coverage count + face glyph.
+    /// GREEN when this photo has recognised faces for the Click (fires even if the chip is unarmed), RED when
+    /// the chip is armed but this photo has zero faces (advisory — it still publishes), else neutral grey.
+    /// Restores the `chipColour` logic the f3be5f20 two-section rewrite deleted.
+    private var coverageColour: Color {
+        if coverage > 0 { return StreamingTheme.Palette.go }      // GREEN — faces present (fires even if unarmed)
+        if band.armed  { return StreamingTheme.Palette.alert }    // RED — armed but zero faces
+        return StreamingTheme.Palette.inkFaint                    // neutral grey
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -453,7 +615,6 @@ private struct StreamChip: View {
             liveSection
         }
         .frame(height: chipHeight)
-        .fixedSize(horizontal: true, vertical: false)
         .clipShape(RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous))
         // STATIC perimeter hairline — shape only, NEVER state.
         .overlay(
@@ -476,23 +637,48 @@ private struct StreamChip: View {
     // MARK: lens section (B) — name + count + eye; glass when this lens is active
 
     private var lensSection: some View {
-        HStack(spacing: 6) {
+        // AF46 — spacing tightened (6 → 5) so the name · count · face group packs closer, shaving width off
+        // every pill after AF28 widened it with the face glyph + count.
+        HStack(spacing: 5) {
+            // The ONE elastic child: capped so a rambling Click name truncates (tail ellipsis) instead of
+            // growing the pill, while a normal name still reports its natural width and the section hugs it.
+            // No `.fixedSize` here — that would force the ideal width and the cap could never bite.
             Text(laneName)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: Self.nameMaxWidth, alignment: .leading)
             if !band.isMyPhotos {
-                Text("· \(coverage)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .opacity(0.7)
+                // Coverage count + face glyph — the restored functional-colour surface (INV-2). The inner
+                // `.foregroundStyle(coverageColour)` overrides the parent HStack's lens grey/white for JUST
+                // these two views: GREEN faces-present, RED armed-but-empty (advisory), else neutral grey. The
+                // face glyph draws in the current foreground colour, so it inherits the same tint automatically.
+                // (f3be5f20's two-section rewrite stripped this to a plain grey Text; this puts the number +
+                // face mark back — the prior-art layout, glyph BESIDE the number.)
+                HStack(spacing: 2) {   // AF46 — glyph hugs the count (3 → 2) to trim pill width
+                    Text("· \(coverage)")
+                        .font(.system(size: 12, weight: .semibold))
+                    IconFaceGlyph()
+                        .frame(width: 12, height: 12)
+                }
+                // Rigid, so the row's only give is the name — the count + face never squeeze to buy it width.
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(coverageColour)
             }
-            // The eye marks the active lens; its space is ALWAYS reserved so activation never re-wraps the row.
-            Image(systemName: "eye")
-                .font(.system(size: 10, weight: .semibold))
-                .opacity(state.showsEyeGlyph ? 1 : 0)
+            // The eye marks the active lens. AF46 kept its slot reserved while hidden so activation could never
+            // re-wrap the row; AF50 drops the reserve — an always-empty ~19pt after the face was the bulk of the
+            // "large gap" Carl reads on every inactive pill, and the reflow it guarded against is both rare (the
+            // lens is a radio: one chip gains the slot exactly as another gives it back) and already animated,
+            // since `onViewToggle` fires inside `withAnimation`.
+            if state.showsEyeGlyph {
+                Image(systemName: "eye")
+                    .font(.system(size: 10, weight: .semibold))
+            }
         }
         .foregroundStyle(state.lensActive ? Color.white : StreamingTheme.Palette.inkFaint)
-        .padding(.horizontal, 12)
+        // AF46 — asymmetric inset (was `.horizontal, 12`): the TRAILING gap after the face glyph / eye was the
+        // main slack that stopped pills pairing, so it drops to 8 while the leading name breathing stays ~10.
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
         .frame(maxHeight: .infinity)
         .background { lensSectionBackground }
         .contentShape(Rectangle())
@@ -500,7 +686,6 @@ private struct StreamChip: View {
             Haptics.lensFlip()
             onViewToggle()
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lensSectionWidth = $0 }
         .accessibilityLabel("\(laneName) lens")
         .accessibilityValue(state.lensActive ? "active" : "off")
         .accessibilityAddTraits(state.lensActive ? .isSelected : [])
@@ -579,8 +764,13 @@ private struct StreamChip: View {
                 .tracking(1.0)
         }
         .foregroundStyle(state.armed ? Color.white : StreamingTheme.Palette.inkFaint)
-        // 1/3 of the chip: half the lens section's natural width (never narrower than a comfortable target).
-        .frame(width: max(52, lensSectionWidth / 2))
+        // STANDARDISED — the same control is the same size on every pill, so it never resizes. It used to be
+        // measured off the lens (AF46: `max(50, lensSectionWidth * 0.44)`), which coupled a fixed piece of
+        // content ("● LIVE") to a variable one: a long Click name inflated the lens, the lens inflated LIVE, and
+        // the LIVE areas came out visibly bigger on some pills than others. 50pt is the width the short-named
+        // pills already settled at under AF46's floor — i.e. the size the standard pills read as — and it stays
+        // a comfortable tap target at the chip's full height.
+        .frame(width: Self.liveSectionWidth)
         .frame(maxHeight: .infinity)
         .background(state.liveSectionFill == .liveRed ? Self.liveRed : Self.neutralFill)
         .contentShape(Rectangle())
@@ -593,6 +783,45 @@ private struct StreamChip: View {
         .accessibilityLabel("Live")
         .accessibilityValue(state.armed ? "on" : "off")
         .accessibilityAddTraits(state.armed ? .isSelected : [])
+    }
+}
+
+// MARK: - IconFaceGlyph — the fingerprint-face-in-shutter mark, lifted from the app icon
+//
+// A small reusable SwiftUI shape recreating the app-icon's face (ios/scripts/generate-app-icon.py): a round
+// opening with two eyes, a straight vertical nose, and a gentle smile arc, drawn in the current foreground
+// colour so it inherits the coverage colour.
+struct IconFaceGlyph: View {
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height)
+            let r = s / 2
+            let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            ZStack {
+                Circle().stroke(lineWidth: max(0.8, s * 0.07))
+                Circle().frame(width: s * 0.14, height: s * 0.14)
+                    .position(x: c.x - 0.30 * r, y: c.y - 0.20 * r)
+                Circle().frame(width: s * 0.14, height: s * 0.14)
+                    .position(x: c.x + 0.30 * r, y: c.y - 0.20 * r)
+                Capsule()
+                    .frame(width: max(0.8, s * 0.06), height: s * 0.22)
+                    .position(x: c.x, y: c.y + 0.04 * r)
+                SmileArc()
+                    .stroke(lineWidth: max(0.8, s * 0.06))
+                    .frame(width: s * 0.40, height: s * 0.22)
+                    .position(x: c.x, y: c.y + 0.34 * r)
+            }
+        }
+    }
+
+    private struct SmileArc: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
+                           control: CGPoint(x: rect.midX, y: rect.maxY * 1.4))
+            return p
+        }
     }
 }
 

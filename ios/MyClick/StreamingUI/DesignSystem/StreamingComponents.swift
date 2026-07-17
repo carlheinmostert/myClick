@@ -171,27 +171,6 @@ public struct ArmDot: View {
     }
 }
 
-// MARK: A drag grip (two stacked capsules) — used by the floating toolbar + scrubber handle
-
-public struct DragGrip: View {
-    var horizontal: Bool = true
-    var width: CGFloat = 13
-    public init(horizontal: Bool = true, width: CGFloat = 13) {
-        self.horizontal = horizontal
-        self.width = width
-    }
-    public var body: some View {
-        let bar = Capsule().fill(StreamingTheme.Palette.inkFaint)
-        Group {
-            if horizontal {
-                VStack(spacing: 3) { bar.frame(width: width, height: 2); bar.frame(width: width, height: 2) }
-            } else {
-                HStack(spacing: 3) { bar.frame(width: 2, height: width); bar.frame(width: 2, height: width) }
-            }
-        }
-    }
-}
-
 // MARK: A small "section label" caps header
 
 public struct SectionLabel: View {

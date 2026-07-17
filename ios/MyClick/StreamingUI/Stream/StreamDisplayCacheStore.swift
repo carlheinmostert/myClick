@@ -147,6 +147,16 @@ final class StreamDisplayCacheStore {
         return record.version == version
     }
 
+    /// AF44 — the presence probe the love/hide RETRY reads: does a sidecar RECORD exist for `blobID` at all
+    /// (any version, ignoring TTL)? A grid heart/eye tap on a still whose display sidecar has not warmed yet
+    /// throws `sidecarNotCached` (there is no record to attach the mark to); the model warms it via a decrypt and
+    /// polls THIS to know the record has landed, then re-applies the write. Version/TTL-agnostic on purpose — the
+    /// caller only needs "is there somewhere to write the mark now?", not a display-validity check. NEVER shreds,
+    /// NEVER mutates recency. ON-DEVICE ONLY.
+    func hasRecord(_ blobID: BlobID) -> Bool {
+        (try? journal.loadOne(blobID)) != nil
+    }
+
     // MARK: ViewTime (ADR-0022 — on-device-only attention duration)
 
     /// Read the persisted per-photo ViewTime (seconds) for `blobID`, or `0` on a miss / absent field. NEVER
@@ -283,9 +293,10 @@ final class StreamDisplayCacheStore {
         (try? journal.loadOne(blobID))?.displayAspect ?? nil
     }
 
-    /// Every cached entry's `(blobID, displayAspect)` where an aspect has been recorded — the masonry layout's
-    /// source of truth so a cached photo lays out true-aspect on the FIRST paint (no reflow), including across
-    /// relaunch. Entries with no recorded aspect are absent (the caller falls back to 1:1). ON-DEVICE ONLY.
+    /// Every cached entry's `(blobID, displayAspect)` where an aspect has been recorded — the 1-up PEEK geometry's
+    /// source of truth so a cached photo peeks true-aspect on the FIRST paint (no reflow), including across
+    /// relaunch. The grid layout reads no aspect (hard 1:1 squares at every column count). Entries with no
+    /// recorded aspect are absent (the caller falls back to 1:1). ON-DEVICE ONLY.
     func displayAspects() -> [BlobID: Double] {
         var out: [BlobID: Double] = [:]
         for record in (try? loadRecords()) ?? [] {

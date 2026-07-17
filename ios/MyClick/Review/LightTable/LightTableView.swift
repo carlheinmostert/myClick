@@ -228,6 +228,11 @@ struct LightTableView: View {
     @State private var inspecting: LightTableFrame?
     /// Whether the STYLE RACK (Obscure Styles v2) is open — flipped by the pill's Styles toggle.
     @State private var stylesRackOpen = false
+    /// AF47 — mirrors "the floating toolbar has a menu open (any level)", derived from the toolbar's per-branch
+    /// open/close callbacks (`withToolbarExpansionTracking`). Drives the STREAMS-band GLAZE so the backdrop dims
+    /// while the toolbar is expanded and restores on collapse. Reset on every pill remint (surface change) so a
+    /// loupe round-trip cannot leave it stuck true.
+    @State private var toolbarExpanded = false
     /// Build 901/902/908: frames flicked-to-publish, awaiting the delivery outcome. Build 908 SYNTHESIS: the
     /// frame STAYS in `negativeFrames` for the whole drain (the slot is held + the cover-flow stays centred — no
     /// removal-at-flick), the drain dissolves IN PLACE at the held cell's LIVE rect, and the strip heals only at
@@ -1579,6 +1584,10 @@ var body: some View {
             .onChange(of: inspecting?.id) { _, _ in
                 syncStripEmbeddedVideo()
                 syncStripLiveAperture()
+                // AF47 — a loupe round-trip reminits the pill (openBranchID -> nil) WITHOUT firing onBranchClose,
+                // which could strand the STREAMS-band glaze on. Resync here (folded into this existing handler
+                // rather than a separate .onChange, to keep the LightTableView body under the type-checker budget).
+                if toolbarExpanded { toolbarExpanded = false }
             }
             .onChange(of: publishHost.model?.viewingDestinationID) { _, _ in
                 // A Click lens may add recipient-specific obscuring that the local movie does not contain.
@@ -1673,26 +1682,7 @@ var body: some View {
                 // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
                 // X38 — gate on `roomLit` so Matrix TimelineViews / TeleportGeometry preferences do not
                 // mount (even at opacity 0) on the dark first paint. Opacity-0 still schedules work.
-                if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
-                    let boxH = geo.size.height
-                    let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
-                    let gapBelowPx = refH * LightTableBands.gapBelowShare    // b1 (2%) — strip bottom → Streams top
-                    let gapAbovePx = refH * LightTableBands.gapAboveShare    // B1 (7%) — for the diag's No Man's Land reconstruction
-                    let streamsTopLocal = stripRenderedBottom + gapBelowPx
-                    PublishBandRackMount(model: publishModel,
-                                         frame: current,
-                                         refH: refH,
-                                         boxH: boxH,
-                                         streamsTopLocal: streamsTopLocal,
-                                         gapPx: gapBelowPx,
-                                         gapAbovePx: gapAbovePx,
-                                         plateHeight: plateSize.height,
-                                         roomLit: roomLit,
-                                         width: geo.size.width,
-                                         frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
-                                         thumbnail: { session.thumbnail(of: $0) })
-                        .allowsHitTesting(!overlayBlocksUnderlyingHits)
-                }
+                streamsBandOverlayContent(geo: geo, centreOffset: centreOffset, refH: refH)
             }
             // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
             // captured on-screen rect, in `teleportSpace`) so the actual negative appears to dissolve out of
@@ -1856,9 +1846,41 @@ var body: some View {
         }
     }
 
-    /// Redesigned Light Table pill tree — Faces · Styles · DoF · Remove · Undo · Misc (no StyleRack cascade).
+    /// Redesigned Light Table pill tree — AF27 consolidation: Misc · Faces (Blur · Markers · Styles) ·
+    /// Edit (Remove · Focus) · Undo. Styles folds under Faces (families kept, variants one level deeper);
+    /// Remove + Focus group under a new Edit branch. (No StyleRack cascade — styles drill in L2.)
+    /// Build-fix — extracted from `body` so the STREAMS-band overlay (a PublishBandRackMount with ~14 args plus
+    /// two trailing closures) type-checks as its own expression. Inlined it, on top of AF47's `dimmed:` arg,
+    /// pushed the already-huge body past the compiler's "unable to type-check in reasonable time" budget.
+    /// `centreOffset` / `refH` are body-locals so they're passed in; everything else is a view property.
+    @ViewBuilder
+    private func streamsBandOverlayContent(geo: GeometryProxy, centreOffset: CGFloat, refH: CGFloat) -> some View {
+        if inspecting == nil, importProgress == nil, roomLit, let publishModel = publishHost.model {
+            let boxH = geo.size.height
+            let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
+            let gapBelowPx = refH * LightTableBands.gapBelowShare    // b1 (2%) — strip bottom → Streams top
+            let gapAbovePx = refH * LightTableBands.gapAboveShare    // B1 (7%) — for the diag's No Man's Land reconstruction
+            let streamsTopLocal = stripRenderedBottom + gapBelowPx
+            PublishBandRackMount(model: publishModel,
+                                 frame: current,
+                                 refH: refH,
+                                 boxH: boxH,
+                                 streamsTopLocal: streamsTopLocal,
+                                 gapPx: gapBelowPx,
+                                 gapAbovePx: gapAbovePx,
+                                 plateHeight: plateSize.height,
+                                 roomLit: roomLit,
+                                 width: geo.size.width,
+                                 frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
+                                 thumbnail: { session.thumbnail(of: $0) },
+                                 // AF47 — glaze the STREAMS band while the floating toolbar is expanded.
+                                 dimmed: toolbarExpanded)
+                .allowsHitTesting(!overlayBlocksUnderlyingHits)
+        }
+    }
+
     private var lightTablePillChrome: PillChrome {
-        PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+        withToolbarExpansionTracking(PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
             manualObscureOn: { session.manualObscureMode },
             toggleManualObscure: { session.manualObscureMode.toggle() },
             markersOn: { session.showMarkers },
@@ -1933,7 +1955,32 @@ var body: some View {
             onShred: { shredTable() },
             onImport: { showingImportSource = true },
             nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
-        ))
+        )))
+    }
+
+    /// AF47 — mirror the toolbar's "a menu is open (any level)" state into `toolbarExpanded`, which glazes the
+    /// STREAMS band. There is NO published expansion flag on `FloatingToolPill` (its `openBranchID` is private
+    /// `@State`, and that file is owned elsewhere this wave), so the host derives the signal from the ONE public
+    /// seam it already controls: each TOP-LEVEL branch node's `onBranchOpen` / `onBranchClose`. The pill fires
+    /// `onBranchOpen` when a branch opens and `onBranchClose` when it closes (resolved via the passed tree), and
+    /// drilling into L2/L3 keeps the SAME L1 branch open — so wrapping just the top-level branches captures
+    /// "expanded at ANY level". `PillComposition.visible()` copies nodes by value, so these wrapped closures
+    /// survive composition. One benign gap: arming a DoF/erase plate brush retracts the menu WITHOUT firing
+    /// `onBranchClose` (FloatingToolPill's keep-mode path), so the glaze lingers until the next branch tap — which
+    /// is acceptable, since the band is meant to recede while you edit the plate; the surface-change reset and the
+    /// next open/close resync it.
+    private func withToolbarExpansionTracking(_ chrome: PillChrome) -> PillChrome {
+        var chrome = chrome
+        chrome.nodes = chrome.nodes.map { node in
+            guard node.kind == .branch else { return node }
+            var node = node
+            let originalOpen = node.onBranchOpen
+            let originalClose = node.onBranchClose
+            node.onBranchOpen = { originalOpen?(); toolbarExpanded = true }
+            node.onBranchClose = { originalClose?(); toolbarExpanded = false }
+            return node
+        }
+        return chrome
     }
 
     /// THE STYLE CASCADE — RETIRED as pill chrome (styles drill in L2). Kept for any harness that still
@@ -3141,15 +3188,17 @@ var body: some View {
                                 // cut model the strip uses, then advancing the loupe (or closing when empty).
                                 onKeepCurrent: { keepCurrentFromLoupe() },
                                 onCutCurrent: { cutCurrentFromLoupe() },
-                                // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
-                                // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
-                                // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
-                                // a place you publish from — so the streams must hide the MOMENT the loupe
-                                // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
-                                // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
-                                // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
-                                // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
-                                bottomBandRack: { AnyView(EmptyView()) })
+                                // §13 / INV-5 (build 896). The loupe NEVER shows the STREAMS / publish rack, at
+                                // ANY zoom: opening the loupe IS the level-1 zoom, an EDITING posture, not a place
+                                // you publish from — publishing stays the strip's flick only. But the loupe DOES
+                                // now carry the SAME bottom control band the strip mounts under its centred plate
+                                // (Lens · Provenance · `index / total`), so the two review surfaces read
+                                // identically and the loupe's counter is no longer stranded top-right. `.none`
+                                // playback: the loupe drives its own in-aperture video / Live controls, so the
+                                // band is the base row only (never a duplicate transport). The slot self-gates to
+                                // fit; the inset makes it read as a contained bottom bar.
+                                bottomBandRack: { AnyView(controlBand(for: $0, kind: .none)
+                                    .padding(.horizontal, 22)) })
     }
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).
@@ -5502,6 +5551,8 @@ private struct PublishBandRackMount: View {
     let width: CGFloat
     let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
+    /// AF47 — GLAZE the STREAMS band while the floating toolbar is expanded (threaded to `PublishBandRack.dimmed`).
+    var dimmed: Bool = false
 
     var body: some View {
         // Fill the host `.overlay(alignment: .top)` region (the whole overlay box) with a top-leading GeometryReader
@@ -5517,7 +5568,8 @@ private struct PublishBandRackMount: View {
                             frame: frame,
                             bandHeight: rackHeight,
                             frameLookup: frameLookup,
-                            thumbnail: thumbnail)
+                            thumbnail: thumbnail,
+                            dimmed: dimmed)
                 .frame(width: width, height: rackHeight, alignment: .top)
                 // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
                 .offset(y: streamsTopLocal)

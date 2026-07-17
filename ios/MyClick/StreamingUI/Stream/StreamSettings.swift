@@ -19,5 +19,13 @@ enum StreamSettings {
     /// heatmap saturation point (`ViewTimeHeatmap.fullyHotSeconds`) AND the per-photo heart's full-fill point
     /// (`StreamHeart.fillFraction` / `effectiveHearted`). A photo whose ViewTime reaches this brims its heart
     /// and auto-counts as hearted (absent an explicit choice). The headline human dial.
-    static let keepThresholdSeconds: Double = 15
+    static let keepThresholdSeconds: Double = 10
+
+    /// GRID-ATTENTION BOOST. In a multi-column grid a photo earns strictly its pixel-fraction of each second, so a
+    /// 2-across tile (~1/6 of the screen) would take ~6x longer than a full-screen dwell to reach the keep
+    /// threshold (~90s vs ~10s). Browsing a grid IS attention to several photos at once, so each on-screen cell's
+    /// raw area share is multiplied by this (clamped to 1.0 — a full-screen cell still earns at most 1.0/s) before
+    /// accrual. The single dial for grid accrual speed: at 3x, 2-across reaches a full heart in ~20s. Applied ONLY
+    /// on the live-grid path (`refreshOnScreenAreaSharesFromLiveGrid`), never the 1-up/peek path (already 1.0).
+    static let gridAttentionBoost: Double = 3
 }

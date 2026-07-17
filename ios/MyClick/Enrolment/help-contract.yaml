@@ -23,6 +23,23 @@ implemented:
       - ios/MyClick/Enrolment/EnrolmentModel.swift
       tests:
       - ios/MyClickTests/EnrolmentModelTests.swift
+  - id: slow-pose-nudges
+    statement: Every head-movement prompt during enrolment asks for the move to be made slowly — "Slowly turn your
+      head to the left". The prompt is shown on screen and read aloud, the spoken version phrased a little more
+      fully for the ear. Snapping the head straight to the pose loses the face, and the look has to be caught
+      again.
+    load_bearing: false
+    roles:
+    - guardian
+    screens:
+    - enrolment
+    evidence:
+      code:
+      - ios/MyClick/Enrolment/EnrolmentPose.swift
+      - ios/MyClick/Enrolment/EnrolmentSpeech.swift
+      - ios/MyClick/Enrolment/EnrolmentModel.swift
+      tests:
+      - ios/MyClickTests/EnrolmentSpeechTests.swift
   - id: recapture-keeps-surname
     statement: Re-capturing an existing person's looks keeps the surname already recorded for them.
     load_bearing: false

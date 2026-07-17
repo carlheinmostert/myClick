@@ -207,6 +207,42 @@ final class PillSnapTests: XCTestCase {
         XCTAssertEqual(dir, .south)
     }
 
+    // MARK: - 2026-07-15 caption-tile GRID (2-column floor, 3-column ceiling, control as first cell)
+
+    /// The caption-tile grid FLOORS at two columns and CEILS at three: a Stream-width menu seats two, a
+    /// Light-Table-width menu seats three, a too-narrow pill still reports two (the founder floor), and no
+    /// width ever exceeds three.
+    func test_captionGridColumns_floorsAtTwo_ceilsAtThree() {
+        XCTAssertEqual(PillFloat.captionGridColumns(contentWidth: 217), 2)  // ~237pt Stream L1
+        XCTAssertEqual(PillFloat.captionGridColumns(contentWidth: 288), 3)  // ~308pt Light Table L1
+        XCTAssertEqual(PillFloat.captionGridColumns(contentWidth: 120), 2)  // below two 88pt tiles → floor
+        XCTAssertEqual(PillFloat.captionGridColumns(contentWidth: 4000), 3) // never exceeds the ceiling
+    }
+
+    /// The Filters menu (5 option tiles + the "Clear" control cell) lays out as a 2-column grid at Stream
+    /// width — THREE rows tall, not the six-row single column the inline header used to force. The control
+    /// cell counts toward the cell total.
+    func test_estimateL2PanelHeight_grid_countsControlCell_andHalvesColumn() {
+        let streamWidth: CGFloat = 237
+        let withClear = PillFloat.estimateL2PanelHeight(
+            nodeCount: 5, chrome: .captionStatus, canGoBack: false, hasClear: true, capsuleWidth: streamWidth)
+        XCTAssertEqual(withClear, 3 * 102 + 2 * 10, accuracy: 0.5)  // 6 cells / 2 cols = 3 rows
+        let singleColumn = CGFloat(6 * 102 + 5 * 10)                 // the same 6 cells stacked 1-per-row
+        XCTAssertLessThan(withClear, singleColumn * 0.6)            // the grid roughly halves the height
+    }
+
+    /// The back / clear control is a REAL cell: at a row boundary it pushes the grid one row taller.
+    func test_estimateL2PanelHeight_controlCell_addsRowAtBoundary() {
+        let w: CGFloat = 237  // two columns
+        let noControl = PillFloat.estimateL2PanelHeight(
+            nodeCount: 4, chrome: .captionStatus, canGoBack: false, hasClear: false, capsuleWidth: w)
+        let withBack = PillFloat.estimateL2PanelHeight(
+            nodeCount: 4, chrome: .captionStatus, canGoBack: true, hasClear: false, capsuleWidth: w)
+        XCTAssertEqual(noControl, 2 * 102 + 1 * 10, accuracy: 0.5)  // 4 cells / 2 = 2 rows
+        XCTAssertEqual(withBack, 3 * 102 + 2 * 10, accuracy: 0.5)   // 5 cells / 2 = 3 rows
+        XCTAssertGreaterThan(withBack, noControl)
+    }
+
     /// X35 — while L2/L3 hangs as an overlay, resting placement must keep the L1-sized frame
     /// (opening Styles must not grow the layout footprint that shoves Streams down).
     func test_l2Expand_restingFrame_staysL1Height_whenChromeOverlays() {

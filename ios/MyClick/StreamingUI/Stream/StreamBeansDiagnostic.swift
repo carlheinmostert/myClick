@@ -14,7 +14,9 @@
 //         #590/#591 tried gating inside one `UIHostingConfiguration` body; device still painted ghost capsule
 //         pixels even when HUD read hidden=1 (build 1186). #592: TWO cell registrations + `StreamGridCellCore`
 //         (no metadata subtree) when beans hidden — metadata never enters the hosting tree.
-//      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only) — reactive gate.
+//      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed) — reactive gate. UNREACHABLE in practice:
+//         the eager feed only renders the entitlement-gate / heart-empty / constraint-empty screens now, which
+//         carry no photos, so this path paints no beans. Listed for completeness, not as a suspect.
 //      c) No feed-level capsule row; capsules are per-cell only.
 //   3. RingNavShell stream peanut handles (Light Table wrap + back-to-camera) — gated by `streamBeansHidden`
 //      (`streamPeanutHandlesVisible`). Carl's left "folder+0" / right "camera+0" during spine-expanded grid
@@ -23,7 +25,8 @@
 //   5. No duplicate pill instances found outside StreamView.pillOverlay.
 //
 // SIMULATOR REPRO STEPS (manual — no automated UI test yet):
-//   1. Settings -> Developer -> ON "Stream beans diagnostic HUD" + ensure "Stream grid (UICollectionView)" ON.
+//   1. Settings -> Developer -> ON "Stream beans diagnostic HUD". (There is NO "Stream grid (UICollectionView)"
+//      toggle to check — it was retired and the grid is now the only render path. Do not go hunting for it.)
 //   2. Open Stream tab; badge top-trailing shows hidden=0, spine vis/exp from model.
 //   3. Grid -> tap left edge to expand spine -> expect hidden=1; if pill/capsules still visible -> RENDER PATH bug.
 //   4. Collapse spine -> hidden=0.

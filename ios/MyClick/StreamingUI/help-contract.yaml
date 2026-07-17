@@ -26,6 +26,37 @@ implemented:
       - ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift
       tests:
       - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: spine-in-view-marks
+    statement: The Stream's timeline spine marks the photos you are looking at right now in white — in the thin
+      strip and in the expanded spine alike — so the white is what tells you where you are in the feed. Zoom out
+      until the whole feed is on screen and the whole ribbon is white. The expanded spine carries those marks
+      alone, with no dividers drawn between date buckets.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/TimelineSpine.swift
+      tests:
+      - ios/MyClickTests/Stream/TimelineSpineGeometryTests.swift
+  - id: grid-columns-readout
+    statement: When the Stream grid settles after a pinch, the readout tells you how many photos are across, and
+      it matches the grid you are actually looking at — at every stop, on every screen width.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      - ios/MyClick/StreamingUI/Stream/StreamLayoutEstimate.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamViewModelViewTimeTests.swift
   - id: receive-scope
     statement: A member's receive scope controls whether they receive nothing, photos of their own people, or all
       eligible photos subject to Click rules.

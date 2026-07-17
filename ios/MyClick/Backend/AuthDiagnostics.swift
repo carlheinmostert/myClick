@@ -37,6 +37,11 @@ enum AuthDiagnostics {
         case registerPasskey
         /// Signing out.
         case signOut
+        /// Back-filling already-enrolled people into the family Click's cloud roster
+        /// (`RosterCloudBackfill`). NOT account provisioning: the account is already set up, and
+        /// the reason this context exists is that borrowing `.provisioning` actively misled —
+        /// see its note below.
+        case rosterBackfill
 
         /// The public-facing line for this context. A small, fixed vocabulary — no raw error
         /// text, no backend names. Connectivity is called out separately (see `message(for:)`).
@@ -47,11 +52,25 @@ enum AuthDiagnostics {
             case .createAccount:
                 return "Couldn't create your account — please try again."
             case .provisioning:
+                // NOTE the "check your connection" here breaks this property's own rule two lines
+                // up — connectivity is supposed to be called out separately by `message(for:)`,
+                // which reaches this line ONLY when the error is NOT a URLError. So a non-network
+                // failure sends the user to check their network. That misdirection is what hid
+                // AF79 (a PostgREST 404 from a migration staging never got) behind "check your
+                // connection" for days. Left as-is here only because this string is the sign-in
+                // surface's and changing it is not this fix's business; it wants its own item.
                 return "Couldn't set up your account — check your connection and try again."
             case .registerPasskey:
                 return "Couldn't set up your passkey — please try again."
             case .signOut:
                 return "Couldn't sign out — please try again."
+            case .rosterBackfill:
+                // Reads inside RosterCloudBackfill's sentence: "Couldn't add Ana (REASON), Bo
+                // (REASON) to your family Click yet." So it is a fragment, lowercase, no full
+                // stop — and it does NOT guess at the cause. It never claims a network fault it
+                // has not established; `message(for:)` still substitutes the connectivity line
+                // when the error genuinely IS a URLError.
+                return "we couldn't save them to the cloud"
             }
         }
     }

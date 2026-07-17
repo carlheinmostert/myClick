@@ -363,13 +363,27 @@ struct FloatingToolPill: View {
         )
     }
 
-    /// L2 chrome for the currently open branch (captionStatus default; multiSelectCloud for Clicks).
+    /// L2 chrome for the currently open branch (captionStatus is the only chrome in use; multiSelectCloud is
+    /// retained but unused since AF40 moved Clicks onto the caption-tile grid).
+    /// AF18 — resolve from the DEEPEST drilled node (`drillPath.last`), not the open L1 branch, so a nested
+    /// branch (e.g. Stream Clicks under Filters) is read from the id reached by DRILLING (drillPath = [clicks])
+    /// rather than the open L1 id. `find` walks the whole tree, so the drilled id resolves. Both
+    /// `estimateL2PanelHeight` call sites and the `PillL2Row` render read this, so they stay consistent.
     private var openBranchL2Chrome: PillL2Chrome {
-        guard let id = openBranchID,
+        guard let id = drillPath.last ?? openBranchID,
               let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }) else {
             return .captionStatus
         }
         return node.l2Chrome
+    }
+
+    /// AF23 — the OPEN L1 branch's optional "Clear all filters" action (Stream Filters declares one via
+    /// `l2ClearAction`). Resolved from `openBranchID` (the L1 branch), not the drilled node, so it belongs to
+    /// the branch's own L2. `PillL2Row` renders it in the top-left slot only while un-drilled (no back button).
+    private var openBranchClearAction: (() -> Void)? {
+        guard let id = openBranchID,
+              let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }) else { return nil }
+        return node.l2ClearAction
     }
 
     /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
@@ -596,6 +610,7 @@ struct FloatingToolPill: View {
                 nodeCount: l2.nodes.count,
                 chrome: openBranchL2Chrome,
                 canGoBack: l2.canGoBack,
+                hasClear: openBranchClearAction != nil,
                 capsuleWidth: l1CapsuleWidth
             )
         } else {
@@ -724,6 +739,7 @@ struct FloatingToolPill: View {
                     nodeCount: l2.nodes.count,
                     chrome: openBranchL2Chrome,
                     canGoBack: l2.canGoBack,
+                    hasClear: openBranchClearAction != nil,
                     capsuleWidth: l1CapsuleWidth
                 )
             // Host-space top-leading corner of the hang: L1's leading edge; south butts the panel top
@@ -749,8 +765,17 @@ struct FloatingToolPill: View {
                 armedActionID: armedActionID,
                 armProgress: armProgress,
                 isRecording: isRecording,
-                onBack: { drillPath = PillComposition.drillBack(drillPath); disarm() },
-                onTap: { handleChromeL2Tap($0) }
+                onBack: {
+                    // AF27 option (b) — drilling back OUT of a branch leaves it: tear down its side-effects (an
+                    // armed Focus / Remove plate brush) before popping, so nothing stays armed one level up.
+                    fireBranchTeardown(id: drillPath.last)
+                    drillPath = PillComposition.drillBack(drillPath)
+                    disarm()
+                },
+                onTap: { handleChromeL2Tap($0) },
+                // AF23 — reset in place: the menu stays open so the tiles visibly return to their default
+                // (off) state; the scrim tap remains the way out. Haptic mirrors the other L2 taps.
+                onClear: openBranchClearAction.map { action in { Haptics.tap(); action() } }
             )
             .frame(width: l1CapsuleWidth)
             .background(
@@ -873,13 +898,31 @@ struct FloatingToolPill: View {
         measuredL2PanelHeight = 0
     }
 
+    /// AF27 option (b) — fire `onBranchClose` for a branch id, resolved ANYWHERE in the tree. Used to tear down
+    /// a DRILLED branch (e.g. Light Table Focus / Remove nested under Edit) when the user leaves it. The Light
+    /// Table teardowns are idempotent, and this is a safe no-op for drilled branches that carry no
+    /// `onBranchClose` (Stream Direction / Clicks, the Styles families).
+    private func fireBranchTeardown(id: String?) {
+        guard let id else { return }
+        chrome.flatMap { PillComposition.find(id: id, in: $0.nodes) }?.onBranchClose?()
+    }
+
+    /// AF27 option (b) — before an open L1 branch closes, tear down every branch still on the drill stack,
+    /// DEEPEST first, so an armed Focus / Remove plate brush never survives an ancestor (Edit) closing.
+    private func fireDrilledBranchTeardowns() {
+        for id in drillPath.reversed() { fireBranchTeardown(id: id) }
+    }
+
     private func handleChromeL1Tap(_ node: PillNode) {
         switch node.kind {
         case .branch:
             let next = PillComposition.exclusiveToggle(openID: openBranchID, tappedID: node.id)
-            if let prev = openBranchID, prev != next,
-               let prevNode = chrome.flatMap({ PillComposition.find(id: prev, in: $0.nodes) }) {
-                prevNode.onBranchClose?()
+            if let prev = openBranchID, prev != next {
+                // AF27 option (b) — leaving `prev` (closing it or switching to another L1 branch): tear down any
+                // drilled descendants that carry teardown side-effects (deepest first) BEFORE `drillPath` is
+                // cleared below, then fire `prev`'s own close. No-op when opening a fresh branch (drillPath empty).
+                fireDrilledBranchTeardowns()
+                chrome.flatMap { PillComposition.find(id: prev, in: $0.nodes) }?.onBranchClose?()
             }
             if next == nil {
                 chrome.flatMap { PillComposition.find(id: node.id, in: $0.nodes) }?.onBranchClose?()
@@ -920,6 +963,8 @@ struct FloatingToolPill: View {
             clearL2ExpandSession()
             return
         }
+        // AF27 option (b) — tear down any drilled child branches (deepest first) before the L1 branch closes.
+        fireDrilledBranchTeardowns()
         chrome.flatMap { PillComposition.find(id: prev, in: $0.nodes) }?.onBranchClose?()
         openBranchID = nil
         drillPath = []
@@ -971,10 +1016,7 @@ struct FloatingToolPill: View {
             disarm()
             Haptics.tap()
             node.activate()
-            if collapseOnFire {
-                openBranchID = nil
-                drillPath = []
-            }
+            if collapseOnFire { collapseOrPopAfterRadioFire() }
             return
         }
         let isThisArmed = (armedActionID == node.id)
@@ -987,10 +1029,22 @@ struct FloatingToolPill: View {
             disarm()
             Haptics.shutter()
             node.activate()
-            if collapseOnFire {
-                openBranchID = nil
-                drillPath = []
-            }
+            if collapseOnFire { collapseOrPopAfterRadioFire() }
+        }
+    }
+
+    /// AF19 + AF24 — resolve a collapse-on-fire radio pick WITHOUT dumping the user all the way out to L1.
+    /// When the picked option was DRILLED (an L3 leaf under an L2 branch — e.g. Filters → Direction → In),
+    /// `drillPath` is non-empty: pop EXACTLY one level (L3 → L2) so the branch stays open and the menu holds
+    /// its place (AF24). When UN-DRILLED (the Viewfinder Capture-mode radio, whose options are the open
+    /// branch's own direct L2 children), `drillPath` is empty: close the branch as before (the openBranchID
+    /// change re-syncs the L2 expand session). Either way the scrim outside-tap (`collapseChromeBranch`) stays
+    /// the ONLY full dismissal — so a Direction pick no longer randomly collapses the whole Filters menu (AF19).
+    private func collapseOrPopAfterRadioFire() {
+        if drillPath.isEmpty {
+            openBranchID = nil
+        } else {
+            drillPath = PillComposition.drillBack(drillPath)
         }
     }
 
