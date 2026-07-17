@@ -341,9 +341,11 @@ struct StreamView: View {
     /// is the collapsed sliver. Deliberately narrow so it never blocks the photos' normal vertical scroll or
     /// taps. Covers the sliver, so a tap on the sliver expands it (reveal-then-jump — Item 6).
     private static let edgeRevealWidth: CGFloat = 18
-    /// The feed `content`'s horizontal padding (each side). Centralised because TWO things depend on it: the
-    /// rendered grid width inside `ClusterBlock`, and the deterministic per-block height the LazyVStack reserves
-    /// (Item 2 clip fix) — they MUST use the same inset or the spine drifts from the blocks.
+    /// The feed content's horizontal padding (each side). Centralised because the RENDERED grid and the SPINE's
+    /// pre-measure estimate must inset identically or the spine drifts from the blocks: the CV grid
+    /// (`StreamGridView` / `StreamGridLayout`) lays its cells inside this inset, and the spine's column estimate
+    /// (`spineMarkWeights(feedWidth:)`) reads the same full content width. It also pads the eager branch's
+    /// gate/empty screens.
     static let contentHPadding: CGFloat = 10
 
     init(model: StreamViewModel,
@@ -359,13 +361,12 @@ struct StreamView: View {
             // FULL-WIDTH FEED (Item 4) — the spine is no longer a fixed HStack column that steals width; the
             // feed now uses the WHOLE surface width and the spine renders as a transient frosted overlay on top
             // of its leading edge. So the GRID content width is the full surface width minus the feed's own
-            // horizontal padding — the TRUE width the `ClusterBlock` grid wraps inside. The spine's pre-measure
-            // column estimate (`spineMarkWeights(feedWidth:)`) reads this SAME full content width as the
-            // deterministic per-block height (Item 2 clip fix) does inside `scrollBody` (where `outer.size.width`
-            // is now the full width), so the spine marks and the blocks they map to still agree 1:1 on column
-            // count → row count → height. (Before the overlay change this subtracted `spineWidth`; dropping that
-            // subtraction is the single feed-width source update the full-width feed needs — keep the two reads
-            // identical or the marks mis-size / the zoomed clip fix breaks.)
+            // horizontal padding — the TRUE width the CV grid (`StreamGridView`) lays its cells inside, since
+            // `StreamGridLayout` insets by the SAME `contentHPadding`. The spine's pre-measure column estimate
+            // (`spineMarkWeights(feedWidth:)`) reads this SAME full content width, so the spine marks and the
+            // rows they map to agree 1:1 on column count → row count → height. (Before the overlay change this
+            // subtracted `spineWidth`; dropping that subtraction is the single feed-width source update the
+            // full-width feed needs — keep the two reads identical or the marks mis-size.)
             let gridContentWidth = max(0, root.size.width - Self.contentHPadding * 2)
             // X21 — strip Island clearance. Prefer the root reader's safeTop; floor via
             // `StreamScrubBucketStripLayout` when a nested/ignored-safe-area surface under-reports (same
@@ -622,8 +623,8 @@ struct StreamView: View {
         model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
     }
 
-    /// Whether to render the `UICollectionView`-backed grid (`StreamGridView`) rather than the eager `LazyVStack`
-    /// feed. If you are reading this to work out which path a photo renders through: it is the CV grid, always.
+    /// Whether to render the `UICollectionView`-backed grid (`StreamGridView`) rather than the eager gate/empty
+    /// branch. If you are reading this to work out which path a photo renders through: it is the CV grid, always.
     ///
     /// THERE IS NO FLAG. The `useCollectionViewGrid` dev toggle is GONE — `94194f6d` deleted the
     /// `model.useCollectionViewGrid &&` clause from the expression below, and the property, its `AppSettings` key
@@ -633,8 +634,10 @@ struct StreamView: View {
     ///
     /// This goes FALSE in exactly three states — entitlement-gated, heart-filter-empty, constraint-filter-empty —
     /// and in all three `model.visible` is empty, so no photo grid would mount anyway. That is the whole job of
-    /// the eager branch now: it renders those three gate/empty screens, whose content lives inside the eager
-    /// feed's body. No photo cell ever renders through it.
+    /// the eager branch now: it renders those three gate/empty screens and nothing else. The eager per-photo
+    /// subtree it once carried was unreachable by construction (this property and the `content()` `if`-chain
+    /// tested exactly complementary conditions) and has since been DELETED — there are no eager photo cells left
+    /// to reach.
     private var useGridFeed: Bool {
         !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty
     }
@@ -1250,21 +1253,21 @@ struct StreamView: View {
     // UIScrollView scroll, and keep the old named-space minY preference ONLY as the iOS < 18 fallback.
 
     private var feed: some View {
-        // The named `streamFeed` coordinate space now serves TWO consumers: on iOS < 18 it backs the fallback
-        // auto-track minY probe; on every OS it backs the per-block ViewTime area share (`blockAreaReporter`).
-        // It sits on the enclosing, non-scrolling `ScrollViewReader` so the per-block frames are measured
-        // against a fixed origin (an off-screen block reads share 0). The iOS 18+ auto-track no longer depends
-        // on it at all.
+        // The named `streamFeed` coordinate space now serves exactly ONE consumer: the iOS < 18 fallback
+        // auto-track minY probe (`ScrollOffsetReader`). It sits on the enclosing, non-scrolling
+        // `ScrollViewReader` so that probe measures its `minY` against a fixed origin the scroll content moves
+        // relative to. The iOS 18+ auto-track does not depend on it at all. (It previously also backed the
+        // per-block ViewTime area share; that reporter lived in the eager photo subtree and went with it — the
+        // CV grid publishes its own area shares through the model bridge.)
         GeometryReader { outer in
             ScrollViewReader { proxy in
                 scrollBody(outer: outer, proxy: proxy)
             }
             // must-fix 4 — the named space sits on the ENCLOSING, NON-SCROLLING `ScrollViewReader` (the fixed
-            // child of `outer`), NOT on the ScrollView. So the in-content `ScrollOffsetReader` and the per-block
-            // `blockAreaReporter` measure their `minY` against a fixed origin that the scroll content moves
-            // relative to. On iOS < 18 (the FALLBACK path) this drives the FEED → THUMB auto-track; on iOS 18+
-            // the `onScrollGeometryChange` modifier drives it instead and this space serves only the per-block
-            // ViewTime area probe.
+            // child of `outer`), NOT on the ScrollView. So the in-content `ScrollOffsetReader` measures its
+            // `minY` against a fixed origin that the scroll content moves relative to. On iOS < 18 (the FALLBACK
+            // path) this drives the FEED → THUMB auto-track; on iOS 18+ the `onScrollGeometryChange` modifier
+            // drives it instead, leaving this space with no consumer at all.
             .coordinateSpace(name: "streamFeed")
         }
     }
@@ -1274,17 +1277,13 @@ struct StreamView: View {
     /// `applyAutoTrack` mapping; only the OFFSET SOURCE differs.
     @ViewBuilder
     private func scrollBody(outer: GeometryProxy, proxy: ScrollViewProxy) -> some View {
-        // The grid content width = this feed column (`outer.size.width`) minus the content's horizontal padding.
-        // It drives the DETERMINISTIC per-block height (Item 2 clip fix) so the LazyVStack reserves the real
-        // height of off-screen bucket blocks and the feed extends to the true (oldest) bottom — no clip.
-        let gridContentWidth = max(0, outer.size.width - Self.contentHPadding * 2)
         let scroll = ScrollView(.vertical, showsIndicators: false) {
             // A fixed-size offset probe at the TOP of the scroll content (FALLBACK source on iOS < 18). Its
             // minY in `streamFeed` is 0 at rest and goes NEGATIVE as the content scrolls up — the true scroll
             // offset for the legacy preference path.
             ScrollOffsetReader()
                 .frame(height: 0)
-            content(gridContentWidth: gridContentWidth)
+            content()
         }
         // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the Spine thumb
         // drag (a sibling view). Fail-loud lives in `model.refresh()`.
@@ -1376,11 +1375,13 @@ struct StreamView: View {
             .onChange(of: outer.frame(in: .global).minY) { _, y in paintViewportOriginY = y }
     }
 
-    /// The feed's LazyVStack content (shared by both the iOS 18+ and the fallback branches). `gridContentWidth`
-    /// is the width the `ClusterBlock` grid wraps inside (the feed column minus this content's horizontal
-    /// padding); the zoomed levels use it to reserve a DETERMINISTIC height per bucket block so the LazyVStack
-    /// never under-measures off-screen blocks and clips the bottom (Item 2).
-    private func content(gridContentWidth: CGFloat) -> some View {
+    /// The eager branch's content (shared by both the iOS 18+ and the fallback branches). This renders ONLY the
+    /// three gate/empty screens — entitlement-gated, heart-filter-empty, constraint-filter-empty — because those
+    /// are the exact three states `useGridFeed` goes false in, and `model.visible` is empty in all of them. No
+    /// photo ever renders here: the CV grid (`StreamGridView`) is the one live photo path across the whole zoom
+    /// range. The eager per-photo subtree that used to hang off this `if`-chain (the Feed-level big-photo rows
+    /// and the zoomed-out bucket blocks) was unreachable by construction and has been deleted.
+    private func content() -> some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             if model.entitlementGated {
                 entitlementGate
@@ -1390,17 +1391,13 @@ struct StreamView: View {
                 heartFilterEmptyState
             } else if model.constraintFilterEmpty {
                 constraintFilterEmptyState
-            } else if model.isFeedLevel {
-                feedLevel
-            } else {
-                clusteredLevels(gridContentWidth: gridContentWidth)
             }
             Color.clear.frame(height: 80)   // room for the floating bar
         }
         .padding(.horizontal, Self.contentHPadding).padding(.top, 10)
-        // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span).
-        // Item 8: this now reflects the WRAPPED bucket heights (the grid grows downward), so the
-        // thumb-proportional height and the auto-track fraction stay correct when zoomed out.
+        // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span). With only a
+        // gate/empty screen left in here, this measures that screen — the CV grid publishes its own content
+        // height through the model bridge.
         .background(GeometryReader { g in
             Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
         })
@@ -1501,15 +1498,16 @@ struct StreamView: View {
         cluster.entries.first?.id ?? BlobID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
     }
 
-    /// The bucket block's SwiftUI identity AND its `scrollTo` anchor — a COMPOSITE of the bucket key, the head
-    /// photo id, and the member COUNT (build 1023 drop-bug fix). The prior `.id(headID)` used ONLY the head
-    /// photo id, which is STABLE across zoom rungs (the oldest photo heads its singleton bucket at a fine rung
-    /// AND the big bucket at a coarse rung). `setRung`'s 0.2s scale animation ramps `visibleRung` through the
-    /// intermediate rungs, so the ForEach rebuilds at each — and SwiftUI's matched-identity carried a STALE
-    /// 1-entry ClusterBlock forward into the coarse rung (the device repro: clu=1 c0=20 yet the block rendered
-    /// 1 photo). Folding the key + count into the identity means a bucket with different membership is NEVER
-    /// matched as "the same view", so it is rebuilt fresh with all its photos. `scrollFeed` builds the SAME
-    /// composite so the scrub-to-scroll anchor still resolves.
+    /// A bucket's `scrollTo` anchor — the COMPOSITE of bucket key, head photo id, and member COUNT (build 1023
+    /// drop-bug fix). The composite exists because a head photo id ALONE is STABLE across zoom rungs (the oldest
+    /// photo heads its singleton bucket at a fine rung AND the big bucket at a coarse rung), so a head-only
+    /// identity let SwiftUI match a stale block from an intermediate rung into the coarse one. Folding the key +
+    /// count in means a bucket whose membership changes is NEVER "the same view".
+    ///
+    /// NOTE: the eager `.id()` anchor this was built to address went with the eager photo subtree, so the
+    /// `scrollFeed` bucket branch below no longer has an anchor to resolve (it is reachable only in the three
+    /// gate/empty states, where `model.clusters()` is empty and the branch no-ops). The `BucketScrollID` TYPE
+    /// remains load-bearing elsewhere: it is the CV grid's diffable `Section.bucket` identity.
     private func clusterScrollID(_ cluster: (key: Int, entries: [StreamEntry])) -> BucketScrollID {
         BucketScrollID(key: cluster.key, head: clusterHeadID(cluster), count: cluster.entries.count)
     }
@@ -1595,111 +1593,6 @@ struct StreamView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 60)
         .accessibilityIdentifier("stream-constraint-filter-empty")
-    }
-
-    @ViewBuilder private var feedLevel: some View {
-        let items = model.visible
-        let dividers = dividerIndices(items)
-        ForEach(Array(items.enumerated()), id: \.element.id) { (i, p) in
-            if dividers.contains(i) {
-                Text(StreamViewModel.dayLabel(p.uploadedAt))
-                    .font(.system(size: 11, weight: .semibold)).tracking(0.5)
-                    .foregroundStyle(StreamingTheme.Palette.inkFaint)
-                    .padding(.vertical, 2)
-            }
-            // Plumb the per-row index so the row can drive `prefetchAround` on appear (Part b — prefetch).
-            // `.id(p.id)` makes the row a `scrollTo` anchor for the Spine thumb drag (Slice A). A
-            // geometry overlay reports its visible-area share for the ViewTime sampler (Slice B / Item 7b — a
-            // Feed row is a one-member block).
-            BigPhotoRow(entry: p, index: i, model: model, onFocus: { enterPeek(on: $0) },
-                        onPeek: { enterPeek(on: $0) })
-                .id(p.id)
-                .background(blockAreaReporter(members: [p.id]))
-        }
-    }
-
-    /// A zero-cost geometry probe behind a BLOCK (a feed row or a wrapped bucket) that reports the block's
-    /// VISIBLE-area share of the feed viewport (Slice B / Item 7b) AND its full rendered height (must-fix 3).
-    /// It emits one `BlockAreaShare` carrying the block's member photo ids; the model splits the share evenly
-    /// across the members so a bucket's dwell divides across the photos in it. The share is the fraction of the
-    /// FEED VIEWPORT's area the block's on-screen portion covers — a full-bleed photo is ~1.0, a half-scrolled
-    /// one is by its visible height, an off-screen one is 0 (so it earns no ViewTime). It is emitted for EVERY
-    /// block (even an off-screen one) so the spine can weight its mark by the block's full height regardless of
-    /// scroll position. At the Feed level `members == [one id]` ⇒ the single photo gets full credit, identical
-    /// accrual to the old per-row path (a 0-share block accrues nothing).
-    private func blockAreaReporter(members: [BlobID]) -> some View {
-        GeometryReader { g in
-            let frame = g.frame(in: .named("streamFeed"))
-            // The feed viewport in the same space is roughly (0 ..< viewportHeight) on y; intersect.
-            let top = max(0, frame.minY)
-            let bottom = min(feedViewportHeight, frame.maxY)
-            let visibleH = max(0, bottom - top)
-            let share = feedViewportHeight > 0 ? Double(visibleH / feedViewportHeight) : 0
-            // The block's FULL rendered height (not the clipped-visible height) — the spine weights each mark
-            // by this so its height is a true 1:1 map of the wrapped block on screen (must-fix 3). Reported for
-            // every block, even one scrolled off-screen (share 0), so the spine can size marks for the whole
-            // feed, not just the on-screen portion.
-            Color.clear.preference(key: BlockAreaShareKey.self,
-                                   value: [BlockAreaShare(members: members, share: max(0, share),
-                                                          height: g.size.height)])
-        }
-    }
-
-    private func dividerIndices(_ items: [StreamEntry]) -> Set<Int> {
-        var set = Set<Int>()
-        var last: String?
-        for (i, p) in items.enumerated() {
-            let d = StreamViewModel.dayLabel(p.uploadedAt)
-            if d != last { set.insert(i); last = d }
-        }
-        return set
-    }
-
-    @ViewBuilder private func clusteredLevels(gridContentWidth: CGFloat) -> some View {
-        // `clusters()` never yields an empty bucket (the grouping only emits keys that have entries), so each
-        // cluster has a head; the `scrollTo` anchor below uses that head's non-optional id (it MUST match the
-        // `BlobID` type `proxy.scrollTo` is handed in `scrollFeed`, not an `Optional<BlobID>`).
-        ForEach(model.clusters(), id: \.key) { cluster in
-            // ITEM 8 — each bucket renders as a WRAPPED block (a downward-growing grid), so a 14-photo bucket
-            // never overflows the right edge. The block reports its TOTAL on-screen area share for the ViewTime
-            // split (Item 7b), and its measured height feeds the content-height preference so the thumb +
-            // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
-            // extent (Item 8) — driven by `memberCount` in `spineMarks`.
-            ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries),
-                         feedWidth: gridContentWidth, model: model, onFocus: { enterPeek(on: $0) },
-                         onPeek: { enterPeek(on: $0) })
-                // ITEM 2 (clip fix) — RESERVE a DETERMINISTIC MINIMUM height so the enclosing LazyVStack reserves
-                // sane space for OFF-SCREEN blocks (the lazy parent can't measure a nested LazyVGrid it hasn't
-                // built, so without this the scrollable content was too short and the OLDEST buckets at the
-                // bottom were clipped/unreachable when zoomed above Feed). `StreamLayoutEstimate.blockHeight` is
-                // the SAME estimator the spine marks use (header + ceil(count/cols) rows of 76pt cells, 5pt
-                // spacing), mirroring `ClusterBlock`'s grid.
-                //
-                // FOLLOW-UP FIX (coarse-rung clip): this is now a `minHeight`, NOT a fixed `height`. A fixed
-                // height CLIPPED a large single bucket — at 1-week/1-day all photos collapse into ONE bucket of
-                // ~40 photos; if the estimate came out short (or the grid laid out more rows than estimated) the
-                // fixed frame chopped the LazyVGrid to the rows that fit, so only ~one row rendered and the feed
-                // content measured smaller than the viewport. A MINIMUM lets the block grow to its TRUE laid-out
-                // height (every photo renders, no inner clip) while STILL reserving at least the estimate for
-                // off-screen blocks — strictly better than the fixed height on both counts. `width` is the grid
-                // content width (the full feed width minus this content's padding) — identical to the spine's
-                // column estimate, so spine marks and blocks stay 1:1.
-                .frame(minHeight: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
-                                                                   feedWidth: gridContentWidth,
-                                                                   isFeedLevel: false,
-                                                                   rungPosition: model.visibleRungPosition),
-                       alignment: .top)
-                // SCRUB-TO-SCROLL ANCHOR + STALE-VIEW FIX (build 1023). The block carries a `scrollTo` anchor
-                // AND its SwiftUI identity as one COMPOSITE id (`clusterScrollID` = key + head + count). It must
-                // include the member count + bucket key, NOT just the head photo id: the head id is stable across
-                // zoom rungs, so a head-only `.id()` let SwiftUI's matched-identity carry a STALE 1-entry block
-                // from an intermediate rung (during `setRung`'s scale animation) into the coarse rung — the
-                // device drop-bug (clu=1 c0=20, yet 1 photo rendered). The composite changes whenever the
-                // bucketing changes, so the block is rebuilt fresh with ALL its photos. `scrollFeed` builds the
-                // same id so the spine drag's `proxy.scrollTo` still resolves the anchor.
-                .id(clusterScrollID(cluster))
-                .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
-        }
     }
 }
 
@@ -1855,9 +1748,9 @@ struct BucketScrollID: Hashable {
 
 // MARK: - Slice A — viewport-proportional thumb plumbing (content + viewport heights)
 
-/// The feed's CONTENT height (the LazyVStack's measured height, INCLUDING the wrapped bucket blocks — Item 8).
-/// With the viewport height it gives the viewport-proportional thumb (`viewport / content`) and the true
-/// scrollable span for the auto-track (Item 5). The VIEWPORT height is now the enclosing `GeometryReader`'s
+/// The eager branch's CONTENT height (its measured `LazyVStack` height — now just the gate/empty screen it
+/// renders). With the viewport height it gives the viewport-proportional thumb (`viewport / content`) and the
+/// true scrollable span for the auto-track (Item 5). The VIEWPORT height is now the enclosing `GeometryReader`'s
 /// own height (read directly), so no separate viewport preference key is needed.
 private struct FeedContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
@@ -1906,19 +1799,6 @@ private struct CellFrameKey: PreferenceKey {
     }
 }
 
-private extension View {
-    /// Report this cell's frame (in the `.global` space) into `CellFrameKey`, so the paint sweep can hit-test
-    /// the finger against it. A transparent background `GeometryReader` — no layout impact.
-    func reportsCellFrame(_ id: BlobID) -> some View {
-        background(
-            GeometryReader { geo in
-                Color.clear.preference(key: CellFrameKey.self,
-                                       value: [CellFrame(id: id, rect: geo.frame(in: .global))])
-            }
-        )
-    }
-}
-
 /// The pure geometry of the paint sweep's edge auto-scroll — factored out so it is unit-testable away from the
 /// gesture. Maps a finger's vertical position to a signed `scrollFraction` velocity (per second): negative (scroll
 /// toward the NEWEST/top) when the finger is in the TOP band, positive (toward the OLDEST/bottom) in the BOTTOM
@@ -1944,128 +1824,6 @@ enum StreamPaintGeometry {
             return maxPerSecond * pow(depth, rampExponent)
         }
         return 0
-    }
-}
-
-// MARK: - A big feed photo row
-
-private struct BigPhotoRow: View {
-    let entry: StreamEntry
-    /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
-    let index: Int
-    @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer) — the only way a tap
-    /// opens a photo. A SINGLE tap toggles the single selection (select OFF) or the multi-selection (select ON);
-    /// the double-tap is registered at HIGHER priority so it is never consumed as two single taps.
-    var onFocus: (BlobID) -> Void = { _ in }
-    /// Raise the peek overlay on this photo. Currently UNROUTED — no tap reaches it (a single tap only selects).
-    var onPeek: (BlobID) -> Void = { _ in }
-
-    /// Whether this row shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
-    private var lit: Bool {
-        model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
-    }
-
-    /// Per-photo metadata capsules along the bottom edge (click name, ViewTime, timestamp). Hidden while the
-    /// timeline spine is expanded wide or during 1-up peek / Focus overlays (E2/E7).
-    @ViewBuilder private var photoMetadataBean: some View {
-        if !model.streamBeansHidden {
-            VStack {
-                Spacer()
-                HStack {
-                    Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                    if model.readState.isDownloaded(entry.id) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                            .foregroundStyle(.white)
-                    }
-                    Spacer()
-                    Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                        .font(.system(size: 10))
-                }
-                .foregroundStyle(Color.white.opacity(0.9))
-                .padding(7)
-                .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
-            }
-            .transition(.opacity)
-        }
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Group {
-                if model.bytesEncrypted {
-                    StreamProtectedMediaContent(model: model, id: entry.id, big: true)
-                } else {
-                    ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
-                }
-            }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(4.0 / 3.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(lit ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: lit ? 2 : 1))
-
-            if entry.side == .outbound {
-                Text("YOURS").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.black)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(8)
-            }
-
-            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc, top-leading, while select mode is on and
-            // this photo is picked. Monochrome (white fill, dark glyph). Offset below the YOURS pill so the two
-            // never collide on an outbound photo.
-            if model.selectMode && model.isSelected(entry.id) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Color.black, Color.white)
-                    .padding(8)
-                    .padding(.top, entry.side == .outbound ? 22 : 0)
-                    .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
-            }
-
-            // PER-PHOTO STATE MNEMONIC (top-right) — the SHARED cue: an inbound photo shows the white "new" dot
-            // until it is seen, then the SAME filling heart (Heart Slice A: white outline + dark-red ViewTime
-            // fill, its own Button so a tap loves it without selecting/opening the photo); a hidden photo shows
-            // the heart PLUS a crossed-out eye that unhides. Dot and heart share the slot (dot before seen, heart
-            // after) so a photo never wears both. Identical to the grid + the cluster thumb.
-            StreamPhotoStateCorner(model: model, id: entry.id, isFeed: true)
-
-            photoMetadataBean
-        }
-        .opacity(model.photoTimelineOpacity(entry.id))
-        .contentShape(Rectangle())
-        // PAINT HIT-TEST FRAME — report this feed photo's frame
-        // sweep can paint it when the finger crosses it (the big-photo Feed level is paintable too).
-        .reportsCellFrame(entry.id)
-        // TAP ARBITRATION. SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles
-        // selection), so we attach ONLY the single-tap; with no count:2 sibling to arbitrate against, SwiftUI
-        // fires it IMMEDIATELY (no double-tap-detection delay) so selecting feels instant. SELECT MODE OFF: attach
-        // the count:2 (Focus) BEFORE count:1 (select) pair so the double-tap wins arbitration — SwiftUI resolves the
-        // higher-count tap when both are present (the single tap is then deliberately delayed to disambiguate).
-        .modifier(StreamCellTapGesture(
-            selectMode: model.selectMode,
-            onSingleTap: { model.selectMode ? model.toggleSelection(entry.id) : model.select(entry.id) },
-            onDoubleTap: { onFocus(entry.id) }))
-        .onAppear {
-            // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
-            // "Encrypted" placeholder. No save — that's the gated Download action. Then prefetch the
-            // look-ahead window (Part b) so the next few rows are warm (cache-fronted + de-duped +
-            // limiter-bounded) before they scroll into view.
-            model.ensureDecryptedForDisplay(entry.id)
-            model.prefetchAround(index: index)
-            // Unseen clears via ViewTimeSampler (or hide/love) — no binary markSeen on dwell.
-        }
-        .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
     }
 }
 
@@ -2132,173 +1890,6 @@ struct HeartButton: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
                 withAnimation(.spring(response: beat, dampingFraction: 0.75)) { pumpScale = 1.0 }
             }
-        }
-    }
-}
-
-// MARK: - A zoomed-out bucket as a WRAPPED grid block (Item 8 — EAGER, non-lazy)
-//
-// Each time-bucket renders as a header + a downward-growing grid of thumbnails, so EVERY photo in the bucket
-// stays on screen — a 14-photo bucket wraps into multiple rows instead of overflowing the right edge (the
-// screenshot-confirmed bug).
-//
-// THE DROP-BUG FIX (build 1023): the grid was a `LazyVGrid` NESTED inside the feed's `LazyVStack`. Nested
-// lazy containers do NOT instantiate all of their inner cells on device — the outer lazy parent only builds
-// the inner grid's visible window, so at coarse zoom whole buckets dropped photos and at 1-week only a single
-// photo rendered (full-width, feed-style). The cure is an EAGER, non-lazy grid: we compute the column count
-// from the feed width with the SAME `floor((width + spacing)/(cell + spacing))` formula `StreamLayoutEstimate`
-// uses (so the spine marks and blocks agree on column → row → height), chunk the entries into rows of `cols`,
-// and render a plain `VStack` of `HStack` rows. Every photo is unconditionally instantiated, so nothing drops
-// at any zoom; the block's intrinsic height is then its true laid-out height. The `.frame(minHeight:)` floor
-// in `clusteredLevels` is kept only as a reserve for off-screen blocks — the eager grid never needs it to
-// reach its real height.
-private struct ClusterBlock: View {
-    let entries: [StreamEntry]
-    let bucketLabel: String
-    /// The grid content width (the feed column minus its h-padding) — drives the EAGER column count so the
-    /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:rung:)` exactly (spine ⇄ block lock-step).
-    let feedWidth: CGFloat
-    @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo — the only way
-    /// a tap opens a photo.
-    var onFocus: (BlobID) -> Void = { _ in }
-    /// Raise the peek overlay on this thumbnail. Currently UNROUTED — no tap reaches it (a single tap only selects).
-    var onPeek: (BlobID) -> Void = { _ in }
-
-    /// The grid cell size — rides the CONTINUOUS pinch position (Item 3 — the single size axis), NOT the snapped
-    /// rung, so the photos grow / shrink SMOOTHLY across the whole pinch with no per-rung cliff: ~76pt at the
-    /// finest grid position, interpolating DOWN to the ~48pt floor toward the coarse end (more thumbs per page)
-    /// and UP toward `feedWidth` (1-up = Feed) as the position nears the Feed floor. Read from
-    /// `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` — the SINGLE source of truth shared with the
-    /// spine's height estimate, so the rendered grid and the spine marks agree 1:1 (desyncing reintroduces the
-    /// clip bugs). `model.zoomScale` is `@Published`, so this re-evaluates on every pinch tick, not just at a
-    /// rung crossing.
-    private var cell: CGFloat {
-        StreamLayoutEstimate.cellSize(forRungPosition: model.visibleRungPosition, feedWidth: feedWidth)
-    }
-    private let cellSpacing: CGFloat = StreamLayoutEstimate.cellSpacing
-
-    /// The EAGER column count: `floor((width + spacing)/(cell + spacing))`, floored at 1. IDENTICAL to
-    /// `StreamLayoutEstimate.columns(feedWidth:rungPosition:)` so the spine's mark-height estimate and the
-    /// rendered grid agree 1:1 on columns → rows → height — at EVERY point on the continuous pinch ramp (the
-    /// cell shrinks, more columns fit; it grows toward 1-up, fewer fit).
-    private var cols: Int {
-        StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: model.visibleRungPosition)
-    }
-
-    /// The entries chunked into rows of `cols` — the eager grid's rows. Every photo is in exactly one row, so
-    /// the `VStack`/`HStack` render instantiates ALL of them (no lazy drop).
-    private var rows: [[StreamEntry]] {
-        guard !entries.isEmpty else { return [] }
-        return stride(from: 0, to: entries.count, by: cols).map { start in
-            Array(entries[start..<min(start + cols, entries.count)])
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(bucketLabel).font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(StreamingTheme.Palette.inkDim)
-                Spacer()
-                Text("\(entries.count) photo\(entries.count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
-            }
-            .padding(.horizontal, 2)
-            // EAGER WRAP DOWNWARD: every photo is laid out in a plain (non-lazy) VStack of HStack rows, so a
-            // nested lazy container can never drop inner cells. Nothing runs off the right edge (Item 8); the
-            // block takes its true intrinsic height.
-            VStack(alignment: .leading, spacing: cellSpacing) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { (_, row) in
-                    HStack(spacing: cellSpacing) {
-                        ForEach(row) { p in clusterThumb(p) }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func clusterThumb(_ p: StreamEntry) -> some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
-                if model.bytesEncrypted {
-                    StreamProtectedMediaContent(model: model, id: p.id, big: false)
-                } else {
-                    ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
-                }
-            }
-                .onAppear { model.ensureDecryptedForDisplay(p.id) }
-                .frame(width: cell, height: cell)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    // SELECT ON: the multi-selection set drives a LIT border (item 5); else the single-selection
-                    // border, unchanged. Monochrome (a white-fill checkmark + lit stroke, no colour-code).
-                    .strokeBorder(thumbLit(p.id) ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: thumbLit(p.id) ? 2 : 1))
-            // PER-PHOTO STATE MNEMONIC (top-right) — the SAME cue as the grid + feed, in its compact
-            // non-interactive form on a thumb: the inbound "new" dot until seen, then the filling heart, plus a
-            // crossed-out eye when hidden. Dot and heart share the slot (dot before seen, heart after).
-            StreamPhotoStateCorner(model: model, id: p.id, isFeed: false)
-            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc while select mode is on and this photo is
-            // picked. Monochrome (white fill, dark glyph). Pinned TOP-LEADING (matching the grid + feed cells) so
-            // it never collides with the top-right state cue. This ZStack is `.topTrailing`, so pin explicitly.
-            if model.selectMode && model.isSelected(p.id) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(Color.black, Color.white)
-                    .padding(4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .accessibilityIdentifier("stream-thumb-checked-\(p.id.uuidString.prefix(4))")
-            }
-        }
-        .contentShape(Rectangle())
-        // PAINT HIT-TEST FRAME — report this thumb's frame (in `.global` space) so the drag-to-select sweep
-        // can find the cell under the finger. No layout impact (a transparent background reader).
-        .reportsCellFrame(p.id)
-        // TAP ARBITRATION (see `StreamCellTapGesture`). SELECT MODE ON: only the single-tap is attached, so it
-        // fires IMMEDIATELY (no double-tap-detection delay) — selecting feels instant. SELECT MODE OFF: count:2
-        // (Focus) before count:1 (select) so the double-tap wins arbitration.
-        .modifier(StreamCellTapGesture(
-            selectMode: model.selectMode,
-            onSingleTap: { model.selectMode ? model.toggleSelection(p.id) : model.select(p.id) },
-            onDoubleTap: { onFocus(p.id) }))
-    }
-
-    /// Whether this thumb shows the LIT border: the multi-selection set in select mode, else the single-selection.
-    private func thumbLit(_ id: BlobID) -> Bool {
-        model.selectMode ? model.isSelected(id) : (id == model.selectedID)
-    }
-}
-
-// MARK: - StreamCellTapGesture — the select-aware tap arbitration for a Stream cell (instant select tap)
-//
-// A photo cell wants two tap behaviours that arbitrate differently depending on select mode:
-//   - SELECT MODE OFF: a single tap TOGGLES the single selection, a double tap selects AND falls into FOCUS. Both
-//     are present, so SwiftUI must wait out the double-tap window before firing the single tap. The collection
-//     grid drops its `require(toFail:)` to kill exactly that delay, but SwiftUI has no equivalent — it offers no
-//     way to keep a count:2 recognizer AND fire count:1 eagerly — so this path keeps it. The VERBS are identical
-//     either way (only the timing differs), and `useGridFeed` is false only in states where `model.visible` is
-//     empty, so no photo cell ever renders here to feel the delay.
-//   - SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles selection). So we
-//     attach ONLY the single-tap. With no count:2 sibling to arbitrate against, SwiftUI fires it IMMEDIATELY,
-//     and selecting feels instant — no phantom double-tap delay on every pick.
-// Factored into one modifier so both cell views (the Feed big-photo row + the zoomed-out thumb) share the exact
-// same select-aware arbitration.
-private struct StreamCellTapGesture: ViewModifier {
-    let selectMode: Bool
-    let onSingleTap: () -> Void
-    let onDoubleTap: () -> Void
-
-    func body(content: Content) -> some View {
-        if selectMode {
-            // SELECT ON: single tap only ⇒ fires immediately (instant select).
-            content.onTapGesture { onSingleTap() }
-        } else {
-            // SELECT OFF: count:2 (Focus) BEFORE count:1 (Peek) so the double-tap wins arbitration.
-            content
-                .onTapGesture(count: 2) { onDoubleTap() }
-                .onTapGesture { onSingleTap() }
         }
     }
 }
