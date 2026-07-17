@@ -1528,8 +1528,8 @@
             {
               "id": "AF-T13",
               "text": "Scroll the Stream then STOP — the bucket cue ('Today Morning · N') is double-size, horizontally centred, and LINGERS about 3 seconds after scrolling stops before fading [AF16]",
-              "status": "Pending",
-              "notes": "build 1847 (shipped in 1796, never tested)"
+              "status": "Pass",
+              "notes": "build 1851 - bucket cue double-size, centred, lingers ~3s after scroll stops then fades. First test of this since it shipped in 1796."
             },
             {
               "id": "AF-T14",
@@ -1711,7 +1711,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ca30594c",
+      "tip": "cf821420",
       "deviceBuild": null
     }
   ],
