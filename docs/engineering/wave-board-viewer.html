@@ -1756,7 +1756,7 @@
             },
             {
               "id": "AF-T19",
-              "text": "Launch the Light Table glaze tuner on the simulator. You will see the real Light Table with a photo on the table, the STREAMS panel at the bottom with its Click pills, and two sliders across the top: Fuzz and Darken. Tap the toolbar open the way you would on the phone - the STREAMS panel goes out of focus behind it, the same glaze you saw in build 1851. Now drag the sliders while the toolbar stays open: the panel updates live under your finger, nothing rebuilds, and opening the sliders does not snap the toolbar shut. PASS = you find a pair where you can still tell there is a panel down there (you see its top edge, the shape of the pills, the rain behind them) but you cannot read a single word on it - then you give us the two numbers and we bake them in. Expect to pull Darken most of the way down: the panel's background is already black (RGB 7,8,9), so darkening buys nothing and only dims the pills and the top edge - the very things that make it read as a panel. Fuzz is what kills the words. Your eye decides, not that reasoning. [AF69]",
+              "text": "On build 1907, go Settings > Developer > Feel. The glaze has two sliders: Blur and Dim. Set them, then go back to the Light Table and open the toolbar over the STREAMS band to look. Adjust and repeat until it reads right - values persist across a force-quit, so you can live with a setting rather than stopwatch it. Starting point is Blur 5 / Dim 0.10 (build 1902's values). PASS = you find a pair where you can still tell there is a panel down there - its top edge, the shape of the pills, the rain moving behind them - but you cannot read a single word on it. Then give us the two numbers and we bake them in. Expect Dim to buy you almost nothing: the band's ground is already black (RGB 7,8,9), so dimming only kills the pills and the top edge - the very things that make it read as a panel. Blur is what kills the words. Your eye decides, not our reasoning. [AF69, dialled via AF80]",
               "status": "Pending",
               "notes": "BUILT and merged (965a005b), 2903 tests green, zero new failures. SIM rig - not on the phone. Launch: cd ios && xcodegen generate && xcodebuild build -project MyClick.xcodeproj -scheme MyClick -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath .derivedData CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- ; then simctl install booted + simctl launch booted camera.myclick.ios.dev -LightTableGlazeRepro. Wait ~20s to seed, flip 'pin on' to hold the glaze up without touching the toolbar, work BLUR (0-20) and DIM (0-1). The two readouts become GlazeTuning's shipped defaults. SCRIM UNVERIFIED BY TOUCH - closed by construction (sibling overlay hit-tests first + forceOn pin) but sim HID injection failed, so Carl's first slider drag is the real test."
             },
@@ -1823,7 +1823,7 @@ OPEN DECISIONS (Carl's): the hit-test - verdict is the test CANNOT PASS (PROBE_T
 
 BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 33 things are not being built. The stack table lies about what is live; needs a cleanup pass.",
           "onDeviceBuild": "Not merged",
-          "build": "1902",
+          "build": "1907",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_polish-light-table.md",
           "pr": 838,
           "prs": [
@@ -1970,7 +1970,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b8dcb5a2",
+      "tip": "735b8381",
       "deviceBuild": null
     }
   ],
