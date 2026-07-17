@@ -1605,7 +1605,8 @@
             {
               "id": "AF-T25",
               "text": "The scrubber handle. Look at it WITHOUT touching it: no two grey lines in the middle; it reads as a solid thumb sitting on the ribbon - bright top lip, face brighter at top and darker below, crisp bright rim, and a DARK shadow underneath separating it from the track. Drag it slowly top to bottom: it brightens under the finger; the white blocks still read (zoomed in they sit UNDER the thumb - the thumb is the marker; zoomed out they stick out above and below it). IT MUST NEVER READ AS A BRACKET WITH END-CAPS - the handle is fixed-size and does NOT carry the viewport extent; the marks do. [AF71]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1895 - Carl: 'It looks beautiful.' 38pt wide, fill 0.10->0.22, 1.5pt rim, static top lip + gradient face, dark shadow. No material, no animation, no new colour. DragGrip deleted repo-wide (ghost #4)."
             }
           ],
           "stack": {
@@ -1757,7 +1758,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "891c62c5",
+      "tip": "27e1062a",
       "deviceBuild": null
     }
   ],
