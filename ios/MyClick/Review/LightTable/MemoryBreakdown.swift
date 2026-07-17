@@ -24,9 +24,16 @@ import Darwin
 /// they move together, which is what a leak hunt needs).
 ///
 /// NUMBERS ONLY (never image content — privacy law), DEBUG only. It is a passive reader: it allocates only a
-/// small dictionary and never touches pixel data or app state, so sampling it on a timer or at-peak cannot
-/// itself perturb the footprint it measures. Cheap-ish — a few dozen Mach round-trips per call — so it is
-/// called on a coarse timer / at peak, never per frame.
+/// small dictionary and never touches pixel data or app state, so sampling it on a timer or at-peak does not
+/// perturb the footprint it measures.
+///
+/// NOT CHEAP, AND THE OLD NUMBER HERE WAS INVENTED. This line used to read "Cheap-ish — a few dozen Mach
+/// round-trips per call". It is one `vm_region_64` trap PER VM REGION, walked until the address space ends —
+/// in a camera + Metal + CoreImage app that is hundreds to thousands, not dozens. Nobody had counted. That
+/// unverified "few dozen" is precisely what made a per-2-seconds main-thread call in `MemoryWatchdog` look
+/// free, and it is why a main-thread hitch went unsuspected here for months. Call it on a coarse timer / at
+/// peak, never per frame — and never on the main thread: the watchdog now walks it on a private serial
+/// `.utility` queue. Being footprint-neutral never made it time-neutral.
 enum MemoryBreakdown {
 
     /// One named category and its resident byte total. `name` is the human label for the VM user-tag (e.g.

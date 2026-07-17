@@ -662,8 +662,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         #if DEBUG
         // Start the session memory watchdog at launch (wave-suspend-detect — the measurement instrument).
-        // A cheap ~0.5s timer that tracks the peak `phys_footprint` and persists it so the value survives a
-        // Jetsam kill. DEBUG-only; surfaced read-only in Settings > Developer. Idempotent `start()`.
+        // A ~0.5s sampler that tracks the peak `phys_footprint` and persists it so the value survives a Jetsam
+        // kill. NOT "cheap", as this comment claimed: its periodic write walks the whole VM map and encodes
+        // JSON. It is affordable because it ticks on its own serial `.utility` queue, never on main — starting
+        // it from here costs main only the `start()` call itself. DEBUG-only; surfaced read-only in
+        // Settings > Developer. Idempotent `start()`.
         MemoryWatchdog.shared.start()
         #endif
     }

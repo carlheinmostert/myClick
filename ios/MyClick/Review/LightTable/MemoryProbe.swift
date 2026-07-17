@@ -13,8 +13,12 @@ import Darwin
 /// sane. This is that reading — `task_vm_info.phys_footprint`, the same number Jetsam scores against.
 ///
 /// NUMBERS ONLY (never image content — privacy law), DEBUG + rig only. It is a passive reader: it allocates
-/// nothing of consequence and never mutates app state, so sampling it mid-drag cannot itself perturb the
-/// footprint it measures.
+/// nothing of consequence and never mutates app state, so sampling it mid-drag does not perturb the footprint
+/// it measures. Note how narrow that claim is: FOOTPRINT-NEUTRAL IS NOT THE SAME AS FREE. `task_info` is one
+/// Mach trap and genuinely cheap, but whoever calls it still pays for it, and a caller that reads the footprint
+/// honestly can still tax FEEL by occupying the main thread — see `MemoryWatchdog`, which did precisely that for
+/// months while this family of doc comments insisted it could not. Any thread may read: the Mach call takes
+/// `mach_task_self_`, so it reads the TASK and returns the same number from anywhere.
 enum MemoryProbe {
     /// The process's current physical footprint in BYTES — `task_vm_info.phys_footprint`, the exact metric the
     /// kernel's Jetsam scorer reads. Returns `nil` if the Mach call fails (the probe stays honest: no reading
@@ -83,9 +87,25 @@ struct MemoryPeakTracker: Equatable {
 /// crash, the last-written peak is still readable on the next launch (the watchdog re-loads it at start, so a
 /// kill's high-water mark is not lost). Started at app launch from the `ViewfinderModel` init.
 ///
-/// NUMBERS ONLY (never image content — privacy law), DEBUG only. The timer reads one number and compares it;
-/// it allocates nothing of consequence, so the watchdog cannot itself perturb the footprint it measures. It
-/// is a developer measurement aid surfaced read-only in Settings > Developer, with a Reset button.
+/// NUMBERS ONLY (never image content — privacy law), DEBUG only. A developer measurement aid surfaced
+/// read-only in Settings > Developer, with a Reset button. The whole file is `#if DEBUG`, so none of what
+/// follows ever shipped.
+///
+/// WHAT THIS DOC USED TO CLAIM, AND WHY THAT SENTENCE COST A DAY. It read: "The timer reads one number and
+/// compares it; it allocates nothing of consequence, so the watchdog cannot itself perturb the footprint it
+/// measures." Every clause about FOOTPRINT was true, and the sentence was still the reason nobody suspected
+/// this file. A tick does far more than read one number: every 4th tick (~2s, `breakdownWriteEveryNTicks`) it
+/// walks the ENTIRE VM map via `MemoryBreakdown.snapshot()` — one Mach trap per region, to the end of the
+/// address space, which in a camera + Metal + CoreImage app is hundreds to thousands — then encodes
+/// pretty-printed JSON and writes it synchronously. None of that perturbs the footprint. It taxed FEEL.
+///
+/// The channel was main-thread occupancy, NOT a re-render. This class is a plain `final class`: no
+/// `ObservableObject`, no `@Published`, no `objectWillChange`. It invalidates no SwiftUI view — every consumer
+/// reads it imperatively inside a `Text(...)`. There is no publish -> observe -> invalidate path to find, so
+/// hunting one is chasing a ghost. The sampler simply sat on the main runloop in `.common` mode, which includes
+/// `UITrackingRunLoopMode` — the mode main is in while a finger is down — and blocked head-of-line against an
+/// 8.3ms frame budget. It now ticks on a private serial `.utility` queue (see `start()`): it costs a background
+/// thread's time and none of the frame budget.
 final class MemoryWatchdog {
     /// The shared instance the Settings readout reads and the app root starts. Lazily created on first
     /// access (the app root touches it at launch); a single watchdog per process is correct — there is one
@@ -103,26 +123,46 @@ final class MemoryWatchdog {
     /// `breakdownWriteEveryNTicks`), not every tick, to keep the cost negligible.
     static let currentBreakdownFilename = "memory-current-breakdown.json"
 
-    /// How often the watchdog samples the footprint. Cheap (one Mach call + a compare), so 0.5s is plenty
-    /// fine-grained to catch a burst's peak without measurable cost.
+    /// How often the watchdog samples the footprint. NOT "cheap (one Mach call + a compare) ... without
+    /// measurable cost", as this line claimed for months. The bare footprint read is indeed one Mach trap, but
+    /// every 4th tick (`breakdownWriteEveryNTicks`, ~2s of wall clock) adds a whole-VM-map walk + JSON encode +
+    /// synchronous atomic write, and any new peak adds the same again. That is affordable only because the tick
+    /// no longer runs on main (see `start()`); on main it was a periodic frame-budget hit that landed hardest
+    /// during drags. 0.5s remains fine-grained enough to catch a burst's peak.
     private let sampleInterval: TimeInterval = 0.5
 
     /// How many top categories the at-peak and current breakdowns persist. ~8 is enough to capture the
     /// dominant image/GPU buckets plus a couple of trailing lines, while staying a tiny JSON.
     private let breakdownTopN = 8
 
-    /// Write the CURRENT breakdown every Nth tick rather than every tick — the VM walk is a few dozen Mach
-    /// round-trips, cheap but not free, and the current breakdown only needs to be roughly live (a stuck pile
-    /// after a burst sits there for as long as the app is foregrounded). At 0.5s/tick, every 4th tick is ~2s.
+    /// Write the CURRENT breakdown every Nth tick rather than every tick — the VM walk is one Mach trap PER VM
+    /// REGION until the address space ends (hundreds to thousands here, NOT the "few dozen Mach round-trips"
+    /// this line used to assert; that unverified number is what made a per-2s main-thread call look free), plus
+    /// a JSON encode and a synchronous atomic write. The current breakdown only needs to be roughly live — a
+    /// stuck pile after a burst sits there for as long as the app is foregrounded. At 0.5s/tick, every 4th
+    /// tick is ~2s.
     private let breakdownWriteEveryNTicks = 4
 
-    /// Tick counter for the periodic current-breakdown write. Touched only on the timer (main runloop).
+    /// Tick counter for the periodic current-breakdown write. Touched only on `queue` (the sampler's own serial
+    /// queue), which is single-threaded, so it needs no lock of its own.
     private var tickCount = 0
 
     private var tracker: MemoryPeakTracker
-    private var timer: Timer?
-    /// Serialises the tracker + the file write across the timer (main-runloop) and the Settings reset (main
-    /// thread). Both are main-thread today, but the lock keeps the peak honest if a reader is ever moved off.
+
+    /// The sampler's timer — GCD's own periodic primitive rather than a `Timer` on the main runloop. The
+    /// distinction IS this file's fix; `start()` carries the reasoning. Touched only in `start()`.
+    private var timer: DispatchSourceTimer?
+
+    /// The private serial queue the sampler ticks on, and the ONLY queue that writes either JSON file. Serial
+    /// is load-bearing twice over. It keeps the sampler off main (the fix). And it orders the sampler's write
+    /// against `reset()`'s write: `.atomic` prevents a TORN file but not last-writer-wins, and before the move
+    /// off main those two writers only avoided each other by both happening to be on main — the serialisation
+    /// was accidental, and moving the tick off main without this queue would have converted it into a race.
+    /// `.utility` because a diagnostic sampler must never contend with the camera or the render path for CPU.
+    private let queue = DispatchQueue(label: "app.myclick.memory-watchdog", qos: .utility)
+
+    /// Serialises the TRACKER across the sampler queue and the Settings reset / readout (main). This guards the
+    /// tracker ONLY — never the files. `queue` is what orders those.
     private let lock = NSLock()
 
     /// One persisted category line — a name and its resident MB. Numbers only (no image content). Shared by
@@ -164,14 +204,42 @@ final class MemoryWatchdog {
     }
 
     /// Start the lifetime sampler. Idempotent — a second call is a no-op (the app root may touch `shared`
-    /// more than once). Scheduled on the main runloop in common modes so it keeps firing during scrolling.
+    /// more than once).
+    ///
+    /// WHY A `DispatchSourceTimer` AND NOT A `Timer`. This was `Timer(timeInterval:repeats:)` +
+    /// `RunLoop.main.add(t, forMode: .common)`, and the `.common` was deliberate — "so it keeps firing during
+    /// scrolling". But `.common` includes `UITrackingRunLoopMode`, the mode the runloop is in WHILE A FINGER IS
+    /// DOWN, so the tick's VM walk + JSON encode + synchronous atomic write landed on main during exactly the
+    /// drags it was supposed to be an innocent bystander to.
+    ///
+    /// The obvious repair — drop `.common` — is WORSE than the bug. The sampler would fall silent during
+    /// tracking, which is when a memory burst peaks: it would break the instrument to save the frame. A GCD
+    /// timer on a private queue has no runloop mode at all, so it keeps firing during tracking AND stops
+    /// coalescing (a main-runloop `Timer` silently drops ticks whenever main is busy — it was missing the very
+    /// moments it exists to catch). Strictly better on both axes, and it is the framework's own periodic
+    /// primitive rather than a hand-rolled scheduler. The METRIC IS UNCHANGED: the Mach calls take
+    /// `mach_task_self_`, so they read the task and are identical from any thread. The VM walk was always a torn
+    /// read anyway — the camera queue, CoreImage and the video worker all allocate concurrently — so going
+    /// off-main adds one more mutator to an already-non-atomic read rather than breaking a guarantee.
+    ///
+    /// THE ONE ACCEPTED TRADE (founder-approved): an at-peak breakdown is now snapshotted a moment (sub-ms)
+    /// after the read that detected the peak, rather than in the same main-thread turn. The PEAK NUMBER — the
+    /// thing Jetsam actually scores — is unaffected; only the explanatory breakdown drifts by that sliver.
     func start() {
         guard timer == nil else { return }
-        // Persist the launch reading immediately so even a watchdog that is killed before its first tick has
-        // a value on disk.
+        // Persist the launch reading up front so even a watchdog killed before its first tick has a value on
+        // disk. This is now enqueued rather than written inline — it lands within milliseconds, and it is
+        // ordered ahead of the first tick because `queue` is serial. The window it opens is a Jetsam kill in
+        // those milliseconds, which would merely leave the PREVIOUS session's peak on disk un-refreshed (the
+        // tracker seeds from it either way); the inline version's cost was a whole VM walk + JSON + atomic
+        // write on main during `ViewfinderModel` init, i.e. on the launch path. Enqueued is the better trade.
         persistCurrentPeak()
-        let t = Timer(timeInterval: sampleInterval, repeats: true) { [weak self] _ in self?.sample() }
-        RunLoop.main.add(t, forMode: .common)
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        // Leeway lets the kernel align this wakeup with others it already has to make (battery). It shifts a
+        // tick by up to 100ms; it never DROPS one, which is the only property a peak-catcher needs.
+        t.schedule(deadline: .now() + sampleInterval, repeating: sampleInterval, leeway: .milliseconds(100))
+        t.setEventHandler { [weak self] in self?.sample() }
+        t.resume()
         timer = t
     }
 
@@ -213,15 +281,18 @@ final class MemoryWatchdog {
 
     /// Reset the tracked peak DOWN to the current footprint (the Settings "Reset" button) and rewrite the
     /// file, so a stale high-water mark is cleared and a fresh measurement starts from now.
+    ///
+    /// The tracker mutation stays SYNCHRONOUS on the caller (main) so the Settings readout reflects the reset
+    /// the instant the button is tapped; only the file write hops to `queue`, where it is ordered against the
+    /// sampler's write instead of racing it.
     func reset() {
         let current = MemoryProbe.physFootprintMB() ?? 0
         lock.lock()
         tracker.reset(to: current)
-        let peak = tracker.peakMB
         lock.unlock()
         // Capture the breakdown at the reset point so the peak file is never left with a stale breakdown that
         // outlives a peak the developer just cleared.
-        Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot())
+        persistCurrentPeak()
     }
 
     /// One sample: read the footprint, raise the peak if it grew, and persist only when it actually changed.
@@ -229,6 +300,10 @@ final class MemoryWatchdog {
     /// leaves the AT-PEAK breakdown readable on relaunch (wave-membreakdown). On every Nth tick the CURRENT
     /// breakdown is written to its own file, so a burst + delete that did NOT crash still leaves the stuck
     /// breakdown on disk.
+    ///
+    /// RUNS ON `queue`, never on main — that is the whole point of `start()`'s timer choice. Both writes below
+    /// are therefore already on the serialising queue and go out INLINE: no further hop is needed, and a
+    /// `queue.sync` from here would deadlock.
     private func sample() {
         guard let mb = MemoryProbe.physFootprintMB() else { return }
         lock.lock()
@@ -249,10 +324,20 @@ final class MemoryWatchdog {
         }
     }
 
-    /// Write the current peak to disk (used at start and on reset), with the breakdown captured now.
+    /// Write the current peak to disk (used at start and on reset), with the breakdown captured now. Hops to
+    /// `queue` so the write is ORDERED against the sampler's write rather than racing it, and so a caller on
+    /// main never pays for the VM walk it triggers.
+    ///
+    /// The tracker is re-read INSIDE the block, deliberately. Reading it on the caller and shipping the value
+    /// across the hop would make the queue's last-writer-wins a last-STALE-value-wins: a reset dispatched while
+    /// a tick was already mid-flight could land after that tick's higher peak and silently overwrite it. Reading
+    /// at write time on the serial queue makes the final file always the newest tracker state.
     private func persistCurrentPeak() {
-        lock.lock(); let peak = tracker.peakMB; lock.unlock()
-        Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot())
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let peak = self.tracker.peakMB; self.lock.unlock()
+            Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot())
+        }
     }
 
     /// The Documents URL the peak is persisted to. `nil` only if Documents is somehow unavailable.
@@ -275,10 +360,16 @@ final class MemoryWatchdog {
     /// Persist the peak atomically, with the at-peak VM-category breakdown alongside it. Loud on failure
     /// (print) — a silent write failure would lose the survives-a-kill property without warning. Numbers only
     /// (category names + MB; never image content).
+    ///
+    /// CALL ONLY FROM `queue`. `.atomic` stops a reader seeing a half-written file; it does NOT stop two
+    /// concurrent writers from resolving to whichever finished last. The serial queue is what makes the last
+    /// write the newest one.
     private static func writePersistedPeak(_ peakMB: Double, breakdown: MemoryBreakdown.Snapshot) {
         guard let url = fileURL() else { return }
+        // `Date().ISO8601Format()` rather than a fresh `ISO8601DateFormatter()` per write: same string, none of
+        // the per-write formatter allocation (the old shape built and threw away a formatter every 2 seconds).
         let record = Persisted(peakMB: (peakMB * 10).rounded() / 10,
-                               updatedAt: ISO8601DateFormatter().string(from: Date()),
+                               updatedAt: Date().ISO8601Format(),
                                totalResidentMB: (breakdown.totalMB * 10).rounded() / 10,
                                breakdown: persistedCategories(from: breakdown, topN: 8))
         do {
@@ -290,14 +381,16 @@ final class MemoryWatchdog {
         }
     }
 
-    /// Persist the CURRENT breakdown atomically to its companion file. Numbers only. Loud on failure.
+    /// Persist the CURRENT breakdown atomically to its companion file. Numbers only. Loud on failure. Call only
+    /// from `queue` — see `writePersistedPeak` on why `.atomic` is not serialisation.
     private static func writeCurrentBreakdown(footprintMB: Double,
                                               snapshot: MemoryBreakdown.Snapshot,
                                               topN: Int) {
         guard let url = currentBreakdownURL() else { return }
+        // `Date().ISO8601Format()` — same string, no per-write formatter allocation. See `writePersistedPeak`.
         let record = PersistedCurrent(footprintMB: (footprintMB * 10).rounded() / 10,
                                       totalResidentMB: (snapshot.totalMB * 10).rounded() / 10,
-                                      updatedAt: ISO8601DateFormatter().string(from: Date()),
+                                      updatedAt: Date().ISO8601Format(),
                                       breakdown: persistedCategories(from: snapshot, topN: topN))
         do {
             let encoder = JSONEncoder()
