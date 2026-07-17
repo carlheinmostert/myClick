@@ -1685,6 +1685,12 @@
               "text": "Stream at ONE column. Double-tap a photo to open it, then close it back to the one-column feed. Look at that photo: the little info capsule (Click name, a ticking seconds counter, timestamp) must NOT be stuck sitting on top of it. It is meant to show while you are scrolling and fade away once things come to rest - the bug was that after the open-and-close round-trip it never faded. PASS = a clean photo after the round-trip. FAIL = the capsule is parked there permanently. [AF9]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T39",
+              "text": "Open a photo full-screen (the big single-photo view). Along the bottom it now carries the SAME bar the film-strip view has: the Lens and Provenance labels on the left, the photo counter ('3 / 12') on the right. The counter must NOT be floating up in the top-right corner any more. THE ONE TO WATCH: open a LANDSCAPE photo while holding the phone in portrait. The picture ends well above the bottom of the screen - the bar must sit on the PHOTO's own bottom edge, tucked under the image, not floating far below it near the home indicator. [AF4]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1840,7 +1846,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "91cacdcf",
+      "tip": "64ff5211",
       "deviceBuild": null
     }
   ],
