@@ -42,7 +42,16 @@ final class GlazeTuning: ObservableObject {
     static let shared = GlazeTuning()
 
     /// How FUZZY — the Gaussian radius the band content recedes behind. The shipped value.
-    @Published var blur: CGFloat = 8
+    ///
+    /// 5.0, down from 8 (Carl, build 1897: "it's better, but it's still too illegible. I definitely can't see
+    /// any rain moving or movement on it, for sure, so a little bit less would be good"). MOTION is the first
+    /// thing a Gaussian destroys: the matrix rain is fine vertical streaks, and at radius 8 they smear into a
+    /// flat wash — you lose the fact that the panel is ALIVE, which is a large part of recognising it as a panel
+    /// at all. Blur, not `dim`, was what remained: a black wash at 0.10 barely darkens anything. Text legibility
+    /// is preserved as UNREADABLE because the pills set 10-12pt — a radius of ~4+ already destroys glyph
+    /// structure, while streak motion survives to roughly half that again. Carl's acceptance is the boundary
+    /// between those two facts: "recognise the panel but not read the content".
+    @Published var blur: CGFloat = 5
     /// How DARK — the black dim's opacity over the band. The shipped value.
     ///
     /// 0.10, down from 0.50 (Carl, build 1851: "It is too unreadable. I want the element to go out of the focus
