@@ -193,8 +193,9 @@ enum StreamZoomScale {
         let sign: CGFloat = raw >= 0 ? 1 : -1
         let magnitude = abs(raw)
         let boosted = magnitude * cumulativeGain
-        // Soft-cap the per-tick step; scaled by the gain so it is 0.32 at the 2.0 default (unchanged) and rises
-        // with a snappier slider setting rather than clipping the extra responsiveness away.
+        // Soft-cap the per-tick step, scaled by the gain so a snappier slider setting RAISES the cap rather than
+        // clipping the extra responsiveness away. (This read "0.32 at the 2.0 default (unchanged)" — the default
+        // moved to 4.0 on 2026-07-15, which makes the cap 0.64. The cap tracks `cumulativeGain`; don't restate it.)
         let maxDoublingsPerTick: CGFloat = 0.16 * cumulativeGain
         let curved = maxDoublingsPerTick * CGFloat(tanh(Double(boosted / maxDoublingsPerTick)))
         return pow(2, sign * curved)
@@ -207,8 +208,15 @@ enum StreamZoomScale {
     /// tick) and the cumulative `tunedCumulativePinchFactor`. Default 4.0 — Carl's on-glass pick (2026-07-15,
     /// tuned live from the earlier 2.0, which was still under-responsive). Live-tunable from Settings > Developer
     /// (the "Stream zoom gain" slider writes straight through `AppSettings.streamZoomGain`, which sets this on
-    /// every change), so the slider now moves the ACTUAL live feel with no rebuild AND tunes from this default;
-    /// unit tests pin their own gain explicitly so a device-tuned value can never skew them.
+    /// every change), so the slider now moves the ACTUAL live feel with no rebuild AND tunes from this default.
+    ///
+    /// MUTABLE SHARED STATE — this line used to claim "unit tests pin their own gain explicitly so a device-tuned
+    /// value can never skew them". That was never true, and it is a trap: this is a `static var`, the suite runs in
+    /// ONE process (`-parallel-testing-enabled NO`), so whatever a test leaves here bleeds into every test after it.
+    /// Only `StreamZoomLadderTests` pins the gain at all, and its setUp/tearDown restore a hard-coded 2.0 — the
+    /// PRE-2026-07-15 default, not this one — so it does not restore this value either. Every other test that drives
+    /// a pinch path just reads whatever is ambient. A test that depends on the feel must pin the gain itself; one
+    /// that does not should be written so the gain cannot change its outcome.
     static var cumulativeGain: CGFloat = 4.0
 
     /// Cumulative grid-pinch feel curve. Work in log space so spread and pinch are symmetric; the gain maps
