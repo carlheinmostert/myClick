@@ -1643,6 +1643,12 @@
               "text": "THE FOUNDATIONAL ONE - nothing else has ever tested this path, and no unit test can reach it. Stream at 2-across. HOLD THE PHONE NORMALLY, as if reading it - do NOT lay it flat on a table (a flat phone deliberately stops counting; that is a feature, not the bug you are testing). If your Auto-Lock is 30 seconds, set it to 2 minutes first - a sleeping screen correctly pauses the count and would fake a Fail. Pick a photo, keep it on screen, and just watch without scrolling for about half a minute. PASS = that photo's heart visibly fills and its spine mark warms from black toward red, purely from looking at it - starting within ~10 seconds and brimming at roughly half a minute. Meanwhile a photo that stayed off-screen the whole time is still black with an empty heart. FAIL = nothing moves at all after a full minute. ALSO REPORT: roughly how many seconds until the heart brimmed - our code comment claims 20s, the arithmetic says ~30s, and your number settles it. (A photo you dwelled on and then scrolled away KEEPS what it earned - ViewTime is cumulative and persisted. Only a never-on-screen photo stays black.) [AF42][AF74]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T32",
+              "text": "Open the Stream toolbar and tap Filter. The Level-2 menu is a GRID of round icon buttons, each with its word underneath. Top-LEFT cell: a round button labelled 'Clear', the same size and shape as its neighbours - NOT a centred text pill. Tap it: every active filter resets to unfiltered. In that same grid you should now find DIRECTION and CLICKS - both used to be their own buttons out on the main toolbar and have moved in here, so the bar stops sprawling. Drill each one: Direction lists In / Out / Both; Clicks lays its tiles out in the same grid with a back arrow in the first cell (it used to be a wrapping cloud of chips). [AF6][AF18][AF23][AF40][AF45]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1798,7 +1804,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "44fb97a4",
+      "tip": "777f34b2",
       "deviceBuild": null
     }
   ],
