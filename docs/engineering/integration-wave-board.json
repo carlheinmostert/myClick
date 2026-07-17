@@ -1569,8 +1569,8 @@
             {
               "id": "AF-T19",
               "text": "On build 1907, go Settings > Developer > Feel. The glaze has two sliders: Blur and Dim. Set them, then go back to the Light Table and open the toolbar over the STREAMS band to look. Adjust and repeat until it reads right - values persist across a force-quit, so you can live with a setting rather than stopwatch it. Starting point is Blur 5 / Dim 0.10 (build 1902's values). PASS = you find a pair where you can still tell there is a panel down there - its top edge, the shape of the pills, the rain moving behind them - but you cannot read a single word on it. Then give us the two numbers and we bake them in. Expect Dim to buy you almost nothing: the band's ground is already black (RGB 7,8,9), so dimming only kills the pills and the top edge - the very things that make it read as a panel. Blur is what kills the words. Your eye decides, not our reasoning. [AF69, dialled via AF80]",
-              "status": "Pending",
-              "notes": "BUILT and merged (965a005b), 2903 tests green, zero new failures. SIM rig - not on the phone. Launch: cd ios && xcodegen generate && xcodebuild build -project MyClick.xcodeproj -scheme MyClick -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath .derivedData CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- ; then simctl install booted + simctl launch booted camera.myclick.ios.dev -LightTableGlazeRepro. Wait ~20s to seed, flip 'pin on' to hold the glaze up without touching the toolbar, work BLUR (0-20) and DIM (0-1). The two readouts become GlazeTuning's shipped defaults. SCRIM UNVERIFIED BY TOUCH - closed by construction (sibling overlay hit-tests first + forceOn pin) but sim HID injection failed, so Carl's first slider drag is the real test."
+              "status": "Pass",
+              "notes": "Carl dialled it himself on build 1907 via Settings > Developer > Feel and picked Blur 2 / Dim 0 (from 5 / 0.10). Dim to ZERO - vindicates the finding that dim was near-pure downside; the band's ground is already RGB(7,8,9) so darkening only killed the pills and top edge. Blur alone carries the effect. Baking the two constants in as the new defaults."
             },
             {
               "id": "AF-T20",
@@ -1768,7 +1768,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "735b8381",
+      "tip": "3ec53453",
       "deviceBuild": null
     }
   ],
