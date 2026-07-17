@@ -1829,8 +1829,8 @@
             {
               "id": "AF-T31",
               "text": "THE FOUNDATIONAL ONE - nothing else has ever tested this path, and no unit test can reach it. Stream at 2-across. HOLD THE PHONE NORMALLY, as if reading it - do NOT lay it flat on a table (a flat phone deliberately stops counting; that is a feature, not the bug you are testing). If your Auto-Lock is 30 seconds, set it to 2 minutes first - a sleeping screen correctly pauses the count and would fake a Fail. Pick a photo, keep it on screen, and just watch without scrolling for about half a minute. PASS = that photo's heart visibly fills and its spine mark warms from black toward red, purely from looking at it - starting within ~10 seconds and brimming at roughly half a minute. Meanwhile a photo that stayed off-screen the whole time is still black with an empty heart. FAIL = nothing moves at all after a full minute. ALSO REPORT: roughly how many seconds until the heart brimmed - our code comment claims 20s, the arithmetic says ~30s, and your number settles it. (A photo you dwelled on and then scrolled away KEEPS what it earned - ViewTime is cumulative and persisted. Only a never-on-screen photo stays black.) [AF42][AF74]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: 'pass at least 30'. SETTLES THE DIAL DISPUTE - the ~30s arithmetic is CONFIRMED and StreamSettings.gridAttentionBoost's '~20s' comment is WRONG on device, not just on paper. The foundational dwell path (AF42 fix / AF74 gap) is device-proven for the first time: no unit test can reach it (refreshOnScreenAreaSharesFromLiveGrid early-returns without a live scroller; the only StreamGridScrolling conformer is the grid Coordinator). Feeds AF76's re-pin."
             },
             {
               "id": "AF-T32",
@@ -2090,7 +2090,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3e4b8da5",
+      "tip": "d2e50ef1",
       "deviceBuild": null
     }
   ],
