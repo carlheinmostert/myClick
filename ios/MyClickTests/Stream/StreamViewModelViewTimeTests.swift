@@ -801,6 +801,54 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertFalse(readout.contains("h"), "never a duration like 1h — that grouping no longer exists")
     }
 
+    // MARK: AF66 — the readout is the RENDERER's row count at every rest stop (the test above only pins its shape)
+
+    /// THE STOP SWEEP. `endPinch` snaps every release to a whole column count k (`nearestWholeColumnScale`), and
+    /// `settleZoom` → `settleZoomNoSnap` → `flash(zoomReadout(...))` is the ONLY path that ever prints "N across"
+    /// — so the pill is only ever read AT REST, on a settled k-across grid, and it must say k. It did not: the
+    /// `rungPosition(forColumns:)` → scale → `rungPosition(forScale:)` round-trip lands `continuousColumns` a hair
+    /// UNDER the integer (1.9999999999999998 at a 2-across rest), the old floor-based `renderedColumns` dropped to
+    /// k-1, and its `guard floorCols >= 3` handed that raw floor out at exactly the k=2 / k=3 stops.
+    ///
+    /// This is a UNIT gate, deliberately, because a device check cannot be one: the bug is WIDTH-DEPENDENT and a
+    /// 382pt feed (iPhone 16/17 Pro — the dev rig) is clean at every stop, so no amount of pinching on that phone
+    /// can show it. Of the four widths swept, 370 / 373 / 410 each carry stops that read wrong before the repoint.
+    func test_zoomReadout_isTheRenderedRowCount_atEveryWholeColumnStop_atEveryWidth() async throws {
+        let click = UUID()
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        var stopsChecked = 0
+        for device in [390, 393, 402, 430] as [CGFloat] {
+            let w = device - StreamView.contentHPadding * 2
+            for k in 2...8 {
+                // Reachable stops only. Past the zoom-out limit `rungPosition(forColumns:)` clamps the cell at
+                // `minCell` and k is not a stop at all. Derived from that clamp, never from the code under test.
+                let ideal = (w + StreamLayoutEstimate.cellSpacing) / CGFloat(k) - StreamLayoutEstimate.cellSpacing
+                guard ideal >= StreamLayoutEstimate.minCell else { continue }
+                stopsChecked += 1
+
+                // Park the model exactly where a release lands — the settle-snap target, reached through the SAME
+                // position → scale → position round-trip `endPinch` → `settleZoom` takes. That round-trip IS the
+                // float error, so a test that set the rung position directly would not reproduce the bug.
+                vm.setScaleForSimRungPosition(StreamLayoutEstimate.rungPosition(forColumns: k, feedWidth: w))
+
+                XCTAssertFalse(vm.isFeedLevel, "\(device)pt: the \(k)-across stop is a grid stop, not the Feed floor")
+                XCTAssertEqual(StreamLayoutEstimate.itemsPerRow(feedWidth: w, rungPosition: vm.visibleRungPosition), k,
+                               "\(device)pt: the snapped \(k)-across stop flows exactly \(k) photos per row")
+                XCTAssertEqual(vm.renderedColumns(feedWidth: w), k,
+                               "\(device)pt: the readout's count IS the rendered row count at the \(k)-across stop")
+                XCTAssertEqual(vm.zoomReadout(feedWidth: w), "\(k) across",
+                               "\(device)pt: the pill reads out the \(k) photos actually across the row")
+            }
+        }
+        XCTAssertEqual(stopsChecked, 24,
+                       "2...7 across is reachable at each of the 4 swept widths — 24 stops. A retune of the size "
+                       + "ramp moves this count; it must never reach 0, which would make the sweep vacuous.")
+    }
+
     // MARK: Continuous zoom — NO SNAP on release (Carl 2026-06-30 — the photos stay the size your fingers left)
 
     func test_settleZoomNoSnap_leavesScaleExactlyWhereThePinchLeftIt() async throws {

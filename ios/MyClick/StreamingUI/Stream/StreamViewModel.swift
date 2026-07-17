@@ -2363,17 +2363,31 @@ final class StreamViewModel: ObservableObject {
     }
 
     /// The column count the zoom readout reports (#607 — the readout must describe the rendered grid, not a
-    /// formula the renderer doesn't use). It models the PRE-X59 layout: `max(3, round(continuousColumns))` for the
-    /// old justified square zone, the floor for the old <=2-column masonry. Both of those blocks are GONE — X59
-    /// replaced them with one flow-in that wraps at `StreamLayoutEstimate.itemsPerRow`, so this no longer reads the
-    /// renderer's own rule and can disagree with it mid-pinch (`itemsPerRow` deliberately exceeds `columns()`
-    /// between whole-column stops — see `test_itemsPerRow_exceedsColumns_midPinch`). Left as-is rather than
-    /// repointed at `itemsPerRow`: that changes what the pill reads out and wants a device check first.
+    /// formula the renderer doesn't use). Reads the flow-in layout's OWN wrap rule, so the pill cannot report a
+    /// number the rows don't show. This is AF59's rule ("anything that partitions the RENDERED ROWS must read
+    /// `itemsPerRow`, not `columns`") applied to the readout — the last reader that was still violating it.
+    ///
+    /// AF66 — WHY IT WAS REPOINTED (the note that stood here was wrong, and its wrongness is why the bug
+    /// survived). It modelled the PRE-X59 layout: `max(3, round(continuousColumns))` for the old justified square
+    /// zone, the raw floor for the old <=2-column masonry. X59 deleted both blocks for one flow-in that wraps at
+    /// `itemsPerRow`, and the note then framed the leftover divergence as MID-PINCH-ONLY — i.e. as invisible, and
+    /// so not worth repointing. It was neither. The mid-pinch overshoot is never DISPLAYED: `endPinch` snaps to a
+    /// whole column before it settles, and `settleZoom` → `settleZoomNoSnap` → `flash(zoomReadout(...))` is the
+    /// only path that ever prints "N across" (there is no mid-pinch flash, by design). The readout was wrong AT
+    /// REST, on a settled whole-column grid — the one state it is actually read in.
+    ///
+    /// The at-rest bug was a float-floor error. `rungPosition(forColumns:)` → scale → `rungPosition(forScale:)`
+    /// round-trips a whole-column stop a hair BELOW the integer (`continuousColumns` == 1.9999999999999998 at a
+    /// 2-across rest), so `floor` dropped to k-1 — and the old `guard floorCols >= 3 else { return floorCols }`
+    /// handed that raw floor straight out for exactly the k=2 / k=3 stops. k>=4 was accidentally rescued by the
+    /// `round()` in the other branch, which is how it hid. It was WIDTH-DEPENDENT, which is how it survived a
+    /// device check: a 373pt feed (iPhone 15/16) read "2" at its 3-across stop and a 370pt feed (iPhone 14) read
+    /// "1" at its 2-across stop, while a 382pt feed (iPhone 16/17 Pro — the dev rig) is clean at EVERY stop.
+    /// `itemsPerRow` is robust where `columns` is a knife edge: its `ceil((feedWidth - 0.5) / pitch)` sits ~1.5%
+    /// below k at a stop, so it absorbs the very error the `floor` tripped on. Pinned by the stop sweep in
+    /// `StreamViewModelViewTimeTests` — readout == itemsPerRow == the snapped k, at every stop, at four widths.
     func renderedColumns(feedWidth: CGFloat) -> Int {
-        let floorCols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
-        guard floorCols >= 3 else { return floorCols }
-        let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
-        return max(3, Int(c.rounded()))
+        StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: visibleRungPosition)
     }
 
     /// Step one rung along the ladder (the pill's +/- and the cluster overflow tap). Inward = finer (toward
