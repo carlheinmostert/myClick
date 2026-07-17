@@ -22,8 +22,13 @@ extension ApiClient: AccountProvisioningApi {}
 /// unit-tested with a test double instead of a live `SupabaseClient`. `ApiClient` already
 /// implements `createClick`, so the conformance adds nothing to its behaviour.
 protocol ClickProvisioningApi {
+    /// `purposes` is the Click's IMMUTABLE purpose set (migration 0078 / slice 812) — written once at
+    /// creation, never mutable afterwards. Spelled out in the requirement because Swift protocols
+    /// cannot carry default argument values; `ApiClient`'s concrete method defaults it to empty.
     @discardableResult
-    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID
+    func createClick(
+        nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+    ) async throws -> UUID
     /// Set the creator's OWN member name in a Click as base64 ciphertext (sealed under the Click
     /// group key, migration 0027). Called right after group-key v1 is distributed to self, so the
     /// creator is a visible co-member in the member list. `ApiClient` implements it; a test double
@@ -472,8 +477,14 @@ actor AccountProvisioner {
         // Mint the Click AND establish its group-key v1 held by self — the shared create+distribute
         // step (used identically by the user-initiated CreateClickView path, so the two can never
         // drift and leave a Click crypto-inert).
+        // A family Click declares NO purposes, and never can (consent-purposes-spec §5.4: family Clicks
+        // are auto-created, never go through the creation purposes flow, and are simply not in scope).
+        // Passed EXPLICITLY rather than leaning on the parameter default, so the invariant is visible
+        // at the one call site that mints a family Click. Because the purpose set is immutable and
+        // create_click is its only writer, an empty set here is permanent — a family Click can never
+        // acquire an export purpose.
         let clickID = try await createClickEstablishingGroupKey(
-            name: Self.firstClickName, category: .family, accountID: accountID)
+            name: Self.firstClickName, category: .family, accountID: accountID, purposes: [])
 
         // Persist the home-Click id only AFTER create+distribute succeeded — this is the
         // self-enrolment target AND the first-Click idempotency stamp (the v1 bridge). It is NOT the
@@ -515,11 +526,18 @@ actor AccountProvisioner {
     ///   - name: the Click's display name (the family name, or a CreateClickView starter name).
     ///   - category: the Click category (`.family` for onboarding; `.school`/`.peer` from the picker).
     ///   - accountID: the signed-in account's id — the sole initial member and the group-key wrap target.
+    ///   - purposes: the Click's IMMUTABLE purpose set (migration 0078 / consent-purposes-spec §5.3),
+    ///     written once by `create_click` inside the create transaction. This call is the ONLY moment a
+    ///     Click can ever acquire a purpose — there is no mutate path, by design. Defaults to EMPTY,
+    ///     which is correct for every caller today: the family auto-create must NEVER declare purposes
+    ///     (§5.4 — family Clicks are out of scope for the purposes flow entirely), and the user-facing
+    ///     purposes screen is a later slice (#817).
     /// - Returns: the new Click's id.
     /// - Throws: any error from `create_click`, group-key distribution, or `ownIdentityPublicKey()`.
     @discardableResult
     func createClickEstablishingGroupKey(
-        name: String, category: ClickCategory, accountID: UUID) async throws -> UUID {
+        name: String, category: ClickCategory, accountID: UUID,
+        purposes: [ClickPurpose] = []) async throws -> UUID {
         // 0. Mint the group key FIRST so the name can be sealed under it before create_click. The
         //    Click name is E2EE at rest under the Click's group key (migration 0023) — the server
         //    never sees a readable name. Minting here (rather than inside createAndDistribute) lets
@@ -531,9 +549,12 @@ actor AccountProvisioner {
         let nameCiphertext = try crypto.sealClickName(name, underGroupKey: groupKey)
 
         // 2. Mint the Click with the name CIPHERTEXT. The RPC also mints our admin membership +
-        //    group_key_version 1; it stores only ciphertext for the name.
+        //    group_key_version 1, and writes the IMMUTABLE purpose set (migration 0078) in the SAME
+        //    transaction; it stores only ciphertext for the name. Purposes are opaque, server-blind
+        //    enum tokens — the server never sees a readable purpose name.
         let clickID = try await clickApi.createClick(
-            nameCiphertextBase64: nameCiphertext.base64EncodedString(), category: category)
+            nameCiphertextBase64: nameCiphertext.base64EncodedString(), category: category,
+            purposes: purposes)
 
         // 3. Distribute that SAME group key (v1) to the sole initial member — self — wrapped under
         //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted). The key

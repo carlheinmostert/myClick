@@ -179,6 +179,7 @@ struct SignInView: View {
             #if MYCLICK_DEVELOPER
             clickReadyRow
             #endif
+            rosterBackfillRow
 
             Button(role: .destructive) {
                 Task { await signOut() }
@@ -226,6 +227,24 @@ struct SignInView: View {
             }
         case .failed(let message):
             LabeledContent("Encryption") {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    /// The local-roster → family-Click reconciliation status (item 7). SILENT on the happy path: a
+    /// clean run (including "nothing to migrate") says nothing, because there is nothing the user needs
+    /// to act on. It speaks only when people are stranded on this phone and did NOT reach the Click —
+    /// which is the state that used to be completely invisible, because the importer's summary was
+    /// discarded at the call site (`_ = await importer.run(...)`). Fail-loud in red, matching the
+    /// encryption row's precedent, and honest about the limit: the camera still recognises them HERE,
+    /// they are just not backed up to the Click yet.
+    @ViewBuilder private var rosterBackfillRow: some View {
+        if let message = session.rosterBackfill.userFacingMessage {
+            LabeledContent("Your people") {
                 Text(message)
                     .font(.footnote)
                     .foregroundStyle(.red)

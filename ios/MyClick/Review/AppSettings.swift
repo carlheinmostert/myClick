@@ -236,12 +236,23 @@ final class AppSettings: ObservableObject {
     let cardOpacity: Double = AppSettings.cardOpacityDefault
 
     #if MYCLICK_DEVELOPER
+    /// The DEV-ONLY seed for the match cut-off — a fail-closed STOPGAP of 0.50, raised from the shipped
+    /// 0.40 after the IMG_3260 incident where a stranger child scored cosine 0.456 (over the 0.40 cut) and
+    /// was wrongly kept as recognised. A developer build with no persisted `matchThresholdOverride` starts
+    /// here, so the LIVE recognition operating point runs stricter by default while tuning continues. This
+    /// is NOT a calibrated number and must not be read as one: the canonical, bench-calibrated cut-off
+    /// remains `Matcher.defaultThreshold` (0.40) — which release builds still use unchanged — and the
+    /// principled, MEASURED replacement is a separate later task. This constant only moves the DEV seed,
+    /// never the production guarantee; it is compiled out of release via MYCLICK_DEVELOPER.
+    static let matchThresholdDevDefault: Double = 0.5
+
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
-    /// so it survives relaunch; defaults to `Matcher.defaultThreshold` (the calibrated 0.40 constant).
+    /// so it survives relaunch; an unset key seeds `matchThresholdDevDefault` (the 0.50 fail-closed dev
+    /// stopgap), NOT the 0.40 constant, so a fresh developer build runs stricter by default.
     /// PRODUCTION NEVER READS THIS — the whole property is compiled out of release via MYCLICK_DEVELOPER,
-    /// so the public build always uses the 0.40 constant. Sourced into the pipeline via
-    /// `effectiveMatchThreshold` at camera-open / next-capture construction (not per-frame live).
+    /// so the public build always uses the `Matcher.defaultThreshold` (0.40) constant. Sourced into the
+    /// pipeline via `effectiveMatchThreshold` at camera-open / next-capture construction (not per-frame live).
     @Published var matchThresholdOverride: Double {
         didSet { defaults.set(matchThresholdOverride, forKey: Self.matchThresholdOverrideKey) }
     }
@@ -396,10 +407,11 @@ final class AppSettings: ObservableObject {
         // cardOpacity is pinned to its designed default (a fixed `let`); the user-facing Appearance
         // control was removed, so there is no stored value to seed or clamp here.
         #if MYCLICK_DEVELOPER
-        // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
-        // which would be a nonsense threshold), so seed explicitly from the constant on first run.
+        // Absent key -> seed the 0.50 fail-closed dev stopgap (`matchThresholdDevDefault`), NOT the 0.40
+        // constant: a fresh developer build runs stricter by default after the IMG_3260 false-accept.
+        // (UserDefaults.double also returns 0.0 for a missing key — a nonsense threshold — so seed explicitly.)
         if defaults.object(forKey: Self.matchThresholdOverrideKey) == nil {
-            self.matchThresholdOverride = Matcher.defaultThreshold
+            self.matchThresholdOverride = Self.matchThresholdDevDefault
         } else {
             self.matchThresholdOverride = defaults.double(forKey: Self.matchThresholdOverrideKey)
         }
@@ -810,10 +822,11 @@ final class AppSettings: ObservableObject {
     #if MYCLICK_DEVELOPER
     /// Construction-time reader for call sites that build the recognition pipeline before an `AppSettings`
     /// instance is in hand (the app root creates the `ViewfinderModel` `@StateObject` alongside settings).
-    /// Reads the persisted override straight from `UserDefaults.standard`, falling back to the calibrated
-    /// default when unset. Dev-only — release builds never compile this and use the constant unchanged.
+    /// Reads the persisted override straight from `UserDefaults.standard`, falling back to the 0.50
+    /// fail-closed dev stopgap (`matchThresholdDevDefault`) when unset. Dev-only — release builds never
+    /// compile this and use the `Matcher.defaultThreshold` (0.40) constant unchanged.
     static func storedEffectiveMatchThreshold(defaults: UserDefaults = .standard) -> Double {
-        if defaults.object(forKey: matchThresholdOverrideKey) == nil { return Matcher.defaultThreshold }
+        if defaults.object(forKey: matchThresholdOverrideKey) == nil { return matchThresholdDevDefault }
         return defaults.double(forKey: matchThresholdOverrideKey)
     }
 

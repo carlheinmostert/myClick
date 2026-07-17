@@ -181,8 +181,9 @@ private final class LightTableReproModel: ObservableObject {
             // Frame 1 — one centred blurred detected stranger (the detected-toggle path under a centre tap).
             let side = min(w, h) * 0.4
             let faceRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
-            let faces = [FaceRecord(rect: faceRect, isMatch: false, isHidden: true,
-                                    source: "detected", shape: "rect")]
+            let faces = [FaceRecord(rect: faceRect, isMatch: true, isHidden: true,   // TEMPSIM AI4 verify
+                                    source: "detected", shape: "rect",
+                                    name: "Mary Anne", similarity: 0.46)]            // TEMPSIM AI4 verify
             let render1 = obscurer.obscure(original, blurring: [faceRect]) ?? original
             _ = try store.putUndecided(original: original, render: render1, faces: faces, clickRefs: clickRefs)
 

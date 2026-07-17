@@ -38,6 +38,12 @@ struct PersonDetailView: View {
     /// field's focus + dashed-underline width now live inside that shared component, not here.
     @State private var editedName: String
 
+    /// #813 — the SURNAME edit buffer bound into the app-bar's second `InlineNameField`; `commitSurname`
+    /// reads it (migration 0079). Empty string is the ordinary resting state — the surname is OPTIONAL and
+    /// is normalised to `nil` at the `EnrolledPerson` boundary, so "no surname" is stored as an absent
+    /// value rather than a blank one.
+    @State private var editedSurname: String
+
     /// The inline-editable name of the SELECTED variant look (item 53: a named look is renamed in place,
     /// no blank form, no Save button). Empty/unused for the bare base set, which carries no name. Seeded
     /// from the selection and committed when its field loses focus, via `RosterStore.renameVariant`. The
@@ -92,6 +98,9 @@ struct PersonDetailView: View {
         self.onChange = onChange
         self.enrolmentWriter = enrolmentWriter
         _editedName = State(initialValue: person.name)
+        // #813 — seed the surname buffer from the family record; `nil` (no surname captured) shows the
+        // field's "Surname" placeholder rather than a blank form.
+        _editedSurname = State(initialValue: person.surname ?? "")
     }
 
     /// A trimmed name that collides with a *different* person (case-insensitive). The person's own
@@ -271,16 +280,40 @@ struct PersonDetailView: View {
                 // and commit-on-blur/return; the commit LOGIC stays here in `commitName` (roster.rename +
                 // backend syncDisplayName), which reads the `editedName` buffer exactly as before. The
                 // name-clash caption keeps its own wording + red styling in the caption slot.
-                InlineNameField(text: $editedName,
-                                onCommit: { _ in commitName() },
-                                placeholder: "Name",
-                                font: .headline,
-                                alignment: .center,
-                                spacing: 2) {
-                    if nameClashes {
-                        Text("Another person already uses that name")
-                            .font(.caption2).foregroundStyle(.red)
+                // #813 — the STRUCTURED name (migration 0079): first name + SURNAME, each its own inline
+                // field with its own dashed underline, side by side in the app bar. THIS IS THE FAMILY
+                // RECORD, and the spec is explicit that the surname is filled here: a school Click that
+                // finds a missing surname prompts the GUARDIAN, who fills it on the family record — the
+                // school never captures it, it inherits it. Because every inheriting Click reads this one
+                // person row, committing here IS the propagation.
+                //
+                // Two `InlineNameField`s rather than one field plus a body row: each self-measures its own
+                // dash width internally (its `.onPreferenceChange` is scoped to its own subtree), so they
+                // cannot fight over `InlineNameWidthKey`, and the surname keeps the house affordance —
+                // dashed underline, no Save button, commit on blur.
+                HStack(alignment: .top, spacing: 6) {
+                    InlineNameField(text: $editedName,
+                                    onCommit: { _ in commitName() },
+                                    placeholder: "Name",
+                                    font: .headline,
+                                    alignment: .center,
+                                    spacing: 2) {
+                        if nameClashes {
+                            Text("Another person already uses that name")
+                                .font(.caption2).foregroundStyle(.red)
+                        }
                     }
+                    // Optional by design — a blank surname is a complete capture, so there is no clash
+                    // caption, no validation, and nothing gates on it. It becomes required only where it is
+                    // earned: when this person enters a verification-required school Click (a later slice).
+                    // No caption slot here, so this resolves to the no-caption convenience init, whose
+                    // `onCommit` is the LAST parameter (trailing-closure form) — unlike the memberwise
+                    // init used by the captioned field above, where it comes second.
+                    InlineNameField(text: $editedSurname,
+                                    placeholder: "Surname",
+                                    font: .headline,
+                                    alignment: .center,
+                                    spacing: 2) { _ in commitSurname() }
                 }
             }
         }
@@ -551,8 +584,58 @@ struct PersonDetailView: View {
         // account means no Click roster to recover the content key from, so the sync is skipped
         // (the rename is still preserved locally and retries on the next save once signed in).
         let personID = person.id
+        // #813 — carry the SURNAME alongside the renamed first name so the structured pair on the FAMILY
+        // record stays whole. This is the propagation seam: the edit lands on the one person row every
+        // inheriting Click reads, so a school Click sees it on its next read with nothing to sync.
+        let personSurname = person.surname
         guard let accountID = session.accountID else { return }
-        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed, accountID: accountID) }
+        Task {
+            await enrolmentWriter.syncDisplayName(personID: personID,
+                                                  displayName: trimmed,
+                                                  accountID: accountID,
+                                                  surname: personSurname)
+        }
+    }
+
+    /// #813 — persist the edited SURNAME on the FAMILY RECORD (migration 0079), then propagate it.
+    ///
+    /// This is the surface the guardian-binding spec names: a verification-required school Click that finds
+    /// a missing surname prompts the GUARDIAN, who fills it HERE, on the family record — the school never
+    /// captures it. Because there is exactly one person row and every inheriting Click reads it through its
+    /// own group wrap, committing here IS the propagation; nothing fans out and nothing can drift.
+    ///
+    /// Unlike `commitName` there is NO clash check and NO non-empty guard: a surname is OPTIONAL (two
+    /// cousins legitimately share one, and a person may have none), so the only normalisation is trimming.
+    /// A cleared field is stored locally as `nil` — but note the server-side convention: `update_person`
+    /// reads a nil ciphertext as "leave unchanged", NOT "clear", so clearing a surname is not yet
+    /// expressible end-to-end (the same limitation the display name and age band already carry). An
+    /// unchanged value short-circuits so a blur without an edit costs no RPC.
+    private func commitSurname() {
+        let trimmed = editedSurname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalised: String? = trimmed.isEmpty ? nil : trimmed
+        guard normalised != person.surname else {
+            editedSurname = person.surname ?? ""   // revert an unchanged / whitespace-only edit
+            return
+        }
+        person.surname = normalised
+        // Route through the SHARED `RosterAuthority` (as the rename does) so the owned store is updated AND
+        // `roster.people` is re-published — otherwise a surname edited mid-session would not reach the
+        // surfaces that bind the authority until a relaunch re-seeded them from disk.
+        try? roster.upsert(person)
+        editedSurname = normalised ?? ""
+        onChange()
+        // Seal + send under the person's existing content key. Fail-soft + logged inside `syncDisplayName`;
+        // the local edit is already preserved and the next commit retries (the RPC is idempotent). No
+        // signed-in account means no Click roster to recover the content key from, so the sync is skipped.
+        let personID = person.id
+        let personName = person.name
+        guard let accountID = session.accountID else { return }
+        Task {
+            await enrolmentWriter.syncDisplayName(personID: personID,
+                                                  displayName: personName,
+                                                  accountID: accountID,
+                                                  surname: normalised)
+        }
     }
 
     /// Re-sync this person's CURRENT biometric set to the backend after a look changed in this screen

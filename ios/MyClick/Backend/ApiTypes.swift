@@ -184,18 +184,41 @@ struct CreatePersonParams: Encodable, Sendable {
     /// (the age band is unset); a plaintext age-band enum is NEVER sent.
     var ageBandCiphertextBase64: String?
 
+    // MARK: #813 — structured name (migration 0079)
+    /// The person's FIRST NAME as BASE64 CIPHERTEXT — AES-256-GCM sealed under the SAME content key as
+    /// the display name and age band (migration 0079), so the audience is identical. `text` base64,
+    /// decoded in-SQL — never a raw bytea param (the double-encode trap). `nil` OMITS the key entirely
+    /// (the synthesized `Encodable` emits `encodeIfPresent` for optionals), so the RPC falls back to its
+    /// default and the row simply carries no structured name yet. A plaintext name is NEVER sent.
+    var firstNameCiphertextBase64: String?
+    /// The person's SURNAME as BASE64 CIPHERTEXT, sealed under the SAME content key (migration 0079).
+    /// `nil` is legitimate, not an error: a surname is OPTIONAL at family capture and required only where
+    /// it is earned — when a person enters a verification-required school Click (a later slice).
+    var surnameCiphertextBase64: String?
+
     enum CodingKeys: String, CodingKey {
         case id = "p_id"
         case displayNameCiphertextBase64 = "p_display_name_ciphertext"
         case isSelf = "p_is_self"
         case ageBandCiphertextBase64 = "p_age_band_ciphertext"
+        // #813
+        case firstNameCiphertextBase64 = "p_first_name_ciphertext"
+        case surnameCiphertextBase64 = "p_surname_ciphertext"
     }
 
-    init(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) {
+    init(id: UUID,
+         displayNameCiphertextBase64: String,
+         isSelf: Bool = false,
+         ageBandCiphertextBase64: String? = nil,
+         // #813 — trailing + defaulted, so every existing call site compiles unchanged.
+         firstNameCiphertextBase64: String? = nil,
+         surnameCiphertextBase64: String? = nil) {
         self.id = id
         self.displayNameCiphertextBase64 = displayNameCiphertextBase64
         self.isSelf = isSelf
         self.ageBandCiphertextBase64 = ageBandCiphertextBase64
+        self.firstNameCiphertextBase64 = firstNameCiphertextBase64
+        self.surnameCiphertextBase64 = surnameCiphertextBase64
     }
 }
 
@@ -256,6 +279,20 @@ struct EnrolPersonParams: Encodable, Sendable {
     /// The MobileFaceNet model version stamped on each stored template.
     var modelVersion: String
 
+    // MARK: #813 — structured name, captured HERE (migration 0079)
+    /// The person's FIRST NAME as BASE64 CIPHERTEXT, sealed under the SAME content key — and at the SAME
+    /// instant — as the templates, display name, and age band (`CryptoCore.sealEnrolment`), so the
+    /// audience is guaranteed identical. THIS RPC IS THE FAMILY CAPTURE POINT: the structured name is
+    /// born here and every Click the child later joins INHERITS this one person row.
+    ///
+    /// Defaulted to `nil` so the property stays trailing in the synthesized memberwise init and existing
+    /// construction sites compile unchanged. On the server a `nil` on a RESUME is coalesced, never
+    /// replaced — a biometrics-only re-sync can't wipe a captured surname.
+    var firstNameCiphertextBase64: String? = nil
+    /// The person's SURNAME as BASE64 CIPHERTEXT, sealed under the SAME content key (migration 0079).
+    /// `nil` is legitimate: the surname is OPTIONAL at family capture.
+    var surnameCiphertextBase64: String? = nil
+
     enum CodingKeys: String, CodingKey {
         case id = "p_person_id"
         case displayNameCiphertextBase64 = "p_display_name_ciphertext"
@@ -267,6 +304,9 @@ struct EnrolPersonParams: Encodable, Sendable {
         case vaultWrappedContentKeyBase64 = "p_vault_wrapped_content_key"
         case groupWrappedContentKeyBase64 = "p_group_wrapped_content_key"
         case modelVersion = "p_model_version"
+        // #813
+        case firstNameCiphertextBase64 = "p_first_name_ciphertext"
+        case surnameCiphertextBase64 = "p_surname_ciphertext"
     }
 }
 
@@ -279,10 +319,67 @@ struct CreateClickParams: Encodable, Sendable {
     /// per the bytea/base64 gotcha. A plaintext Click name is NEVER sent.
     var nameCiphertextBase64: String
     var category: ClickCategory
+    /// The Click's IMMUTABLE purpose set (migration 0078 / consent-purposes-spec §5.3) — declared at
+    /// creation and locked for the life of the Click; there is no mutate path, so a Click that ships
+    /// with an empty set can never gain one. EMPTY is allowed and is the norm today: the family
+    /// auto-create never declares purposes (§5.4), and the user-facing purposes screen is a later
+    /// slice (#817). The RPC also defaults `p_purposes` to `'{}'`, so an empty array and an omitted
+    /// argument mean the same thing. Defaulted here so the synthesized memberwise init keeps its
+    /// existing two-argument call shape.
+    var purposes: [ClickPurpose] = []
 
     enum CodingKeys: String, CodingKey {
         case nameCiphertextBase64 = "p_name_ciphertext"
         case category = "p_category"
+        case purposes = "p_purposes"
+    }
+}
+
+// MARK: - Click purpose set (migration 0078 / #780 slice 780-1, issue #812)
+//
+// One contiguous block, so the parallel Wave-1 slices editing this same file have a single region to
+// reconcile. The purposes UI (the creation screen + the About pills) is a LATER slice (#817); this is
+// the wire vocabulary + the read-back row only.
+
+/// `public.click_purpose_kind` (migration 0078) — the FIXED, organisation-agnostic vocabulary of
+/// publication purposes a Click may declare AT CREATION (consent-purposes-spec §5.1). myClick ships
+/// exactly this one vocabulary (never admin-authored), so a purpose means the same thing everywhere.
+///
+/// The four are **independent**, not a nested ladder. A *channel* (a newsletter, a website, a
+/// newspaper) is an example *inside* a purpose, never a purpose itself: the same newsletter is
+/// internal if it goes only to members and public if it is posted openly — so **reach** is the unit.
+///
+/// The dividing line that matters is ``groupStream`` (stays inside myClick's Stream, under our
+/// control) vs the three EXPORT purposes (``internalPublication`` / ``public`` / ``external``), each
+/// of which LEAVES as a file — the develop/export leak boundary.
+///
+/// Raw values mirror the Postgres enum tokens EXACTLY. They are opaque, server-blind ids: the server
+/// never stores or returns a readable purpose name, and human names resolve only on an entitled
+/// device.
+enum ClickPurpose: String, Codable, CaseIterable, Sendable {
+    /// Photos appear in the group's in-app Stream; members view them in the app. Stays inside myClick.
+    /// The one purpose that maps onto the `optin.distribute` opt-in rather than onto recognition.
+    case groupStream = "group_stream"
+    /// Class booklets, newsletters, printed photos — for inside the group. Leaves as a file.
+    case internalPublication = "internal_publication"
+    /// The group's public website and social accounts; anyone can see it. Leaves as a file. Public
+    /// disclosure of a child — always requires specific consent, never defaulted on.
+    /// Backticked because `public` is a Swift keyword; the raw value is the DB token.
+    case `public` = "public"
+    /// Handed to press, sponsors, or partners who republish it. Leaves as a file. Public disclosure —
+    /// always requires specific consent, never defaulted on.
+    case external = "external"
+}
+
+/// One row of `get_click_purposes` (migration 0078) — a single declared purpose. The RPC is
+/// `returns table (purpose public.click_purpose_kind)`, so the wire shape is the house table-RPC
+/// shape (`[{"purpose": "group_stream"}, …]`, mirroring ``ClickMemberRow``) rather than a bare scalar
+/// array. ``ApiClient/getClickPurposes(clickID:)`` flattens it to `[ClickPurpose]` for callers.
+struct ClickPurposeRow: Decodable, Sendable, Equatable {
+    let purpose: ClickPurpose
+
+    enum CodingKeys: String, CodingKey {
+        case purpose
     }
 }
 
@@ -421,8 +518,25 @@ struct SetMyDisplayNameParams: Encodable, Sendable {
     /// The account's display name as BASE64 CIPHERTEXT, sealed under the account vault key.
     var nameCiphertextBase64: String
 
+    // MARK: #813 — the ACCOUNT's structured name (migration 0079)
+    /// The account holder's FIRST NAME as BASE64 CIPHERTEXT, sealed under the SAME account VAULT key as
+    /// the display name (migration 0079). Defaulted `nil` so the property stays trailing in the
+    /// synthesized memberwise init and existing construction sites compile unchanged; a `nil` omits the
+    /// key, and the RPC's partial-update convention leaves the stored field untouched.
+    ///
+    /// NOTE the audience: the vault key is the SELF/cross-device view, so this is NOT readable by a Click
+    /// admin. The admin-visible member name is `membership.member_name_ciphertext` (group-key sealed,
+    /// migration 0027), which #813 deliberately leaves as a single blob — restructuring it belongs to the
+    /// school admin-match slices (#818/#819).
+    var firstNameCiphertextBase64: String? = nil
+    /// The account holder's SURNAME as BASE64 CIPHERTEXT, sealed under the SAME account vault key.
+    var surnameCiphertextBase64: String? = nil
+
     enum CodingKeys: String, CodingKey {
         case nameCiphertextBase64 = "p_name_ciphertext_b64"
+        // #813
+        case firstNameCiphertextBase64 = "p_first_name_ciphertext_b64"
+        case surnameCiphertextBase64 = "p_surname_ciphertext_b64"
     }
 }
 
@@ -781,6 +895,18 @@ struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
     let optinState: OptInState
     let iAdmin: Bool
 
+    // MARK: #813 — the family-captured structured name, seen from the guardian's side (migration 0079)
+    /// The person's FIRST NAME as BASE64 CIPHERTEXT (migration 0079), or `nil` if no structured name was
+    /// captured. This read is guardianship-gated (the caller's OWN people), so the caller holds the content
+    /// key and decrypts client-side. Decode-optional (see `MyPersonRow` for the rationale).
+    var firstNameCiphertextBase64: String? = nil
+    /// The person's SURNAME as BASE64 CIPHERTEXT (migration 0079), or `nil` — legitimately "no surname" or
+    /// "not captured yet"; disambiguate with `structuredNameNeedsBackfill`.
+    var surnameCiphertextBase64: String? = nil
+
+    /// Derived: no structured name captured yet (keys on the FIRST NAME — a missing surname is optional).
+    var structuredNameNeedsBackfill: Bool { firstNameCiphertextBase64 == nil }
+
     /// Composite — (person, Click) is unique in the result, so this is a stable per-row id.
     var id: String { "\(personID.uuidString):\(clickID.uuidString)" }
 
@@ -795,6 +921,9 @@ struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
         case clickCategory = "click_category"
         case optinState = "optin_state"
         case iAdmin = "i_admin"
+        // #813
+        case firstNameCiphertextBase64 = "first_name_ciphertext"
+        case surnameCiphertextBase64 = "surname_ciphertext"
     }
 }
 
@@ -824,6 +953,29 @@ struct MyPersonRow: Decodable, Sendable, Identifiable, Equatable {
     /// Derived: no age-band ciphertext yet → the client falls back to `ageBandLegacy` and backfills.
     let ageBandNeedsBackfill: Bool
 
+    // MARK: #813 — structured name (migration 0079)
+    /// The person's FIRST NAME as BASE64 CIPHERTEXT (sealed under their content key, migration 0079), or
+    /// `nil` for a row captured before 0079 (no structured name yet). The owner decrypts it on-device with
+    /// the content key recovered from their vault wrap; the server never returns a readable name.
+    ///
+    /// DECODE-OPTIONAL by construction: `String?` means the synthesized decoder uses `decodeIfPresent`, so
+    /// BOTH the pre-0079 response (column absent) and the post-0079 one decode without throwing. `var` with
+    /// a default also keeps the synthesized memberwise init's parameter defaulted, so existing fakes/tests
+    /// that build rows by member keep compiling — the same discipline `distribute` uses below.
+    var firstNameCiphertextBase64: String? = nil
+    /// The person's SURNAME as BASE64 CIPHERTEXT (migration 0079), or `nil`. NOTE: `nil` here is ambiguous
+    /// on its own — it means EITHER "captured, but this person has no surname" (legitimate; the surname is
+    /// optional until a verification-required Click earns it) OR "no structured name captured yet". Use
+    /// `structuredNameNeedsBackfill` to tell those apart; never treat a nil surname as an error.
+    var surnameCiphertextBase64: String? = nil
+
+    /// Derived client-side: this row has no structured name yet, so the owning client should seal a first
+    /// name (and optionally a surname) from its LOCAL roster and write them via `update_person`.
+    ///
+    /// Keys on the FIRST NAME only — deliberately mirroring the server's `structured_name_needs_backfill`.
+    /// A missing SURNAME must never trigger a backfill: it is legitimately optional at family capture.
+    var structuredNameNeedsBackfill: Bool { firstNameCiphertextBase64 == nil }
+
     var id: UUID { personID }
 
     enum CodingKeys: String, CodingKey {
@@ -834,6 +986,9 @@ struct MyPersonRow: Decodable, Sendable, Identifiable, Equatable {
         case ageBandLegacy = "age_band_legacy"
         case nameNeedsBackfill = "name_needs_backfill"
         case ageBandNeedsBackfill = "age_band_needs_backfill"
+        // #813
+        case firstNameCiphertextBase64 = "first_name_ciphertext"
+        case surnameCiphertextBase64 = "surname_ciphertext"
     }
 }
 
@@ -1063,16 +1218,40 @@ struct UpdatePersonParams: Encodable, Sendable {
     /// NEVER sent; this is also the lazy-migration backfill write for a legacy plaintext age band.
     var ageBandCiphertextBase64: String?
 
+    // MARK: #813 — structured name: the rename / edit / PROPAGATION / backfill write (migration 0079)
+    /// New FIRST NAME as BASE64 CIPHERTEXT (sealed under the person's content key, migration 0079).
+    /// `nil` leaves it unchanged (the RPC defaults the arg to null), so a caller renaming only the display
+    /// name never wipes a captured structured name.
+    var firstNameCiphertextBase64: String?
+    /// New SURNAME as BASE64 CIPHERTEXT (sealed under the person's content key, migration 0079). `nil`
+    /// leaves it unchanged.
+    ///
+    /// THIS IS THE PROPAGATION SEAM. A guardian filling or correcting a surname on the FAMILY record
+    /// writes it here; because there is exactly ONE person row and every inheriting Click reads THAT row
+    /// through its own `.group` wrap, the edit IS what every school / peer Click reads on its next read.
+    /// Nothing fans out and nothing can drift — the school never captures, it inherits.
+    var surnameCiphertextBase64: String?
+
     enum CodingKeys: String, CodingKey {
         case personID = "p_person_id"
         case displayNameCiphertextBase64 = "p_display_name_ciphertext"
         case ageBandCiphertextBase64 = "p_age_band_ciphertext"
+        // #813
+        case firstNameCiphertextBase64 = "p_first_name_ciphertext"
+        case surnameCiphertextBase64 = "p_surname_ciphertext"
     }
 
-    init(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) {
+    init(personID: UUID,
+         displayNameCiphertextBase64: String? = nil,
+         ageBandCiphertextBase64: String? = nil,
+         // #813 — trailing + defaulted, so every existing call site compiles unchanged.
+         firstNameCiphertextBase64: String? = nil,
+         surnameCiphertextBase64: String? = nil) {
         self.personID = personID
         self.displayNameCiphertextBase64 = displayNameCiphertextBase64
         self.ageBandCiphertextBase64 = ageBandCiphertextBase64
+        self.firstNameCiphertextBase64 = firstNameCiphertextBase64
+        self.surnameCiphertextBase64 = surnameCiphertextBase64
     }
 }
 
@@ -1991,6 +2170,25 @@ struct RecognisedPersonRow: Decodable, Sendable, Identifiable, Equatable {
     /// init's parameter so the existing fakes/tests keep compiling.
     var distribute: Bool = false
 
+    // MARK: #813 — the INHERITED structured name (migration 0079)
+    /// The person's FIRST NAME as BASE64 CIPHERTEXT (sealed under the person's content key, migration
+    /// 0079), or `nil` if no structured name was captured. A member decrypts it exactly as the display
+    /// name: recover the content key from `wrappedContentKeyBase64` with the held group key, then open it.
+    ///
+    /// THIS IS THE INHERITANCE SURFACE. The value is read straight off the ONE person row captured at the
+    /// FAMILY — this Click never captured a name of its own, and a surname the guardian fills or corrects
+    /// on the family record appears here on the very next read, with nothing to sync. Fails closed: a
+    /// `nil`/undecryptable name shows a neutral placeholder, never a leaked one.
+    var firstNameCiphertextBase64: String? = nil
+    /// The person's SURNAME as BASE64 CIPHERTEXT (migration 0079), inherited from the family capture, or
+    /// `nil` — legitimately "this person has no surname" or "not captured yet"; disambiguate with
+    /// `structuredNameNeedsBackfill`. Only the GUARDIAN can fill it, and only on the family record — an
+    /// admin seeing a missing surname prompts the guardian rather than capturing one here.
+    var surnameCiphertextBase64: String? = nil
+
+    /// Derived: no structured name captured yet (keys on the FIRST NAME — a missing surname is optional).
+    var structuredNameNeedsBackfill: Bool { firstNameCiphertextBase64 == nil }
+
     var id: UUID { personID }
 
     enum CodingKeys: String, CodingKey {
@@ -2001,14 +2199,21 @@ struct RecognisedPersonRow: Decodable, Sendable, Identifiable, Equatable {
         case wrappedContentKeyBase64 = "wrapped_content_key"
         case optedInAt = "opted_in_at"
         case distribute
+        // #813
+        case firstNameCiphertextBase64 = "first_name_ciphertext"
+        case surnameCiphertextBase64 = "surname_ciphertext"
     }
 }
 
 extension RecognisedPersonRow {
-    /// Custom wire decode. The 0028 columns decode strictly; the migration-0052 `distribute` column
-    /// decodes-OPTIONAL (default `false`) so BOTH the pre-migration response (column absent) and the
-    /// post-migration response decode without throwing. Lives in an extension so the struct keeps its
-    /// synthesized memberwise initializer (the rigs/tests construct rows by member).
+    /// Custom wire decode. The 0028 columns decode strictly; the migration-0052 `distribute` column and the
+    /// migration-0079 structured-name columns decode-OPTIONAL so BOTH the pre-migration response (columns
+    /// absent) and the post-migration response decode without throwing. Lives in an extension so the struct
+    /// keeps its synthesized memberwise initializer (the rigs/tests construct rows by member).
+    ///
+    /// A custom decoder MUST assign every stored property, including the ones carrying a default — the
+    /// default only backs the memberwise init, so #813's two columns need explicit lines here or they would
+    /// never be populated from the wire.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.personID = try c.decode(UUID.self, forKey: .personID)
@@ -2018,6 +2223,9 @@ extension RecognisedPersonRow {
         self.wrappedContentKeyBase64 = try c.decodeIfPresent(String.self, forKey: .wrappedContentKeyBase64)
         self.optedInAt = try c.decode(Date.self, forKey: .optedInAt)
         self.distribute = try c.decodeIfPresent(Bool.self, forKey: .distribute) ?? false
+        // #813 — the inherited structured name (0079); absent on a pre-0079 server, hence decodeIfPresent.
+        self.firstNameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .firstNameCiphertextBase64)
+        self.surnameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .surnameCiphertextBase64)
     }
 }
 
@@ -2090,3 +2298,272 @@ enum JSONValue: Codable, Sendable, Equatable {
         }
     }
 }
+
+// ============================================================================================
+// MARK: - Biometric identity verification (slice 797-1 / issue #814, migration 0080, ADR-0045)
+// ============================================================================================
+//
+// LOCALIZED BLOCK. Appended as one contiguous unit at the file tail so the parallel Wave-1
+// slices that also edit this file conflict at most on the tail, never inside each other's types.
+//
+// The wire contract for the METADATA-ONLY verification receipt. What is conspicuously ABSENT
+// here is the point of the feature: there is no image field, no sample field, no embedding
+// field, and no raw similarity field on ANY of these types. The comparison happens on the
+// admin's device against E2EE embeddings the server cannot decrypt; the fresh sample and its
+// embedding are zeroed on-device the moment the decision is taken; only the verdict and a
+// coarse confidence band ever cross the wire (ADR-0045).
+
+/// `public.biometric_verification_decision` (migration 0080) — the verdict of an on-device
+/// biometric identity verification. Two states only: we either vouch, or we do not. There is no
+/// "failed" and no "no match", because "we could not be sure enough" and "this is a different
+/// child" must read the same to everyone downstream — the product must never imply a certainty
+/// it does not have. Raw values mirror the Postgres enum exactly.
+///
+/// The device-side source of truth for this decision is `RecognitionKit.BiometricVerifier.Outcome`;
+/// the raw values are pinned to match (`BiometricVerifierTests.test_outcomeAndBucket_wireVocabularyIsStable`).
+enum BiometricVerificationDecision: String, Codable, Sendable {
+    /// The fresh sample cleared the (deliberately strict) verification bar against the enrolled
+    /// fingerprint. Surfaced as "matched to high confidence" — a strong confidence, not a proof.
+    case verified
+    /// The fail-closed state. Covers both "this is visibly someone else" and "we could not be
+    /// sure enough" — one state, on purpose (spec §5: a borderline result fails closed to
+    /// "not confirmed", never a false green).
+    case notConfirmed = "not_confirmed"
+}
+
+/// `public.biometric_confidence_bucket` (migration 0080) — the COARSE band, and the only shape
+/// of the similarity allowed to leave the device. The raw cosine is a biometric-derived scalar,
+/// so it stays local; a per-child fine-grained similarity is exactly the kind of quiet biometric
+/// accretion this product refuses to build. Mirrors `RecognitionKit.BiometricVerifier.ConfidenceBucket`.
+enum BiometricConfidenceBucket: String, Codable, Sendable {
+    /// Cleared the bar with a clear margin — the comfortable "matched to high confidence" case.
+    case high
+    /// Within a hair of the bar, either side. Verified + medium is a real but marginal clear;
+    /// not-confirmed + medium is the near-miss that failed closed.
+    case medium
+    /// Well below the bar — plainly not that person.
+    case low
+}
+
+/// Params for `record_biometric_verification` (migration 0080) — writes the receipt AFTER the
+/// device has already decided. The server is recording a fact, not deciding one: it holds no key
+/// and could not re-derive this comparison.
+///
+/// `verificationID` is CLIENT-SUPPLIED (the phone owns the id, as in 0013 / `create_person` /
+/// `enrol_person`), which is what makes a retry idempotent — a replay collides on the primary key
+/// and returns the same id instead of minting a second vouch.
+struct RecordBiometricVerificationParams: Encodable, Sendable {
+    /// The client-owned receipt id. Idempotent on a retry.
+    var verificationID: UUID
+    /// The BIOMETRIC IDENTITY verified. The key: verification is global per biometric, so this is
+    /// a person id and never a membership id — one vouch counts in every Click the person is in.
+    var personID: UUID
+    /// The Click the validator is acting under. Server-gated: the caller must be an admin of it
+    /// AND the person must be on its approved recognition roster.
+    var clickID: UUID
+    var decision: BiometricVerificationDecision
+    /// The COARSE band only. The raw cosine never leaves the device.
+    var confidenceBucket: BiometricConfidenceBucket
+
+    enum CodingKeys: String, CodingKey {
+        case verificationID = "p_verification_id"
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+        case decision = "p_decision"
+        case confidenceBucket = "p_confidence_bucket"
+    }
+}
+
+/// Params for `get_biometric_verification_status` (migration 0080).
+struct BiometricVerificationStatusParams: Encodable, Sendable {
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+    }
+}
+
+/// Params for `list_biometric_verifications` (migration 0080). The Click is the caller's
+/// ENTITLEMENT to read the detail, not a filter — the rows returned span every Click.
+struct ListBiometricVerificationsParams: Encodable, Sendable {
+    var personID: UUID
+    var clickID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+    }
+}
+
+/// `get_biometric_verification_status(p_person_id)` — the GLOBAL verified tick for one biometric,
+/// for the badge on a roster row. Readable by the person's guardian or any active member of a
+/// Click the person is opted into.
+///
+/// Deliberately carries NO validator identity. That is the spec's scoped-surfacing rule: the tick
+/// is global, but the "who vouched" detail is admin-only, so one Click's parents never quietly
+/// learn which OTHER school validated a child. For the detail, see `BiometricVerificationRow`.
+struct BiometricVerificationStatusRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// True once at least one 'verified' vouch exists, anywhere. A later not-confirmed does NOT
+    /// silently drop the tick — how multiple validations compose is an open item in the design
+    /// spec, so the RPC reports both this and `lastDecision` rather than pre-judging it.
+    let isVerified: Bool
+    /// When the most recent 'verified' vouch was made; `nil` if never verified.
+    let verifiedAt: Date?
+    /// The most recent decision of any kind — so a subsequent not-confirmed is visible.
+    let lastDecision: BiometricVerificationDecision?
+    let lastConfidenceBucket: BiometricConfidenceBucket?
+    /// How many vouches (of any decision) exist on this biometric.
+    let verificationCount: Int
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case isVerified = "is_verified"
+        case verifiedAt = "verified_at"
+        case lastDecision = "last_decision"
+        case lastConfidenceBucket = "last_confidence_bucket"
+        case verificationCount = "verification_count"
+    }
+}
+
+/// One vouch WITH the validator identity — `list_biometric_verifications`, for admins and the
+/// controller evidence view (#782).
+///
+/// `validatorAccountID` is an account id, not a name: the readable validator name and Click name
+/// are E2EE ciphertext elsewhere (0023 / 0027) and resolve CLIENT-side for a reader holding the
+/// group key. The server never holds a readable validator or school name.
+struct BiometricVerificationRow: Decodable, Sendable, Identifiable, Equatable {
+    let id: UUID
+    let personID: UUID
+    /// Who vouched. Resolve to a name client-side; never broadcast to plain members.
+    let validatorAccountID: UUID
+    /// The Click they vouched under — the "org" half of "validator name + org". `nil` if that
+    /// Click has since been deleted: the receipt outlives it (the vouch is global per biometric).
+    let validatedViaClickID: UUID?
+    let decision: BiometricVerificationDecision
+    let confidenceBucket: BiometricConfidenceBucket
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case personID = "person_id"
+        case validatorAccountID = "validator_account_id"
+        case validatedViaClickID = "validated_via_click_id"
+        case decision
+        case confidenceBucket = "confidence_bucket"
+        case createdAt = "created_at"
+    }
+}
+
+// ===========================================================================
+// MARK: - BEGIN Wave-1 #818 — school-admin verified-email read (guardian binding)
+//
+// Localized block (sibling slices #812/#813/#814 edit this same file — keep additions inside these
+// fences). Row types for `get_click_member_verified_emails` (migration 0081 / ADR-0046 / #818,
+// guardian-binding spec §5.2).
+//
+// HELD FOR FOUNDER SIGN-OFF. `verifiedEmail` is the ONLY plaintext PII anywhere in this layer — the
+// named, disclosed exception to "myClick stores no contact PII". It is read on demand from the auth
+// layer, scoped to a SCHOOL Click's admin, and PERSISTED NOWHERE: do not cache it, do not write it to
+// the local store, do not log it. Every NAME on these rows stays E2EE ciphertext, as everywhere else.
+// ===========================================================================
+
+/// One child a member guards who is APPROVED into the Click's recognition roster — an element of
+/// `MemberVerifiedEmailRow.guardedChildren` (the `guarded_children` jsonb array, migration 0081).
+///
+/// Bare (un-prefixed) field names: these are jsonb-object keys, not RPC parameters — the same
+/// convention the other nested jsonb element types follow.
+///
+/// The crypto is identical to `RecognisedPersonRow` (migration 0028): the child's name is sealed
+/// under the child's content key, and that content key is returned wrapped under the Click's group
+/// key. The admin holds the group key (they are an active member), so they unwrap the content key and
+/// open the name on-device. The server returns no readable name — only the email is plaintext.
+struct GuardedChildRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// The child's display name as BASE64 CIPHERTEXT (sealed under the child's content key, 0020), or
+    /// `nil` for an unconverted legacy row. Decrypt via `wrappedContentKeyBase64` + the held group key.
+    /// A `nil`/undecryptable name fails closed to a neutral placeholder — never a leaked name.
+    let displayNameCiphertextBase64: String?
+    /// Derived: the child's name has no ciphertext yet (a legacy plaintext row).
+    let nameNeedsBackfill: Bool
+    /// The Click group-key version the content key is wrapped under — the admin holds it. `nil` only
+    /// for a malformed partial opt-in (no `.group` wrap); the admin then fails closed.
+    let groupKeyVersionID: UUID?
+    /// The child's content key wrapped under that group-key version (the `.group` wrap the guardian
+    /// wrote at opt-in), base64. `nil` for a malformed partial opt-in.
+    let wrappedContentKeyBase64: String?
+    /// When the child was opted into this Click, as the raw ISO-8601 string Postgres serialises into
+    /// the `guarded_children` jsonb. Deliberately NOT a `Date`: this is a NESTED jsonb value, so it
+    /// would not go through the top-level date-aware decoding path, and a nested `Date` decode is a
+    /// known landmine here. The match UI (#819) formats it; nothing in this layer does date maths.
+    let optedInAtISO8601: String?
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case groupKeyVersionID = "group_key_version_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
+        case optedInAtISO8601 = "opted_in_at"
+    }
+}
+
+/// One row of `get_click_member_verified_emails(p_click_id)` (migration 0081) — a member of a SCHOOL
+/// Click, their VERIFIED account email, and the children they guard in that Click.
+///
+/// This is myClick's half of the guardian binding (spec §5.2): the school pairs its own record
+/// ("this email guards this child") with our verified fact ("this verified-email account controls
+/// this child's enrolment"). The match happens on the school's side; we supply the verified half and
+/// keep no roster. The read is refused unless the caller is an ADMIN of a SCHOOL Click.
+///
+/// `Identifiable` via `accountID` so a row drops straight into a `ForEach`.
+struct MemberVerifiedEmailRow: Decodable, Sendable, Identifiable, Equatable {
+    let accountID: UUID
+    /// The member's VERIFIED account email, read on demand from the auth layer — the named PII
+    /// exception (ADR-0046). `nil` when the account's email is NOT confirmed: the server returns only
+    /// verified addresses and excludes unverified ones, so `nil` means "nothing to match on here",
+    /// NOT "no email exists". The member is still listed. Show it, let the admin match it, and drop
+    /// it — never persist or log it.
+    let verifiedEmail: String?
+    /// The member's own display name as BASE64 CIPHERTEXT (sealed under the Click group key, 0027),
+    /// or `nil` if not set yet. The admin decrypts it on-device with the held group key.
+    let memberNameCiphertextBase64: String?
+    /// Monotonic stamp bumped on each `set_member_name` write — lets a reader prefer the newest
+    /// re-seal. `nil` until the member first sets a name.
+    let memberNameVersion: Int?
+    /// The children this member guards who are approved into this Click's roster. EMPTY (never `nil`)
+    /// when they guard no one here — the RPC coalesces to `[]`.
+    let guardedChildren: [GuardedChildRow]
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case verifiedEmail = "verified_email"
+        case memberNameCiphertextBase64 = "member_name_ciphertext"
+        case memberNameVersion = "member_name_version"
+        case guardedChildren = "guarded_children"
+    }
+}
+
+extension MemberVerifiedEmailRow {
+    /// Custom wire decode. `guarded_children` decodes-tolerant to `[]` (absent or null ⇒ empty), so a
+    /// member who guards nobody, and any pre-migration response shape, both decode without throwing.
+    /// Lives in an extension so the struct keeps its synthesized memberwise initializer (the
+    /// rigs/tests construct rows by member).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accountID = try c.decode(UUID.self, forKey: .accountID)
+        self.verifiedEmail = try c.decodeIfPresent(String.self, forKey: .verifiedEmail)
+        self.memberNameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .memberNameCiphertextBase64)
+        self.memberNameVersion = try c.decodeIfPresent(Int.self, forKey: .memberNameVersion)
+        self.guardedChildren = try c.decodeIfPresent([GuardedChildRow].self, forKey: .guardedChildren) ?? []
+    }
+}
+
+// MARK: - END Wave-1 #818
+// ===========================================================================

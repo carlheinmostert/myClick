@@ -26,6 +26,20 @@ implemented:
       tests:
       - ios/MyClickTests/Crypto/GroupKeyTests.swift
       - ios/MyClickTests/Crypto/KeyWrapTests.swift
+  - id: structured-name-content-key
+    statement: A person's first name and surname are sealed as two separate ciphertexts under that person's
+      existing content key, so recording a surname introduces no new key material and widens no audience.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Crypto/CryptoCore.swift
+      tests:
+      - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
+      - supabase/tests/0079_structured_person_name.test.sql
   - id: rotation-forward-only
     statement: Removing access rotates future Click key material but cannot retract already exported photos.
     load_bearing: true

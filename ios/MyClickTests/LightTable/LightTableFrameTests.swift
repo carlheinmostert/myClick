@@ -104,6 +104,54 @@ final class LightTableFrameTests: XCTestCase {
                        .zero)
     }
 
+    // MARK: - AI4 — match-score strength word + caption composition
+
+    // The band edges are load-bearing (they are what a parent reads), so pin every boundary EXACTLY: the word
+    // flips at 0.50 (likely -> strong) and at 0.62 (strong -> very strong), each an inclusive lower edge.
+    func test_recognitionStrength_wordBandBoundaries() {
+        XCTAssertEqual(RecognitionStrength.word(forCosine: 0.49), "likely")       // just below the first edge
+        XCTAssertEqual(RecognitionStrength.word(forCosine: 0.50), "strong")       // the edge itself -> strong
+        XCTAssertEqual(RecognitionStrength.word(forCosine: 0.61), "strong")       // just below the second edge
+        XCTAssertEqual(RecognitionStrength.word(forCosine: 0.62), "very strong")  // the edge itself -> very strong
+    }
+
+    // The extremes stay in the outer bands (a defensive check the ordering never inverts).
+    func test_recognitionStrength_wordExtremes() {
+        XCTAssertEqual(RecognitionStrength.word(forCosine: 0.0), "likely")
+        XCTAssertEqual(RecognitionStrength.word(forCosine: -0.3), "likely")       // a below-threshold cosine
+        XCTAssertEqual(RecognitionStrength.word(forCosine: 1.0), "very strong")
+    }
+
+    // The composed caption is "name (0.NN) · <word>" — the score to 2 dp, then the strength word. One band per
+    // example so the composer and the banding are checked together.
+    func test_recognitionMarkerCaption_composesScoreAndWord() {
+        XCTAssertEqual(RecognitionMarkerCaption.compose(name: "mary anne", score: 0.46),
+                       "mary anne (0.46) · likely")
+        XCTAssertEqual(RecognitionMarkerCaption.compose(name: "kai", score: 0.50),
+                       "kai (0.50) · strong")
+        XCTAssertEqual(RecognitionMarkerCaption.compose(name: "noa", score: 0.66),
+                       "noa (0.66) · very strong")
+    }
+
+    // Graceful absence: no score -> the name alone (never "(nil)"); no name -> empty, whatever the score.
+    func test_recognitionMarkerCaption_gracefulAbsence() {
+        XCTAssertEqual(RecognitionMarkerCaption.compose(name: "mary anne", score: nil), "mary anne")
+        XCTAssertEqual(RecognitionMarkerCaption.compose(name: "", score: 0.46), "")
+        XCTAssertEqual(RecognitionMarkerCaption.compose(name: "", score: nil), "")
+    }
+
+    // The tap-to-explain copy fills {name}, or falls back to "this person" when a name isn't known.
+    func test_recognitionScoreExplanation_message() {
+        XCTAssertEqual(RecognitionScoreExplanation.title, "What the number means")
+        XCTAssertEqual(RecognitionScoreExplanation.message(forName: "mary anne"),
+                       "How sure myClick is this is mary anne, from 0 to 1. Higher = more certain. "
+                       + "Recognised faces clear a set bar; below it, a face is blurred.")
+        let fallback = RecognitionScoreExplanation.message(forName: nil)
+        XCTAssertTrue(fallback.contains("this person"))
+        XCTAssertEqual(RecognitionScoreExplanation.message(forName: ""),
+                       RecognitionScoreExplanation.message(forName: nil))   // empty name -> same fallback
+    }
+
     func test_frame_fromPocketItem() {
         // a 1x1 image
         let cs = CGColorSpaceCreateDeviceGray()

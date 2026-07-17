@@ -196,6 +196,16 @@ struct MyClickApp: App {
         // offline seam engages offline mode (over the blocking gate) whenever a usable last-known cache
         // exists — a persisted Clicks-hub snapshot OR a non-empty local recognition roster.
         let sessionModel = AuthSessionModel(
+            // THE FIX (roster cloud back-fill): hand the back-fill the SHARED store the app enrols
+            // into — `authority.store`, the exact object recognition and every roster surface read.
+            // There was no injection here at all before, so the back-fill fell through to a default
+            // that built a FRESH `RosterStore.production()` over the bare `roster.json` — a DIFFERENT
+            // store from the one enrolment writes to (the DEBUG account switcher re-points the shared
+            // one at a per-account file). It read an empty roster, hit its `isEmpty` guard, and
+            // silently migrated nobody. That is why people enrolled before cloud storage of Clicks
+            // shipped never reached the cloud. This is the local → server push; `rehydrateRoster` just
+            // below is the server → local pull. Both now run against the same one store.
+            backfill: RosterCloudBackfill(roster: authority.store),
             rehydrateRoster: { [authority] accountID in
                 await authority.rehydrateFromServerIfNeeded(accountID: accountID)
             },
@@ -536,6 +546,15 @@ struct MyClickApp: App {
                                     if !ClicksHubSyncCoordinator.shared.isStale {
                                         connectivity.markOnline()
                                     }
+                                    // Item 3: heal the local → family-Click roster migration here too, not
+                                    // only inside the sign-in provision. Cloud storage of Clicks is RECENT,
+                                    // so a long-standing local roster can predate it entirely; gating that
+                                    // migration on "the user happens to sign in again" is what left people
+                                    // enrolled before the feature stranded on-device. This is the honest
+                                    // "signed in AND online" seam: the hub sync above just proved we can
+                                    // reach the server. Free when nothing changed — the back-fill's own
+                                    // settle-stamp short-circuits it without touching the network.
+                                    await session.reconcileRosterIfNeeded()
                                 }
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()

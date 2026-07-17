@@ -82,6 +82,13 @@ struct RosterListView: View {
     // A FAILED backend dual-write, surfaced LOUDLY (never swallowed): a curated, public-facing
     // message via AuthDiagnostics; the full technical error is logged privately. nil = no failure.
     @State private var backendWriteFailure: String?
+    // A FAILED LOCAL roster write after enrolment, surfaced LOUDLY. Distinct from
+    // `backendWriteFailure` because the state it describes is the exact opposite: the person IS in
+    // the Click (the server write already succeeded) but did NOT land on this phone, so the camera
+    // will not recognise them here. Previously a `try? roster.upsert(person)` — a swallowed throw
+    // that told the user their enrolment had saved when the store had refused the write (a
+    // present-but-undecryptable roster, a locked Keychain, a full disk). nil = no failure.
+    @State private var localWriteFailure: String?
     // A FAILED roster DELETE (the local store's disk write or sidecar shred threw), surfaced LOUDLY
     // (never swallowed by a `try?`): leaving it silent would let the in-memory and on-disk roster
     // diverge — the row looks gone but the person is still on disk (or vice-versa). nil = no failure.
@@ -357,6 +364,17 @@ struct RosterListView: View {
         } message: {
             Text(backendWriteFailure ?? "")
         }
+        // Fail-loud for a LOCAL roster write that didn't persist — the mirror of the alert above, and
+        // the opposite state: the person is safely in your Click, but this phone didn't keep its own
+        // copy, so the camera here won't recognise them. Was a swallowed `try?`; saying nothing let the
+        // user believe the enrolment had landed when it had not.
+        .alert("Saved to your Click, but not to this phone",
+               isPresented: Binding(get: { localWriteFailure != nil },
+                                    set: { if !$0 { localWriteFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text((localWriteFailure ?? "") + "\n\nYour camera on this phone won't recognise them until this is fixed. Enrol them again once it is.")
+        }
         // Fail-loud for a roster DELETE that didn't persist (same alert machinery as the save path):
         // we say plainly the person was NOT removed, so the user never believes a delete landed when
         // it didn't. `reload()` (run in the .onDelete catch) has already re-synced the list to the
@@ -472,7 +490,12 @@ struct RosterListView: View {
                 // its fire-once write, so a name edited on the review screen after the first save
                 // would otherwise never reach the backend. This is idempotent and runs on each
                 // auto-save. Fail-soft + logged inside `syncDisplayName` — never blocks enrolment.
-                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
+                // #813 — carry the SURNAME too, so a surname typed/edited on the review screen after the
+                // fire-once enrol write reaches the family record (and, from there, every inheriting Click).
+                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID,
+                                                      displayName: person.name,
+                                                      accountID: accountID,
+                                                      surname: person.surname)
                 await MainActor.run {
                     reload()
                     // Confirm ONCE per session: only the call that actually wrote shows the banner,
@@ -505,7 +528,19 @@ struct RosterListView: View {
     /// restart re-seeded the publisher from disk. `reload()` still refreshes THIS view's local
     /// `people` array + fires `onChange`.
     private func persistEnrolledPersonLocally(_ person: EnrolledPerson) {
-        try? roster.upsert(person)
+        do {
+            try roster.upsert(person)
+        } catch {
+            // FAIL LOUD (never a `try?`): `upsert` refuses to write for real reasons — a
+            // present-but-undecryptable roster it must not clobber, an unreachable Keychain, a failed
+            // disk write — and swallowing that reported a successful enrolment while the person was
+            // never persisted. They vanish on the next launch, and the camera does not recognise them
+            // in the meantime. Say so plainly; the full technical error is logged privately by
+            // AuthDiagnostics, and the curated line is what the user sees.
+            localWriteFailure = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
+        }
+        // Reload either way, so the list shows the store's TRUTH rather than an optimistic row for a
+        // person the store just refused.
         reload()
     }
 

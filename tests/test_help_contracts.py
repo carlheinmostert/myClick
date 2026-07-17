@@ -78,6 +78,35 @@ class HelpContractTests(unittest.TestCase):
         value = projection["contracts"][0]["facts"][0]["hash"]
         self.assertRegex(value, r"^[0-9a-f]{64}$")
 
+    def test_owns_star_does_not_cross_a_directory_separator(self):
+        contract = sample_contract()
+        contract["owns"] = ["ios/MyClick/*.swift"]
+        contracts = [(self.contract_path(), contract)]
+        owned = help_contracts.owner_for("ios/MyClick/Foo.swift", contracts)
+        self.assertEqual([value["id"] for _, value in owned], ["example"])
+        self.assertEqual(help_contracts.owner_for("ios/MyClick/Backend/ApiClient.swift", contracts), [])
+
+    def test_owns_double_star_still_spans_directories(self):
+        contract = sample_contract()
+        contracts = [(self.contract_path(), contract)]
+        for path in ("feature/View.swift", "feature/deep/nested/View.swift"):
+            owned = help_contracts.owner_for(path, contracts)
+            self.assertEqual([value["id"] for _, value in owned], ["example"], path)
+
+    def test_owner_for_agrees_with_inventory_expansion(self):
+        contracts = help_contracts.load_contracts()
+        expected: dict[str, set[str]] = {}
+        for _, contract in contracts:
+            owned: set[str] = set()
+            for pattern in contract["owns"]:
+                owned |= help_contracts.expand_glob(pattern)
+            expected[contract["id"]] = owned
+        actual: dict[str, set[str]] = {contract["id"]: set() for _, contract in contracts}
+        for path in set().union(*expected.values()):
+            for _, contract in help_contracts.owner_for(path, contracts):
+                actual[contract["id"]].add(path)
+        self.assertEqual(actual, expected)
+
     def test_impact_requires_contract_touch(self):
         contract = sample_contract()
         with self.assertRaises(help_contracts.ContractError):

@@ -1,6 +1,23 @@
 import SwiftUI
 import AVFoundation
 
+extension View {
+    /// AI4 — the shared match-score tap-to-explain alert, factored into ONE modifier so the large Light Table
+    /// bodies (the strip `LightTableView` and the loupe `LightTableInspectEditor`) stay under the SwiftUI
+    /// type-checker's expression-complexity ceiling — a second inline `.alert` tipped the loupe body over. Driven
+    /// by a tuple-note binding (the same `(title, message)?` idiom as the correction notes), cleared on dismiss.
+    /// A standard `.alert`, so it renders identically in portrait and landscape.
+    func scoreExplanationAlert(_ note: Binding<(title: String, message: String)?>) -> some View {
+        alert(note.wrappedValue?.title ?? "",
+              isPresented: Binding(get: { note.wrappedValue != nil },
+                                   set: { if !$0 { note.wrappedValue = nil } })) {
+            Button("OK") { note.wrappedValue = nil }
+        } message: {
+            Text(note.wrappedValue?.message ?? "")
+        }
+    }
+}
+
 /// The Light Table surface — the darkroom "clothesline". A film-frame plate of UNDECIDED negatives floats
 /// over a frosted live viewfinder; 2-axis gestures cut (up), keep (down), or page (sideways). A KEPT
 /// negative shrinks and flies down to hang on a DRYING LINE pinned along the bottom (the kept prints,
@@ -269,6 +286,10 @@ struct LightTableView: View {
     /// could not be confirmed — proximity guard, spec §14 — then it also stays blurred). Identical copy to the
     /// loupe's `correctionNote`, so the two surfaces read as one. nil when there is nothing to surface.
     @State private var stripCorrectionNote: (title: String, message: String)?
+    /// AI4 — the tap-to-explain popup for a face's match score. Set when a tap lands on a scored face's caption
+    /// band (`StripScoreCaptionBand`); presents the founder-approved `RecognitionScoreExplanation` copy. Purely a
+    /// UI overlay — never written into the photo. nil when nothing is being explained.
+    @State private var scoreExplanation: (title: String, message: String)?
     /// In-place obscured-movie player for the centred plain-video plate. The loupe owns a separate controller.
     @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
     /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the centred Live plate.
@@ -1366,6 +1387,10 @@ var body: some View {
             } message: {
                 Text(stripCorrectionNote?.message ?? "")
             }
+            // AI4 — the tap-to-explain popup for a face's match score (strip). A standard `.alert` (framework-first,
+            // renders identically in portrait + landscape); the copy is the shared `RecognitionScoreExplanation`.
+            // Factored into `scoreExplanationAlert` so this large body stays under the type-checker's ceiling.
+            .scoreExplanationAlert($scoreExplanation)
             // MODE B — the "Import from" source choice. Both import entry points (the empty-table on-glass CTA and
             // the card's Import action) set `showingImportSource`; this offers Photos (camera roll) vs Files (where
             // an AirDrop / WeTransfer / SD-card delivery lands). Picking a source sets `importSource`, which the
@@ -2177,6 +2202,23 @@ var body: some View {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
                     stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
                                                         isHidden: hit.isHidden, currentName: currentName)
+                    return
+                }
+                // AI4 — a tap on a recognised face's SCORE CAPTION (the pill BELOW the marker) opens the
+                // plain-English explanation of the number, NOT the identity menu. Runs AFTER the face-rect check
+                // above (so identifying a person is never intercepted) and hit-tests a band just under each scored
+                // face's projected box in PICTURE space — the SAME `StripFaceProjection` the caption is drawn
+                // through — so it lands where the caption actually sits in ANY orientation. Gated on `showMarkers`
+                // (a hidden caption is not a target) and only for faces that actually show a score.
+                if session.showMarkers,
+                   let scored = frame.faces.first(where: { face in
+                       guard face.source == "detected", face.isRemoved != true,
+                             face.isMatch, !(face.name ?? "").isEmpty, face.similarity != nil else { return false }
+                       return StripScoreCaptionBand.band(forFace: face.rect, imageSize: imageSize,
+                                                         picture: picture).contains(picturePoint)
+                   }) {
+                    scoreExplanation = (title: RecognitionScoreExplanation.title,
+                                        message: RecognitionScoreExplanation.message(forName: scored.name))
                     return
                 }
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
@@ -4750,6 +4792,19 @@ private struct ModeBImportGridCell: View {
     }
 }
 
+/// AI4 — the PICTURE-space hit region for a strip face's score caption (the pill `StripMarkerLayer` draws just
+/// below the marker). Kept next to the marker so the band and the draw move together: `StripMarkerLayer` offsets
+/// the caption by `r.height + 3` under the marker box and centres it on `r.midX`, so the band starts just under
+/// the projected box, centres on the face, and is a touch wider than the box (min width) + a caption-tall slab so
+/// the small 8pt pill is still an easy target. Consumed by the plate's tap handler to open the score explanation.
+enum StripScoreCaptionBand {
+    static func band(forFace imageRect: CGRect, imageSize: CGSize, picture: CGSize) -> CGRect {
+        let r = StripFaceProjection.projectedRect(imageRect: imageRect, imageSize: imageSize, picture: picture)
+        let halfW = max(r.width / 2, 26)          // min ~52pt wide so a short name's pill is still tappable
+        return CGRect(x: r.midX - halfW, y: r.maxY + 2, width: halfW * 2, height: 14)
+    }
+}
+
 // MARK: - strip face markers (AH27 — markers + identity names on the strip thumbnail, not just the loupe)
 
 /// The face-marker overlay for a STRIP plate's photo (AH27). The loupe already draws markers + recognised-name
@@ -4793,7 +4848,14 @@ private struct StripMarkerLayer: View {
         let name = face.name ?? ""
         // Only a recognised (detected + matched) face is captioned — never a stranger, an obscure, or a manual
         // blur (a caption is a positive signal of a known person), mirroring the loupe's `caption(for:)`.
-        let caption = (!isManual && face.isMatch && !name.isEmpty) ? name : ""
+        let baseCaption = (!isManual && face.isMatch && !name.isEmpty) ? name : ""
+        // AI4: the caption now also carries the cosine match score + strength word after the name (e.g.
+        // "mary anne (0.46) · likely") via the shared composer, in ALL build configs. A trailing info glyph
+        // marks the score as tappable — the tap itself is routed by the plate's tap handler (below), which
+        // hit-tests the caption band, so the glyph stays purely visual here (the whole layer is
+        // `.allowsHitTesting(false)`). Shown only when a score is actually present (a match with a name).
+        let caption = RecognitionMarkerCaption.compose(name: baseCaption, score: face.similarity)
+        let showsScore = !caption.isEmpty && face.similarity != nil
         ZStack(alignment: .top) {
             if isManual {
                 Ellipse()
@@ -4807,13 +4869,20 @@ private struct StripMarkerLayer: View {
                     .frame(width: r.width, height: r.height)
             }
             if !caption.isEmpty {
-                Text(caption)
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(.black.opacity(0.5), in: Capsule())
-                    .fixedSize()
-                    .offset(y: r.height + 3)
+                HStack(spacing: 2) {
+                    Text(caption)
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.white)
+                    if showsScore {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 7, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .background(.black.opacity(0.5), in: Capsule())
+                .fixedSize()
+                .offset(y: r.height + 3)
             }
         }
         .frame(width: r.width, height: r.height, alignment: .top)

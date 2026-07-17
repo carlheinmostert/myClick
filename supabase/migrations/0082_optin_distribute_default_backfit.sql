@@ -1,0 +1,56 @@
+-- 0082_optin_distribute_default_backfit.sql
+--
+-- BACKFIT: give public.optin.distribute the `false` default that STAGING has been running
+-- since 2026-06-25 and that GIT has never described. Founder decision, 2026-07-16 (#827).
+--
+-- WHY A ONE-LINE ALTER NEEDS THIS MUCH HEADER — the two facts that never met:
+--
+--   2026-06-25 07:50 UTC. Migration 0039_streaming_consent_dials.sql (line 32) ran
+--     `ALTER TABLE public.optin ALTER COLUMN distribute DROP DEFAULT`, under its own stated
+--     principle: "mandatory distribution consent, NO database default". Every write must name
+--     the distribution choice explicitly rather than let the database guess on a parent's
+--     behalf. The principle was right.
+--
+--   The follow-through was not. NO optin insert path supplies the column -- not 0007, 0025,
+--     0036, 0053, nor 0079. The rule left the column NOT NULL, with no default and no writer,
+--     so every enrolment failed on the spot and produced the lying "in My Family" half-state
+--     (#462, filed the same afternoon).
+--
+--   2026-06-25 ~15:02 UTC. Mitigated BY HAND, directly on the staging database: set the
+--     default to false. Recorded honestly at the time as "a stop-gap ... NOT the
+--     reconciliation". It was never written into a migration -- the cake was fixed, the
+--     recipe was not.
+--
+--   2026-07-13. ADR-0043 homed the out-of-band migrations into git VERBATIM, "as originally
+--     authored". It therefore faithfully captured the 07:50 original INCLUDING the DROP
+--     DEFAULT, and could not capture the 15:02 hand-patch, because that patch was never a
+--     migration. The ADR did exactly what it promised. Nobody did anything wrong.
+--
+--   Result. Git describes a database in which no optin row can ever be inserted, while
+--     staging works only because that undocumented hand-patch is still in place. This went
+--     unseen for three weeks because only a from-zero replay reveals it -- and a from-zero
+--     replay dies earlier on the duplicate migration 0065 (#757 / #826). Two defects were
+--     hiding each other. The first successful replay was 2026-07-16, which is what surfaced
+--     this.
+--
+-- WHY `false` IS THE HONEST DEFAULT, and not a weakening of consent:
+--   `false` is the FAIL-CLOSED value. A row that somehow lands without an explicit choice
+--   does NOT distribute. That is the house rule being honoured, not conceded. The app never
+--   touches this table directly -- every write goes through a SECURITY DEFINER RPC -- so the
+--   default is invisible to the app and cannot be mistaken for an answer given on a parent's
+--   behalf. It is a backstop that makes a replayed schema usable, not a consent decision.
+--
+-- WHAT THIS DELIBERATELY DOES NOT DO:
+--   It does not make the distribution choice explicit at the RPC surface, which is where a
+--   human actually answers it and what 0039 was really reaching for. 0039 fused two separate
+--   ideas -- "the column has no default" and "the decision is explicit" -- and only the second
+--   one protects anybody. They are separable. That half remains open on #827.
+--
+-- Conventions: additive + idempotent (SET DEFAULT is idempotent; re-applying is a no-op). On
+-- staging this is a NO-OP that merely brings git level with deployed reality. On a from-zero
+-- replay it is the line that makes enrolment possible at all.
+
+alter table public.optin alter column distribute set default false;
+
+comment on column public.optin.distribute is
+    'Per-optin distribution consent: may this person''s photos leave for the group Stream. NOT NULL, default false (migration 0082). The default is the FAIL-CLOSED backstop, backfitting the hand-patch staging has run since 2026-06-25 (#462 / #827); it exists so a from-zero replay yields a schema in which enrolment works, and it is NOT the consent decision. The decision is made by a human and carried explicitly through the RPC surface. Migration 0039 dropped this default on the principle that every write must name the choice -- no writer ever did, which broke every enrolment.';
