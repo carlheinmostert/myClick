@@ -612,7 +612,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Without this the video engine ran the compile-time constant, divorced from the live cut-off, and a
         // stranger the still path would obscure could be KEPT in a video/Live Photo. Now stills and video read
         // one number — they can never diverge again (see VideoRenderWorkerThresholdParityTests).
-        videoRenderWorker?.setThresholdProvider { Self.currentThreshold() }
+        videoRenderWorker.map(Self.bindVideoThreshold)
         // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
         // frame from the `.rendering` placeholder to the reviewable obscured poster (on the main actor).
         videoRenderWorker?.setOnRendered { [weak self] rendered in
@@ -842,6 +842,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
         #else
         return RecognitionConfig.default.matchThreshold
         #endif
+    }
+
+    /// AF87 / R1 — the PRODUCTION binding of the video render worker's threshold provider to the live still-path
+    /// operating point (`currentThreshold()` → `effectiveMatchThreshold`). Extracted from `init` so a unit test can
+    /// exercise the REAL wiring — the exact `{ currentThreshold() }` closure the app installs, not an injected stub —
+    /// and prove the worker's resolved threshold tracks the live cut-off. A refactor that re-pins the video engine to
+    /// a compile-time constant (the AF87 regression) changes this body and fails `VideoRenderWorkerThresholdParityTests`.
+    static func bindVideoThreshold(to worker: VideoRenderWorker) {
+        worker.setThresholdProvider { currentThreshold() }
     }
 
     /// The still path's tiled-detector `minFaceRatioInTile` floor to use right now (#130 / closing #51).

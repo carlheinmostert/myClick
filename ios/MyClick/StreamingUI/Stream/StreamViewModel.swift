@@ -813,7 +813,13 @@ final class StreamViewModel: ObservableObject {
     private func growUnseenStickySet() {
         guard unseenFilterOn, !entries.isEmpty, let existing = unseenStickySet else { return }
         let currentlyUnseen = entries.filter { isUnseen($0.id) }.map { $0.id }
-        unseenStickySet = existing.union(currentlyUnseen)
+        // S2 — BOUND the set: intersect the grown membership with the current `entries` ids so ids that scrolled
+        // out of the feed don't linger forever (they only cleared on pull-to-refresh before). An id absent from
+        // `entries` is non-displayable anyway — `displayFiltered`'s sticky clause can only keep a still-present
+        // entry visible — so pruning it cannot change the visible result, it only stops unbounded growth. Ids
+        // still in `entries` (including now-seen ones the sticky clause must keep) survive the intersection.
+        let entryIDs = Set(entries.map { $0.id })
+        unseenStickySet = existing.union(currentlyUnseen).intersection(entryIDs)
     }
 
     /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).

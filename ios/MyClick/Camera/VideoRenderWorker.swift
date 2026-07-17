@@ -155,6 +155,16 @@ final class VideoRenderWorker: @unchecked Sendable {
         lock.lock(); _thresholdProvider = provider; lock.unlock()
     }
 
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// Test-only (R1): resolve the currently-bound threshold provider — the exact value the NEXT `renderOne`
+    /// would build its engine at. Lets a test drive the REAL production binding (`ViewfinderModel.bindVideoThreshold`)
+    /// and assert the worker tracks the live operating point, without instantiating the whole camera model.
+    func resolvedThresholdForTesting() -> Double {
+        lock.lock(); defer { lock.unlock() }
+        return _thresholdProvider()
+    }
+    #endif
+
     // MARK: - Scheduling
 
     func setRecording(_ recording: Bool) {

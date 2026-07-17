@@ -71,6 +71,15 @@ final class StreamUserStateStore {
         return out
     }
 
+    /// U1 — the more-informative of two `root_expires_at` values. A REAL relay expiry (anything but the
+    /// `.distantFuture` defensive sentinel) beats an unknown, so a feed-driven UPDATE refreshes a defensively-
+    /// minted `.distantFuture` up to the real expiry, while a later launch-time defensive write (which passes
+    /// `.distantFuture`) never clobbers an already-good expiry back to unknown. Applied on every mint AND update
+    /// so the record's `rootExpiresAt` monotonically improves toward the true relay value.
+    private static func moreInformativeExpiry(existing: Date, incoming: Date) -> Date {
+        incoming == .distantFuture ? existing : incoming
+    }
+
     /// SET the explicit favourite state — `true`, `false`, or `nil` (clear, back to auto). MINTS the record on
     /// demand (§8.22: a write always has somewhere to land). Clearing (`nil`) on a publication with no record is
     /// a genuine idempotent no-op — absence already IS "no explicit choice" — never a lost write. Fail-loud on a
@@ -80,6 +89,7 @@ final class StreamUserStateStore {
         if favourite == nil, existing == nil { return }   // desired state (auto) already met by absence
         guard existing?.favourite != favourite || existing == nil else { return }
         var record = existing ?? StreamUserStateRecord(publicationID: id, rootExpiresAt: rootExpiresAt)
+        record.rootExpiresAt = Self.moreInformativeExpiry(existing: record.rootExpiresAt, incoming: rootExpiresAt)
         record.favourite = favourite
         try journal.upsert(record)
     }
@@ -107,6 +117,7 @@ final class StreamUserStateStore {
         if hidden == false, existing == nil { return }   // desired state (visible) already met by absence
         guard existing?.hiddenFromStream != hidden || existing == nil else { return }
         var record = existing ?? StreamUserStateRecord(publicationID: id, rootExpiresAt: rootExpiresAt)
+        record.rootExpiresAt = Self.moreInformativeExpiry(existing: record.rootExpiresAt, incoming: rootExpiresAt)
         record.hiddenFromStream = hidden
         try journal.upsert(record)
     }
@@ -135,6 +146,7 @@ final class StreamUserStateStore {
     func addViewTime(_ id: BlobID, delta: Double, rootExpiresAt: Date = .distantFuture) throws {
         guard delta > 0 else { return }
         var record = try journal.loadOne(id) ?? StreamUserStateRecord(publicationID: id, rootExpiresAt: rootExpiresAt)
+        record.rootExpiresAt = Self.moreInformativeExpiry(existing: record.rootExpiresAt, incoming: rootExpiresAt)
         record.viewTime += delta
         try journal.upsert(record)
     }
@@ -298,15 +310,18 @@ struct StreamUserStateJournal {
     }
 
     /// Every decodable record. A sidecar that fails to OPEN under the current store key (orphan-key) is SKIPPED
-    /// (the store's reconcile sweeps it); one that opens but fails to DECODE (true corruption) throws loud.
+    /// (the store's reconcile sweeps it); U2 — a sidecar that OPENS but fails to DECODE (one corrupt record) is
+    /// likewise SKIPPED rather than throwing, so a single bad record can no longer blank the WHOLE set (which had
+    /// made every mark read empty and made reconcile shred nothing). The reconcile sweeps the isolated bad file;
+    /// the rest of the records load normally.
     func load() throws -> [StreamUserStateRecord] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         var records: [StreamUserStateRecord] = []
         for name in names where name.hasSuffix(Self.sidecarSuffix) {
             let ciphertext = try Data(contentsOf: directory.appendingPathComponent(name))
             guard let plaintext = try? BlobCrypto.open(ciphertext, with: storeKey) else { continue }
-            do { records.append(try JSONDecoder().decode(StreamUserStateRecord.self, from: plaintext)) }
-            catch { throw StoreError.journalCorrupt }
+            guard let record = try? JSONDecoder().decode(StreamUserStateRecord.self, from: plaintext) else { continue }
+            records.append(record)
         }
         return records
     }

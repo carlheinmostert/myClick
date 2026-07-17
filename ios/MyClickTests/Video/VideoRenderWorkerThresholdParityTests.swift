@@ -88,4 +88,39 @@ final class VideoRenderWorkerThresholdParityTests: XCTestCase {
                        "the dev still path resolves the single operating point when unset")
         #endif
     }
+
+    /// R1 — the test that has TEETH on the WIRING, not just the default equality. It drives the REAL production
+    /// binding (`ViewfinderModel.bindVideoThreshold(to:)` — the exact `{ currentThreshold() }` closure the app
+    /// installs in `init`, extracted verbatim so a test can reach it) and proves the worker's resolved threshold
+    /// TRACKS the live effective cut-off. A refactor that re-pins the video engine to a compile-time constant (the
+    /// AF87 regression) makes this fail: the worker would stop tracking `currentThreshold()`.
+    func test_productionWiring_workerThresholdTracksLiveEffectiveThreshold() throws {
+        let worker = VideoRenderWorker(store: try makeStore())
+
+        // Install the ACTUAL production binding — not an injected stub.
+        ViewfinderModel.bindVideoThreshold(to: worker)
+
+        #if MYCLICK_DEVELOPER
+        // Developer builds: `currentThreshold()` re-sources the live dev override. Change the persisted override
+        // and the worker's resolved threshold must move with it — proof the worker reads the live cut-off through
+        // the real wiring. Snapshot + restore the global default so the test leaves no residue.
+        let key = "matchThresholdOverride"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        // A distinct, valid operating point clearly different from the default seed (0.47).
+        let live = 0.31
+        let settings = AppSettings(defaults: .standard)
+        settings.matchThresholdOverride = live
+        XCTAssertEqual(worker.resolvedThresholdForTesting(), live, accuracy: 1e-9,
+                       "the worker's provider must resolve the LIVE effective threshold through the real binding "
+                       + "— if the binding is dropped/pinned to a constant, it would not track the override")
+        #else
+        // Release: `currentThreshold()` is the single compile-time operating point; the binding must resolve it.
+        XCTAssertEqual(worker.resolvedThresholdForTesting(), Matcher.defaultThreshold, accuracy: 1e-9,
+                       "the production binding resolves the single operating point")
+        #endif
+    }
 }

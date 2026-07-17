@@ -354,10 +354,13 @@ final class AppSettings: ObservableObject {
 
     /// Construction-free reader for the lens-decision-LEDGER master switch, so `LensDecisionLedger` (which
     /// holds no `AppSettings`) can gate its file writes — the same idiom as `storedMemoryWatchdog`. Ungated so
-    /// the ledger, compiled under DEBUG || MYCLICK_DEVELOPER, can read it either way. Absent key -> false
-    /// (ledger OFF by default: a diagnostic that records typed names must not run unasked).
+    /// the ledger, compiled under DEBUG || MYCLICK_DEVELOPER, can read it either way. Absent key ->
+    /// `lensDecisionLedgerDefault` (T1 — read the SAME constant the menu shows as "Default", not a hardcoded
+    /// false, so flipping the constant can never make the menu and a fresh install disagree). The constant is
+    /// false today (a diagnostic that records typed names must not run unasked).
     static func storedLensDecisionLedger(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: lensDecisionLedgerKey)
+        if defaults.object(forKey: lensDecisionLedgerKey) == nil { return lensDecisionLedgerDefault }
+        return defaults.bool(forKey: lensDecisionLedgerKey)
     }
 
     // NOTE (2026-07-03): `streamUseCollectionViewGrid` is GONE — the UICollectionView grid IS the Stream and
@@ -495,7 +498,7 @@ final class AppSettings: ObservableObject {
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
-        self.memoryWatchdog = defaults.bool(forKey: Self.memoryWatchdogKey) // absent key -> false (watchdog OFF)
+        self.memoryWatchdog = Self.storedMemoryWatchdog(defaults: defaults) // absent key -> memoryWatchdogDefault
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         self.streamAutoplay = Self.storedStreamAutoplay(defaults: defaults) // absent key -> true (default ON)
@@ -601,8 +604,10 @@ final class AppSettings: ObservableObject {
         }
         // Absent key -> false (the lens decision overlay is a diagnostic; the default lens stays clean).
         self.lensDecisionOverlay = defaults.bool(forKey: Self.lensDecisionOverlayKey)
-        // Absent key -> false: the lens decision LEDGER (which writes typed names to disk) stays OFF unarmed.
-        self.lensDecisionLedger = defaults.bool(forKey: Self.lensDecisionLedgerKey)
+        // Absent key -> lensDecisionLedgerDefault: the lens decision LEDGER (which writes typed names to disk)
+        // stays OFF unarmed while that constant is false; reading it through the same seam as the menu default
+        // keeps them from drifting (T1).
+        self.lensDecisionLedger = Self.storedLensDecisionLedger(defaults: defaults)
         #endif
         // Absent key -> muted, so a fresh install never seizes the audio channel.
         self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false
@@ -630,9 +635,12 @@ final class AppSettings: ObservableObject {
     /// `AppSettings` — the Light Table's HUD, and `MemoryWatchdog` itself, which reads this to decide whether
     /// to schedule its timer at all. NOT dev-gated: `MemoryWatchdog` is `#if DEBUG` but not
     /// `#if MYCLICK_DEVELOPER`, so its gate cannot live behind the developer flag (only the Settings UI does).
-    /// Absent key reads back as `false` — the watchdog is OFF on a fresh install and stays off until armed.
+    /// Absent key -> `memoryWatchdogDefault` (T1 — read the SAME constant the menu shows as "Default", not a
+    /// hardcoded false, so flipping the constant can never make the menu and a fresh install disagree). The
+    /// constant is false today — the watchdog is OFF on a fresh install and stays off until armed.
     static func storedMemoryWatchdog(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: memoryWatchdogKey)
+        if defaults.object(forKey: memoryWatchdogKey) == nil { return memoryWatchdogDefault }
+        return defaults.bool(forKey: memoryWatchdogKey)
     }
 
     /// Construction-free reader for the app-default obscure style, for call sites without an

@@ -177,9 +177,14 @@ final class StreamAutoplayController: ObservableObject {
             lastCandidates.append(.init(id: id, visibility: 1, isVideo: model?.isLivePhotoBlob(id) == false))
         }
         pendingForced = id
+        // Carry the SAME autoplay gate `updateCandidates` computes: with autoplay off, a forced tap must play ONLY
+        // the tapped cell — without this the policy defaults `autoplayEnabled: true` and its idle-slot-fill clause
+        // adds a neighbour video (S1). The tapped id is honoured regardless of the gate (an explicit user action).
+        let autoplayEnabled = !UIAccessibility.isReduceMotionEnabled && (model?.autoplayEnabled ?? true)
         let target = StreamAutoplayPolicy.resolve(candidates: lastCandidates,
                                                   currentlyPlaying: currentTarget,
-                                                  forced: id)
+                                                  forced: id,
+                                                  autoplayEnabled: autoplayEnabled)
         setTarget(target)
     }
 
