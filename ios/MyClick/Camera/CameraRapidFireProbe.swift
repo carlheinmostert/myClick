@@ -80,7 +80,7 @@ enum CameraRapidFireProbe {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(result)
-            try data.write(to: url, options: .atomic)
+            try FileProtection.writeProtected(data, to: url)
             print("[CameraRapidFireProbe] wrote probe result to \(url.path)")
             return url
         } catch {

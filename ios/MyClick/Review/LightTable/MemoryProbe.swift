@@ -482,10 +482,10 @@ final class MemoryWatchdog {
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(record).write(to: url, options: .atomic)
-            // ADR-0005 scratch posture: numbers-only, but a Documents-dir file is backed up — exclude it from
-            // iCloud and mark it complete-protection so no diagnostic file ever rides out. Best-effort.
-            try? FileProtection.protectExisting(url)
+            // ADR-0005 scratch posture in ONE atomic write: numbers-only, but a Documents-dir file is backed up —
+            // exclude it from iCloud and mark it complete-protection so no diagnostic file ever rides out, with no
+            // create-then-protect window. P3. Loud on failure.
+            try FileProtection.writeProtected(encoder.encode(record), to: url)
         } catch {
             print("[MemoryWatchdog] failed to persist peak: \(error)")
         }
@@ -505,9 +505,8 @@ final class MemoryWatchdog {
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(record).write(to: url, options: .atomic)
-            // ADR-0005 scratch posture — see `writePersistedPeak`. Best-effort.
-            try? FileProtection.protectExisting(url)
+            // ADR-0005 scratch posture in ONE atomic write — see `writePersistedPeak`. P3. Loud on failure.
+            try FileProtection.writeProtected(encoder.encode(record), to: url)
         } catch {
             print("[MemoryWatchdog] failed to persist current breakdown: \(error)")
         }

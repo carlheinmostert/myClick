@@ -84,7 +84,7 @@ enum CameraLoadProbe {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(result)
-            try data.write(to: url, options: .atomic)
+            try FileProtection.writeProtected(data, to: url)
             print("[CameraLoadProbe] wrote probe result to \(url.path)")
             return url
         } catch {

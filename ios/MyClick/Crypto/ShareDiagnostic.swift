@@ -90,8 +90,9 @@ enum ShareDiagnostic {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
         } else {
-            // File absent — create it with this first line.
-            try? data.write(to: url, options: .atomic)
+            // File absent — create it with this first line WITH the at-rest posture in one atomic write
+            // (closes the create-then-protect window). P3.
+            try? FileProtection.writeProtected(data, to: url)
         }
         // ADR-0005 scratch posture: NSFileProtectionComplete + backup exclusion, so this on-device diagnostic
         // never rides out to iCloud. Best-effort (a diagnostic must not alter the flow it observes).

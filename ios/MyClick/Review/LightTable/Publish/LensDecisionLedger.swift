@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// On-device, append-only DECISION LEDGER for the destination-lens verdict nondeterminism (build-1513
 /// root-cause instrumentation).
@@ -108,6 +109,13 @@ final class LensDecisionLedger {
     }()
     /// Approximate line count, seeded lazily from the file on first append, then maintained in memory.
     private var lineCount: Int?
+    /// FAIL-CLOSED latch (P2). This ledger's records carry DISPLAY NAMES the user typed, so — unlike the
+    /// numbers-only diagnostics — an unprotected file on disk is a child-names leak. If the ADR-0005 posture
+    /// can NOT be set after a write, the unprotected file must not persist: it is deleted and the ledger goes
+    /// silent for the rest of the session (a lost diagnostic is acceptable; a leaked names file is not).
+    /// Touched only on the serial `queue`, so it needs no synchronisation.
+    private var protectionFailed = false
+    private static let log = Logger(subsystem: "app.myclick", category: "lens-decision-ledger")
     private var nextSeq = Int.random(in: 1_000...9_999) // per-launch base so seqs don't collide across runs
 
     /// The arming gate, evaluated per record. `shared` wires this to the Settings toggle; the default `{ true }`
@@ -176,6 +184,9 @@ final class LensDecisionLedger {
 
     private func append<E: Encodable>(_ event: E) {
         queue.async { [self] in
+            // Fail-closed latch: once protection could not be set on the names file, this ledger is silent for
+            // the session (see `protectionFailed`).
+            guard !protectionFailed else { return }
             guard let url = fileURL, let data = try? encoder.encode(event) else { return }
             let fm = FileManager.default
             try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -186,7 +197,9 @@ final class LensDecisionLedger {
                 _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: line)
             } else {
-                try? line.write(to: url, options: .atomic)
+                // First write: create the file WITH the ADR-0005 posture in one atomic write (closes the
+                // create-then-protect window on a file that will carry display names).
+                try? FileProtection.writeProtected(line, to: url)
             }
             // Rotation: keep the ledger bounded. The count is seeded once from disk, then tracked in memory.
             if lineCount == nil {
@@ -198,20 +211,33 @@ final class LensDecisionLedger {
             if let count = lineCount, count > capacity + capacity / 5 {
                 rotate(url: url)
             }
-            // ADR-0005 scratch posture: whether this was an append, a first-write, or a rotation rewrite, the
-            // file now exists — stamp it complete-protection + backup-excluded so display names never sync to
-            // iCloud. Best-effort (a diagnostic must not alter the flow it observes); idempotent per call.
-            try? FileProtection.protectExisting(url)
+            // ADR-0005 scratch posture, FAIL-CLOSED (P2): whether this was an append, a first-write, or a
+            // rotation rewrite, the file now exists — stamp it complete-protection + backup-excluded so the
+            // display names never sync to iCloud. If that CANNOT be done, the unprotected names file must not
+            // survive: delete it and go silent for the session. A lost diagnostic is acceptable; a leaked
+            // names file is not.
+            do {
+                try FileProtection.protectExisting(url)
+            } catch {
+                protectionFailed = true
+                try? fm.removeItem(at: url)
+                Self.log.error("lens-decision ledger: could not protect names file — deleted it and disabled the ledger for this session: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
-    /// Rewrite the file keeping only the newest `capacity` lines. Runs on the serial queue.
+    /// Rewrite the file keeping only the newest `capacity` lines. Runs on the serial queue. Writes WITH the
+    /// ADR-0005 posture in one atomic write — a rotation rewrites every retained display-name line, so the
+    /// create-then-protect window here is the widest; `writeProtected` closes it. The caller's fail-closed
+    /// `protectExisting` still runs after, catching any residual attribute failure.
     private func rotate(url: URL) {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
         guard lines.count > capacity else { lineCount = lines.count; return }
         let kept = lines.suffix(capacity).joined(separator: "\n") + "\n"
-        try? kept.data(using: .utf8)?.write(to: url, options: .atomic)
+        if let data = kept.data(using: .utf8) {
+            try? FileProtection.writeProtected(data, to: url)
+        }
         lineCount = capacity
     }
 
