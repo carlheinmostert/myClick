@@ -1867,6 +1867,12 @@
               "text": "Open a photo 1-up. Scroll DOWN the feed a bit (toward older photos), then swipe to love or hide the one you land on. The photo that comes in next must be the OLDER one - the direction you were already travelling. Now browse the other way (toward newer) and love/hide again: the next one in is the NEWER one. Keep triaging without browsing in between - it should keep flowing the same way rather than snapping back. PASS = 'the next photo comes from the direction I was going.' FAIL = it always brings in the newer one regardless of which way you were headed. [AF21]",
               "status": "Pending",
               "notes": "build 1907"
+            },
+            {
+              "id": "AF-T38",
+              "text": "Stream at ONE column. Double-tap a photo to open it, then close it back to the one-column feed. Look at that photo: the little info capsule (Click name, a ticking seconds counter, timestamp) must NOT be stuck sitting on top of it. It is meant to show while you are scrolling and fade away once things come to rest - the bug was that after the open-and-close round-trip it never faded. PASS = a clean photo after the round-trip. FAIL = the capsule is parked there permanently. [AF9]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -2036,7 +2042,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "80727237",
+      "tip": "91cacdcf",
       "deviceBuild": null
     }
   ],
