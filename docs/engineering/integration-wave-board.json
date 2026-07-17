@@ -1479,7 +1479,8 @@
             {
               "id": "AF-T4",
               "text": "Drag the bean/peanut handle up and down — it tracks the finger smoothly, no stutter (before: jerky) [AF52]",
-              "status": "Pending"
+              "status": "Partial",
+              "notes": "build 1851 - Carl: 'it is much better but still carries a stutter'. AF52's @GestureState fix materially improved tracking but a residual stutter remains. NOT verified. Residual stacked as its own item."
             },
             {
               "id": "AF-T5",
@@ -1712,7 +1713,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "db490258",
+      "tip": "6bf42fdc",
       "deviceBuild": null
     }
   ],
