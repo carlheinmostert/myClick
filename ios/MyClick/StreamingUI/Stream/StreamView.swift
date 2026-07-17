@@ -1085,10 +1085,7 @@ struct StreamView: View {
                       // TAP-TO-JUMP (Item 6): a tap on the expanded spine's cold track jumps the feed there. Only
                       // wired when expanded — the collapsed sliver's tap EXPANDS instead (reveal-then-jump), and
                       // the edge affordance below owns that.
-                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil,
-                      // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5): the gap-cluster seams for the expanded spine
-                      // to hairline over its heatmap. Empty at the Feed level (no bucketing) ⇒ no ticks.
-                      bucketBoundaryFractions: model.bucketBoundaryFractions)
+                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil)
             // A4 — NO material backdrop: the gutter is a clear fill so the photo shows straight through (a SwiftUI
             // material over the grid can't sample it and painted a dark band). The marks + thumb (or the compressed
             // sliver) composite on the transparent overlay. Width ANIMATES between the sliver and the full spine.
@@ -1637,9 +1634,7 @@ private struct StreamGridSpineChrome: View {
                       feedWidth: feedWidth,
                       collapsed: !spineExpanded,
                       sliverWidth: sliverWidth,
-                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil,
-                      // FAINT BUCKET-BOUNDARY TICKS (Stream Task 5) — same gap-cluster seams on the grid-hosted spine.
-                      bucketBoundaryFractions: model.bucketBoundaryFractions)
+                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil)
             // A4 — NO material backdrop on the GRID-hosted spine: this overlay sits over the `StreamGridView` UIKit
             // collection-view, which a SwiftUI `.ultraThinMaterial` CANNOT sample — it sampled the near-black bg and
             // painted the dark band the founder saw. A clear background lets the photo in the grid layer show

@@ -1,10 +1,9 @@
 import XCTest
-import CoreGraphics
 @testable import MyClick
 
-/// Pure value logic mapping gap-cluster (time-bucket) sizes to boundary positions. This is the single
-/// source the continuous Stream grid, spine ticks, and scrub label all read to know where one time-bucket
-/// ends and the next begins. No UIKit, no view, no store, no clock — just prefix-sum arithmetic over the
+/// Pure value logic mapping gap-cluster (time-bucket) sizes to the bucket that owns a given item. This is the
+/// single source the scrub cue and the current-group spotlight both read to name the time-bucket under the
+/// current scroll position. No UIKit, no view, no store, no clock — just prefix-sum arithmetic over the
 /// per-bucket item counts.
 final class StreamBucketBoundariesTests: XCTestCase {
 
@@ -54,19 +53,4 @@ final class StreamBucketBoundariesTests: XCTestCase {
         XCTAssertEqual(StreamBucketBoundaries.bucketIndex(forItem: 0, clusterCounts: [0, 3, 2]), 1)
     }
 
-    // MARK: bucketFractions — boundary positions as fractions (0…1) of total item count
-
-    func test_bucketFractions_interiorBoundaries() {
-        let fractions = StreamBucketBoundaries.bucketFractions(clusterCounts: counts)
-        let expected: [CGFloat] = [3.0 / 13.0, 5.0 / 13.0]
-        XCTAssertEqual(fractions.count, expected.count)
-        for (got, want) in zip(fractions, expected) {
-            XCTAssertEqual(got, want, accuracy: 1e-9)
-        }
-    }
-
-    func test_bucketFractions_emptyAndSingle_haveNoInteriorBoundary() {
-        XCTAssertEqual(StreamBucketBoundaries.bucketFractions(clusterCounts: [5]), [])
-        XCTAssertEqual(StreamBucketBoundaries.bucketFractions(clusterCounts: []), [])
-    }
 }

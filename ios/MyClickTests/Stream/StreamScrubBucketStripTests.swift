@@ -164,50 +164,6 @@ final class StreamScrubBucketStripTests: XCTestCase {
                        "bottom item resolves the last (oldest) bucket")
     }
 
-    // MARK: Stream Task 5 — spine bucket-boundary tick fractions (same clusters() source as the scrub label)
-
-    func test_bucketBoundaryFractions_feedLevel_isEmpty() async throws {
-        let click = UUID()
-        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 10))!
-        let api = CountingFakeRelay(entries: [
-            entry(UUID(), click: click, at: base),
-            entry(UUID(), click: click, at: base.addingTimeInterval(-600)),
-        ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore())
-        await vm.load()
-        vm.setZoom(.feed)
-        XCTAssertTrue(vm.isFeedLevel)
-        XCTAssertTrue(vm.bucketBoundaryFractions.isEmpty,
-                      "Feed level has no gap-cluster bucketing ⇒ the spine draws no boundary ticks")
-    }
-
-    func test_bucketBoundaryFractions_zoomedOut_matchesHelperOverClusterCounts() async throws {
-        // The same [3,2,8] fixture the scrub-label item-derivation test uses (Morning + Afternoon + Evening ⇒
-        // three day-period buckets).
-        let click = UUID()
-        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
-        var entries: [StreamEntry] = []
-        for i in 0..<8 { entries.append(entry(UUID(), click: click, at: base.addingTimeInterval(Double(i) * 6))) }
-        let middle = base.addingTimeInterval(6 * 3600)   // 14:00 — Afternoon
-        for i in 0..<2 { entries.append(entry(UUID(), click: click, at: middle.addingTimeInterval(Double(i) * 6))) }
-        let newest = base.addingTimeInterval(10 * 3600)  // 18:00 — Evening
-        for i in 0..<3 { entries.append(entry(UUID(), click: click, at: newest.addingTimeInterval(Double(i) * 6))) }
-
-        let vm = StreamViewModel(api: CountingFakeRelay(entries: entries), readState: ReadStateStore())
-        await vm.load()
-        vm.setRung(3)
-        XCTAssertFalse(vm.isFeedLevel)
-        let counts = vm.clusters().map { $0.entries.count }
-        XCTAssertEqual(counts, [3, 2, 8], "newest-first cluster counts")
-        let got = vm.bucketBoundaryFractions
-        let want = StreamBucketBoundaries.bucketFractions(clusterCounts: counts)
-        XCTAssertEqual(got.count, want.count)
-        for (g, w) in zip(got, want) { XCTAssertEqual(g, w, accuracy: 1e-9) }
-        // Interior boundaries only (bucket 0's start at 0 omitted); strictly inside (0, 1).
-        XCTAssertEqual(got.count, 2, "two interior seams between three clusters")
-        for f in got { XCTAssertGreaterThan(f, 0); XCTAssertLessThan(f, 1) }
-    }
-
     func test_scrubBucketLabel_emptyFeed_isEmptyString() async throws {
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         await vm.load()

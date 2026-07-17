@@ -2534,7 +2534,7 @@ final class StreamViewModel: ObservableObject {
 
     /// Recompute `currentTopGroupKey` from a scroll `fraction` (0 = newest/top, 1 = oldest/bottom). Uses the SAME
     /// fraction → top-item (`TimelineSpineGeometry.index`) → bucket (`StreamBucketBoundaries.bucketIndex`) mapping
-    /// the scrub label reads, so the spotlight can't drift from the spine ticks / soft breaks. Refreshes the
+    /// the scrub label reads, so the spotlight and the label can't drift from each other. Refreshes the
     /// memoized id→key map as a shared side effect (one `dayPeriodGrouping()` call) so cell membership stays
     /// coherent with the key it computes. FAIL-CLOSED + LOUD: an empty feed or empty grouping resolves to nil (all
     /// cells full) and, when there ARE items but no grouping, logs rather than dimming silently.
@@ -2604,7 +2604,7 @@ final class StreamViewModel: ObservableObject {
     /// TOP-OF-VIEWPORT ITEM (photo), not a section/bucket. We map fraction → item index with the SAME
     /// `TimelineSpineGeometry.index` mapping the grid's `scrollGrid(toFraction:)` uses over the flat item count,
     /// then resolve which bucket that item falls in via `StreamBucketBoundaries.bucketIndex` — the single home
-    /// for the item→bucket mapping, so the label can't drift from the soft breaks and spine ticks. Formatting is
+    /// for the item→bucket mapping, so the label can't drift from the current-group spotlight. Formatting is
     /// UNCHANGED: `bucketLabel` of the resolved bucket's entries — a single feed-row photo at the Feed floor, or
     /// the full gap-cluster when zoomed out. Empty feed (no items) ⇒ empty string, the placeholder the strip
     /// already handles. (Before Task 4 the zoomed-out branch used `fraction × bucketCount`, which disagreed with
@@ -2638,17 +2638,6 @@ final class StreamViewModel: ObservableObject {
         }
         if side != .both { out.append(.init(symbol: side.directionGlyph, label: side.directionWord)) }
         return out
-    }
-
-    /// The gap-cluster boundary positions as fractions (0…1) of the total item count, for the Timeline Spine's
-    /// faint bucket-boundary ticks (Stream Task 5). A pure projection of `clusters()` through
-    /// `StreamBucketBoundaries.bucketFractions` — the SAME single-home item→boundary mapping `scrubBucketLabel`
-    /// reads, so the ticks and the scrub label can never drift from each other or from the continuous grid's soft
-    /// breaks. Empty at the Feed level (`clusters()` is empty there ⇒ no bucketing ⇒ no ticks) and for a
-    /// single-bucket feed (no interior boundary). `clusters()` is memoized (#608), so this is cheap on an
-    /// unchanged feed even though the spine reads it each render.
-    var bucketBoundaryFractions: [CGFloat] {
-        StreamBucketBoundaries.bucketFractions(clusterCounts: clusters().map { $0.entries.count })
     }
 
     /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
