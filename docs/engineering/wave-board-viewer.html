@@ -1734,8 +1734,8 @@
             {
               "id": "AF-T16",
               "text": "In the Stream grid, DOUBLE-TAP a video that is actively looping. It opens already moving — no extra tap, no stall. Let it run to the end: it LOOPS. Same on a Live Photo. Double-tap a video that is sitting still (not one of the 2 playing): it still opens playing. THE TRAP CHECK: with the 1-up open, look at the sliver cards tucked above and below — they must be STILL and SILENT; only the big centre clip moves. Swipe to the next clip: the new one plays, the one you left stops. Sound: it opens MUTED; the sound control unmutes. The transport button must never be dead — tap it after the clip has looped a few times and it still responds. [AF62]",
-              "status": "Pending",
-              "notes": "build 1851"
+              "status": "Pass",
+              "notes": "build 1851 - opens already moving, muted, loops; slivers stay STILL and SILENT (the trap check - autoplays:Bool threading is the real fix, not onAppear{play()}); swipe hands off; transport stays live"
             },
             {
               "id": "AF-T17",
@@ -1899,7 +1899,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ddf328ce",
+      "tip": "a9109ea3",
       "deviceBuild": null
     }
   ],
