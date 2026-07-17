@@ -1623,8 +1623,8 @@
             {
               "id": "AF-T28",
               "text": "Ten seconds. Open the Stream grid and scroll slowly. The photos in the group at the TOP of the screen stay bright and full-colour; every other photo goes gently dimmer and washed-out. Scroll on and a new group reaches the top - the bright band GLIDES across rather than snapping. TWO THINGS THAT MUST BE GONE: the old per-photo 'N of total' number, and any SIZE change - lit photos must NOT grow. Pinch out to 4-across and confirm the bright ones still do not swell into their neighbours (that swell was the bad bit you called out). [AF1][AF20]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Top-group brightness spotlight glides (no snap), no per-photo N-of-total number, no size swell at 4-across (the swell Carl called out is gone)."
             },
             {
               "id": "AF-T29",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e163dfb7",
+      "tip": "96e79e7c",
       "deviceBuild": null
     }
   ],
