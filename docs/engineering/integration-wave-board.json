@@ -1677,8 +1677,8 @@
             {
               "id": "AF-T37",
               "text": "Open a photo 1-up. Scroll DOWN the feed a bit (toward older photos), then swipe to love or hide the one you land on. The photo that comes in next must be the OLDER one - the direction you were already travelling. Now browse the other way (toward newer) and love/hide again: the next one in is the NEWER one. Keep triaging without browsing in between - it should keep flowing the same way rather than snapping back. PASS = 'the next photo comes from the direction I was going.' FAIL = it always brings in the newer one regardless of which way you were headed. [AF21]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. 1-up auto-advance follows travel direction - scrolling toward older then love/hide brings the older one next; toward newer brings the newer; keeps flowing the same way without snapping back to newest."
             },
             {
               "id": "AF-T38",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3ccee38c",
+      "tip": "505e0550",
       "deviceBuild": null
     }
   ],
