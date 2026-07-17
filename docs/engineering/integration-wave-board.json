@@ -1485,7 +1485,8 @@
             {
               "id": "AF-T5",
               "text": "Double-tap the bean handle — it springs back to the 30% default (regression check: this already worked, confirm AF52 did not break it) [AF52]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1851 - double-tap still springs the bean handle back to the 30% default. AF52 did not break it. NOTE: AF52 remains built-not-verified because AF-T4 is Partial (residual rhythmic stutter, stacked as AF68)."
             },
             {
               "id": "AF-T6",
@@ -1713,7 +1714,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6bf42fdc",
+      "tip": "15b727f7",
       "deviceBuild": null
     }
   ],
