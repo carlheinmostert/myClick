@@ -20,6 +20,40 @@ import SwiftUI
 // FEEL IS DEVICE-ONLY-TRUTH: line height, sweep stagger, chip width, scroll feel are first-cut constants — Carl
 // tunes them on real glass.
 
+// MARK: - GlazeTuning — the STREAMS glaze's two feel values, live-tunable on glass (AF69)
+
+/// The glaze's two feel values — how FUZZY (`blur`) and how DARK (`dim`) — held in one shared observable so the
+/// `-LightTableGlazeRepro` rig can move them with on-screen sliders while the REAL band renders. Feel values are
+/// never allowed the build → iPhone → guess loop; they get a variant flipper.
+///
+/// THE DEFAULTS ARE THE SHIPPED VALUES. Production reads this object and never mutates it, so the band renders
+/// bit-identically to the constants these replaced until a slider actually moves.
+///
+/// AN OBSERVABLE, DELIBERATELY — not init params, not `@Environment`:
+///   * INIT PARAMS would thread `LightTableView` → `PublishBandRackMount` → `PublishBandRack`, because the
+///     values are spent inside `body`. Adding the SINGLE `dimmed:` arg already blew that body's type-checker
+///     budget and forced `LightTableView.streamsBandOverlayContent` to be extracted — two more args walk into a
+///     known failure, and would touch `TeleportSimRig` too (it passes no `dimmed:` today).
+///   * A CUSTOM `EnvironmentKey` has a device-confirmed propagation burn on this codebase (`MyClicksHubView`
+///     F6-H1: custom keys don't survive `.navigationDestination`). It would probably work here — there is no
+///     `NavigationStack` in `LightTableView` — but an observable cannot fail.
+/// An observable needs ZERO call-site changes.
+final class GlazeTuning: ObservableObject {
+    static let shared = GlazeTuning()
+
+    /// How FUZZY — the Gaussian radius the band content recedes behind. The shipped value.
+    @Published var blur: CGFloat = 8
+    /// How DARK — the black dim's opacity over the band. The shipped value.
+    @Published var dim: Double = 0.5
+    /// RIG ONLY — pin the glaze on regardless of the toolbar's state; never set in production. The tuner's
+    /// sliders mount ABOVE the table precisely so the toolbar's dismiss scrim can't eat them, but any tap that
+    /// does reach the table collapses the open branch and un-glazes the surface being tuned. This is the
+    /// belt-and-braces second line: the glaze stays up whatever the toolbar does.
+    @Published var forceOn: Bool = false
+
+    private init() {}
+}
+
 struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
@@ -38,6 +72,11 @@ struct PublishBandRack: View {
     /// on a blur over the band content plus a shape-matched dim above it.
     var dimmed: Bool = false
 
+    /// AF69 — the glaze's two feel values, read LIVE from the shared tuning object rather than held as
+    /// constants here, so `-LightTableGlazeRepro` can move them on real glass. Defaults = the shipped values;
+    /// production never mutates them, so this is inert outside the rig.
+    @ObservedObject private var glaze = GlazeTuning.shared
+
     @State private var failureDragOffset: CGFloat = 0
     @State private var gateDragOffset: CGFloat = 0
 
@@ -49,10 +88,18 @@ struct PublishBandRack: View {
     private static let bandShape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
                                                           bottomTrailingRadius: 0, topTrailingRadius: 16,
                                                           style: .continuous)
-    /// AF51 / AF47 — the glaze's two feel constants: how fuzzy, and how dark. Tuned together so the pills read
-    /// near-unreadable but the band is still plainly THERE. First-cut, device-tunable.
-    private static let glazeBlur: CGFloat = 8
-    private static let glazeDim: Double = 0.5
+    // AF51 / AF47 / AF69 — the glaze's two feel values (`blur` = the Gaussian radius the content recedes behind,
+    // `dim` = a black overlay's opacity) USED to be two constants here. They now live on `GlazeTuning.shared`,
+    // where the rig can move them on glass; that object's defaults are the exact values this pair held.
+    //
+    // WHAT THEY DO — and no claim about how it reads. The pair was NOT "tuned so the pills read near-unreadable
+    // but the band is still plainly THERE": Carl's device verdict on the shipped 8 / 0.5 is that the glaze is too
+    // aggressive and the band is NOT plainly there. The acceptance being tuned toward, verbatim: "go out of the
+    // focus to the point where you can still RECOGNISE THE PANEL but not READ THE CONTENT." AF69 exists so Carl
+    // picks the values on glass — see `GlazeTuning` and `-LightTableGlazeRepro`.
+
+    /// The glaze is ON when the host reports the toolbar expanded — OR when the tuner pins it (rig only).
+    private var glazed: Bool { dimmed || glaze.forceOn }
 
     init(model: LightTablePublishModel,
          frame: LightTableFrame?,
@@ -80,8 +127,8 @@ struct PublishBandRack: View {
             // is SwiftUI all the way down, so a real Gaussian works here, and it is what makes the backdrop
             // RECEDE rather than merely darken. RADIUS, not identity, carries the state: the subtree never
             // re-mounts, so the Matrix rain's `TimelineView` keeps its clock and the collapse restores clean.
-            .blur(radius: dimmed ? Self.glazeBlur : 0)
-            .animation(.easeInOut(duration: 0.2), value: dimmed)
+            .blur(radius: glazed ? glaze.blur : 0)
+            .animation(.easeInOut(duration: 0.2), value: glazed)
             .clipShape(Self.bandShape)
             // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
             // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
@@ -91,15 +138,22 @@ struct PublishBandRack: View {
             // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
             .background(StreamingTheme.Palette.bg.opacity(0.92), in: Self.bandShape)
             .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
-            // AF47 — the glaze's DIM, riding OVER the blurred content and the ground both, so the band darkens as
-            // well as softens and the open toolbar above reads clearly. Purely visual (`allowsHitTesting(false)`)
-            // so the band's arm/flick gestures and the toolbar's own dismiss scrim keep working beneath it; faded
-            // in/out on `dimmed` on the same curve as the blur so the two move as one.
+            // AF47 — the glaze's DIM. It is layered over the blurred content, the ground AND the top hairline,
+            // but THE GROUND CANNOT DARKEN: `Palette.bg` is RGB(7,8,9) — already black, so black-over-black
+            // moves it ~3 of 255. So the earlier claim that the band "darkens as well as softens" is arithmetic
+            // that doesn't hold. Every visible point of this dim lands on the CONTENT (`ink` RGB(243,243,241),
+            // the matrix rain, the chip labels) and on the top `hairline` (white@0.14 → ~0.07 at dim 0.5) — and
+            // that hairline is the band's SILHOUETTE cue, the thing saying the band is still THERE. Dimming
+            // therefore trades away the very "plainly there" the glaze is supposed to keep, which is why the
+            // pair is tuned on glass (AF69) and not reasoned about here. Purely visual
+            // (`allowsHitTesting(false)`) so the band's arm/flick gestures and the toolbar's own dismiss scrim
+            // keep working beneath it; faded in/out on `glazed` on the same curve as the blur so the two move
+            // as one.
             .overlay {
                 Self.bandShape
-                    .fill(Color.black.opacity(dimmed ? Self.glazeDim : 0))
+                    .fill(Color.black.opacity(glazed ? glaze.dim : 0))
                     .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.2), value: dimmed)
+                    .animation(.easeInOut(duration: 0.2), value: glazed)
             }
             // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
             // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
@@ -491,6 +545,11 @@ private struct StreamChip: View {
     private static let liveSectionWidth: CGFloat = 50
     /// The lens name's ceiling — past it the name truncates rather than growing the pill (AF50). ~23 characters
     /// at 12pt semibold, so ordinary Click names still read in full and only a rambling one is cut.
+    ///
+    /// 140 IS A DECISION, NOT AN UNTUNED DEFAULT — do not "optimise" it down for density. ~78pt was the
+    /// REJECTED alternative: it fits two pills per row at a standard width, but it truncates MID-LENGTH names,
+    /// and reading the full Click name beats packing the row (Carl, 2026-07-17). A future density pass has to
+    /// buy its room somewhere else.
     private static let nameMaxWidth: CGFloat = 140
 
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
