@@ -123,7 +123,18 @@ final class StreamHolder: ObservableObject {
             do { try cache.enforceSizeCap() }
             catch { StreamHolder.cacheLog.error("display-cache launch size-cap incomplete: \(String(describing: error), privacy: .public)") }
         }
-        self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
+        // PROTOCOL.md §8.22 — the durable USER-STATE store (love / hide / dwell), keyed by the publication, in
+        // its OWN directory + Keychain service so dropping the display cache never takes the viewer's marks with
+        // it. Launch reconcile with `nil` (live set not known yet) sweeps only records past their unfolded root
+        // expiry — never an absent-shred, which on a cold launch would erase every mark the viewer has made. A
+        // `nil` store (Application Support / Keychain unavailable) makes the love/hide controls render INERT
+        // (they refuse a tap they cannot honour) rather than silently losing marks.
+        let userState = StreamUserStateStore.openDefault()
+        if let userState {
+            do { try userState.reconcile(livePublicationIDs: nil, now: Date()) }
+            catch { StreamHolder.cacheLog.error("user-state launch reconcile incomplete: \(String(describing: error), privacy: .public)") }
+        }
+        self.model = StreamViewModel(api: client, readState: readState, displayCache: cache, userState: userState)
         modelChangeCancellable = model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

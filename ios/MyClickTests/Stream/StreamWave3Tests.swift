@@ -197,6 +197,9 @@ final class StreamWave3Tests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("x50-counts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        // §8.22 — love / hide now persist to the durable user-state store, minted on demand.
+        let userState = try StreamUserStateStore(directory: dir.appendingPathComponent("userstate"),
+                                                 keyProvider: InMemoryStoreKeyProvider())
 
         let clickA = UUID()          // stays visible
         let clickB = UUID()          // gets hidden via its Click pill
@@ -214,7 +217,7 @@ final class StreamWave3Tests: XCTestCase {
             entry(a3, click: clickA, at: now.addingTimeInterval(-30)),
             entry(b1, click: clickB, at: now.addingTimeInterval(-40)),
         ], plaintext: jpeg)
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertEqual(vm.visible.count, 4, "all four inbound photos load unfiltered")
 
@@ -298,12 +301,14 @@ final class StreamWave3Tests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("heart-sot-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let userState = try StreamUserStateStore(directory: dir.appendingPathComponent("userstate"),
+                                                 keyProvider: InMemoryStoreKeyProvider())
         let click = UUID()
         let now = Date()
         let id = UUID()
         try cache.store(blobID: id, displayJPEG: try tinyJPEG(), expiresAt: now.addingTimeInterval(3600), version: 0)
         let api = CountingFakeRelay(entries: [entry(id, click: click, at: now)], plaintext: try tinyJPEG())
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         // The values the grid HeartButton reads…

@@ -251,6 +251,9 @@ final class StreamWave2Tests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("peek-vt-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        // §8.22 — the sampler flushes dwell to the durable user-state store; build one so the ViewTime path runs.
+        let userState = try StreamUserStateStore(directory: dir.appendingPathComponent("userstate"),
+                                                 keyProvider: InMemoryStoreKeyProvider())
         let click = UUID()
         let now = Date()
         let a = UUID(), b = UUID()
@@ -260,7 +263,7 @@ final class StreamWave2Tests: XCTestCase {
             entry(a, click: click, side: .inbound, at: now),
             entry(b, click: click, side: .inbound, at: now.addingTimeInterval(-10)),
         ], plaintext: try tinyJPEG())
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         // Feed BOTH photos full on-screen area (as a two-row feed would), so without a peek both would accrue.
         vm.setVisibleBlocks([ViewTimeBlockShare(members: [a], share: 0.5, height: 100),

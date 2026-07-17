@@ -49,6 +49,12 @@ enum SimulatorDevStoreKeys {
     /// the distinct `com.myclick.displaycache` Keychain service the device path uses.
     static let displayCache = derive("camera.myclick.sim-dev.display-cache-store-key")
 
+    /// Deterministic key sealing the on-device Stream USER-STATE store on the simulator (PROTOCOL.md §8.22 —
+    /// love, hide, and dwell). DISTINCT from `displayCache` and `pocket`: dropping the display cache (a wipe,
+    /// a sweep, a re-warm) MUST NOT take the viewer's marks with it. Mirrors the distinct
+    /// `com.myclick.streamuserstate` Keychain service the device path uses.
+    static let streamUserState = derive("camera.myclick.sim-dev.stream-user-state-store-key")
+
     private static func derive(_ label: String) -> SymmetricKey {
         SymmetricKey(data: Data(SHA256.hash(data: Data(label.utf8))))
     }

@@ -163,12 +163,9 @@ struct StreamPhotoStateCorner: View {
                 // `StreamHideHUD` at `.screenLeadingCenter`), so a visible photo can be HIDDEN (or a hidden one
                 // UNHIDDEN) straight from the grid. Its own `Button`/`UIControl`, so the grid's single-tap
                 // arbitration yields (the tap toggles hide, it does NOT open one-up). Left edge, vertically centred.
-                HideButton(hidden: model.isPhotoHidden(id)) {
-                    if model.isPhotoHidden(id) { model.unhidePhoto(id) } else { model.hidePhoto(id) }
-                }
+                eye
                 .padding(.leading, edgeInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
             } else {
                 // Zoomed-out thumb: the compact hide/unhide eye, now ALWAYS present (AF22 — no longer gated on
                 // `state == .hidden`). Its glyph reflects the live hidden state (crossed = visible ⇒ tap to hide,
@@ -216,8 +213,19 @@ struct StreamPhotoStateCorner: View {
             .accessibilityIdentifier("stream-unseen-\(id.uuidString.prefix(4))")
     }
 
+    /// PROTOCOL.md §8.22 — when the durable user-state store cannot open, love / hide cannot persist, so the
+    /// controls render INERT: visibly dead and NON-accepting of taps (the absence IS the signal; no error flash,
+    /// no toast). This is the INERT-AFFORDANCE reading — NOT a tappable control that silently does nothing.
+    private var controlsInert: Bool { !model.userStateAvailable }
+
     @ViewBuilder private var heart: some View {
-        if isFeed {
+        if controlsInert {
+            HeartGlyph(filled: false, fillFraction: 0, size: isFeed ? 22 : 14)
+                .frame(width: slot, height: slot)
+                .opacity(0.3)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("stream-heart-\(id.uuidString.prefix(4))")
+        } else if isFeed {
             HeartButton(filled: model.effectiveHearted(id),
                         fillFraction: model.heartFillFraction(id)) {
                 model.toggleFavourite(id)
@@ -241,7 +249,14 @@ struct StreamPhotoStateCorner: View {
     }
 
     @ViewBuilder private var eye: some View {
-        if isFeed {
+        if controlsInert {
+            // INERT (§8.22): the durable store is dead, so the eye is visibly dead and does not accept taps.
+            eyeGlyph(size: isFeed ? 20 : 13, hidden: model.isPhotoHidden(id))
+                .frame(width: slot, height: slot)
+                .opacity(0.3)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("stream-hide-\(id.uuidString.prefix(4))")
+        } else if isFeed {
             // Feed-level: the SAME always-present hide/unhide toggle the one-up view mounts (`HideButton`) — a real
             // `UIControl` so the grid's single-tap arbitration yields (a SwiftUI Button never surfaces as one). AF22
             // — no longer unhide-only: a tap HIDES a visible photo and UNHIDES a hidden one, with the glyph flipping
