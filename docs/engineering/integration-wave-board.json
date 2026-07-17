@@ -1707,8 +1707,8 @@
             {
               "id": "AF-T42",
               "text": "Five seconds, on the screen you trust for feel. Settings > Developer > Feel, find 'Stream zoom gain'. Its reset button must read 'Reset to default (4.00)' - 4, the gain you actually picked when you tuned it live. It used to say 2.0 and reset to 4.0, which meant the one screen where you judge feel by eye was lying to you about its own dial. Tap it: the slider lands on the number the button names. [AF73]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Feel > Stream zoom gain reset button reads 'Reset to default (4.00)' and lands the slider on 4 - no longer the 2.0-says/4.0-does mismatch that had the feel screen lying about its own dial."
             },
             {
               "id": "AF-T43",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5098011d",
+      "tip": "87e93e91",
       "deviceBuild": null
     }
   ],
