@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "10f2c095",
+      "tip": "ee0ea3d4",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1455,7 +1455,7 @@
           "featureBranch": "feat/polish-light-table",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "On device test",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-polish-light-table",
           "tests": [
             {
@@ -1764,7 +1764,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a45848f7",
+      "tip": "72aef6cf",
       "deviceBuild": null
     }
   ],
