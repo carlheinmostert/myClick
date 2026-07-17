@@ -1795,6 +1795,11 @@
               "text": "The scrubber handle. Look at it WITHOUT touching it: no two grey lines in the middle; it reads as a solid thumb sitting on the ribbon - bright top lip, face brighter at top and darker below, crisp bright rim, and a DARK shadow underneath separating it from the track. Drag it slowly top to bottom: it brightens under the finger; the white blocks still read (zoomed in they sit UNDER the thumb - the thumb is the marker; zoomed out they stick out above and below it). IT MUST NEVER READ AS A BRACKET WITH END-CAPS - the handle is fixed-size and does NOT carry the viewport extent; the marks do. [AF71]",
               "status": "Pass",
               "notes": "build 1895 - Carl: 'It looks beautiful.' 38pt wide, fill 0.10->0.22, 1.5pt rim, static top lip + gradient face, dark shadow. No material, no animation, no new colour. DragGrip deleted repo-wide (ghost #4)."
+            },
+            {
+              "id": "AF-T26",
+              "text": "Zoom the Stream OUT and look at the gutter where the faint irregular lines used to be (Carl circled them on build 1895): they are GONE. Zoom fully IN: the gutter stays clear, as it already was - the control. THEN THE TRAP CHECK: scroll and confirm the bucket cue ('Yesterday · Evening · 2 photos') STILL WORKS. Those hairlines and that cue shared a helper (StreamBucketBoundaries) - the hairline half died, the bucketIndex half is live and drives the cue and the group spotlight. If the cue is gone or wrong, the deletion took a live symbol with it. [AF71]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1946,7 +1951,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "27e1062a",
+      "tip": "83fc7512",
       "deviceBuild": null
     }
   ],
