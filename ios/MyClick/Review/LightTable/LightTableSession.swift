@@ -993,12 +993,23 @@ final class LightTableSession: ObservableObject {
         let merged = FaceIdentityHydration.mergingLastKnownGoodIdentity(into: faces.map(FaceBridge.record),
                                                                         from: previous)
         let records = FaceIdentityHydration.hydrated(merged, roster: rosterMembersProvider()).faces
+        // Resolve the style token ONCE, then use that SAME value for both the store write and the in-memory patch
+        // below. It must not be re-derived down there: `setStyleOverride` calls us BEFORE it commits
+        // `styleOverrides[id]`, so a second `effectiveStyle(for:)` would read the PREVIOUS style and rebuild the
+        // very disk/memory skew this resolves (#837).
+        let persistedStyleToken = styleToken ?? effectiveStyle(for: id).token
         try store.update(id, render: render, faces: records,
-                         styleToken: styleToken ?? effectiveStyle(for: id).token,
+                         styleToken: persistedStyleToken,
                          dof: dof, dofTier: dofTier)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
+            // The token the store just recorded, mirrored onto the mounted frame — the frame is what the provenance
+            // pill reads (`ProvenanceOverlaySummary` -> `frame.styleToken ?? legacyStyleToken`), so leaving it stale
+            // rendered "(legacy)" over a photo whose disk record already held the real token, until a relaunch
+            // reloaded it (#837). Display-only: the BAKED stamp reads the disk record via `ProvenanceStamp
+            // .from(record:)` and was never wrong.
+            frames[i].styleToken = persistedStyleToken
             if let dof { frames[i].dofApplied = dof }
             // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
