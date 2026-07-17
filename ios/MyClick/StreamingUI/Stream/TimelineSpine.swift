@@ -425,6 +425,122 @@ enum TimelineSpineGeometry {
     }
 }
 
+// MARK: - SpineHandleTuning — the scrubber handle's five feel values, live-tunable on glass (AF71)
+
+/// The handle's five feel values — how WIDE, how SOLID (`fill`), how heavy the RIM, how strong the GLOSS, and
+/// how dark the SHADOW — held in one shared observable so the `-StreamSpineHandleRepro` rig can move them with
+/// on-screen sliders while the REAL spine renders. AF71's remaining question is TASTE, not mechanism: Carl has
+/// settled the DIRECTION of every one of these ("more handle-like", "not as transparent", "a bit more glazed")
+/// but not the AMOUNT. Feel values never get the build → iPhone → guess loop; they get a variant flipper.
+///
+/// THE DEFAULTS ARE THE SHIPPED VALUES. Production reads this object and never mutates it, so the spine renders
+/// bit-identically to the constants these replaced until a slider actually moves.
+///
+/// AN OBSERVABLE, DELIBERATELY — the same reasoning `GlazeTuning` (AF69) records, and it applies harder here:
+/// `TimelineSpine.body` and `StreamView.body` both sit ON the type-checker's expression budget, so threading
+/// five init params through `StreamView` → `TimelineSpine` walks straight into a known failure. An observable
+/// needs ZERO call-site changes.
+final class SpineHandleTuning: ObservableObject {
+    static let shared = SpineHandleTuning()
+
+    /// How WIDE the thumb is. The shipped value: 38, down from 42 (AF71). This is what "overhang" meant — the
+    /// gutter is `Metrics.spineWidth` (46) and the spine `.clipped()`s anything past its bounds, so a 42pt thumb
+    /// left 2pt a side and the old white glow was ~75% clipped away. 38 leaves the dark shadow 4pt a side to
+    /// read INSIDE the clip. Carl declined widening the gutter, so the thumb gives up the room instead.
+    @Published var width: CGFloat = 38
+    /// How SOLID the interior is — white's opacity at rest. The shipped value.
+    @Published var fill: Double = 0.22
+    /// How heavy the RIM is, in points of `Palette.lit` stroke. The shipped value.
+    @Published var rim: CGFloat = 1.5
+    /// How strong the GLOSS is — the specular face's white at the top edge. The shipped value.
+    @Published var gloss: Double = 0.22
+    /// How dark the SHADOW is — black's opacity in the outer shadow. The shipped value.
+    @Published var shadow: Double = 0.55
+
+    private init() {}
+}
+
+// MARK: - ScrubberHandle — the glazed thumb (AF71)
+
+/// The scrubber's face. EXTRACTED as its own view, not piled onto `TimelineSpine.body`, because that body sits
+/// ON the type-checker's expression budget (the house rule for this surface).
+///
+/// GLAZED MEANS HIGHLIGHTS, NOT MATERIAL. This takes exactly ONE cue from `LensChipGlass` (PublishBandRack) —
+/// its fixed bright top-edge lip, plus a STATIC specular face, brighter at the top. What it deliberately does
+/// NOT take:
+///   * `LensChipGlass`'s `TimelineView(.animation)` SHEEN. A per-frame redraw on a shell AF68 proved re-renders
+///     on a periodic beat, under the finger, on the one control whose job is to track a drag.
+///   * Its COOL BLUE TINT. House rule: blue = actions, white = data. The handle introduces no new colour.
+///   * `.ultraThinMaterial` / `.glassEffect` / any backdrop blur. SwiftUI cannot sample the UIKit
+///     collection-view layer, so there is NOTHING REACHABLE TO REFRACT — a material has been ripped out of this
+///     exact gutter TWICE for that reason. Over the clear gutter it samples near-black and paints a band; over
+///     the middle it blurs the very marks it must not touch. A gradient costs nothing at 120Hz.
+private struct ScrubberHandle: View {
+    let isDragging: Bool
+    let height: CGFloat
+
+    @ObservedObject private var tuning = SpineHandleTuning.shared
+
+    /// The silhouette — shared by the fill, the glaze clip and the rim so all three stay shape-matched.
+    private static let shape = RoundedRectangle(cornerRadius: 7)
+    /// How much more solid the interior goes while the finger is down. Preserves the pre-AF71 delta (0.10 → 0.18)
+    /// on top of whatever `fill` is tuned to, so grabbing the thumb still visibly answers.
+    private static let dragLift: Double = 0.08
+    /// The outer shadow's radius. Sized to the room the 38pt thumb buys inside the 46pt gutter's clip (4pt a
+    /// side) — a wider blur would just be clipped away again, which is exactly what the old glow's radius 8 was.
+    private static let shadowRadius: CGFloat = 4
+    /// The top-edge lip's brightness + thickness — FIXED, per the cue: a specular hairline is a constant of the
+    /// material, not a taste dial. (Cue (2) from `LensChipGlass`, which uses the same 0.5 over 2pt.)
+    private static let lipOpacity: Double = 0.5
+    private static let lipHeight: CGFloat = 2
+
+    var body: some View {
+        Self.shape
+            .fill(Color.white.opacity(isDragging ? tuning.fill + Self.dragLift : tuning.fill))
+            .overlay(glaze)
+            .overlay(Self.shape.strokeBorder(StreamingTheme.Palette.lit, lineWidth: tuning.rim))
+            .frame(width: tuning.width, height: height)
+            // Flatten BEFORE the shadow so one outer shadow is cast from the composed silhouette, rather than
+            // each gradient layer casting its own.
+            .compositingGroup()
+            .shadow(color: .black.opacity(tuning.shadow), radius: Self.shadowRadius)
+    }
+
+    /// The specular face + the top-edge lip, clipped to the silhouette so the lip follows the corner radius.
+    /// White only — no blend modes: a `.plusLighter` would need its own `compositingGroup` to stop it leaking
+    /// onto the marks Canvas below it in the spine's ZStack, and normal compositing over the translucent white
+    /// fill already reads as bright-at-top.
+    private var glaze: some View {
+        ZStack {
+            specular
+            topLip
+        }
+        .clipShape(Self.shape)
+        .allowsHitTesting(false)
+    }
+
+    /// The STATIC specular face — brighter at the top, falling to nothing at the bottom. Static, not animated:
+    /// see the type comment.
+    private var specular: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .white.opacity(tuning.gloss), location: 0),
+                .init(color: .white.opacity(tuning.gloss * 0.25), location: 0.5),
+                .init(color: .clear, location: 1)
+            ],
+            startPoint: .top, endPoint: .bottom)
+    }
+
+    /// Cue (2) from `LensChipGlass` — the fixed bright glassy top-edge lip.
+    private var topLip: some View {
+        LinearGradient(colors: [.white.opacity(Self.lipOpacity), .clear], startPoint: .top, endPoint: .bottom)
+            .mask(VStack(spacing: 0) {
+                Rectangle().frame(height: Self.lipHeight)
+                Spacer(minLength: 0)
+            })
+    }
+}
+
 struct TimelineSpine: View {
     @ObservedObject var model: StreamViewModel
     @Binding var scrollFraction: CGFloat
@@ -736,17 +852,20 @@ struct TimelineSpine: View {
                 }
 
                 // The draggable scrubber — a FIXED-size grab (A3), CENTRED on the viewport span's centre. It does
-                // not size to the viewport: the on-screen extent is carried by the TREATED MARKS (AF70). It stays
-                // translucent (`0.10`/`0.18`) so the heatmap reads THROUGH the grab — which matters more now than
-                // it did for the deleted box, since the marks it overlaps are the very thing carrying the extent.
+                // not size to the viewport: the on-screen extent is carried by the TREATED MARKS (AF70).
                 // `handleRectCentred` caps the height to the track and clamps the position within it, and the
                 // ZStack is `.clipped()` below, so the handle can never paint outside the spine.
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.white.opacity(isDragging ? 0.18 : 0.10))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StreamingTheme.Palette.lit, lineWidth: 1))
-                    .overlay(DragGrip(horizontal: true, width: 12))
-                    .frame(width: 42, height: handleH)
-                    .shadow(color: .white.opacity(0.12), radius: 8)
+                //
+                // WHAT THE TRANSLUCENCY BUYS — corrected (AF71). It used to be filed here as protecting the
+                // EXTENT read, "since the marks it overlaps are the very thing carrying the extent". That
+                // overstated it, and the claim died against the geometry: the handle is FIXED-SIZE and CENTRED
+                // on the viewport span, so the marks it covers are the IN-VIEW white ones it is redundant with —
+                // its own position already carries that answer. What translucency actually buys is HEAT
+                // legibility: the ViewTime ramp is read by scanning the column, a task done with the finger OFF
+                // the handle, and a solid slab would punch a hole in that column at rest. That is a weaker claim
+                // than the one it replaces, which is why the interior could afford to go more solid (AF71:
+                // 0.10 → `SpineHandleTuning.fill`) without costing the extent anything.
+                ScrubberHandle(isDragging: isDragging, height: handleH)
                     .offset(y: handleTop)
                     .gesture(
                         DragGesture()

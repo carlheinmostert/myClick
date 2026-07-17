@@ -13,6 +13,8 @@ import SwiftUI
 //   -StreamingUI          land on the chooser
 //   -StreamingUIPublish   land straight on the Publish (Light Table) surface  (for screenshots)
 //   -StreamingUIStream    land straight on the Stream (receive) surface       (for screenshots)
+//   -StreamSpineHandleRepro  land on the Stream AND raise the AF71 scrubber-handle tuner (5 live sliders
+//                         over the REAL spine: width, fill, rim, gloss, shadow). See SpineHandleTunerPanel.
 //   -StreamingUILapsed    make this viewer a lapsed (non-entitled) member, to show the count-only gate
 //                         (MOCK only — on the live path entitlement is server-authoritative)
 //   -StreamingLive        swap the in-memory Mock for the LIVE Supabase relay client (staging branch).
@@ -30,6 +32,7 @@ struct StreamingUIRig: View {
         ProcessInfo.processInfo.arguments.contains("-StreamingUI")
             || ProcessInfo.processInfo.arguments.contains("-StreamingUIPublish")
             || ProcessInfo.processInfo.arguments.contains("-StreamingUIStream")
+            || SpineHandleTunerPanel.isActive
     }
 
     /// True when the live Supabase relay client should be used instead of the in-memory Mock.
@@ -40,7 +43,10 @@ struct StreamingUIRig: View {
     static var launchSurface: Surface {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-StreamingUIPublish") { return .publish }
-        if args.contains("-StreamingUIStream") { return .stream }
+        // AF71 — `-StreamSpineHandleRepro` lands straight on the Stream (where the spine lives) and raises the
+        // tuner, so the handle's five feel values are ONE launch arg, not two. Same fold AF69 does for
+        // `-LightTableGlazeRepro` on the publish repro.
+        if args.contains("-StreamingUIStream") || SpineHandleTunerPanel.isActive { return .stream }
         return .chooser
     }
 
@@ -544,6 +550,19 @@ struct StreamingUIRoot: View {
                         if let externalStreamBack { externalStreamBack() } else { route = nil }
                     })
                         .transition(.move(edge: .trailing))
+                        // AF71 — the spine-handle tuner mounts as a SIBLING OVERLAY above the Stream, never
+                        // inside it, for the same reason AF69's glaze tuner does: sliders placed inside the
+                        // surface get eaten by that surface's own gestures (here the spine's track-tap and the
+                        // feed's scroll), and the panel must hit-test first to be draggable at all.
+                        //
+                        // PLACEMENT: BOTTOM-aligned, and that is load-bearing. The spine is the RIGHT-hand
+                        // gutter running the FULL height of the feed, so there is no top/bottom slice that
+                        // clears it the way AF69's top-inset clears its band. Bottom-leading keeps the panel
+                        // off the spine's own column (the panel stops short of the gutter) while leaving the
+                        // whole right edge — thumb, marks, track — grabbable and visible.
+                        .overlay(alignment: .bottom) {
+                            if SpineHandleTunerPanel.isActive { SpineHandleTunerPanel() }
+                        }
                 case nil:
                     chooser
                 }
@@ -687,6 +706,98 @@ struct StreamingUIRoot: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(accessibility)
+    }
+}
+
+// MARK: - SpineHandleTunerPanel — AF71's on-screen variant flipper for the scrubber handle
+
+/// Five live sliders bound straight to `SpineHandleTuning.shared`, which the REAL `ScrubberHandle` reads — so a
+/// drag re-renders the real thumb, in the real spine, at the new feel immediately. The readouts are the POINT:
+/// they are the values Carl reports back, which then become `SpineHandleTuning`'s defaults (and so the shipped
+/// values). Exactly AF69's `GlazeTunerPanel` pattern, on the other surface.
+///
+/// WHY A SECOND RIG AND NOT AF69's. AF69's tuner rides `LightTableReproHarness`, which hosts `LightTableView`.
+/// The spine is not in that surface and cannot be reached from it — `TimelineSpine` is mounted from `StreamView`
+/// alone. Mounting a spine inside the Light Table harness to co-locate the sliders would be staging a control in
+/// a surface it does not live in, against a fake model; the honest move is to hang this panel on the rig that
+/// ALREADY mounts the real Stream (`-StreamingUIStream`, mock relay, camera-less sim). Both rigs are sim rigs and
+/// run side by side in two simulators, so the two feel calls still settle in ONE sitting with no device
+/// round-trip — which was the point of folding them together.
+///
+/// RANGES are deliberately wider than the shipped values in both directions: every one of these is a direction
+/// Carl has settled but an amount he has not, so each slider has to be able to overshoot the default and come
+/// back. WIDTH stops at 46 — `Metrics.spineWidth`, the gutter — because past that the spine's `.clipped()` eats
+/// the thumb's edges and the slider would be lying about what it set.
+struct SpineHandleTunerPanel: View {
+    static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-StreamSpineHandleRepro") }
+
+    @ObservedObject private var tuning = SpineHandleTuning.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            sliderRow(label: "WIDTH", readout: String(format: "%.0f", tuning.width)) {
+                Slider(value: $tuning.width, in: 20...46)
+                    .accessibilityIdentifier("spine-handle-tuner-width")
+            }
+            sliderRow(label: "FILL", readout: String(format: "%.2f", tuning.fill)) {
+                Slider(value: $tuning.fill, in: 0...1)
+                    .accessibilityIdentifier("spine-handle-tuner-fill")
+            }
+            sliderRow(label: "RIM", readout: String(format: "%.1f", tuning.rim)) {
+                Slider(value: $tuning.rim, in: 0...4)
+                    .accessibilityIdentifier("spine-handle-tuner-rim")
+            }
+            sliderRow(label: "GLOSS", readout: String(format: "%.2f", tuning.gloss)) {
+                Slider(value: $tuning.gloss, in: 0...1)
+                    .accessibilityIdentifier("spine-handle-tuner-gloss")
+            }
+            sliderRow(label: "SHADOW", readout: String(format: "%.2f", tuning.shadow)) {
+                Slider(value: $tuning.shadow, in: 0...1)
+                    .accessibilityIdentifier("spine-handle-tuner-shadow")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .stroke(Color.white.opacity(0.18), lineWidth: 1))
+        // Leading-heavy padding: the panel stops short of the RIGHT edge so the spine's gutter (the thing being
+        // judged) stays uncovered and grabbable.
+        .padding(.leading, 16)
+        .padding(.trailing, StreamingTheme.Metrics.spineWidth + 12)
+        .padding(.bottom, 12)
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("spine-handle-tuner-panel")
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("HANDLE")
+                .font(.system(size: 10, weight: .bold)).tracking(1.2)
+                .foregroundStyle(.white.opacity(0.8))
+            Spacer(minLength: 0)
+            Text("38 / .22 / 1.5 / .22 / .55 = shipped")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.4))
+        }
+    }
+
+    /// Extracted so each row type-checks as its own expression — the house rule for this surface.
+    @ViewBuilder
+    private func sliderRow<S: View>(label: String, readout: String,
+                                    @ViewBuilder slider: () -> S) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 46, alignment: .leading)
+            slider()
+            Text(readout)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .frame(width: 34, alignment: .trailing)
+        }
     }
 }
 #endif
