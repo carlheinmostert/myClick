@@ -1613,6 +1613,12 @@
               "text": "Zoom the Stream OUT and look at the gutter where the faint irregular lines used to be (Carl circled them on build 1895): they are GONE. Zoom fully IN: the gutter stays clear, as it already was - the control. THEN THE TRAP CHECK: scroll and confirm the bucket cue ('Yesterday · Evening · 2 photos') STILL WORKS. Those hairlines and that cue shared a helper (StreamBucketBoundaries) - the hairline half died, the bucketIndex half is live and drives the cue and the group spotlight. If the cue is gone or wrong, the deletion took a live symbol with it. [AF71]",
               "status": "Pass",
               "notes": "build 1896 - Carl: pass. The bucket-boundary hairlines are gone; the bucket cue survives (bucketIndex + scrubBucketLabel green, all 9 tests). Carl disambiguated the two tick kinds himself with a zoom test in ~10 seconds - the analysis could describe both but not tell which was on screen."
+            },
+            {
+              "id": "AF-T27",
+              "text": "START HERE - it is 20 seconds and three other tests below depend on it. Stream grid at 2-across, look at any photo. A HEART sits on the RIGHT edge, vertically centred; an EYE sits on the LEFT edge. BOTH are on EVERY photo, whether or not it is loved or hidden - the eye used to only show up once a photo was already hidden. Gone: the little white media-type circle, and the info bar along the bottom of the cell. Pinch to 3-across and 4-across - heart and eye still on every photo, still tappable. Tap the heart: it toggles and the photo does NOT open. Tap the eye: same. Only a double-tap on the photo itself opens it. [AF10][AF22]",
+              "status": "Pending",
+              "notes": "build 1907"
             }
           ],
           "stack": {
@@ -1768,7 +1774,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3afec974",
+      "tip": "a8f1c5ff",
       "deviceBuild": null
     }
   ],
