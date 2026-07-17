@@ -1635,8 +1635,8 @@
             {
               "id": "AF-T30",
               "text": "Stream grid, on a still PHOTO - not a video, not a Live Photo. Those two genuinely still fail to save and we know it; testing them here would just re-find a bug we have already logged. Tap the photo's heart so it fills. No red banner appears at the bottom. Now leave the Stream completely, come back, and find that photo: the heart is STILL filled. Repeat with the eye. PASS = the state survives leaving and returning. FAIL = a 'Couldn't save the heart' banner, or the heart is empty again when you come back. [AF44]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Still photo heart fills with no banner, survives leaving and returning to the Stream; eye too. Scoped to stills - video/Live still fail (AF64, graduated, being built)."
             },
             {
               "id": "AF-T31",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "638d0338",
+      "tip": "e29122bb",
       "deviceBuild": null
     }
   ],
