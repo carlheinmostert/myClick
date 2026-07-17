@@ -30,20 +30,20 @@ final class RosterStoreTests: XCTestCase {
         RosterStore(fileURL: url ?? tempURL(), cryptoKey: isolatedCryptoKey())
     }
 
-    private func capture(_ value: Float, pose: String = "straight") -> QualityCapture {
-        QualityCapture(pose: pose, embedding: try! Embedding(values: (0..<512).map { _ in value }),
+    private func capture(_ value: Float, pose: String = "straight") throws -> QualityCapture {
+        QualityCapture(pose: pose, embedding: try Embedding(values: (0..<512).map { _ in value }),
                        score: -1, yaw: 0, pitch: 0)
     }
 
-    private func person(_ name: String) -> EnrolledPerson {
-        EnrolledPerson(name: name, captures: [capture(0.1)])
+    private func person(_ name: String) throws -> EnrolledPerson {
+        EnrolledPerson(name: name, captures: [try capture(0.1)])
     }
 
     func test_persistsAndReloads() throws {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
         let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
-        try s1.add(person("A"))
+        try s1.add(try person("A"))
         // A second instance over the same file + same keychain key must decrypt it back.
         let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
         XCTAssertEqual(s2.all().map(\.name), ["A"])
@@ -51,7 +51,7 @@ final class RosterStoreTests: XCTestCase {
 
     func test_renameAndDelete() throws {
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
         try s.rename(p.id, to: "Annie")
         XCTAssertEqual(s.all().first?.name, "Annie")
@@ -61,9 +61,9 @@ final class RosterStoreTests: XCTestCase {
 
     func test_replaceTemplates_overwritesInPlaceKeepingIdAndName() throws {
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
-        let fresh = (0..<6).map { i in capture(Float(i)) }
+        let fresh = (0..<6).map { i in try capture(Float(i)) }
         try s.replaceTemplates(p.id, with: fresh)
         let stored = s.all().first
         XCTAssertEqual(stored?.id, p.id, "recapture keeps the same person id")
@@ -73,17 +73,17 @@ final class RosterStoreTests: XCTestCase {
 
     func test_replaceTemplates_unknownIdIsNoOp() throws {
         let s = tempStore()
-        try s.add(person("A"))
+        try s.add(try person("A"))
         // No exception-driven control flow: replacing an unknown id silently does nothing.
-        try s.replaceTemplates(UUID(), with: [capture(0.2)])
+        try s.replaceTemplates(UUID(), with: [try capture(0.2)])
         XCTAssertEqual(s.all().count, 1)
         XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
     }
 
     // MARK: - renameVariant (the person card's inline look rename, item 53)
 
-    private func variantCapture(_ value: Float, pose: String, variant: String?) -> QualityCapture {
-        QualityCapture(pose: pose, embedding: try! Embedding(values: (0..<512).map { _ in value }),
+    private func variantCapture(_ value: Float, pose: String, variant: String?) throws -> QualityCapture {
+        QualityCapture(pose: pose, embedding: try Embedding(values: (0..<512).map { _ in value }),
                        score: 0.8, yaw: 0, pitch: 0, variant: variant)
     }
 
@@ -91,9 +91,9 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore()
         let glassesID = UUID()
         let p = EnrolledPerson(name: "A", captures: [
-            variantCapture(0.1, pose: "straight", variant: nil),                       // bare
+            try variantCapture(0.1, pose: "straight", variant: nil),                       // bare
             QualityCapture(id: glassesID, pose: "straight",
-                           embedding: try! Embedding(values: (0..<512).map { _ in Float(0.2) }),
+                           embedding: try Embedding(values: (0..<512).map { _ in Float(0.2) }),
                            score: 0.8, yaw: 0, pitch: 0, variant: "New look"),         // the look to rename
         ])
         try s.add(p)
@@ -109,8 +109,8 @@ final class RosterStoreTests: XCTestCase {
     func test_renameVariant_clashWithAnotherLook_throwsAndTouchesNothing() throws {
         let s = tempStore()
         let p = EnrolledPerson(name: "A", captures: [
-            variantCapture(0.1, pose: "straight", variant: "Reading glasses"),
-            variantCapture(0.2, pose: "straight", variant: "Sunglasses"),
+            try variantCapture(0.1, pose: "straight", variant: "Reading glasses"),
+            try variantCapture(0.2, pose: "straight", variant: "Sunglasses"),
         ])
         try s.add(p)
         XCTAssertThrowsError(
@@ -126,7 +126,7 @@ final class RosterStoreTests: XCTestCase {
     func test_renameVariant_toOwnName_isIdempotentNoOp() throws {
         let s = tempStore()
         let p = EnrolledPerson(name: "A", captures: [
-            variantCapture(0.1, pose: "straight", variant: "Reading glasses"),
+            try variantCapture(0.1, pose: "straight", variant: "Reading glasses"),
         ])
         try s.add(p)
         // Renaming a look to its own current name is a no-op, never a self-clash.
@@ -136,7 +136,7 @@ final class RosterStoreTests: XCTestCase {
 
     func test_renameVariant_unknownPerson_isNoOp() throws {
         let s = tempStore()
-        try s.add(person("A"))
+        try s.add(try person("A"))
         try s.renameVariant(personID: UUID(), from: "x", to: "y")   // no throw, no change
         XCTAssertEqual(s.all().count, 1)
     }
@@ -145,7 +145,7 @@ final class RosterStoreTests: XCTestCase {
 
     func test_upsert_newIdAppends() throws {
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.upsert(p)
         XCTAssertEqual(s.all().map(\.name), ["A"], "upsert with a new id appends the person")
         XCTAssertEqual(s.all().count, 1)
@@ -153,11 +153,11 @@ final class RosterStoreTests: XCTestCase {
 
     func test_upsert_existingIdReplacesCapturesAndNameInPlace_noDuplicate() throws {
         let s = tempStore()
-        let original = EnrolledPerson(name: "A", captures: [capture(0.1)])
+        let original = EnrolledPerson(name: "A", captures: [try capture(0.1)])
         try s.upsert(original)
 
         // Same id, different name + a fuller capture set: replace in place, no second record.
-        let fresh = (0..<6).map { i in capture(Float(i)) }
+        let fresh = (0..<6).map { i in try capture(Float(i)) }
         let updated = EnrolledPerson(id: original.id, name: "Annie", captures: fresh)
         try s.upsert(updated)
 
@@ -171,10 +171,10 @@ final class RosterStoreTests: XCTestCase {
     func test_upsert_repeatedSameIdYieldsSingleRecord() throws {
         // Mirrors the auto-save triggers: completion, Next, leave all commit the same stable id.
         let s = tempStore()
-        let p = EnrolledPerson(name: "A", captures: [capture(0.1)])
+        let p = EnrolledPerson(name: "A", captures: [try capture(0.1)])
         try s.upsert(p)
-        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [capture(0.2), capture(0.3)]))
-        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [capture(0.4)]))
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [try capture(0.2), try capture(0.3)]))
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [try capture(0.4)]))
         XCTAssertEqual(s.all().count, 1, "committing the same person three times leaves one record")
         XCTAssertEqual(s.all().first?.captures.count, 1, "the latest commit wins")
     }
@@ -183,7 +183,7 @@ final class RosterStoreTests: XCTestCase {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
         let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
-        let p = person("A")
+        let p = try person("A")
         try s1.upsert(p)
         // A fresh instance over the same file + key reads the upserted person back.
         let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
@@ -204,9 +204,9 @@ final class RosterStoreTests: XCTestCase {
 
         // Seed account A's and account B's files with distinct people.
         let seedA = RosterStore(fileURL: fileA, cryptoKey: crypto)
-        try seedA.add(person("Account A person"))
+        try seedA.add(try person("Account A person"))
         let seedB = RosterStore(fileURL: fileB, cryptoKey: crypto)
-        try seedB.add(person("Account B person"))
+        try seedB.add(try person("Account B person"))
 
         // Start the shared store on A, then re-point to B: `all()` must flip at once (no stale A).
         let shared = RosterStore(fileURL: fileA, cryptoKey: crypto)
@@ -225,12 +225,12 @@ final class RosterStoreTests: XCTestCase {
         // upsert. Seal under one key, reopen under a stranger key (loadFailure set), then upsert must throw.
         let url = tempURL()
         let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
-        try writer.add(person("Original"))
+        try writer.add(try person("Original"))
         let originalBytes = try Data(contentsOf: url)
 
         let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
         XCTAssertTrue(store.hasUnreadableRoster, "the present-but-undecodable roster is flagged")
-        XCTAssertThrowsError(try store.upsert(person("WouldClobber")),
+        XCTAssertThrowsError(try store.upsert(try person("WouldClobber")),
                              "upsert over an unreadable roster must fail loud, not silently overwrite it")
         XCTAssertEqual(try Data(contentsOf: url), originalBytes,
                        "after the refused upsert the original bytes are still intact")
@@ -245,15 +245,15 @@ final class RosterStoreTests: XCTestCase {
     // MARK: - Append correction (PROTOCOL §4.7, deliberate-correction enrolment / slice d1)
 
     /// A 512-d embedding seeded so distinct seeds give distinct vectors (mirrors the matcher tests' helper).
-    private func embedding(_ seed: Float) -> Embedding {
-        try! Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
+    private func embedding(_ seed: Float) throws -> Embedding {
+        try Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
     }
 
     func test_appendCorrection_appendsTaggedCorrectionToExistingPerson() throws {
         let s = tempStore()
-        let p = person("A")  // one base capture
+        let p = try person("A")  // one base capture
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(1.0),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(1.0),
                                pose: "left", score: 0.8, yaw: 0.3, pitch: 0, variant: nil, occludesEyes: false)
         let stored = try XCTUnwrap(s.all().first)
         XCTAssertEqual(stored.captures.count, 2, "the correction is appended to the existing capture set")
@@ -266,9 +266,9 @@ final class RosterStoreTests: XCTestCase {
         // The method ALWAYS stamps isCorrection = true (it builds the capture from pieces), so a correction
         // can never be smuggled in as a sweep capture and dodge the stricter matcher bar.
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(2.0),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(2.0),
                                pose: "right", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false)
         let correction = try XCTUnwrap(s.all().first?.captures.first { $0.pose == "right" })
         XCTAssertTrue(correction.isCorrection)
@@ -277,10 +277,10 @@ final class RosterStoreTests: XCTestCase {
     func test_appendCorrection_unknownPersonThrows_neverMints() throws {
         // §4.7: correction can NEVER mint a new person. An unknown id must throw and leave the roster untouched.
         let s = tempStore()
-        try s.add(person("A"))
+        try s.add(try person("A"))
         let countBefore = s.all().count
         XCTAssertThrowsError(
-            try s.appendCorrection(toPersonID: UUID(), embedding: embedding(3.0),
+            try s.appendCorrection(toPersonID: UUID(), embedding: try embedding(3.0),
                                    pose: "straight", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false),
             "a correction targeting an unknown person id must throw, never create a person"
         ) { error in
@@ -293,11 +293,11 @@ final class RosterStoreTests: XCTestCase {
     func test_appendCorrection_lowScoreCropIsRefused_qualityGate() throws {
         // §4.7 step 2: a poor crop must be refused (a loud throw), so a bad capture cannot poison the set.
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
         let poorScore = RosterStore.correctionQualityGate - 0.01
         XCTAssertThrowsError(
-            try s.appendCorrection(toPersonID: p.id, embedding: embedding(4.0),
+            try s.appendCorrection(toPersonID: p.id, embedding: try embedding(4.0),
                                    pose: "left", score: poorScore, yaw: 0, pitch: 0, variant: nil, occludesEyes: false),
             "a sub-gate crop must be refused, not silently skipped"
         ) { error in
@@ -310,10 +310,10 @@ final class RosterStoreTests: XCTestCase {
         // The -1 unknown-score sentinel must NOT pass the gate: a correction is a deliberately-chosen, live
         // crop, so we require a real measurement that clears the gate.
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
         XCTAssertThrowsError(
-            try s.appendCorrection(toPersonID: p.id, embedding: embedding(5.0),
+            try s.appendCorrection(toPersonID: p.id, embedding: try embedding(5.0),
                                    pose: "left", score: -1, yaw: 0, pitch: 0, variant: nil, occludesEyes: false))
         XCTAssertEqual(s.all().first?.captures.count, 1, "an unscored crop is refused")
     }
@@ -324,9 +324,9 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore()
         let p = EnrolledPerson(name: "A", captures: [])  // start empty so the cell math is unambiguous
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(6.0),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(6.0),
                                pose: "down", score: 0.6, yaw: 0, pitch: -0.3, variant: nil, occludesEyes: false)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(7.0),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(7.0),
                                pose: "down", score: 0.9, yaw: 0, pitch: -0.3,
                                variant: nil, occludesEyes: false)  // same cell, higher score
         let stored = try XCTUnwrap(s.all().first)
@@ -341,11 +341,11 @@ final class RosterStoreTests: XCTestCase {
         // budget (best sweep + best correction) means the proven-unrepresentative photo-score proxy can
         // no longer silently discard direct recognisability evidence.
         let s = tempStore()
-        let strongSweep = QualityCapture(pose: "downLeft", embedding: embedding(70),
+        let strongSweep = QualityCapture(pose: "downLeft", embedding: try embedding(70),
                                          score: 0.95, yaw: -0.3, pitch: -0.2)
         let p = EnrolledPerson(name: "A", captures: [strongSweep])
         try s.add(p)
-        let landedID = try s.appendCorrection(toPersonID: p.id, embedding: embedding(71),
+        let landedID = try s.appendCorrection(toPersonID: p.id, embedding: try embedding(71),
                                               pose: "downLeft", score: 0.6, yaw: -0.3, pitch: -0.2,
                                               variant: nil, occludesEyes: false)
         XCTAssertNotNil(landedID, "the weaker-scored correction LANDS (it has its own seat)")
@@ -362,13 +362,13 @@ final class RosterStoreTests: XCTestCase {
         // over the cap; the cap binds only on surplus beyond the per-cell bests.
         let s = tempStore()
         let captures = [
-            QualityCapture(pose: "a", embedding: embedding(10), score: 0.5, yaw: 0, pitch: 0),
-            QualityCapture(pose: "b", embedding: embedding(11), score: 0.6, yaw: 0, pitch: 0),
-            QualityCapture(pose: "c", embedding: embedding(12), score: 0.7, yaw: 0, pitch: 0),
+            QualityCapture(pose: "a", embedding: try embedding(10), score: 0.5, yaw: 0, pitch: 0),
+            QualityCapture(pose: "b", embedding: try embedding(11), score: 0.6, yaw: 0, pitch: 0),
+            QualityCapture(pose: "c", embedding: try embedding(12), score: 0.7, yaw: 0, pitch: 0),
         ]
         let p = EnrolledPerson(name: "A", captures: captures)
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(13),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(13),
                                pose: "d", score: 0.8, yaw: 0, pitch: 0,
                                variant: nil, occludesEyes: false, maxCaptures: 3)
         let stored = try XCTUnwrap(s.all().first)
@@ -384,11 +384,11 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore()
         let legacy = (0..<4).map { i in
             QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                           embedding: embedding(Float(20 + i)), score: -1, yaw: 0, pitch: 0)
+                           embedding: try embedding(Float(20 + i)), score: -1, yaw: 0, pitch: 0)
         }
         let p = EnrolledPerson(name: "Migrated", captures: legacy)
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(30),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(30),
                                pose: "left", score: 0.8, yaw: 0.3, pitch: 0,
                                variant: nil, occludesEyes: false, maxCaptures: 4)
         let stored = try XCTUnwrap(s.all().first)
@@ -406,11 +406,11 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore()
         let legacy = (0..<4).map { i in
             QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                           embedding: embedding(Float(40 + i)), score: -1, yaw: 0, pitch: 0)
+                           embedding: try embedding(Float(40 + i)), score: -1, yaw: 0, pitch: 0)
         }
         let p = EnrolledPerson(name: "Migrated", captures: legacy)
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(50),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(50),
                                pose: "right", score: 0.9, yaw: -0.3, pitch: 0,
                                variant: nil, occludesEyes: false)
         let stored = try XCTUnwrap(s.all().first)
@@ -424,9 +424,9 @@ final class RosterStoreTests: XCTestCase {
         // caller passes is what the stored capture carries (occlusion drives the Matcher's stricter
         // sunglasses-tier bar, so silently dropping it would loosen matching).
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
-        try s.appendCorrection(toPersonID: p.id, embedding: embedding(60),
+        try s.appendCorrection(toPersonID: p.id, embedding: try embedding(60),
                                pose: "up", score: 0.8, yaw: 0, pitch: 0.3,
                                variant: nil, occludesEyes: true)
         let stored = try XCTUnwrap(s.all().first?.captures.first { $0.pose == "up" })
@@ -439,9 +439,9 @@ final class RosterStoreTests: XCTestCase {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
         let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
-        let p = person("A")
+        let p = try person("A")
         try s1.add(p)
-        try s1.appendCorrection(toPersonID: p.id, embedding: embedding(8.0),
+        try s1.appendCorrection(toPersonID: p.id, embedding: try embedding(8.0),
                                 pose: "left", score: 0.8, yaw: 0, pitch: 0, variant: nil, occludesEyes: false)
         // A fresh instance over the same file + key reads the correction back, still tagged.
         let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
@@ -453,7 +453,7 @@ final class RosterStoreTests: XCTestCase {
         // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered.
         let url = tempURL()
         let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
-        let p = person("Original")
+        let p = try person("Original")
         try writer.add(p)
         let originalBytes = try Data(contentsOf: url)
 
@@ -462,7 +462,7 @@ final class RosterStoreTests: XCTestCase {
         // The id is unknown to this (empty) store, so the no-mint guard would throw anyway; use the original
         // id to prove the SAVE guard fails loud. Either way nothing is written.
         XCTAssertThrowsError(
-            try store.appendCorrection(toPersonID: p.id, embedding: embedding(9.0),
+            try store.appendCorrection(toPersonID: p.id, embedding: try embedding(9.0),
                                        pose: "left", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false))
         XCTAssertEqual(try Data(contentsOf: url), originalBytes, "the original bytes are intact after refusal")
 
@@ -478,8 +478,8 @@ final class RosterStoreTests: XCTestCase {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
         let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
-        let keep = capture(0.1, pose: "straight")
-        let taught = QualityCapture(pose: "left", embedding: embedding(80), score: 0.7,
+        let keep = try capture(0.1, pose: "straight")
+        let taught = QualityCapture(pose: "left", embedding: try embedding(80), score: 0.7,
                                     yaw: 0.3, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [keep, taught])
         try s1.add(p)
@@ -495,7 +495,7 @@ final class RosterStoreTests: XCTestCase {
 
     func test_removeCapture_unknownPersonThrows_andTouchesNothing() throws {
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
         XCTAssertThrowsError(
             try s.removeCapture(personID: UUID(), captureID: p.captures[0].id),
@@ -510,7 +510,7 @@ final class RosterStoreTests: XCTestCase {
         // The capture MUST exist: a removal that did not happen is never reported as success (the person
         // card's Remove must never leave the user believing a biometric was deleted when nothing changed).
         let s = tempStore()
-        let p = person("A")
+        let p = try person("A")
         try s.add(p)
         XCTAssertThrowsError(
             try s.removeCapture(personID: p.id, captureID: UUID()),
@@ -524,8 +524,8 @@ final class RosterStoreTests: XCTestCase {
     func test_removeCapture_shredsTheRemovedCapturesSidecar_only() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let keep = capture(0.1, pose: "straight")
-        let taught = QualityCapture(pose: "left", embedding: embedding(81), score: 0.7,
+        let keep = try capture(0.1, pose: "straight")
+        let taught = QualityCapture(pose: "left", embedding: try embedding(81), score: 0.7,
                                     yaw: 0.3, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [keep, taught])
         try s.add(p)
@@ -538,7 +538,7 @@ final class RosterStoreTests: XCTestCase {
         // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered.
         let url = tempURL()
         let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
-        let p = person("Original")
+        let p = try person("Original")
         try writer.add(p)
         let originalBytes = try Data(contentsOf: url)
 
@@ -557,20 +557,20 @@ final class RosterStoreTests: XCTestCase {
 
     /// A bare + reading-glasses + sunglasses person, the glasses sets carrying both a sweep and a taught
     /// capture so removal must take BOTH, plus a taught correction in the BARE set that must SURVIVE.
-    private func multiLookPerson() -> EnrolledPerson {
+    private func multiLookPerson() throws -> EnrolledPerson {
         EnrolledPerson(name: "A", captures: [
             // Bare set: a sweep and a taught correction — both must survive a variant removal.
-            QualityCapture(pose: "straight", embedding: embedding(1), score: 0.8, yaw: 0, pitch: 0,
+            QualityCapture(pose: "straight", embedding: try embedding(1), score: 0.8, yaw: 0, pitch: 0,
                            variant: nil, isCorrection: false),
-            QualityCapture(pose: "left", embedding: embedding(2), score: 0.7, yaw: 0.3, pitch: 0,
+            QualityCapture(pose: "left", embedding: try embedding(2), score: 0.7, yaw: 0.3, pitch: 0,
                            variant: nil, isCorrection: true),
             // Reading glasses set: a sweep AND a taught correction — both must go on removal.
-            QualityCapture(pose: "straight", embedding: embedding(3), score: 0.8, yaw: 0, pitch: 0,
+            QualityCapture(pose: "straight", embedding: try embedding(3), score: 0.8, yaw: 0, pitch: 0,
                            variant: "reading glasses", isCorrection: false),
-            QualityCapture(pose: "left", embedding: embedding(4), score: 0.7, yaw: 0.3, pitch: 0,
+            QualityCapture(pose: "left", embedding: try embedding(4), score: 0.7, yaw: 0.3, pitch: 0,
                            variant: "reading glasses", isCorrection: true),
             // Sunglasses set: a sweep — must survive removing the reading-glasses set.
-            QualityCapture(pose: "straight", embedding: embedding(5), score: 0.8, yaw: 0, pitch: 0,
+            QualityCapture(pose: "straight", embedding: try embedding(5), score: 0.8, yaw: 0, pitch: 0,
                            variant: "sunglasses", isCorrection: false),
         ])
     }
@@ -579,7 +579,7 @@ final class RosterStoreTests: XCTestCase {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
         let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
-        let p = multiLookPerson()
+        let p = try multiLookPerson()
         // Capture the ids of the reading-glasses captures (the ones that must go) and everything else.
         let glassesIDs = Set(p.captures.filter { $0.variant == "reading glasses" }.map(\.id))
         let survivorIDs = Set(p.captures.filter { $0.variant != "reading glasses" }.map(\.id))
@@ -611,7 +611,7 @@ final class RosterStoreTests: XCTestCase {
     func test_removeVariant_shredsEverySidecarOfTheRemovedSet_only() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let p = multiLookPerson()
+        let p = try multiLookPerson()
         let glassesIDs = Set(p.captures.filter { $0.variant == "reading glasses" }.map(\.id))
         try s.add(p)
 
@@ -624,7 +624,7 @@ final class RosterStoreTests: XCTestCase {
         // The bare base set (variant == nil) is the recognition foundation and is NOT removable here. A nil
         // variant must fail loud and touch nothing — the card never offers it, but the store guards it too.
         let s = tempStore()
-        let p = multiLookPerson()
+        let p = try multiLookPerson()
         try s.add(p)
         let countBefore = s.all().first?.captures.count
         XCTAssertThrowsError(
@@ -638,7 +638,7 @@ final class RosterStoreTests: XCTestCase {
 
     func test_removeVariant_unknownPerson_throwsAndTouchesNothing() throws {
         let s = tempStore()
-        try s.add(multiLookPerson())
+        try s.add(try multiLookPerson())
         XCTAssertThrowsError(
             try s.removeVariant(personID: UUID(), variant: "reading glasses"),
             "an unknown person id must fail loud"
@@ -651,7 +651,7 @@ final class RosterStoreTests: XCTestCase {
     func test_removeVariant_unknownVariant_throwsTyped_andTouchesNothing() throws {
         // A variant the person does not carry: a removal that did not happen is never reported as success.
         let s = tempStore()
-        let p = multiLookPerson()
+        let p = try multiLookPerson()
         try s.add(p)
         XCTAssertThrowsError(
             try s.removeVariant(personID: p.id, variant: "monocle"),
@@ -668,7 +668,7 @@ final class RosterStoreTests: XCTestCase {
         // (This cannot happen through the card — the bare set is always present — but the guard fails loud.)
         let s = tempStore()
         let p = EnrolledPerson(name: "Malformed", captures: [
-            QualityCapture(pose: "straight", embedding: embedding(1), score: 0.8, yaw: 0, pitch: 0,
+            QualityCapture(pose: "straight", embedding: try embedding(1), score: 0.8, yaw: 0, pitch: 0,
                            variant: "reading glasses", isCorrection: false),
         ])
         try s.add(p)
@@ -686,9 +686,9 @@ final class RosterStoreTests: XCTestCase {
         let url = tempURL()
         let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
         let p = EnrolledPerson(name: "Original", captures: [
-            QualityCapture(pose: "straight", embedding: embedding(1), score: 0.8, yaw: 0, pitch: 0,
+            QualityCapture(pose: "straight", embedding: try embedding(1), score: 0.8, yaw: 0, pitch: 0,
                            variant: nil, isCorrection: false),
-            QualityCapture(pose: "straight", embedding: embedding(2), score: 0.8, yaw: 0, pitch: 0,
+            QualityCapture(pose: "straight", embedding: try embedding(2), score: 0.8, yaw: 0, pitch: 0,
                            variant: "reading glasses", isCorrection: false),
         ])
         try writer.add(p)
@@ -710,7 +710,7 @@ final class RosterStoreTests: XCTestCase {
     func test_onDiskBlobIsEncryptedNotPlaintextJSON() throws {
         let url = tempURL()
         let s = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
-        try s.add(person("Annie"))
+        try s.add(try person("Annie"))
 
         let raw = try Data(contentsOf: url)
         // The sealed blob must not decode as the plaintext model...
@@ -724,7 +724,7 @@ final class RosterStoreTests: XCTestCase {
     func test_roundTripEncryptThenDecryptYieldsSameRoster() throws {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
-        let original = person("Bea")
+        let original = try person("Bea")
 
         let writer = RosterStore(fileURL: url, cryptoKey: crypto)
         try writer.add(original)
@@ -742,7 +742,7 @@ final class RosterStoreTests: XCTestCase {
     func test_wrongKeyCannotDecrypt() throws {
         let url = tempURL()
         let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
-        try writer.add(person("Cara"))
+        try writer.add(try person("Cara"))
 
         // A different keychain key (different account) must NOT be able to read the blob.
         let stranger = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
@@ -753,7 +753,7 @@ final class RosterStoreTests: XCTestCase {
     func test_migratesLegacyPlaintextRosterToEncrypted() throws {
         let url = tempURL()
         // Simulate an existing install: write a legacy plaintext roster.json directly.
-        let legacy = [person("Dee"), person("Eli")]
+        let legacy = [try person("Dee"), try person("Eli")]
         try JSONEncoder().encode(legacy).write(to: url, options: .atomic)
         // Sanity: it really is plaintext on disk to begin with.
         XCTAssertNotNil(try? JSONDecoder().decode([EnrolledPerson].self, from: Data(contentsOf: url)))
@@ -786,7 +786,7 @@ final class RosterStoreTests: XCTestCase {
         let s = RosterStore(fileURL: url, cryptoKey: crypto)
         XCTAssertTrue(s.all().isEmpty, "a missing file loads as empty")
         XCTAssertFalse(s.hasUnreadableRoster, "a missing file is not an unreadable-roster failure")
-        try s.add(person("New"))
+        try s.add(try person("New"))
         XCTAssertEqual(s.all().map(\.name), ["New"])
 
         // And a fresh instance reads it back.
@@ -800,7 +800,7 @@ final class RosterStoreTests: XCTestCase {
         // flags the failure, preserves the original bytes aside, and a save() must refuse to clobber.
         let url = tempURL()
         let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
-        try writer.add(person("Original"))
+        try writer.add(try person("Original"))
         let originalBytes = try Data(contentsOf: url)
 
         // Open with a stranger key: the bytes exist but decrypt fails, and they are not legacy plaintext.
@@ -813,7 +813,7 @@ final class RosterStoreTests: XCTestCase {
         // rather than overwrite it — so an enrolment can never clobber an unreadable-but-present roster.
         XCTAssertEqual(try Data(contentsOf: url), originalBytes,
                        "the present roster file is left intact, not silently emptied")
-        XCTAssertThrowsError(try store.add(person("WouldClobber")),
+        XCTAssertThrowsError(try store.add(try person("WouldClobber")),
                              "saving over an unreadable roster must fail loud, not silently overwrite it")
         XCTAssertEqual(try Data(contentsOf: url), originalBytes,
                        "after the refused save the original bytes are still intact")
@@ -837,7 +837,7 @@ final class RosterStoreTests: XCTestCase {
             let name: String
             let templates: [Embedding]
         }
-        let emb = try! Embedding(values: (0..<512).map { _ in Float(0.3) })
+        let emb = try Embedding(values: (0..<512).map { _ in Float(0.3) })
         let legacy = [LegacyOnDiskPerson(name: "Fia", templates: [emb, emb]),
                       LegacyOnDiskPerson(name: "Gus", templates: [emb])]
         try JSONEncoder().encode(legacy).write(to: url, options: .atomic)
@@ -889,7 +889,7 @@ final class RosterStoreTests: XCTestCase {
         // Concurrently add `count` distinct people. concurrentPerform fans these across all cores, so the
         // append + save paths genuinely overlap.
         DispatchQueue.concurrentPerform(iterations: count) { i in
-            try? s.add(person("P\(i)"))
+            if let p = try? person("P\(i)") { try? s.add(p) }
             // Interleave reads to exercise read/write overlap; the result is unused, we only require no crash.
             _ = s.all()
         }
@@ -913,7 +913,7 @@ final class RosterStoreTests: XCTestCase {
 
         DispatchQueue.global().async {
             for i in 0..<300 {
-                let p = self.person("W\(i)")
+                guard let p = try? self.person("W\(i)") else { continue }
                 try? s.add(p)
                 try? s.delete(p.id)
             }
@@ -963,14 +963,14 @@ final class RosterStoreTests: XCTestCase {
     func test_upsert_replacingCaptures_shredsTheReplacedIds_only() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let old1 = capture(0.1, pose: "straight")
-        let old2 = capture(0.2, pose: "left")
+        let old1 = try capture(0.1, pose: "straight")
+        let old2 = try capture(0.2, pose: "left")
         let p = EnrolledPerson(name: "A", captures: [old1, old2])
         try s.upsert(p)
         XCTAssertTrue(fake.allShredded.isEmpty, "a first upsert drops nothing")
 
         // Replace one capture, keep the other (the scoped-recapture shape: kept set + fresh sweep).
-        let fresh = capture(0.3, pose: "straight")
+        let fresh = try capture(0.3, pose: "straight")
         try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [old2, fresh]))
         XCTAssertEqual(fake.allShredded, [old1.id],
                        "exactly the replaced capture's sidecar is shredded; the kept one survives")
@@ -979,10 +979,10 @@ final class RosterStoreTests: XCTestCase {
     func test_replaceTemplates_shredsAllOldIds() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let olds = [capture(0.1, pose: "straight"), capture(0.2, pose: "left")]
+        let olds = [try capture(0.1, pose: "straight"), try capture(0.2, pose: "left")]
         let p = EnrolledPerson(name: "A", captures: olds)
         try s.add(p)
-        try s.replaceTemplates(p.id, with: [capture(0.5, pose: "straight")])
+        try s.replaceTemplates(p.id, with: [try capture(0.5, pose: "straight")])
         XCTAssertEqual(fake.allShredded, Set(olds.map(\.id)),
                        "a wholesale recapture shreds every replaced capture's sidecar")
     }
@@ -990,8 +990,8 @@ final class RosterStoreTests: XCTestCase {
     func test_delete_shredsEveryCaptureOfThePerson() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let captures = [capture(0.1, pose: "straight"), capture(0.2, pose: "left"),
-                        capture(0.3, pose: "right")]
+        let captures = [try capture(0.1, pose: "straight"), try capture(0.2, pose: "left"),
+                        try capture(0.3, pose: "right")]
         let p = EnrolledPerson(name: "A", captures: captures)
         try s.add(p)
         try s.delete(p.id)
@@ -1007,11 +1007,11 @@ final class RosterStoreTests: XCTestCase {
     func test_replaceTemplates_propagatesAFailedShred_asAFailedMutation() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let olds = [capture(0.1, pose: "straight"), capture(0.2, pose: "left")]
+        let olds = [try capture(0.1, pose: "straight"), try capture(0.2, pose: "left")]
         let p = EnrolledPerson(name: "A", captures: olds)
         try s.add(p)
         fake.shredError = StoreError.shredIncomplete(olds.map(\.id))
-        XCTAssertThrowsError(try s.replaceTemplates(p.id, with: [capture(0.5, pose: "straight")]),
+        XCTAssertThrowsError(try s.replaceTemplates(p.id, with: [try capture(0.5, pose: "straight")]),
                              "a failed shred must surface as a failed replace, not a silent success") { error in
             guard case StoreError.shredIncomplete = error else {
                 return XCTFail("expected the shred failure to propagate, got \(error)")
@@ -1024,7 +1024,7 @@ final class RosterStoreTests: XCTestCase {
     func test_delete_propagatesAFailedShred_asAFailedMutation() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
-        let p = EnrolledPerson(name: "A", captures: [capture(0.1, pose: "straight")])
+        let p = EnrolledPerson(name: "A", captures: [try capture(0.1, pose: "straight")])
         try s.add(p)
         fake.shredError = StoreError.shredIncomplete([p.captures[0].id])
         XCTAssertThrowsError(try s.delete(p.id),
@@ -1039,13 +1039,13 @@ final class RosterStoreTests: XCTestCase {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
         // An existing weaker capture in the same (pose, variant) cell as the incoming correction.
-        let weaker = QualityCapture(pose: "straight", embedding: try! Embedding(values: unit()),
+        let weaker = QualityCapture(pose: "straight", embedding: try Embedding(values: unit()),
                                     score: 0.6, yaw: 0, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [weaker])
         try s.add(p)
 
         // A stronger correction of the same cell evicts the weaker one (per-cell best wins).
-        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try! Embedding(values: unit()),
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try Embedding(values: unit()),
                                               pose: "straight", score: 0.9, yaw: 0, pitch: 0,
                                               variant: nil, occludesEyes: false)
         XCTAssertNotNil(survivor, "the stronger correction landed; its id comes back for the sidecar")
@@ -1060,12 +1060,12 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore(sidecars: fake)
         // An existing STRONGER capture in the cell: the incoming (weaker but gate-clearing) correction
         // is evicted on the way in by the per-cell-best rule.
-        let stronger = QualityCapture(pose: "straight", embedding: try! Embedding(values: unit()),
+        let stronger = QualityCapture(pose: "straight", embedding: try Embedding(values: unit()),
                                       score: 0.95, yaw: 0, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [stronger])
         try s.add(p)
 
-        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try! Embedding(values: unit()),
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try Embedding(values: unit()),
                                               pose: "straight", score: 0.7, yaw: 0, pitch: 0,
                                               variant: nil, occludesEyes: false)
         XCTAssertNil(survivor, "an immediately-evicted correction reports nil: nothing to sidecar")
@@ -1077,7 +1077,7 @@ final class RosterStoreTests: XCTestCase {
     func test_init_reconcilesSidecarsAgainstTheLiveRoster() throws {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
-        let liveCapture = capture(0.4, pose: "straight")
+        let liveCapture = try capture(0.4, pose: "straight")
         let seeded = RosterStore(fileURL: url, cryptoKey: crypto)
         try seeded.add(EnrolledPerson(name: "A", captures: [liveCapture]))
 
@@ -1123,7 +1123,7 @@ final class RosterStoreTests: XCTestCase {
         let store = RosterStore(fileURL: legacyURL, cryptoKey: crypto)
 
         // Legacy account enrols A under the bare file.
-        try store.add(person("A"))
+        try store.add(try person("A"))
         XCTAssertEqual(store.all().map(\.name), ["A"])
 
         // Switch to an added account: its per-account file does not exist yet, so the account starts
@@ -1133,7 +1133,7 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertTrue(store.all().isEmpty, "a fresh added account sees none of the legacy account's people")
 
         // Added account enrols B; it lands in its own file only.
-        try store.add(person("B"))
+        try store.add(try person("B"))
         XCTAssertEqual(store.all().map(\.name), ["B"])
 
         // Switch BACK to the legacy account: A is restored, B is not visible.
