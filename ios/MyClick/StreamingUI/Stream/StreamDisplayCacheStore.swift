@@ -293,9 +293,10 @@ final class StreamDisplayCacheStore {
         (try? journal.loadOne(blobID))?.displayAspect ?? nil
     }
 
-    /// Every cached entry's `(blobID, displayAspect)` where an aspect has been recorded — the masonry layout's
-    /// source of truth so a cached photo lays out true-aspect on the FIRST paint (no reflow), including across
-    /// relaunch. Entries with no recorded aspect are absent (the caller falls back to 1:1). ON-DEVICE ONLY.
+    /// Every cached entry's `(blobID, displayAspect)` where an aspect has been recorded — the 1-up PEEK geometry's
+    /// source of truth so a cached photo peeks true-aspect on the FIRST paint (no reflow), including across
+    /// relaunch. The grid layout reads no aspect (hard 1:1 squares at every column count). Entries with no
+    /// recorded aspect are absent (the caller falls back to 1:1). ON-DEVICE ONLY.
     func displayAspects() -> [BlobID: Double] {
         var out: [BlobID: Double] = [:]
         for record in (try? loadRecords()) ?? [] {

@@ -418,10 +418,12 @@ final class StreamViewModel: ObservableObject {
                 if let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel) {
                     decryptedImages[id] = img
                     markFirstPhotoRenderedIfNeeded()   // K37b — first real pixels ⇒ drop the cold-start overlay
-                    // FIRST-decrypt aspect record (true-aspect crop-relax): persist this photo's real shape to
-                    // the encrypted sidecar so the masonry (<=2 cols) paints it true-aspect on first paint. A
-                    // cache hit means the record already exists, so this is the cheap re-seal that backfills the
-                    // aspect onto an older sidecar written before the field existed. ON-DEVICE ONLY.
+                    // FIRST-decrypt aspect record: persist this photo's real shape to the encrypted sidecar so the
+                    // 1-up PEEK geometry (`StreamView.imageSize(for:)`) sizes it true-aspect on first paint. The
+                    // grid layout itself reads NO aspect — it lays hard 1:1 squares at every column count — so the
+                    // peek is the reader this record serves. A cache hit means the record already exists, so this
+                    // is the cheap re-seal that backfills the aspect onto an older sidecar written before the
+                    // field existed. ON-DEVICE ONLY.
                     recordDisplayAspect(id, from: img)
                     return
                 }
@@ -1064,8 +1066,8 @@ final class StreamViewModel: ObservableObject {
 
     /// Record + persist `image`'s aspect for `id` at its FIRST decrypt — the SAME write path the heart uses
     /// (re-seal the encrypted sidecar in place; on-device only). Idempotent: a no-op if the aspect is already
-    /// recorded with the same value or the image is degenerate. Republishes `displayAspects` so a masonry cell
-    /// that fell back to 1:1 (a never-yet-cached photo) relayouts to true-aspect the instant its decrypt lands.
+    /// recorded with the same value or the image is degenerate. Republishes `displayAspects` so the 1-up peek of a
+    /// never-yet-cached photo picks up its true shape the instant its decrypt lands.
     /// Fail-soft on the persist (the aspect is a layout nicety, not load-bearing): a failed sidecar write is
     /// logged, the in-memory map still updates so the live layout is correct this session.
     private func recordDisplayAspect(_ id: BlobID, from image: UIImage) {
