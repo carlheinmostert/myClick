@@ -46,8 +46,9 @@ implemented:
       - ios/MyClickTests/Pill/PillNavTests.swift
       - ios/MyClickTests/Pill/PillSurfaceTests.swift
   - id: tap-only-ring-handles
-    statement: Each primary surface has tap-only Bean edge handles that route directly to the destination shown, including
-      wrapping between Stream and Light Table.
+    statement: A tap is the only thing that moves you between surfaces. Tapping a Bean edge handle routes straight
+      to the destination drawn on it, including wrapping between Stream and Light Table. Dragging a handle moves
+      the handle itself and never navigates.
     load_bearing: false
     roles:
     - photographer
@@ -59,6 +60,24 @@ implemented:
     evidence:
       code:
       - ios/MyClick/RingNavShell.swift
+      tests: []
+  - id: bean-handle-placement
+    statement: A Bean handle slides up and down its own screen edge, so you can put it where your thumb actually
+      falls. Each handle keeps its own height — separately for every edge on every surface — and is still there
+      the next time you come back; a double-tap puts it back where it started. A handle cannot be parked under
+      the notch or the home indicator.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/Review/AppSettings.swift
       tests: []
   - id: orientation-aware-shell
     statement: Navigation chrome and camera controls adapt to device orientation.

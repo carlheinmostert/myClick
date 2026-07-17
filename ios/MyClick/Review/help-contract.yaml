@@ -25,6 +25,35 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableView.swift
       tests:
       - ios/MyClickTests/LightTable/LightTableSessionTests.swift
+  - id: provenance-style-current
+    statement: A photo's provenance pill names the obscuring style that is on the photo now. Restyle the photo on
+      the Light Table and the pill says so straight away, rather than keeping the old style's name until the app
+      is opened again.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionStyleTests.swift
+  - id: glazed-band-behind-the-toolbar
+    statement: While the Light Table's floating toolbar is open, the STREAMS band behind it recedes behind a blur.
+      You can still tell the panel is there and see that it is moving; you cannot read it.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift
+      tests: []
   - id: undo-and-burn
     statement: Photo edits can be undone while the item remains on the table; developing or publishing creates a
       rendered result.

@@ -4,6 +4,21 @@
       "build": "current",
       "facts": [
         {
+          "hash": "f188a8ce6e0690f8344f8b53d90f53ffb5357b585c687b17e52ef43a0e6c45e7",
+          "id": "bean-handle-placement",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "home"
+          ],
+          "statement": "A Bean handle slides up and down its own screen edge, so you can put it where your thumb actually falls. Each handle keeps its own height — separately for every edge on every surface — and is still there the next time you come back; a double-tap puts it back where it started. A handle cannot be parked under the notch or the home indicator."
+        },
+        {
           "hash": "ef6dec0c1a3358625fd94ff9652309f6f1018b1ceebd8131c5efb1c88bc13c01",
           "id": "bean-handles-and-floating-toolbar",
           "load_bearing": false,
@@ -45,7 +60,7 @@
           "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
         },
         {
-          "hash": "e74a3219cca05f8f519379cfbab3251f411c81baf81d506f6b130422f3aca4ae",
+          "hash": "cf78f4d3f1415b93791c10618c2afcdcae7727f7a5643e1413839c7bae48dc18",
           "id": "tap-only-ring-handles",
           "load_bearing": false,
           "roles": [
@@ -57,7 +72,7 @@
             "capture-review",
             "home"
           ],
-          "statement": "Each primary surface has tap-only Bean edge handles that route directly to the destination shown, including wrapping between Stream and Light Table."
+          "statement": "A tap is the only thing that moves you between surfaces. Tapping a Bean edge handle routes straight to the destination drawn on it, including wrapping between Stream and Light Table. Dragging a handle moves the handle itself and never navigates."
         }
       ],
       "failures": [],
@@ -124,6 +139,23 @@
             "clicks-list"
           ],
           "statement": "My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface."
+        },
+        {
+          "hash": "7b11fa50af276cf22a8de3ff3eb511666521002a31c1e4f360c0c09329c5a0dd",
+          "id": "organization-click-category",
+          "load_bearing": false,
+          "roles": [
+            "admin",
+            "member",
+            "new"
+          ],
+          "screens": [
+            "click-detail",
+            "click-invite",
+            "clicks-list",
+            "join"
+          ],
+          "statement": "The Click category for an institution reads as Organization everywhere a person meets it — the preset offered when creating a Click, the category shown on the Click itself, the name a new one starts with, the join screen, and the opt-in copy for a person's own child. A school is only one kind of organization that runs a Click, so the app never calls the category a school."
         },
         {
           "hash": "bce863904f93ef9e242eda26a5a80415a250b249bdab1a6c93328834b9dd7352",
@@ -263,6 +295,18 @@
             "enrolment"
           ],
           "statement": "Re-capturing an existing person's looks keeps the surname already recorded for them."
+        },
+        {
+          "hash": "d2ed16be585a18e87e923087a6384a05bf2550077a95b1cee7908d42dda96d01",
+          "id": "slow-pose-nudges",
+          "load_bearing": false,
+          "roles": [
+            "guardian"
+          ],
+          "screens": [
+            "enrolment"
+          ],
+          "statement": "Every head-movement prompt during enrolment asks for the move to be made slowly — \"Slowly turn your head to the left\". The prompt is shown on screen and read aloud, the spoken version phrased a little more fully for the ear. Snapping the head straight to the pose loses the face, and the look has to be caught again."
         }
       ],
       "failures": [],
@@ -302,6 +346,19 @@
           "statement": "A reviewed photo can be saved to Apple Photos through the explicit save destination."
         },
         {
+          "hash": "32939d4926715accf9ae6a9429a9657caeddfba43c0822b6cad8f01a5274be67",
+          "id": "glazed-band-behind-the-toolbar",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "While the Light Table's floating toolbar is open, the STREAMS band behind it recedes behind a blur. You can still tell the panel is there and see that it is moving; you cannot read it."
+        },
+        {
           "hash": "c2baf479b8ab636cade0a2ab9b61ffae85a985589677c8560525baae34a1327b",
           "id": "protected-light-table",
           "load_bearing": true,
@@ -313,6 +370,19 @@
             "import-review"
           ],
           "statement": "Captured and imported items appear in a persistent Light Table backed by encrypted pocket storage."
+        },
+        {
+          "hash": "b28873d85d33140b8561ef7418475960fe407a87a50b33fb09d50b76a09c4367",
+          "id": "provenance-style-current",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A photo's provenance pill names the obscuring style that is on the photo now. Restyle the photo on the Light Table and the pill says so straight away, rather than keeping the old style's name until the app is opened again."
         },
         {
           "hash": "316c0eae9d0f76b533f9bdc4b5f505abbe9e995c83c1162661ca3231993597dc",
@@ -723,6 +793,18 @@
             "import"
           ],
           "statement": "Recognition uses the union of active can-capture Clicks whose premises apply at the device's current location."
+        },
+        {
+          "hash": "6cb01ff550adb623a95bfac6546ccc8d5fefd125c5d1f88f30c462c46624dc27",
+          "id": "roster-backfill-failure",
+          "load_bearing": false,
+          "roles": [
+            "guardian"
+          ],
+          "screens": [
+            "roster"
+          ],
+          "statement": "If people already enrolled on this device cannot be added to the family Click's cloud roster, the app names the people it could not save and says it could not save them to the cloud. It does not report this as a failure to set up the account, and it points at the connection only when the failure genuinely was a connection failure."
         }
       ],
       "failures": [
@@ -860,6 +942,19 @@
       "build": "current",
       "facts": [
         {
+          "hash": "28c8657ef30b02d2b3a5b00d64872c83ff0220ca255e1b71fe323807ee86448a",
+          "id": "grid-columns-readout",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "When the Stream grid settles after a pinch, the readout tells you how many photos are across, and it matches the grid you are actually looking at — at every stop, on every screen width."
+        },
+        {
           "hash": "a49f9840b7fb9d893d2bd5268a85bf878d00438555e4d78e638fde817d2345f4",
           "id": "live-photo-aggregate",
           "load_bearing": true,
@@ -898,6 +993,19 @@
             "stream-prefs"
           ],
           "statement": "A member's receive scope controls whether they receive nothing, photos of their own people, or all eligible photos subject to Click rules."
+        },
+        {
+          "hash": "0f888b219c21182d59a2c5579b2664917bcd05c1382b526d4b982a5b0d9ea5c1",
+          "id": "spine-in-view-marks",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "The Stream's timeline spine marks the photos you are looking at right now in white — in the thin strip and in the expanded spine alike — so the white is what tells you where you are in the feed. Zoom out until the whole feed is on screen and the whole ribbon is white. The expanded spine carries those marks alone, with no dividers drawn between date buckets."
         },
         {
           "hash": "7cd19642c1d2f4a66407e2a347bceaccb5bfd5f66fe9c3c6cbcc272e99f5661d",

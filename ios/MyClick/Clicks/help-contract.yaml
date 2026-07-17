@@ -42,6 +42,30 @@ implemented:
       - ios/MyClick/Clicks/ClicksHubSyncCoordinator.swift
       tests:
       - ios/MyClickTests/Clicks/ClicksHubSyncCoordinatorTests.swift
+  - id: organization-click-category
+    statement: The Click category for an institution reads as Organization everywhere a person meets it — the
+      preset offered when creating a Click, the category shown on the Click itself, the name a new one starts
+      with, the join screen, and the opt-in copy for a person's own child. A school is only one kind of
+      organization that runs a Click, so the app never calls the category a school.
+    load_bearing: false
+    roles:
+    - new
+    - member
+    - admin
+    screens:
+    - clicks-list
+    - click-detail
+    - join
+    - click-invite
+    evidence:
+      code:
+      - ios/MyClick/Clicks/CreateClickView.swift
+      - ios/MyClick/Clicks/ClickDetailView.swift
+      - ios/MyClick/Clicks/ClickNameCache.swift
+      - ios/MyClick/Clicks/ClickRecognisedPeopleSection.swift
+      - ios/MyClick/Clicks/JoinView.swift
+      tests:
+      - ios/MyClickTests/Clicks/JoinViewModelTests.swift
   - id: invite-and-join
     statement: People join through an invitation and may wait for admission before becoming active members.
     load_bearing: true
