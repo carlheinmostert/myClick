@@ -1695,8 +1695,8 @@
             {
               "id": "AF-T40",
               "text": "Ten seconds. Stream toolbar > Filter > look at the Clicks tile's caption. It reads something that MEANS something: 'All shown' when nothing is filtered out, or 'N hidden' once you toggle some Clicks off (toggle one and watch it change), or 'No Clicks' if you have none. The nonsense placeholder 'Wrapping cloud ...' must be gone - that was a render hint leaking onto the screen. [AF41]",
-              "status": "Pending",
-              "notes": "build 1907"
+              "status": "Pass",
+              "notes": "Carl, build 1907, device: pass. Clicks tile caption reads All shown / N hidden (changes when a Click is toggled off) / No Clicks; the leaked Wrapping cloud placeholder is gone."
             },
             {
               "id": "AF-T41",
@@ -1888,7 +1888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "793a1d38",
+      "tip": "6d105aa3",
       "deviceBuild": null
     }
   ],
