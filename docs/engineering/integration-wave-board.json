@@ -1588,7 +1588,7 @@
               "id": "AF-T22",
               "text": "Touch the left edge to EXPAND the spine. Zoomed OUT (chunky marks): the on-screen marks get a WHITE OUTLINE - a border you can see the heat through. Zoomed IN at the photo floor (hair-thin marks): they turn SOLID WHITE instead, because there is no room to draw a border inside a 2pt mark (your own answer, applied in both places). Drag the grab handle: the white treatment steps GLYPH BY GLYPH under your finger - it snaps to whole marks, never lands half-on-a-mark, never jumps a mark early. The handle stays centred on the white marks at every zoom, portrait and landscape. [AF70]",
               "status": "Pass",
-              "notes": "build 1893 - mechanism works as specified (outline when there is room, fill when not; glyph-by-glyph drag). BUT Carl SUPERSEDES the design 2026-07-17: drop the outline entirely, make expanded mode WHITE-FILLED BLOCKS for consistency with thin mode. The canOutline predicate dies with it - simpler, not more complex. Retest after the change."
+              "notes": "build 1895 - re-tested after the design change. Expanded now paints WHITE-FILLED BLOCKS (canOutline predicate deleted; both modes fill). Carl: 'It looks beautiful.'"
             },
             {
               "id": "AF-T23",
@@ -1752,7 +1752,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "302bbe0f",
+      "tip": "2d018810",
       "deviceBuild": null
     }
   ],
