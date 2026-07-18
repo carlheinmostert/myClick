@@ -1944,7 +1944,7 @@
               "id": "AF-T50",
               "text": "The bean handle stutter. Drag the bean/peanut handle slowly and continuously for 5+ seconds without lifting. PASS = smooth the whole way, no rhythmic hitch. A memory instrument was doing a heavy scan plus a file write ON THE MAIN THREAD every 2 seconds - the metronome beat you described. Do it FAST too (it was speed-independent), and on all three surfaces - they should improve together. Then double-tap the handle: it still springs back to 30 percent. [AF68]",
               "status": "Fail",
-              "notes": "Carl, build 1919, device: FAIL - stutter persists. THIS EXONERATES MemoryWatchdog. memoryWatchdogDefault=false, so on build 1919 the watchdog was NOT SCHEDULED AT ALL during this test - the off-switch turned it into a perfect zero-cost A/B, and the stutter survived it. The 95%-confident 'main-thread head-of-line blocking by MemoryWatchdog' mechanism is FALSIFIED on device. The threading fix + off-switch remain independently worthwhile (the watchdog really was doing a VM walk + JSON + atomic write on main every 2s) but they are NOT the stutter fix. OTHER MAIN-THREAD PERIODIC TICKERS now in frame, none yet tested: ViewTimeSampler (DispatchSource on queue: .main, ~1Hz, and unlike the watchdog it DOES publish -> SwiftUI invalidation), ShutterFeedbackRig (Timer.publish every 0.1 on .main in .common = 10Hz), ViewfinderView TimelineViews (0.5s and 1s), LightTableView memoryHUD (0.5s, now gated off). NEXT STEP MUST BE EMPIRICAL - two armchair mechanisms have now died."
+              "notes": "Carl, build 1921, device: all four tick switches OFF made the stutter WORSE, not better. TWO findings. (1) The A/B rig is CONTAMINATED - to make the switches live I registered UserDefaults.didChangeNotification observers (ViewTimeSampler:231, LightTableOverlayHitGate:133, plus MemoryProbe:253 from 1919). That notification fires on ANY defaults write app-wide, on the main queue, so the instrument itself adds main-thread work to the path being measured. The 'worse' reading is my rig, not the app. (2) THE REAL CLUE, already documented in RingNavShell:845-847: the drag was moved onto its own @GestureState so 'tracking the finger never invalidates this shell's body (the camera plus both overlay surfaces); that whole-shell re-render per tick is what made the drag stutter instead of track.' So the mechanism CLASS is confirmed - a per-tick invalidation of the SHELL body - and the shell wraps all three surfaces, which is exactly why it feels identical on all three. AF52 removed one source; another remains. NEXT INSTRUMENT: SwiftUI's own Self._printChanges() in the shell body under a dev flag - it names the publisher that invalidated the view. Stop guessing; let SwiftUI say it."
             },
             {
               "id": "AF-T51",
@@ -2208,7 +2208,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3febc541",
+      "tip": "6102e397",
       "deviceBuild": null
     }
   ],
