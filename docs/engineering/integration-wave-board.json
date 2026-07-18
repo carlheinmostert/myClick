@@ -1995,6 +1995,11 @@
               "id": "AK-T3",
               "text": "Rejoin resets the window. B leaves the Click. A publishes a 5th photo. A re-invites and re-admits B. B now sees NOTHING - not the 4th photo B could see before, not the 5th. Only photos A publishes after this second admission. [AK10]",
               "status": "Pending"
+            },
+            {
+              "id": "AK-T4",
+              "text": "REGRESSION - nobody already in a Click loses anything. Phone A, a member throughout, still sees all five photos. Any member who was in a Click before this change still sees every photo they could see yesterday. [AK10]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2022,7 +2027,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b415cc97",
+      "tip": "16c2d982",
       "deviceBuild": null
     }
   ],
