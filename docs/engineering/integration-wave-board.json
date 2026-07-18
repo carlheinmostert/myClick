@@ -1924,6 +1924,11 @@
               "id": "OCD-T2",
               "text": "In that same playing clip, the box sits on top of the blur for an obscured stranger - the box and the blurred patch move together, never drifting apart. [OCD1]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T3",
+              "text": "Shoot a video where someone walks out of shot and comes back. During play their box disappears while they are off-screen and reappears when they walk back in. It does not hang in mid-air. [OCD1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1965,7 +1970,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ec3cec18",
+      "tip": "33923e6b",
       "deviceBuild": null
     }
   ],
