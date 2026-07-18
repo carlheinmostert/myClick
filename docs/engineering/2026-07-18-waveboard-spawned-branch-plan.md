@@ -117,13 +117,27 @@ The user copies carry rules the repo copies never received: the
 duplicate is collapsed to one copy first — otherwise an edit lands on whichever
 copy the agent happened to open, and the drift widens.
 
-> **One decision needs Carl before this task runs.** The newer user copy of
-> `wb-session-continue` replaces `EnterWorktree` with `move_agent_to_root`
-> (the cursor-app-control MCP). `EnterWorktree` is portable and available in
-> every harness; `move_agent_to_root` is Cursor-specific and is **not** present
-> in all of them. Taking the user copy wholesale would adopt a tool some
-> sessions cannot call. Ask which to keep — most likely `EnterWorktree` with the
-> user copy's surrounding rules — before landing this task.
+> **DECIDED (Carl, 2026-07-18): keep `EnterWorktree`.** The newer user copy of
+> `wb-session-continue` replaces `EnterWorktree` with `move_agent_to_root` (the
+> cursor-app-control MCP). Take the user copy's **rules** — the
+> "Workspace = workline" hard rule and the isolation rules — but keep the repo
+> copy's `EnterWorktree` call and its surrounding wording. `EnterWorktree` is
+> available in every harness; `move_agent_to_root` is Cursor-specific and absent
+> from some sessions, so a skill that calls it fails there outright.
+>
+> Concretely, in `wb-session-continue`, keep:
+>
+> ```markdown
+> Use the **EnterWorktree** tool with that path. If the path is **gone**, offer to
+> recreate the worktree from the branch:
+> ```
+>
+> and do **not** take the user copy's replacement of that sentence. The same
+> applies anywhere else `move_agent_to_root` appears in the three drifted
+> skills: keep the rule, restate the action as `EnterWorktree`. Where the user
+> copy pairs the move with a `rename_chat`, keep the rename instruction as prose
+> ("rename the chat to `<worktree-folder> - <branch>`") rather than as a named
+> MCP call.
 
 **Files:**
 - Modify: `.claude/skills/wb-session-{start,handover,continue}/SKILL.md`
@@ -149,7 +163,7 @@ the copies since this plan was written, and blind copying would lose that edit.
 
 - [ ] **Step 2: Take the newer user copy for the three drifted skills**
 
-Apply Carl's `EnterWorktree` / `move_agent_to_root` decision as you go.
+Apply the decision recorded above: take the user copy, then restore `EnterWorktree` wherever it names `move_agent_to_root`.
 
 ```bash
 for s in start handover continue; do
