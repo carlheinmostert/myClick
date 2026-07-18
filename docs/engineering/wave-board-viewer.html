@@ -1949,8 +1949,8 @@
             {
               "id": "AF-T51",
               "text": "Settings > Developer. TWO new things. (1) A 'Memory watchdog' toggle, default OFF - when off the measuring genuinely does not run, not just the readout hidden (that was the complaint: turning the display off left the work running). Flip it on, the peak readout works; flip it off, it stops. (2) A 'Lens decision ledger' toggle, default OFF - this one used to write children's NAMES plus keep/obscure verdicts to a file that synced to iCloud, always on, with no switch. PASS = both toggles present, both default OFF, and each shows its code default with a Reset. [AF68][AF93][AF84]",
-              "status": "Pending",
-              "notes": "build 1919"
+              "status": "Pass",
+              "notes": "Carl, build 1919, device: pass. Both new Developer toggles present and default OFF, each showing its code default with a Reset. Memory watchdog OFF genuinely cancels the timer source (not just hiding the readout - Carl's actual complaint). Lens decision ledger OFF by default closes the live production leak (child names + keep/obscure verdicts were being written unprotected and iCloud-backed on every lens resolve, with no switch)."
             },
             {
               "id": "AF-T52",
@@ -2141,7 +2141,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "11bc26df",
+      "tip": "51dae28d",
       "deviceBuild": null
     }
   ],
