@@ -32,11 +32,33 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// See `LivePreviewStore` for the full measurement and reasoning. This model does NOT relay the store's
     /// `objectWillChange` — that would put the per-frame invalidation straight back on the shell.
     let livePreview = LivePreviewStore()
-    /// X38 — when false, camera-queue frame delivery skips `livePreview` / live-frame
-    /// store writes. RingNavShell pauses this *synchronously* on Light Table bean open so the shell
-    /// stops re-rendering at preview FPS before the deferred `stop()` lands. Resume via `start()`.
+    /// TWO ORTHOGONAL GATES decide whether a delivered frame reaches the `livePreview` store and the
+    /// live-frame store. A frame publishes only when NEITHER says no, and each is owned by a different
+    /// concern, so neither can accidentally undo the other:
+    ///
+    ///   1. `previewPublishingEnabled` (X38) — the explicit pause LEVER. `pausePreviewPublishing()` /
+    ///      `resumePreviewPublishing()`, driven by camera lifecycle: RingNavShell pauses it
+    ///      *synchronously* on Light Table bean open so the shell stops re-rendering at preview FPS
+    ///      before the deferred `stop()` lands; `stop()` pauses it; `start()` resumes it.
+    ///   2. `previewCovers` (X39) — the set of SURFACES currently covering the camera (the Clicks hub
+    ///      sheet, a pushed Settings / card screen). See `setPreviewCovered(_:token:)`.
+    ///
+    /// WHY TWO GATES AND NOT ONE. Folding coverage into the X38 lever — having a cover simply call
+    /// `pausePreviewPublishing()` and its release call `resumePreviewPublishing()` — is the obvious
+    /// simplification and it is WRONG in both directions. Releasing a cover would resume publishing even
+    /// though the Light Table had paused the lever and wants the camera silent; and `start()` (re-run by
+    /// every scene activation) would resume the lever out from under a cover that is genuinely still held,
+    /// so a scene returning to the foreground under a still-presented hub sheet would republish into a
+    /// surface nobody can see. Separate state, composed at the read in `isPreviewPublishingEnabled`, is
+    /// what makes each gate survive the other's lifecycle. They share `previewPublishLock` — one lock, one
+    /// answer, no second publish path.
     private let previewPublishLock = NSLock()
     private var previewPublishingEnabled: Bool = true
+    /// X39 — surfaces currently covering the live preview, by opaque token. A SET rather than a count so
+    /// acquire/release are idempotent and order-independent: a doubled release cannot underflow into a
+    /// permanently paused (dead, frozen) viewfinder, which is far worse than the scroll stutter the cover
+    /// mechanism exists to fix. Empty = nothing is covering the camera.
+    private var previewCovers: Set<String> = []
     /// The shared frame store the CARD SCREENS' frosted backdrop reads (Settings, Clicks, roster, premises,
     /// the hub, …). It mirrors `livePreview.displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
     /// so those screens float their glass plates over the same `FrostedViewfinderBackdrop` the Light Table
@@ -741,7 +763,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// X38 — cheap MainActor-safe gate: stop feeding the `livePreview` store without tearing down
-    /// AVFoundation yet (full `stop()` stays deferred past stub paint).
+    /// AVFoundation yet (full `stop()` stays deferred past stub paint). This is the LIFECYCLE lever;
+    /// surface coverage is the separate gate below and is deliberately left untouched here.
     func pausePreviewPublishing() {
         previewPublishLock.lock()
         previewPublishingEnabled = false
@@ -754,10 +777,41 @@ final class ViewfinderModel: NSObject, ObservableObject {
         previewPublishLock.unlock()
     }
 
-    private var isPreviewPublishingEnabled: Bool {
+    /// X39 — record (or clear) one SURFACE COVERING the camera. While any cover is held, delivered frames
+    /// are dropped in `publishPreviewFrame` before they reach the `livePreview` store or `liveFrameStore`,
+    /// so `LivePreviewLayer` stops rebuilding a full-screen `Image` from a fresh `CGImage` ~18 times a
+    /// second and the frosted backdrop stops re-blurring — all of it main-thread work whose only visible
+    /// product is hidden behind the covering screen.
+    ///
+    /// NOTE WHAT THIS NO LONGER HAS TO SAVE. X39 was written when `displayImage` was `@Published` ON THIS
+    /// MODEL, so a delivered frame invalidated every wholesale observer of it — RingNavShell, the Clicks
+    /// hub, ViewfinderView — and the cover's headline win was silencing that storm. AF99c has since moved
+    /// the per-frame state onto `LivePreviewStore`, which only the two views that draw it observe, so that
+    /// storm is already gone and this is no longer the fix for it. What a cover still buys is the work at
+    /// the END of the pipe: the preview `Image` rebuild, the recognised-face overlay, and the frosted
+    /// re-blur, none of which anyone can see while a screen is over them. The two mechanisms are
+    /// complementary — AF99c narrowed WHO gets woken, this stops the waking entirely while covered.
+    ///
+    /// The frosted card backdrop freezes on its last frame for the duration; that is the approved,
+    /// deliberate trade (see `SurfaceCoverage.swift`). Call it through `View.coversCameraPreview(_:…)`
+    /// rather than directly, so the fail-safe release legs come with it.
+    func setPreviewCovered(_ covered: Bool, token: String) {
+        previewPublishLock.lock()
+        if covered {
+            previewCovers.insert(token)
+        } else {
+            previewCovers.remove(token)
+        }
+        previewPublishLock.unlock()
+    }
+
+    /// A frame publishes only when the lifecycle lever is on AND no surface is covering the camera.
+    /// Internal rather than private so the two gates' independence is directly assertable in tests — a
+    /// stuck cover means a dead, frozen viewfinder, which is the one failure mode here worth pinning.
+    var isPreviewPublishingEnabled: Bool {
         previewPublishLock.lock()
         defer { previewPublishLock.unlock() }
-        return previewPublishingEnabled
+        return previewPublishingEnabled && previewCovers.isEmpty
     }
 
     func stop() {
@@ -2142,9 +2196,13 @@ extension ViewfinderModel: CameraSessionDelegate {
         // FULL fidelity and obscures before anything is written to Photos. The live feed is never saved.
         //
         // Refresh the developer camera-state readout live (issue #4). Read off the camera here (on its
-        // background queue) and publish on main; #if-gated in the view, but cheap enough to always keep
-        // current so the gated overlay never shows a stale string.
+        // background queue) and publish on main. COMPILED OUT of a build without MYCLICK_DEVELOPER: no
+        // shipped build can render this readout, so building the string on every frame bought nothing.
+        #if MYCLICK_DEVELOPER
         let camState = s.debugCameraState
+        #else
+        let camState = ""
+        #endif
         let processor = currentProcessor()   // snapshot under the lock so a re-source can't tear the ref
 
         // POSITION-CHANGE GUARD (fail-closed across a flip). If the actual attached camera changed since
@@ -2257,8 +2315,9 @@ extension ViewfinderModel: CameraSessionDelegate {
         }
     }
 
-    /// Main-queue preview publish — skipped while Light Table (or any non-camera surface) has paused
-    /// the ring's `@ObservedObject` re-render storm (X38).
+    /// Main-queue preview publish — skipped while the lifecycle lever is paused (Light Table open, camera
+    /// stopped — X38) OR while a surface is covering the camera (the Clicks hub sheet, a pushed card
+    /// screen — X39). Both are folded into `isPreviewPublishingEnabled`.
     @MainActor
     private func publishPreviewFrame(_ image: CGImage?, camState: String) {
         guard isPreviewPublishingEnabled else { return }

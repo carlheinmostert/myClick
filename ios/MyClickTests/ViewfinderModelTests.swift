@@ -748,4 +748,100 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(model.makeThumbnail(from: item, render: solidImage(240)),
                      "a .processing placeholder must not produce a thumbnail (fail-closed)")
     }
+
+    // MARK: - Preview publish gates (X39 — surface coverage vs the lifecycle lever)
+    //
+    // Two independent reasons to stop feeding the `livePreview` store: the LIFECYCLE lever
+    // (`pause/resumePreviewPublishing`, driven by Light Table open / camera stop) and the COVER set
+    // (`setPreviewCovered`, driven by a screen presented over the camera). The failure mode that matters
+    // is a cover that never lifts — a permanently frozen viewfinder, far worse than the scroll stutter
+    // coverage exists to fix — so these pin idempotency and the two gates' independence.
+
+    @MainActor
+    func test_previewPublishing_isOnByDefault() {
+        let model = ViewfinderModel(store: tempStore())
+        XCTAssertTrue(model.isPreviewPublishingEnabled,
+                      "a fresh model must publish — nothing has paused or covered it")
+    }
+
+    @MainActor
+    func test_previewCover_pausesPublishingAndReleasingResumesIt() {
+        let model = ViewfinderModel(store: tempStore())
+
+        model.setPreviewCovered(true, token: "hub")
+        XCTAssertFalse(model.isPreviewPublishingEnabled,
+                       "a covering surface must stop the per-frame publish")
+
+        model.setPreviewCovered(false, token: "hub")
+        XCTAssertTrue(model.isPreviewPublishingEnabled,
+                      "releasing the only cover must resume the preview — a stuck cover is a dead camera")
+    }
+
+    @MainActor
+    func test_previewCover_resumesOnlyWhenEveryCoverIsReleased() {
+        let model = ViewfinderModel(store: tempStore())
+
+        model.setPreviewCovered(true, token: "hub")
+        model.setPreviewCovered(true, token: "navigation")
+        XCTAssertFalse(model.isPreviewPublishingEnabled)
+
+        model.setPreviewCovered(false, token: "hub")
+        XCTAssertFalse(model.isPreviewPublishingEnabled,
+                       "the second surface is still covering the camera")
+
+        model.setPreviewCovered(false, token: "navigation")
+        XCTAssertTrue(model.isPreviewPublishingEnabled)
+    }
+
+    @MainActor
+    func test_previewCover_acquireAndReleaseAreIdempotent() {
+        let model = ViewfinderModel(store: tempStore())
+
+        // The modifier deliberately releases on `onChange`, `onAppear` AND `onDisappear`, so doubled
+        // calls in both directions are normal traffic, not a bug to defend against elsewhere.
+        model.setPreviewCovered(true, token: "hub")
+        model.setPreviewCovered(true, token: "hub")
+        model.setPreviewCovered(false, token: "hub")
+        XCTAssertTrue(model.isPreviewPublishingEnabled,
+                      "a doubled acquire must not need a matching doubled release (set, not a count)")
+
+        model.setPreviewCovered(false, token: "hub")
+        model.setPreviewCovered(true, token: "hub")
+        XCTAssertFalse(model.isPreviewPublishingEnabled,
+                       "a doubled release must not underflow into a cover that can never be re-applied")
+    }
+
+    @MainActor
+    func test_previewCover_survivesTheLifecycleResume() {
+        // The case this orthogonality exists for: the app is backgrounded with a card screen open and
+        // comes back. Returning to `.active` re-runs `start()` -> `resumePreviewPublishing()`, which must
+        // NOT undo the cover — otherwise the camera quietly resumes its ~18 Hz publish underneath a
+        // screen the user is scrolling, which is exactly the starvation being fixed.
+        let model = ViewfinderModel(store: tempStore())
+
+        model.setPreviewCovered(true, token: "hub")
+        model.resumePreviewPublishing()
+        XCTAssertFalse(model.isPreviewPublishingEnabled,
+                       "the lifecycle lever must not clear a surface cover")
+
+        model.setPreviewCovered(false, token: "hub")
+        XCTAssertTrue(model.isPreviewPublishingEnabled)
+    }
+
+    @MainActor
+    func test_previewCover_doesNotOverrideTheLifecyclePause() {
+        // The mirror case: the Light Table pauses the lever and stops AVFoundation. A hub opened from the
+        // Light Table's pill and then dismissed releases its cover — which must not hand publishing back
+        // while the lifecycle lever still says no.
+        let model = ViewfinderModel(store: tempStore())
+
+        model.pausePreviewPublishing()
+        model.setPreviewCovered(true, token: "hub")
+        model.setPreviewCovered(false, token: "hub")
+        XCTAssertFalse(model.isPreviewPublishingEnabled,
+                       "releasing a cover must not resume a preview the lifecycle lever has paused")
+
+        model.resumePreviewPublishing()
+        XCTAssertTrue(model.isPreviewPublishingEnabled)
+    }
 }

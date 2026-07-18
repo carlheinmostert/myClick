@@ -154,6 +154,15 @@ struct MyClicksHubView: View {
         // display frame lives on `model.livePreview` (AF99c), which nothing here observes, and the frosted
         // backdrop tracks the camera through the injected `LiveFrameStore` (see `.translucentCardList()`
         // below) — so the live feed stays smooth while the hub never re-renders at framerate.
+        //
+        // X39 adds a SECOND, non-overlapping saving on top of that. AF99c stopped this body being woken by
+        // the camera; the cover this hub declares where it is presented (`coversCameraPreview`) stops the
+        // frame pump publishing AT ALL while the hub is up, so the work at the far end of the pipe — the
+        // preview `Image` rebuild, the recognised-face overlay, the frosted re-blur — stops too. Both are
+        // wanted: without AF99c a cover would still leave this body woken by any other republisher, and
+        // without the cover AF99c would still leave the preview redrawing behind a screen nobody can see
+        // through. The frosted backdrop consequently holds its LAST frame for as long as the hub covers the
+        // camera, which is the approved trade recorded in `SurfaceCoverage.swift`.
         let placements = Self.placementMap(model.clickPlacements)
         let recognising = Set(model.contributingClicks.map(\.clickID))
         // F6-H1 (device fix, build 1116): the pop-to-root closure is extracted ONCE here so it can be
@@ -234,7 +243,14 @@ struct MyClicksHubView: View {
                 hubIsStale: hubSync.isStale,
                 hubLastSyncedAt: hubSync.lastSyncedAt,
                 hubNeedsConnect: hubSync.needsConnectToLoad,
-                hubRefreshFailed: hubSync.lastSyncError != nil)
+                hubRefreshFailed: hubSync.lastSyncError != nil,
+                // X39 — the hub is COVERED whenever its own stack has pushed a screen over the rows
+                // (a Click's detail, My Family, the create flow). The rows' Matrix rain clocks are
+                // invisible then, and left running they starve the main thread and stutter a slow drag on
+                // the screen ON TOP. Threaded in as a value (rather than set as an environment on the
+                // `.equatable()` wrapper) so the equality gate below provably re-renders on the flip:
+                // the child sets `\.surfaceIsCovered` from it, and `MatrixFlowView` reads that.
+                isCovered: !path.isEmpty || showCreate)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -545,6 +561,10 @@ private struct HubRowList: View, Equatable {
     /// True when the most recent manual/foreground sync attempt failed — drives the visible "refresh
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
+    /// X39 — true while the hub's own `NavigationStack` has a screen pushed over these rows. Published
+    /// down as `\.surfaceIsCovered` so every per-frame decoration below (the streaming rows' Matrix rain)
+    /// stops while it cannot be seen. Part of `==` so the flip always re-renders this list.
+    let isCovered: Bool
 
     /// X12 — true while the Hub `List` is mid-drag / decelerating (offset motion + ~0.2s idle arm).
     /// Pauses Matrix TimelineView schedules without swapping Canvas ↔ bitmap.
@@ -562,6 +582,7 @@ private struct HubRowList: View, Equatable {
             && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
             && lhs.hubNeedsConnect == rhs.hubNeedsConnect
             && lhs.hubRefreshFailed == rhs.hubRefreshFailed
+            && lhs.isCovered == rhs.isCovered
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -649,6 +670,11 @@ private struct HubRowList: View, Equatable {
     var body: some View {
         listBody()
             .modifier(HubListScrollPhaseModifier(isScrolling: $listIsScrolling))
+            // X39 — publish coverage to every decoration below (the rows' Matrix rain reads it from the
+            // environment). Set INSIDE this body, keyed off a value in `==`, so a covered/uncovered flip
+            // is guaranteed to reach the rain rather than relying on an environment change propagating
+            // through the `.equatable()` gate the parent wraps this list in.
+            .surfaceCovered(isCovered)
     }
 
     @ViewBuilder

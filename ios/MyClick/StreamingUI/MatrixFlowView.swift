@@ -17,6 +17,14 @@ import UIKit
 // pattern matches Stream X31: keep ONE TimelineView+Canvas identity and **pause the schedule** while
 // scrolling (detect via `onScrollGeometryChange` / contentOffset); never swap Canvas ↔ CachedImage on
 // scroll begin/end (that view-tree swap hitches the pan).
+//
+// COVERED SURFACES (X39): scrolling was only ever HALF the question. The rain also kept ticking — one
+// offscreen render pass per row per tick, on the main thread — while the whole surface sat hidden behind a
+// pushed screen, because its only pause signal was the hub list's own scroll offset, and a covered list is
+// not a scrolling list. So a slow drag on the screen ON TOP stuttered. The clock now ALSO respects
+// `\.surfaceIsCovered` (see SurfaceCoverage.swift), read from the environment HERE rather than threaded in
+// per call site: every Matrix surface, present and future, gets it without wiring anything up. That is the
+// deliberate lesson of two regressions in this area — fix the structure, do not add a third special case.
 
 /// Controls whether a Matrix surface owns animation work or renders one stable frame.
 ///
@@ -62,6 +70,18 @@ struct MatrixFlowView: View {
     var animates: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// X39 — true while the surface hosting this rain is hidden behind a push / sheet. Read from the
+    /// environment so no call site has to remember to pass it; a surface that never declares coverage
+    /// keeps the old behaviour (`false`), so the failure mode is "keeps animating", never "never resumes".
+    @Environment(\.surfaceIsCovered) private var surfaceIsCovered
+
+    /// Whether a SELF-OWNED clock should be running: the caller's own pause signal (the hub's scroll
+    /// state) AND the surface actually being on screen. Only gates the schedule — the Canvas identity is
+    /// untouched either way, which is what keeps resume free of a view-tree swap (X12/X31).
+    ///
+    /// The EXTERNAL-clock branch is not gated here: its caller owns the clock and freezes `now` itself
+    /// (the Light Table's single shared streaming lane), so pausing it is that caller's call to make.
+    private var clockRuns: Bool { animates && !surfaceIsCovered }
 
     var body: some View {
         Group {
@@ -78,9 +98,9 @@ struct MatrixFlowView: View {
                                  maxOpacity: maxOpacity)
                     .drawingGroup()
             } else {
-                // X12/X31: pause the schedule — do NOT branch to CachedImage when `animates` flips.
+                // X12/X31: pause the schedule — do NOT branch to CachedImage when the clock stops.
                 TimelineView(.animation(minimumInterval: Self.scrollSurfaceAnimationInterval,
-                                        paused: !animates)) { timeline in
+                                        paused: !clockRuns)) { timeline in
                     MatrixFlowCanvas(now: motion.resolvedTime(
                                         animationTime: timeline.date.timeIntervalSinceReferenceDate),
                                      seed: seed,
@@ -291,7 +311,9 @@ struct StreamingClickRowBackdrop<Content: View>: View {
     var rainNow: TimeInterval? = nil
     /// Whether this row's decorative Matrix field moves. Defaults to animated for existing call sites.
     var motion: MatrixFlowMotion = .animated
-    /// Hub flips this false while the list is scrolling — pauses TimelineView without remounting.
+    /// Hub flips this false while the list is scrolling — pauses TimelineView without remounting. Being
+    /// COVERED by a push is a separate, orthogonal pause that `MatrixFlowView` reads straight from
+    /// `\.surfaceIsCovered`, so it needs no argument here.
     var animates: Bool = true
     @ViewBuilder let content: () -> Content
 
