@@ -1767,7 +1767,8 @@
             {
               "id": "AF-T52",
               "text": "Autoplay now has an off switch, and it lives in Settings (not the toolbar) because it is a standing preference. Settings > Stream > 'Autoplay in the grid', default ON. Turn it OFF, then open the Stream: grid videos sit still, nothing plays on its own. Now TAP one: it plays, right there in the grid - and ONLY that one, no neighbour starts up beside it. Turn it back on: videos autoplay again, still never more than two at once. NOTE: the flip takes effect next time the Stream loads, not on an already-open Stream - tell me if that annoys you and I will make it live. [AF72]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 1919"
             }
           ],
           "stack": {
@@ -1923,7 +1924,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3121f314",
+      "tip": "29f576a3",
       "deviceBuild": null
     }
   ],
