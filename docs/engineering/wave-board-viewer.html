@@ -1955,8 +1955,8 @@
             {
               "id": "AF-T52",
               "text": "Autoplay now has an off switch, and it lives in Settings (not the toolbar) because it is a standing preference. Settings > Stream > 'Autoplay in the grid', default ON. Turn it OFF, then open the Stream: grid videos sit still, nothing plays on its own. Now TAP one: it plays, right there in the grid - and ONLY that one, no neighbour starts up beside it. Turn it back on: videos autoplay again, still never more than two at once. NOTE: the flip takes effect next time the Stream loads, not on an already-open Stream - tell me if that annoys you and I will make it live. [AF72]",
-              "status": "Pending",
-              "notes": "build 1919"
+              "status": "Fail",
+              "notes": "Carl, build 1919, device: FAIL - 'the button has no effect on content playing in the grid'. CONFIRMED DEFECT, and my reported caveat UNDERSTATED it. StreamHolder is a @StateObject on MyClickApp:104 = APP-LIFETIME, constructed once at launch; StreamViewModel seeds autoplayEnabled ONCE at init (:1517 storedStreamAutoplay()) and there is NO Combine sink on the AppSettings pref. So reopening the Stream does NOT rebuild the model - the toggle cannot take effect until an app RELAUNCH, i.e. it does nothing in-session. Not user error. Fix = the model must OBSERVE the pref (AF97), which was wrongly stacked as 'optional'; it is required for the feature to work at all."
             }
           ],
           "stack": {
@@ -2141,7 +2141,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "51dae28d",
+      "tip": "c697bf14",
       "deviceBuild": null
     }
   ],
