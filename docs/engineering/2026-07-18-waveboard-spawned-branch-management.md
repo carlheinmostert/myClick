@@ -180,7 +180,12 @@ abandoned. Its current head-only test becomes an all-members test. A row with an
 open spawn is never pruned, even if its head merged cleanly — which is precisely
 the case that loses work today.
 
-`register` writes the head member into `branches[]` at registration.
+`register` needs no change. It is tempting to have it write the head member
+eagerly, but that contradicts lazy materialisation above: `row_members`
+synthesises the head on read, so storing it at registration would rewrite every
+new row to hold a derivable value. The head materialises for real on the first
+`branch-add`, which is the first moment the row holds something that cannot be
+derived.
 
 ## 5. Skill changes
 
@@ -270,11 +275,22 @@ two sanctioned exceptions (green verified, red delete).
 
 ## 8. Risks and landmines
 
-- **The skills are not version-controlled.** `wb-session-*` live in
-  `~/.claude/skills/`, outside the repo, unlike the homefit skills which are
-  symlinked out of their repo. This work exists on one Mac with no history and no
-  backup until they are moved into `myClick/.claude/skills/` and symlinked. That
-  move is the first task in §5, deliberately ahead of every skill edit here.
+- **The skills are duplicated, and the copies have drifted.** `wb-session-*`
+  exist twice: in the repo at `.claude/skills/` (on `main`) *and* at
+  `~/.claude/skills/` as plain directories. Measured 2026-07-18, three of the six
+  differ — `start` (144 vs 172 lines), `handover` (60 vs 99), `continue`
+  (77 vs 86) — with the **user copies ahead** in every case, carrying the
+  "Workspace = workline" and worktree-isolation rules the repo copies never
+  received. `myclick-ci` is duplicated too, currently in sync. Until this is
+  collapsed to one copy, an edit lands on whichever copy the agent opened and the
+  drift widens. Reconciling it is the first task in §5, deliberately ahead of
+  every skill edit here.
+
+  One divergence needs a decision rather than a copy: the newer `continue` uses
+  `move_agent_to_root` (cursor-app-control MCP) where the repo copy uses
+  `EnterWorktree`. The latter is portable; the former is Cursor-specific and
+  absent from some harnesses. Taking the user copy wholesale would adopt a tool
+  some sessions cannot call.
 - **Concurrent board writes clobber silently and exit 0.** Reconcile's adoption
   must be one mutation. Verify against `origin/main` after any batch.
 - **A close gate that fires too often gets routed around.** This is why `probe`
