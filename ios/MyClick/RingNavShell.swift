@@ -280,6 +280,20 @@ struct RingNavShell: View {
     }
 
     var body: some View {
+        // AF99c — THE INSTRUMENT. Both lines are `#if DEBUG`, never `#if MYCLICK_DEVELOPER`: `_printChanges()`
+        // is private SwiftUI API and must be incapable of reaching a shipped build, and MYCLICK_DEVELOPER is
+        // defined in Release (ADR-0047) so it would not stop it. Device installs build `-configuration Debug`,
+        // so this still reaches the iPhone where the stutter lives.
+        //
+        // Disarmed (the default) the first line is one static `Bool` compare and the second evaluates a `Bool`
+        // and discards a `()`. Armed, `_printChanges()` names the changed property on the console and the
+        // counter feeds the on-screen readout below — see `ShellRenderProbe` for why the shell must NOT observe
+        // the probe (an instrument that invalidated the body it counts would manufacture its own signal).
+        #if DEBUG
+        let _ = ShellRenderProbe.shared.noteBodyEvaluation()
+        let _ = ShellRenderProbe.armed ? Self._printChanges() : ()
+        #endif
+
         // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
         // `.overlay` — NO GeometryReader and NO `.ignoresSafeArea()` on the overlay container. That exact pair
         // (a greedy reader + a safe-area override inside the overlay) was silently collapsing the camera to a
@@ -427,6 +441,34 @@ struct RingNavShell: View {
                 showOfflineBanner: $showOfflineBanner,
                 showHub: $showHub,
                 bannerTopPadding: model.deviceSafeArea.top + 44))
+            // AF99c — the render probe's readout and its source list. A PLAIN overlay with no GeometryReader and
+            // no `ignoresSafeArea` (the pair that collapsed the camera to a ~265pt column on device — build 954),
+            // holding one small label that renders nothing while the probe is disarmed.
+            //
+            // `ShellRenderReadout` is a SIBLING view that owns the observation, so a probe publish re-renders
+            // that label and never this body. The shell deliberately does not observe the probe.
+            #if DEBUG
+            .overlay(alignment: .top) {
+                ShellRenderReadout()
+                    .padding(.top, model.deviceSafeArea.top + 4)
+            }
+            // Name every `ObservableObject` this body observes, so a re-evaluation can be blamed on the one that
+            // published. The shell owns the list (it is the list of things that invalidate it); the probe owns
+            // when to subscribe, and replays this closure whenever the switch arms it mid-session. Nothing is
+            // subscribed while disarmed — `watch` returns immediately.
+            .onAppear {
+                ShellRenderProbe.shared.activate { probe in
+                    probe.watch("ViewfinderModel", model)
+                    probe.watch("ReviewQueue", queue)
+                    probe.watch("AppSettings", settings)
+                    probe.watch("StreamHolder->StreamViewModel", streamHolder)
+                    probe.watch("ConnectivityModel", connectivity)
+                    probe.watch("AuthSessionModel", session)
+                    probe.watch("RosterAuthority", roster)
+                    probe.watch("ActionableCounts", actionableCounts)
+                }
+            }
+            #endif
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =

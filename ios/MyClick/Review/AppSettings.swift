@@ -47,6 +47,10 @@ final class AppSettings: ObservableObject {
     private static let tickLightTableModalLinkKey = "ticks.lightTableModalLink"
     private static let tickStreamPerfProbeKey = "ticks.streamPerfProbe"
     private static let tickStreamAutoScrollKey = "ticks.streamAutoScroll"
+    /// Master switch for the DEBUG-only shell render probe (`ShellRenderProbe`) — the instrument that reports
+    /// WHY `RingNavShell`'s body re-evaluates during a drag. Ungated (not behind `#if DEBUG`) so the property
+    /// compiles in every build exactly like `memoryWatchdogKey`; only the probe and its Settings row are DEBUG.
+    private static let shellRenderProbeKey = "dev.shellRenderProbe"
     private static let pillRestsKey = "pillRests"
     private static let beanHandlePositionsKey = "beanHandlePositions"
     /// Collapsed vs expanded floating toolbar, keyed by `PillCollapseGroup.rawValue` (viewfinder / lightTable / stream).
@@ -104,6 +108,10 @@ final class AppSettings: ObservableObject {
     static let tickLightTableModalLinkDefault: Bool = true
     static let tickStreamPerfProbeDefault: Bool = true
     static let tickStreamAutoScrollDefault: Bool = true
+
+    /// The shell render probe (AF99c) defaults OFF — it is an instrument armed for one measurement, not a
+    /// resident. Off it subscribes to nothing and counts nothing; see `ShellRenderProbe`.
+    static let shellRenderProbeDefault: Bool = false
 
     /// The OPACITY of the dark card surface (the `translucentCardList` rows). 0.65, i.e. 35% see-through
     /// (Carl's chosen default): the content panels read as solid-enough dark-grey boxes for legibility
@@ -211,7 +219,45 @@ final class AppSettings: ObservableObject {
     /// live starts/stops the sampler without a relaunch (`MemoryWatchdog` observes the defaults change), and
     /// the peak persisted by the last armed session is preserved across the flip — see `MemoryWatchdog.start`.
     @Published var memoryWatchdog: Bool {
-        didSet { defaults.set(memoryWatchdog, forKey: Self.memoryWatchdogKey) }
+        didSet { setDiagnosticSwitch(memoryWatchdog, forKey: Self.memoryWatchdogKey) }
+    }
+
+    // MARK: - The diagnostic-switch announcement channel (AF99c)
+    //
+    // WHY THIS EXISTS, AND WHAT IT REPLACES. The instruments below are LIVE — a flip must land mid-session, with
+    // no relaunch, because they are judged by feel against a drag that is already under way. The first cut bought
+    // that liveness with `UserDefaults.didChangeNotification`, and that was a measurement error, not a style
+    // choice: that notification fires on EVERY defaults write anywhere in the app, delivered on the MAIN QUEUE.
+    // A dragged bean handle persists its height, the pill persists its rest position, the Light Table persists
+    // its toggles — so the rig was adding main-thread handler dispatches to the very path it existed to measure.
+    // That is why "all four disablers off" read WORSE than the baseline on build 1921: the instrument was one of
+    // the costs. An instrument that perturbs its own measurement cannot falsify anything.
+    //
+    // THE REPLACEMENT IS A CHANNEL NOBODY ELSE POSTS ON. One private notification name, posted ONLY by
+    // `setDiagnosticSwitch` below — i.e. only when a human actually flips one of these switches in Settings.
+    // `NotificationCenter` does work only on `post`; an observer registered against a name that is never posted
+    // costs nothing at all — no timer, no poll, no per-write dispatch. So while a finger is down and no switch
+    // is being flipped, the entire rig is free, which is the property it needed in the first place.
+    //
+    // Liveness is UNCHANGED: every observer that used to watch the firehose now watches this, and a flip still
+    // arrives on the same turn it always did.
+
+    /// The ONLY channel the live developer switches announce on. Posted exclusively by `setDiagnosticSwitch`.
+    static let diagnosticSwitchDidChange = Notification.Name("myclick.diagnosticSwitchDidChange")
+
+    /// Write one developer diagnostic switch AND announce it, in that order. THE SINGLE WRITER SEAM for every
+    /// switch an instrument watches live: the shipping writers are this type's `didSet`s, and tests write the
+    /// same `UserDefaults.standard` keys the instruments read, so both go through here and neither can write a
+    /// switch without the watcher hearing about it. Announcing from the writer (rather than observing every
+    /// defaults key) is what makes an idle drag cost zero — see the MARK above.
+    static func setDiagnosticSwitch(_ value: Bool, forKey key: String, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: key)
+        NotificationCenter.default.post(name: diagnosticSwitchDidChange, object: nil)
+    }
+
+    /// Instance-side shorthand so a `didSet` reads as one line and can never write without announcing.
+    private func setDiagnosticSwitch(_ value: Bool, forKey key: String) {
+        Self.setDiagnosticSwitch(value, forKey: key, defaults: defaults)
     }
 
     // MARK: - Ticks (AF99b) — the periodic-ticker A/B rig
@@ -230,8 +276,9 @@ final class AppSettings: ObservableObject {
     // lesson of the retired `showPeakMemory`, which gated the readout while the sampler kept sampling: an
     // early-returning tick body has ALREADY paid for the wakeup that called it, so gating the picture measures
     // nothing. Every reader below is consulted where the timer is SCHEDULED, and every owning instrument
-    // re-reads it on `UserDefaults.didChangeNotification` so a flip lands mid-session with no relaunch — which
-    // is the whole point here, unlike a preference where next-launch is fine.
+    // re-reads it on `diagnosticSwitchDidChange` (NOT `UserDefaults.didChangeNotification` — see the AF99c MARK
+    // above for why that firehose was itself a cost) so a flip lands mid-session with no relaunch — which is
+    // the whole point here, unlike a preference where next-launch is fine.
     //
     // NOT DEV-GATED AS PROPERTIES. The instruments that read these (`ViewTimeSampler`,
     // `LightTableOverlayHitGate`, the Stream paint auto-scroll) are production files, so the readers must
@@ -244,7 +291,7 @@ final class AppSettings: ObservableObject {
     /// `onTick` -> `refreshViewTimes()` -> a `@Published` republish -> a SwiftUI invalidation. Off cancels the
     /// timer source and stops device-motion updates; on re-arms both if the four gates still hold.
     @Published var tickViewTimeSampler: Bool {
-        didSet { defaults.set(tickViewTimeSampler, forKey: Self.tickViewTimeSamplerKey) }
+        didSet { setDiagnosticSwitch(tickViewTimeSampler, forKey: Self.tickViewTimeSamplerKey) }
     }
 
     /// The Light Table's modal-presence `CADisplayLink` (`PresentationPresenceView` in
@@ -253,7 +300,7 @@ final class AppSettings: ObservableObject {
     /// the window's presented-view-controller chain and may hop a `DispatchQueue.main.async` to write a
     /// `@State` binding. Off invalidates the link; on re-adds it while the view is in a window.
     @Published var tickLightTableModalLink: Bool {
-        didSet { defaults.set(tickLightTableModalLink, forKey: Self.tickLightTableModalLinkKey) }
+        didSet { setDiagnosticSwitch(tickLightTableModalLink, forKey: Self.tickLightTableModalLinkKey) }
     }
 
     /// The Stream grid's gesture perf probe (`StreamScrollPerfProbe`) — a `CADisplayLink` on the main runloop
@@ -261,7 +308,7 @@ final class AppSettings: ObservableObject {
     /// `begin` a no-op, so no link is ever created; live by construction (the switch is re-read at each
     /// gesture start).
     @Published var tickStreamPerfProbe: Bool {
-        didSet { defaults.set(tickStreamPerfProbe, forKey: Self.tickStreamPerfProbeKey) }
+        didSet { setDiagnosticSwitch(tickStreamPerfProbe, forKey: Self.tickStreamPerfProbeKey) }
     }
 
     /// The Stream's paint-sweep edge auto-scroll `Timer.scheduledTimer` — both the eager `StreamView` copy and
@@ -269,7 +316,15 @@ final class AppSettings: ObservableObject {
     /// alive while a select-mode paint sweep parks a finger in an edge band. Off means the repeating timer is
     /// never scheduled (the sweep then simply does not auto-scroll); live by construction.
     @Published var tickStreamAutoScroll: Bool {
-        didSet { defaults.set(tickStreamAutoScroll, forKey: Self.tickStreamAutoScrollKey) }
+        didSet { setDiagnosticSwitch(tickStreamAutoScroll, forKey: Self.tickStreamAutoScrollKey) }
+    }
+
+    /// AF99c — the DEBUG-only shell render probe (`ShellRenderProbe`). ON makes `RingNavShell`'s body report
+    /// every re-evaluation: a live on-screen count, the attributed source, and `Self._printChanges()` to the
+    /// console. OFF (the default) subscribes to nothing, counts nothing and mounts no readout — the body's two
+    /// probe lines collapse to a static `Bool` read. Applies live via `diagnosticSwitchDidChange`.
+    @Published var shellRenderProbe: Bool {
+        didSet { setDiagnosticSwitch(shellRenderProbe, forKey: Self.shellRenderProbeKey) }
     }
 
     /// Developer-only: the LIVE-PREVIEW orientation diagnosis harness (item 5). When ON, the camera stands up a
@@ -585,6 +640,7 @@ final class AppSettings: ObservableObject {
         self.tickLightTableModalLink = Self.storedTickLightTableModalLink(defaults: defaults)
         self.tickStreamPerfProbe = Self.storedTickStreamPerfProbe(defaults: defaults)
         self.tickStreamAutoScroll = Self.storedTickStreamAutoScroll(defaults: defaults)
+        self.shellRenderProbe = Self.storedShellRenderProbe(defaults: defaults)   // absent key -> OFF
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         self.streamAutoplay = Self.storedStreamAutoplay(defaults: defaults) // absent key -> true (default ON)
         // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would
@@ -757,6 +813,13 @@ final class AppSettings: ObservableObject {
     static func storedTickStreamAutoScroll(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: tickStreamAutoScrollKey) == nil { return tickStreamAutoScrollDefault }
         return defaults.bool(forKey: tickStreamAutoScrollKey)
+    }
+
+    /// Whether the DEBUG shell render probe is armed. Absent key -> OFF. Construction-free because
+    /// `ShellRenderProbe` is a singleton that holds no `AppSettings` — the same idiom as the watchdog.
+    static func storedShellRenderProbe(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: shellRenderProbeKey) == nil { return shellRenderProbeDefault }
+        return defaults.bool(forKey: shellRenderProbeKey)
     }
 
     /// Construction-free reader for the app-default obscure style, for call sites without an

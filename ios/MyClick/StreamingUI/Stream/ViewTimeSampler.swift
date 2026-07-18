@@ -206,6 +206,12 @@ final class ViewTimeSampler {
     /// Developer > Ticks "ViewTime sampler" switch lands MID-SESSION with no relaunch — which is the whole
     /// point of that rig: it is A/B'd by feel, against a live drag, so a switch that only took effect on the
     /// next launch could not answer the question being asked.
+    ///
+    /// AF99c — this WATCHES `AppSettings.diagnosticSwitchDidChange`, a channel posted only when a human flips
+    /// one of those switches. It used to watch `UserDefaults.didChangeNotification`, which fires on every
+    /// defaults write anywhere in the app and is delivered on MAIN: a bean-handle drag persists its height, so
+    /// the sampler's own liveness was adding main-thread dispatches to the drag the rig exists to measure. An
+    /// observer on a name nobody posts costs nothing, so the idle cost of this registration is now exactly zero.
     private var tickSettingObserver: NSObjectProtocol?
 
     private static let log = Logger(subsystem: "camera.myclick", category: "viewtime-sampler")
@@ -228,7 +234,7 @@ final class ViewTimeSampler {
         // (the sampler is `@MainActor` and owns its timer there); `assumeIsolated` states that rather than
         // hopping through another `Task`, which would let a flip and a gate change interleave out of order.
         tickSettingObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+            forName: AppSettings.diagnosticSwitchDidChange, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyTickSetting() }
         }
@@ -296,10 +302,11 @@ final class ViewTimeSampler {
         flushNow()
     }
 
-    /// AF99b — re-read the tick disabler and make the instrument match it, live. Idempotent BOTH ways, so the
-    /// every-key `UserDefaults.didChangeNotification` noise (any write anywhere in the app posts it) settles to
-    /// a compare rather than a teardown/rebuild storm: the ON arm is guarded by `timer == nil` /
-    /// `motionManager == nil` inside the two starters, and the OFF arm early-returns once nothing is running.
+    /// AF99b — re-read the tick disabler and make the instrument match it, live. Idempotent BOTH ways: the ON
+    /// arm is guarded by `timer == nil` / `motionManager == nil` inside the two starters, and the OFF arm
+    /// early-returns once nothing is running. That idempotence used to be load-bearing against every-key
+    /// defaults noise; since AF99c the channel only carries actual switch flips, so it is now merely correct
+    /// (a flip of a DIFFERENT diagnostic switch still lands here, and still settles to a compare).
     ///
     /// ORDER MATTERS in the OFF arm. `stopMotion` re-arms the flat gate to permissive, which routes through
     /// `update` and can flip `eligible` false->true — i.e. it can ASK for a timer on its way out. That request

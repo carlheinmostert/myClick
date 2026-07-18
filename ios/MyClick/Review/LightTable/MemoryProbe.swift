@@ -165,16 +165,21 @@ final class MemoryWatchdog {
     /// arrive on any thread.
     private var timer: DispatchSourceTimer?
 
-    /// The `UserDefaults.didChangeNotification` registration that makes the toggle LIVE — flipping the switch
-    /// in Settings arms or disarms the sampler with no relaunch. Foundation's own change signal rather than a
-    /// bespoke callback: it fires however the key is written, so no writer can arm the watchdog without the
-    /// watchdog noticing, and `AppSettings` needs no knowledge that this class exists.
+    /// The notification registration that makes the toggle LIVE — flipping the switch in Settings arms or
+    /// disarms the sampler with no relaunch.
     ///
-    /// The notification fires for EVERY defaults key, not just ours (a pill drag writes its rest position on
-    /// every tick). The handler is therefore a bool read plus a compare that is already in the right state —
-    /// deliberately trivial, so the noise costs nothing. Touched only on `queue`. Never unregistered: `shared`
-    /// is a process-lifetime singleton and `private init` makes another instance impossible, so there is no
-    /// deinit to remove it from.
+    /// AF99c CORRECTED THE CHANNEL. This watched `UserDefaults.didChangeNotification`, justified above as
+    /// harmless because the handler was trivial. That reasoning was wrong in the way that matters here: the
+    /// notification fires for EVERY defaults key (a pill drag writes its rest position on every tick), it is
+    /// delivered synchronously on the writing thread — which for UI writes is MAIN — and "trivial" main-thread
+    /// work is exactly what a stutter hunt cannot afford to add. Three instruments made the same registration,
+    /// which is why the tick rig read WORSE with everything disabled. It now watches
+    /// `AppSettings.diagnosticSwitchDidChange`, posted only by `AppSettings.setDiagnosticSwitch` — i.e. only
+    /// when a human flips a switch. `AppSettings` still needs no knowledge that this class exists, and no
+    /// writer can arm the watchdog without the watchdog noticing, because that funnel is the only writer.
+    ///
+    /// Touched only on `queue`. Never unregistered: `shared` is a process-lifetime singleton and `private init`
+    /// makes another instance impossible, so there is no deinit to remove it from.
     private var settingObserver: NSObjectProtocol?
 
     /// The private serial queue the sampler ticks on, and the ONLY queue that writes either JSON file. Serial
@@ -239,7 +244,7 @@ final class MemoryWatchdog {
     /// source rather than letting `sample()` return early, because a body that early-returns has already paid
     /// for the wakeup that called it.
     ///
-    /// LIVE, VIA THE DEFAULTS CHANGE NOTIFICATION. Registering the observer here (rather than only reading the
+    /// LIVE, VIA THE DIAGNOSTIC-SWITCH CHANNEL. Registering the observer here (rather than only reading the
     /// switch once) is what makes the flip take effect without a relaunch — see `settingObserver`.
     func start() {
         // The whole lifecycle — `settingObserver` and `timer` — is confined to `queue`, so `start()` is safe
@@ -250,7 +255,7 @@ final class MemoryWatchdog {
             guard let self else { return }
             if self.settingObserver == nil {
                 self.settingObserver = NotificationCenter.default.addObserver(
-                    forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+                    forName: AppSettings.diagnosticSwitchDidChange, object: nil, queue: nil
                 ) { [weak self] _ in self?.applyEnabledSetting() }
             }
             self.applyEnabledSettingOnQueue()
@@ -263,8 +268,8 @@ final class MemoryWatchdog {
         queue.async { [weak self] in self?.applyEnabledSettingOnQueue() }
     }
 
-    /// The switch, applied. Both arms are idempotent, so the every-key notification noise settles to a compare.
-    /// CALL ONLY FROM `queue`.
+    /// The switch, applied. Both arms are idempotent, so a flip of a NEIGHBOURING diagnostic switch (they share
+    /// one channel) settles to a compare. CALL ONLY FROM `queue`.
     private func applyEnabledSettingOnQueue() {
         if AppSettings.storedMemoryWatchdog() { startTimerOnQueue() } else { stopTimerOnQueue() }
     }

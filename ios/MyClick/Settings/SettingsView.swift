@@ -428,7 +428,7 @@ struct SettingsView: View {
                 NavigationLink("Ticks") {
                     TicksView(settings: settings)
                 }
-                devCaption("One switch per repeating timer in the app, all on by default. Drag a bean handle until you feel the beat, turn one off, drag again — the one that kills the beat is the culprit. Off stops the timer itself, not just its readout, and every switch applies immediately without a relaunch.")
+                devCaption("Also holds the Shell render probe — the instrument that NAMES what redraws the whole screen while you drag, instead of narrowing by elimination. Below it, one switch per repeating timer in the app, all on by default: drag a bean handle until you feel the beat, turn one off, drag again. Off stops the timer itself, not just its readout, and every switch applies immediately without a relaunch.")
 
                 FeelToggle(title: "Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic,
                            defaultValue: AppSettings.showStreamBeansDiagnosticDefault,

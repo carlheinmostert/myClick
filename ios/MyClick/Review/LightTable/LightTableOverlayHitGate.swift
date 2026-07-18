@@ -122,6 +122,12 @@ final class PresentationPresenceView: UIView {
     /// AF99b — watches the Settings > Developer > Ticks "Light Table modal watcher" switch so a flip disarms
     /// this link MID-SESSION. That liveness is the point: the switch is judged by feel against a live drag,
     /// which a next-launch preference could not answer.
+    ///
+    /// AF99c — the watched name is `AppSettings.diagnosticSwitchDidChange`, posted only when a switch is
+    /// actually flipped. It was `UserDefaults.didChangeNotification`, which fires on EVERY defaults write in the
+    /// app and delivers on MAIN — so this observer was itself doing main-thread work during the drags it exists
+    /// to measure. Nobody posts the new name during a drag, and `NotificationCenter` only works on `post`, so
+    /// this registration is now genuinely free while idle.
     private var tickSettingObserver: NSObjectProtocol?
 
     override init(frame: CGRect) {
@@ -130,7 +136,7 @@ final class PresentationPresenceView: UIView {
         backgroundColor = .clear
         tickProxy.owner = self
         tickSettingObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+            forName: AppSettings.diagnosticSwitchDidChange, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyTickSetting() }
         }
@@ -154,9 +160,9 @@ final class PresentationPresenceView: UIView {
         onChange?(presented)
     }
 
-    /// AF99b — re-read the tick disabler and match it, live. Idempotent both ways (the every-key defaults
-    /// notification settles to a compare). Off-window views own no link in either state, so they short-circuit;
-    /// `didMoveToWindow` re-consults the switch when one is added back.
+    /// AF99b — re-read the tick disabler and match it, live. Idempotent both ways, so a flip of a NEIGHBOURING
+    /// diagnostic switch (they share one channel) settles to a compare. Off-window views own no link in either
+    /// state, so they short-circuit; `didMoveToWindow` re-consults the switch when one is added back.
     ///
     /// THE HONEST LIMIT, since this link is not purely observational: with it disarmed, `hasPresentedModal`
     /// stops being resampled, so the underlying-hit gate can hold a STALE modal reading until the next
@@ -165,10 +171,10 @@ final class PresentationPresenceView: UIView {
     private func applyTickSetting() {
         guard window != nil else { return }
         if AppSettings.storedTickLightTableModalLink() {
-            // Already armed -> a pure compare, and deliberately so: `UserDefaults.didChangeNotification` fires
-            // on EVERY defaults write anywhere in the app (a dragged bean handle persists its height on
-            // release, for one), so re-sampling `refresh()` here would quietly ADD main-thread work to a hot
-            // path in the name of a diagnostic that is supposed to only ever remove it.
+            // Already armed -> a pure compare, and deliberately so. Re-sampling `refresh()` here would ADD
+            // main-thread work in the name of a diagnostic that is supposed to only ever remove it. AF99c
+            // narrowed the channel so this handler no longer runs on every defaults write, but the rule stands
+            // on its own: an arm handler must not do the armed thing's work.
             guard displayLink == nil else { return }
             start()
             refresh()

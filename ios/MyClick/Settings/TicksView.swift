@@ -27,9 +27,19 @@ import SwiftUI
 /// for the wakeup that called it. Each switch is therefore consulted at the SCHEDULING point, never inside a tick.
 ///
 /// AND EVERY SWITCH IS LIVE. A flip takes effect mid-session, with no relaunch — the instruments that own a
-/// long-lived timer re-read the switch on `UserDefaults.didChangeNotification`, and the ones armed per-gesture
-/// re-read it at the next gesture. Liveness is the whole point here: the question is "does the stutter change
-/// under my finger", which a next-launch preference could not answer.
+/// long-lived timer re-read the switch on `AppSettings.diagnosticSwitchDidChange`, and the ones armed
+/// per-gesture re-read it at the next gesture. Liveness is the whole point here: the question is "does the
+/// stutter change under my finger", which a next-launch preference could not answer.
+///
+/// AF99c — THAT LIVENESS USED TO COST SOMETHING, AND THAT IS WHY THIS SCREEN LIED ONCE. The observers watched
+/// `UserDefaults.didChangeNotification`, which fires on EVERY defaults write anywhere in the app, on main. A
+/// dragged bean handle persists its height; the pill persists its rest position. So the rig was adding
+/// main-thread work to the drag it was measuring, which is the honest explanation for "all four off felt WORSE"
+/// on build 1921. They now watch a channel posted only when a switch is actually flipped, so an idle drag pays
+/// nothing — and the numbers this screen produces mean what they say.
+///
+/// AND THE SWITCHES ARE NO LONGER THE WHOLE STORY. Elimination narrows; it does not name. The "Shell render
+/// probe" section above is the instrument that names — see `ShellRenderProbe`.
 ///
 /// NOTHING HERE CHANGES PRODUCTION. Every default is ON, seeded from the `AppSettings.tick*Default` constants
 /// this screen also displays, so an untouched install behaves bit-identically to the build before this rig.
@@ -48,10 +58,35 @@ struct TicksView: View {
     var body: some View {
         List {
             howSection
+            instrumentSection
             ticksSection
         }
         .translucentCardList()
         .navigationTitle("Ticks")
+    }
+
+    /// AF99c — the INSTRUMENT, above the switches, because it answers the question the switches only narrow.
+    /// `#if DEBUG` inside a `#if MYCLICK_DEVELOPER` file: the probe calls `_printChanges()`, private SwiftUI
+    /// API, so it must be incapable of compiling into a shipped Release — and MYCLICK_DEVELOPER ships in
+    /// Release (ADR-0047), so it is not a sufficient guard. Device installs are `-configuration Debug`, so the
+    /// row is present on Carl's iPhone and absent from anything that could reach the App Store.
+    @ViewBuilder private var instrumentSection: some View {
+        #if DEBUG
+        Section {
+            FeelToggle(title: "Shell render probe", isOn: $settings.shellRenderProbe,
+                       defaultValue: AppSettings.shellRenderProbeDefault,
+                       identifier: "dev-shell-render-probe")
+            caption("Turn this on, go to any ring surface and drag a bean handle for about five seconds, then let go. A small black readout at the top of the screen tells you how many times the shell redrew in the last five seconds, the worst single second, and WHAT caused it. The number freezes when you stop dragging, so lift your finger and read it off. Turn it back off when you are done.")
+            caption("If the count is near zero while you drag, the whole-screen redraw is NOT the stutter and the next look goes elsewhere. If it is high and rhythmic, the name after \"cause:\" is the thing to open next.")
+        } header: {
+            Text("The instrument")
+                .onFrostedBackdrop(.header)
+        } footer: {
+            Text("Off it subscribes to nothing and counts nothing. Debug builds only.")
+                .onFrostedBackdrop(.body)
+        }
+        .cardSurface()
+        #endif
     }
 
     /// The recipe, on the screen it belongs to — so the rig can be run without the brief that produced it.

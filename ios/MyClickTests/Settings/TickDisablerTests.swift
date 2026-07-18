@@ -24,10 +24,16 @@ final class TickDisablerTests: XCTestCase {
         "ticks.lightTableModalLink",
         "ticks.streamPerfProbe",
         "ticks.streamAutoScroll",
+        "dev.shellRenderProbe",
     ]
+
+    /// A key that is deliberately NOT a diagnostic switch — the stand-in for the ordinary defaults writes a
+    /// drag makes (bean handle height, pill rest). Restored in `tearDown` like every other key here.
+    private static let unrelatedKey = "af99c.notADiagnosticSwitch"
 
     override func tearDown() {
         for key in Self.touchedKeys { UserDefaults.standard.removeObject(forKey: key) }
+        UserDefaults.standard.removeObject(forKey: Self.unrelatedKey)
         super.tearDown()
     }
 
@@ -65,7 +71,7 @@ final class TickDisablerTests: XCTestCase {
     /// how long the gates stay open. Asserting on accrual (rather than on a private `timer` handle) is what makes
     /// this a test of the work rather than of the flag.
     func test_samplerOff_scheduledNothing_soNoSecondsAccrue() async throws {
-        UserDefaults.standard.set(false, forKey: "ticks.viewTimeSampler")
+        AppSettings.setDiagnosticSwitch(false, forKey: "ticks.viewTimeSampler")
 
         let blob = BlobID()
         let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
@@ -85,7 +91,7 @@ final class TickDisablerTests: XCTestCase {
     /// Without this pair, a sampler broken for some unrelated reason would let the "off" assertion pass while
     /// proving nothing.
     func test_samplerOn_stillAccrues_soTheDisablerIsWhatStoppedIt() async throws {
-        UserDefaults.standard.set(true, forKey: "ticks.viewTimeSampler")
+        AppSettings.setDiagnosticSwitch(true, forKey: "ticks.viewTimeSampler")
 
         let blob = BlobID()
         let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
@@ -103,9 +109,10 @@ final class TickDisablerTests: XCTestCase {
 
     /// LIVE, WITHOUT A RELAUNCH — the property the whole rig depends on. Carl flips a switch mid-drag and feels
     /// the difference immediately; a disabler that needed a relaunch could not answer the question being asked.
-    /// The sampler observes `UserDefaults.didChangeNotification`, so writing the key must cancel a RUNNING source.
+    /// The sampler observes `AppSettings.diagnosticSwitchDidChange`, so writing the key THROUGH THE FUNNEL
+    /// (`setDiagnosticSwitch` — the same seam the Settings row writes through) must cancel a RUNNING source.
     func test_samplerFlippedOffMidSession_stopsWithoutARelaunch() async throws {
-        UserDefaults.standard.set(true, forKey: "ticks.viewTimeSampler")
+        AppSettings.setDiagnosticSwitch(true, forKey: "ticks.viewTimeSampler")
 
         let blob = BlobID()
         let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
@@ -117,8 +124,8 @@ final class TickDisablerTests: XCTestCase {
         try await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertGreaterThan(sampler.accumulator[blob] ?? 0, 0, "precondition: the armed sampler is accruing")
 
-        // The flip. `didChangeNotification` is delivered on the main queue, so give it a turn to land.
-        UserDefaults.standard.set(false, forKey: "ticks.viewTimeSampler")
+        // The flip. The announcement is delivered on the main queue, so give it a turn to land.
+        AppSettings.setDiagnosticSwitch(false, forKey: "ticks.viewTimeSampler")
         try await Task.sleep(nanoseconds: 60_000_000)
 
         // Read the mark AFTER the observer has run: the disarm flushes pending seconds through the sink, and
@@ -133,7 +140,7 @@ final class TickDisablerTests: XCTestCase {
     /// The reverse flip, so the A/B is repeatable in ONE session: Carl turns a ticker back on and drags again
     /// without leaving the app. A disarm that could not re-arm would give him exactly one comparison per launch.
     func test_samplerFlippedBackOnMidSession_resumesWithoutARelaunch() async throws {
-        UserDefaults.standard.set(false, forKey: "ticks.viewTimeSampler")
+        AppSettings.setDiagnosticSwitch(false, forKey: "ticks.viewTimeSampler")
 
         let blob = BlobID()
         let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
@@ -145,7 +152,7 @@ final class TickDisablerTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(sampler.accumulator[blob] ?? 0, 0, "precondition: the disarmed sampler accrues nothing")
 
-        UserDefaults.standard.set(true, forKey: "ticks.viewTimeSampler")
+        AppSettings.setDiagnosticSwitch(true, forKey: "ticks.viewTimeSampler")
         try await Task.sleep(nanoseconds: 150_000_000)
 
         XCTAssertGreaterThan(sampler.accumulator[blob] ?? 0, 0,
@@ -158,7 +165,7 @@ final class TickDisablerTests: XCTestCase {
     /// armed, and it also gates every `record*` call site, so a false reading here proves both that the link was
     /// skipped and that the per-tick timing work collapses to nothing.
     func test_perfProbeOff_neverArms() {
-        UserDefaults.standard.set(false, forKey: "ticks.streamPerfProbe")
+        AppSettings.setDiagnosticSwitch(false, forKey: "ticks.streamPerfProbe")
 
         StreamScrollPerfProbe.shared.begin("scroll")
         defer { StreamScrollPerfProbe.shared.end() }
@@ -170,12 +177,59 @@ final class TickDisablerTests: XCTestCase {
     /// The control: ON still arms, so the assertion above is attributable to the switch. `end()` is called
     /// through `defer` so the shared singleton never leaks an armed link into a later test.
     func test_perfProbeOn_stillArms() {
-        UserDefaults.standard.set(true, forKey: "ticks.streamPerfProbe")
+        AppSettings.setDiagnosticSwitch(true, forKey: "ticks.streamPerfProbe")
 
         StreamScrollPerfProbe.shared.begin("scroll")
         defer { StreamScrollPerfProbe.shared.end() }
 
         XCTAssertTrue(StreamScrollPerfProbe.shared.isActive,
                       "the armed probe must still start — otherwise the off-case proves nothing")
+    }
+
+    // MARK: The announcement channel (AF99c) — the rig must not be one of the costs it measures
+
+    /// THE REGRESSION THIS PAIR EXISTS FOR. The switches were made live by observing
+    /// `UserDefaults.didChangeNotification`, which fires on EVERY defaults write anywhere in the app, delivered
+    /// on main. A dragged bean handle persists its height, so three instruments were dispatching main-thread
+    /// handlers during the exact drag the rig was built to measure — which is the honest explanation for "all
+    /// four disablers off felt WORSE" on build 1921. An instrument that perturbs its own measurement cannot
+    /// falsify anything, so the property under test is that an UNRELATED defaults write is SILENT.
+    func test_unrelatedDefaultsWrite_doesNotAnnounce_soAnIdleDragPaysNothing() {
+        var announcements = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: AppSettings.diagnosticSwitchDidChange, object: nil, queue: nil
+        ) { _ in announcements += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Stand in for the writes a real drag makes (bean handle height, pill rest position, LT toggles).
+        UserDefaults.standard.set(0.42, forKey: Self.unrelatedKey)
+        UserDefaults.standard.set(0.43, forKey: Self.unrelatedKey)
+
+        XCTAssertEqual(announcements, 0,
+                       "a defaults write that is not a diagnostic switch must reach no instrument — that firehose WAS the contamination")
+    }
+
+    /// The control: a real switch flip still announces, so liveness is intact and the silence above is
+    /// attributable to the channel being narrow rather than to it being dead.
+    func test_diagnosticSwitchWrite_announces_soTheSwitchesStayLive() {
+        var announcements = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: AppSettings.diagnosticSwitchDidChange, object: nil, queue: nil
+        ) { _ in announcements += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        AppSettings.setDiagnosticSwitch(false, forKey: "ticks.viewTimeSampler")
+
+        XCTAssertEqual(announcements, 1,
+                       "flipping a switch must still reach every instrument on the same turn — that is what makes the rig A/B-able mid-drag")
+    }
+
+    /// The AF99c instrument is armed for one measurement, not a resident: an untouched install must read OFF,
+    /// so it subscribes to nothing and counts nothing until somebody deliberately turns it on.
+    func test_shellRenderProbe_defaultsOff() {
+        UserDefaults.standard.removeObject(forKey: "dev.shellRenderProbe")
+
+        XCTAssertFalse(AppSettings.storedShellRenderProbe(), "the render probe must default OFF")
+        XCTAssertEqual(AppSettings.storedShellRenderProbe(), AppSettings.shellRenderProbeDefault)
     }
 }
