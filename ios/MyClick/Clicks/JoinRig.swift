@@ -248,6 +248,7 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {}
     func relinquishCapture(clickID: UUID) async throws {}
+    func cancelCaptureRequest(clickID: UUID) async throws {}
     func selfGrantCapture(clickID: UUID) async throws {}
     func approveCapture(clickID: UUID, accountID: UUID) async throws {}
     func declineCapture(clickID: UUID, accountID: UUID) async throws {}
@@ -364,6 +365,7 @@ private final class FakePhotographyApi: ClickMembersApi, @unchecked Sendable {
     func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {}
     func relinquishCapture(clickID: UUID) async throws {}
+    func cancelCaptureRequest(clickID: UUID) async throws {}
     func selfGrantCapture(clickID: UUID) async throws {}
     func approveCapture(clickID: UUID, accountID: UUID) async throws {}
     func declineCapture(clickID: UUID, accountID: UUID) async throws {}
