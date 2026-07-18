@@ -1737,8 +1737,8 @@
             {
               "id": "AF-T47",
               "text": "THE SAFETY ONE - do this first. Take a VIDEO of a person who is NOT on your roster - ideally someone who previously came through recognised (unobscured) in a video. PASS = their face is OBSCURED in the developed video, the same as it would be in a still. Then take a STILL of the same person: also obscured. Before this build, video ran a looser cut-off than stills (0.40 vs your 0.47), so a stranger who scored just over 0.40 was KEPT in video while stills correctly hid them. Both paths now read the same number. FAIL = the person is still visible in the video. [AF87]",
-              "status": "Pending",
-              "notes": "build 1919"
+              "status": "Pass",
+              "notes": "Carl, build 1919, device: pass. A non-roster person is now OBSCURED in VIDEO, matching the still path. Closes the safety gap where video ran the compile-time 0.40 while stills ran the live 0.47 - the class of failure that let the IMG_3260 stranger child (cosine 0.456) through in a video capture. Stills unchanged."
             },
             {
               "id": "AF-T48",
@@ -1924,7 +1924,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "29f576a3",
+      "tip": "cd546ea0",
       "deviceBuild": null
     }
   ],
