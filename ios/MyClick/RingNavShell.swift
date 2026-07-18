@@ -140,6 +140,22 @@ enum RingCameraPeanutVisibility {
     }
 }
 
+/// Whether the camera-freeze layer paints the last live camera frame, or only its black base.
+///
+/// The freeze exists ONLY to cover the (device-only) collapsing `ViewfinderView` base while a heavy overlay
+/// surface is PARTLY on screen during a cross-drag. A heavy overlay AT REST already covers the camera edge to
+/// edge, so painting the frame there rebuilds a full-screen `Image` from a fresh `CGImage` that nothing can
+/// see — once per published camera frame. Keeping the predicate out of the shell makes that contract testable.
+enum RingCameraFreezeVisibility {
+    /// - Parameters:
+    ///   - surfaceCoversCamera: the resting surface is a heavy overlay (Stream or Light Table), not the camera.
+    ///   - dragTranslation: the live cross-drag offset. Non-zero means a surface is only PARTLY on screen, so
+    ///     the collapsing camera base is exposed beside it and still has to be covered.
+    static func showsLiveFrame(surfaceCoversCamera: Bool, dragTranslation: CGFloat) -> Bool {
+        !surfaceCoversCamera || dragTranslation != 0
+    }
+}
+
 struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
@@ -497,12 +513,18 @@ struct RingNavShell: View {
         // whole ring overlay — handles flew off-edge, surfaces spilled. NO `ignoresSafeArea` here: the overlay
         // layer is already pinned to the device-true screen, so a flexible `Color` covers it edge to edge.
         //
-        // At rest on Light Table, skip the live-frame `Image` entirely — the camera is stopped on LT open
-        // and its last obscured frame is already a stable freeze, so there is nothing new to paint. Mid-drag
-        // still needs the freeze so the collapsing camera base stays covered while a surface is partly on screen.
+        // At rest on EITHER heavy overlay surface, skip the live-frame `Image` entirely — the overlay covers
+        // the camera edge to edge, so this full-screen `Image`, rebuilt from a fresh `CGImage` on every
+        // published camera frame, paints something nobody can see. Light Table also STOPS the camera on open,
+        // so its last obscured frame is a stable freeze either way; the Stream leaves the camera running, which
+        // is precisely why painting a second hidden copy of every frame beneath it was waste worth removing.
+        // Mid-drag still needs the freeze, on both surfaces, so the collapsing camera base stays covered while
+        // a surface is only partly on screen.
         Color.black
             .overlay {
-                let showFreezeImage = surface != .lightTable || dragTranslation != 0
+                let showFreezeImage = RingCameraFreezeVisibility.showsLiveFrame(
+                    surfaceCoversCamera: surface != .camera,
+                    dragTranslation: dragTranslation)
                 if showFreezeImage, let frame = model.displayImage {
                     Image(decorative: frame, scale: 1, orientation: .up)
                         .resizable()
