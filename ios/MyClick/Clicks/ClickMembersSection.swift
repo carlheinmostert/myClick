@@ -450,7 +450,7 @@ struct ClickMembersSubscreen: View {
     /// One member asking to be a photographer, in the admin's approve/decline queue (ADR-0025): their name
     /// (decrypted on-device, fail-closed to the id-stub), and **Decline** / **Approve**. While a decision
     /// is in flight every request row's buttons disable (one at a time). Plain text buttons — Approve in
-    /// the blue action accent, Decline in destructive red — matching the pending-member row.
+    /// the ordinary white row text, Decline in destructive red — matching the other two pending queues.
     ///
     /// Wears the shared `PendingApprovalRowLayout`: the actions sit on the SAME row as the name and
     /// vertically centred against it, re-flowing beneath it (and finally to one action per line) only where

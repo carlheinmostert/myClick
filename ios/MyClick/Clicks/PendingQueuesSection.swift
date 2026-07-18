@@ -58,9 +58,12 @@ import SwiftUI
 /// "A / s / k / e / d" — which is the mid-word break this layout must never produce), and
 /// `Spacer(minLength: 12)` on the one-row candidate so the name can never close the gap to the buttons.
 ///
-/// The caller supplies its own two buttons so each queue keeps its own copy, roles, and button styles
-/// (they differ — `PendingApprovalApprovalRow` tints Approve `.borderless`, the other two use `.plain` +
-/// `.primary` to avoid rendering dark-on-dark on the card plate).
+/// The caller supplies its own two buttons so each queue keeps its own copy and roles, but all three wear
+/// the SAME treatment: **Approve** is `.plain` + `.primary`, and the **turn-down** is `.borderless` +
+/// `role: .destructive`. Both halves of that matter on the card plate — `translucentCardList()` pins
+/// `.tint` to `CardSurfacePalette.panel`, the exact grey `CardPlate` fills with, so a `.borderless` button
+/// with no role renders dark-on-dark and all but disappears; a destructive role overrides that tint with
+/// the sanctioned red, which is why only the turn-down can afford `.borderless`.
 struct PendingApprovalRowLayout<TurnDown: View, Approve: View>: View {
     /// The person's name, already decrypted / failed-closed to a placeholder by the caller.
     let title: String
@@ -178,9 +181,10 @@ struct PendingMemberApprovalRow: View {
         // where the name would otherwise collapse to a bare ellipsis or the labels would hyphen-break. The
         // name/subtitle single-line guards and the buttons-take-width-first rule live in the layout.
         //
-        // Plain TEXT buttons — Approve in the blue action accent, Reject in destructive red. No filled pills
-        // (a `.borderedProminent` Approve rendered a blank white capsule). Monochrome + the one action accent,
-        // like the rest of the app.
+        // Plain TEXT buttons — Approve in the ordinary white row text, Reject in destructive red. No filled
+        // pills (a `.borderedProminent` Approve rendered a blank white capsule). Monochrome like the rest of
+        // the app; the red turn-down is the sanctioned destructive exception, and Approve takes no colour of
+        // its own — it reads as an ordinary action.
         PendingApprovalRowLayout(
             title: name ?? "New member · \(Self.shortID(member.accountID))",
             subtitle: "Asked to join",
@@ -249,7 +253,10 @@ struct PendingApprovalApprovalRow: View {
         // guards: no `lineLimit`, no `layoutPriority`, so at accessibility text sizes the name and subtitle
         // wrapped one character per line. Adopting the shared layout is what closes that.
         //
-        // Plain text buttons (Approve = blue action accent, Reject = destructive red); no filled pills.
+        // Plain text buttons (Approve = the ordinary white row text, Reject = destructive red); no filled
+        // pills. Approve was `.borderless` here — the only one of the three queues that was — so it took
+        // the card plate's own grey as its tint and read as a barely-visible label beside a bright red
+        // Reject. It now wears the same `.plain` + `.primary` as the other two.
         PendingApprovalRowLayout(
             // The person's name is E2EE at rest; the model decrypts it on-device. Fail-closed to a
             // neutral placeholder (never "child" — a recognised person isn't always a child).
@@ -266,7 +273,10 @@ struct PendingApprovalApprovalRow: View {
             Button("Approve") {
                 Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
             }
-            .buttonStyle(.borderless)
+            // `.plain` + `.primary`: `.borderless` inherits `CardSurfacePalette.panel` tint and
+            // renders dark-on-dark on the card plate.
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
             .disabled(model.working != nil)
         }
     }
