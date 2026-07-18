@@ -59,9 +59,10 @@ struct LightTableInspectEditor: View {
     /// Label builders, evaluated live against the resolved frame so they stay correct as the user pages.
     let frameNumberFor: (LightTableFrame) -> String
     let positionLabelFor: (LightTableFrame) -> String
-    /// The frosted backdrop's live frame — the same `ViewfinderModel.livePreview.displayImage` the table floats over,
-    /// so the loupe's translucency matches the surface it rose from. nil falls back to plain black inside
-    /// `FrostedViewfinderBackdrop` (which still beats the old opaque `Color.black`).
+    /// The frosted backdrop's live frame — the same `ViewfinderModel.livePreview.displayImage` the table
+    /// floats over, so the loupe's translucency matches the surface it rose from. nil falls back to the
+    /// light no-frame frosted grey inside `FrostedViewfinderBackdrop` (in practice a simulator / rig state
+    /// — on device the loupe is always opened off a live camera, so a frame is present).
     let liveFrame: CGImage?
     /// The TABLE's measured safe-area insets, threaded down from `LightTableView`'s top-level GeometryReader
     /// (wave-4 item 13 — the overscan fix). The loupe is mounted as the table's `inspectOverlay`, one level below
