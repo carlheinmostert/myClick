@@ -23,11 +23,27 @@ enum ViewfinderPhysicalOrientation {
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
 final class ViewfinderModel: NSObject, ObservableObject {
     @Published var displayImage: CGImage?
-    /// X38 — when false, camera-queue frame delivery skips `@Published displayImage` / live-frame
-    /// store writes. RingNavShell pauses this *synchronously* on Light Table bean open so the shell
-    /// stops re-rendering at preview FPS before the deferred `stop()` lands. Resume via `start()`.
+    /// TWO ORTHOGONAL GATES decide whether a delivered frame reaches `@Published displayImage` and the
+    /// live-frame store. A frame publishes only when NEITHER says no, and each is owned by a different
+    /// concern, so neither can accidentally undo the other:
+    ///
+    ///   1. `previewPublishingEnabled` (X38) — the explicit pause LEVER. `pausePreviewPublishing()` /
+    ///      `resumePreviewPublishing()`, driven by camera lifecycle: RingNavShell pauses it
+    ///      *synchronously* on Light Table bean open so the shell stops re-rendering at preview FPS
+    ///      before the deferred `stop()` lands; `stop()` pauses it; `start()` resumes it.
+    ///   2. `previewCovers` (X39) — the set of SURFACES currently covering the camera (the Clicks hub
+    ///      sheet, a pushed Settings / card screen). See `setPreviewCovered(_:token:)`.
+    ///
+    /// Keeping them separate is what makes the covered state survive the camera lifecycle: a scene
+    /// returning to the foreground under a still-presented hub sheet re-runs `start()`, which resumes the
+    /// LEVER — and publishing correctly stays off, because the COVER is untouched and still held.
     private let previewPublishLock = NSLock()
     private var previewPublishingEnabled: Bool = true
+    /// X39 — surfaces currently covering the live preview, by opaque token. A SET rather than a count so
+    /// acquire/release are idempotent and order-independent: a doubled release cannot underflow into a
+    /// permanently paused (dead, frozen) viewfinder, which is far worse than the scroll stutter the cover
+    /// mechanism exists to fix. Empty = nothing is covering the camera.
+    private var previewCovers: Set<String> = []
     /// The shared frame store the CARD SCREENS' frosted backdrop reads (Settings, Clicks, roster, premises,
     /// the hub, …). It mirrors `displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
     /// so those screens float their glass plates over the same `FrostedViewfinderBackdrop` the Light Table
@@ -114,7 +130,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// DIAGNOSTIC readout for the gated developer overlay (issue #4): the live `camera.debugCameraState`
     /// (cached/actual camera position + last orientation), refreshed from the frame callback so flipping
     /// can be watched toggle front<->back cleanly. Dev builds only; empty until the first frame.
+    ///
+    /// GENUINELY dev-only now, matching what this comment always claimed. It used to be compiled into
+    /// every build and ASSIGNED unconditionally on every delivered frame — a second `objectWillChange`
+    /// per frame on top of `displayImage`, plus a `debugCameraState` string interpolation per frame on the
+    /// camera queue, for a readout no shipped build can display. The property and its feed are now behind
+    /// `MYCLICK_DEVELOPER`, and the assignment is change-guarded (the state is stable frame to frame, so
+    /// it publishes on a real camera flip and not otherwise).
+    #if MYCLICK_DEVELOPER
     @Published private(set) var debugCamera: String = ""
+    #endif
 
     /// LIVE ORIENTATION DIAGNOSIS readout for the gated developer overlay (item 5): the coordinator preview
     /// angle, device orientation, the `CGImagePropertyOrientation` actually applied, and the probe override —
@@ -719,7 +744,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// X38 — cheap MainActor-safe gate: stop feeding `@Published displayImage` without tearing down
-    /// AVFoundation yet (full `stop()` stays deferred past stub paint).
+    /// AVFoundation yet (full `stop()` stays deferred past stub paint). This is the LIFECYCLE lever;
+    /// surface coverage is the separate gate below and is deliberately left untouched here.
     func pausePreviewPublishing() {
         previewPublishLock.lock()
         previewPublishingEnabled = false
@@ -732,10 +758,32 @@ final class ViewfinderModel: NSObject, ObservableObject {
         previewPublishLock.unlock()
     }
 
-    private var isPreviewPublishingEnabled: Bool {
+    /// X39 — record (or clear) one SURFACE COVERING the camera. While any cover is held, delivered frames
+    /// are dropped before they reach `@Published displayImage`, so the three views observing it
+    /// (RingNavShell, MyClicksHubView, ViewfinderView) stop being invalidated at preview rate and the
+    /// full-screen preview `Image` stops being rebuilt from a fresh `CGImage` ~18 times a second — all of
+    /// it work whose only visible product is hidden behind the covering screen.
+    ///
+    /// The frosted card backdrop freezes on its last frame for the duration; that is the approved,
+    /// deliberate trade (see `SurfaceCoverage.swift`). Call it through `View.coversCameraPreview(_:…)`
+    /// rather than directly, so the fail-safe release legs come with it.
+    func setPreviewCovered(_ covered: Bool, token: String) {
+        previewPublishLock.lock()
+        if covered {
+            previewCovers.insert(token)
+        } else {
+            previewCovers.remove(token)
+        }
+        previewPublishLock.unlock()
+    }
+
+    /// A frame publishes only when the lifecycle lever is on AND no surface is covering the camera.
+    /// Internal rather than private so the two gates' independence is directly assertable in tests — a
+    /// stuck cover means a dead, frozen viewfinder, which is the one failure mode here worth pinning.
+    var isPreviewPublishingEnabled: Bool {
         previewPublishLock.lock()
         defer { previewPublishLock.unlock() }
-        return previewPublishingEnabled
+        return previewPublishingEnabled && previewCovers.isEmpty
     }
 
     func stop() {
@@ -2108,9 +2156,13 @@ extension ViewfinderModel: CameraSessionDelegate {
         // FULL fidelity and obscures before anything is written to Photos. The live feed is never saved.
         //
         // Refresh the developer camera-state readout live (issue #4). Read off the camera here (on its
-        // background queue) and publish on main; #if-gated in the view, but cheap enough to always keep
-        // current so the gated overlay never shows a stale string.
+        // background queue) and publish on main. COMPILED OUT of a build without MYCLICK_DEVELOPER: no
+        // shipped build can render this readout, so building the string on every frame bought nothing.
+        #if MYCLICK_DEVELOPER
         let camState = s.debugCameraState
+        #else
+        let camState = ""
+        #endif
         let processor = currentProcessor()   // snapshot under the lock so a re-source can't tear the ref
 
         // POSITION-CHANGE GUARD (fail-closed across a flip). If the actual attached camera changed since
@@ -2223,14 +2275,19 @@ extension ViewfinderModel: CameraSessionDelegate {
         }
     }
 
-    /// Main-queue preview publish — skipped while Light Table (or any non-camera surface) has paused
-    /// the ring's `@ObservedObject` re-render storm (X38).
+    /// Main-queue preview publish — skipped while the lifecycle lever is paused (Light Table open, camera
+    /// stopped — X38) OR while a surface is covering the camera (the Clicks hub sheet, a pushed card
+    /// screen — X39). Both are folded into `isPreviewPublishingEnabled`.
     @MainActor
     private func publishPreviewFrame(_ image: CGImage?, camState: String) {
         guard isPreviewPublishingEnabled else { return }
         displayImage = image
         liveFrameStore.publish(image)   // card frosted backdrop (1 Hz via LiveFrameStore)
-        debugCamera = camState
+        #if MYCLICK_DEVELOPER
+        // Change-guarded: the camera-state string is stable frame to frame, so this publishes on a real
+        // flip and stays silent otherwise, instead of firing a second objectWillChange every frame.
+        if debugCamera != camState { debugCamera = camState }
+        #endif
     }
 
     func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {

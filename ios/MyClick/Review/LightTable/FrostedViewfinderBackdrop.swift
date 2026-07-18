@@ -19,9 +19,15 @@ import SwiftUI
 /// LEGIBILITY: the `.glassCard` backdrop is a light-blurred, slightly BRIGHTENED continuation of the camera
 /// frame, so text laid straight onto it (section headers, the footer paragraphs floating between the dark
 /// card panels) reads as "white-on-light-blur" — hard to read. Such on-backdrop text uses the shared
-/// `View.onFrostedBackdrop(_:)` treatment (Theme.swift): a true OS `.ultraThinMaterial` chip + OS vibrancy,
-/// so legibility is guaranteed by the OS with no per-frame cost and no colour. Text INSIDE the dark
-/// `CardPlate` panels stays white as-is — it's already legible on the solid grey.
+/// `View.onFrostedBackdrop(_:)` treatment (Theme.swift). That treatment is a plain dark-grey foreground
+/// (`CardSurfacePalette.panel`) — NOT the OS `.ultraThinMaterial` chip + vibrancy this comment used to
+/// claim, which was tried and replaced because `.secondary` vibrancy washed out to illegible on the bright
+/// frosted feed. Still monochrome, still no per-frame cost. Text INSIDE the dark `CardPlate` panels stays
+/// white as-is — it's already legible on the solid grey.
+///
+/// LIVENESS: this backdrop is fed the last frame the camera published, and the camera deliberately STOPS
+/// publishing while a card screen covers it (see `SurfaceCoverage.swift`), so behind an open card screen
+/// this is a frozen frame rather than a 1 Hz drift. That is the approved trade for a smooth scroll.
 struct FrostedViewfinderBackdrop: View {
     enum Treatment {
         /// Behind a glass plate / card: light blur, slight brighten, white sheen + edge glow.

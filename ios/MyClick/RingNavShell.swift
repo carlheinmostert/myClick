@@ -408,6 +408,13 @@ struct RingNavShell: View {
                     .liveFrameStore(model.liveFrameStore)
                     .cardSurfaceOpacity(settings.cardOpacity)
             }
+            // X39 — the shell's OWN hub sheet covers the camera without unmounting it, so like the
+            // viewfinder's copy it has to declare the cover explicitly (a sheet fires no `onDisappear` on
+            // its presenter). The shell's Settings PUSH needs no declaration: it hides `ViewfinderView`
+            // along with everything else, so the viewfinder's own `onDisappear` already covers it under
+            // the shared `camera.navigation` token. Distinct token from the viewfinder's hub because
+            // these are two separate presentations of it; covers are a set, so either or both is fine.
+            .coversCameraPreview(showHub, model: model, token: "ring.hub")
             // K14 offline chrome: the reconnect dialog (tap the offline myClick button) + the "offline engaged"
             // banner over the overlay surfaces. Shares the shell's own state so it never fights the camera's copy.
             .modifier(OfflineModeChrome(

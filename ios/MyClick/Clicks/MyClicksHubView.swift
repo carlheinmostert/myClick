@@ -144,15 +144,23 @@ struct MyClicksHubView: View {
 
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
-        // them to an `.equatable()` child row list. `displayImage` republishes per camera frame (~15–30 Hz)
-        // and `ViewfinderModel` also forwards the Light Table's `objectWillChange`, so the hub — which holds
-        // `@ObservedObject model` for the live mute/placement data it genuinely needs — is invalidated at
-        // frame rate. The child compares these snapshots by value (`HubRowList: Equatable`); a pure
-        // `displayImage` tick leaves them all equal, so the expensive List body (the rows, the per-Click
-        // groupings, the placement dictionary) is SKIPPED and only recomputes on a real data change (a mute,
-        // a placement refresh, a Clicks/counts reload). The frosted backdrop tracks the camera through the
-        // injected `LiveFrameStore` (see `.translucentCardList()` below) — NOT through this body — so the
-        // live feed stays smooth while the hub stops re-rendering at framerate.
+        // them to an `.equatable()` child row list. `ViewfinderModel` republishes `displayImage` per camera
+        // frame (~15–30 Hz) and also forwards the Light Table's `objectWillChange`, so the hub — which
+        // holds `@ObservedObject model` for the live mute/placement data it genuinely needs — is
+        // invalidated at frame rate whenever the camera IS publishing. The child compares these snapshots
+        // by value (`HubRowList: Equatable`); a pure `displayImage` tick leaves them all equal, so the
+        // expensive List body (the rows, the per-Click groupings, the placement dictionary) is SKIPPED and
+        // only recomputes on a real data change (a mute, a placement refresh, a Clicks/counts reload).
+        //
+        // X39: the camera no longer publishes at all while this hub is up — the sheet declares itself a
+        // COVER over the preview (`coversCameraPreview`, wired where the hub is presented), so the frame
+        // pump stops feeding `displayImage` and this body is no longer woken ~18x/sec to rebuild the
+        // placement dictionary and the recognising set. The `.equatable()` gate below stays as the
+        // defence in depth it always was: it is what keeps the row list cheap under the OTHER republishers
+        // (Light Table forwarding, roster refreshes), and it is why this hub was merely a victim of the
+        // frame-rate invalidation rather than a cause of it. The frosted backdrop reads the injected
+        // `LiveFrameStore` (see `.translucentCardList()` below) — NOT this body — and holds its last frame
+        // for as long as the hub covers the camera.
         let placements = Self.placementMap(model.clickPlacements)
         let recognising = Set(model.contributingClicks.map(\.clickID))
         // F6-H1 (device fix, build 1116): the pop-to-root closure is extracted ONCE here so it can be
@@ -233,7 +241,14 @@ struct MyClicksHubView: View {
                 hubIsStale: hubSync.isStale,
                 hubLastSyncedAt: hubSync.lastSyncedAt,
                 hubNeedsConnect: hubSync.needsConnectToLoad,
-                hubRefreshFailed: hubSync.lastSyncError != nil)
+                hubRefreshFailed: hubSync.lastSyncError != nil,
+                // X39 — the hub is COVERED whenever its own stack has pushed a screen over the rows
+                // (a Click's detail, My Family, the create flow). The rows' Matrix rain clocks are
+                // invisible then, and left running they starve the main thread and stutter a slow drag on
+                // the screen ON TOP. Threaded in as a value (rather than set as an environment on the
+                // `.equatable()` wrapper) so the equality gate below provably re-renders on the flip:
+                // the child sets `\.surfaceIsCovered` from it, and `MatrixFlowView` reads that.
+                isCovered: !path.isEmpty || showCreate)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -542,6 +557,10 @@ private struct HubRowList: View, Equatable {
     /// True when the most recent manual/foreground sync attempt failed — drives the visible "refresh
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
+    /// X39 — true while the hub's own `NavigationStack` has a screen pushed over these rows. Published
+    /// down as `\.surfaceIsCovered` so every per-frame decoration below (the streaming rows' Matrix rain)
+    /// stops while it cannot be seen. Part of `==` so the flip always re-renders this list.
+    let isCovered: Bool
 
     /// X12 — true while the Hub `List` is mid-drag / decelerating (offset motion + ~0.2s idle arm).
     /// Pauses Matrix TimelineView schedules without swapping Canvas ↔ bitmap.
@@ -559,6 +578,7 @@ private struct HubRowList: View, Equatable {
             && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
             && lhs.hubNeedsConnect == rhs.hubNeedsConnect
             && lhs.hubRefreshFailed == rhs.hubRefreshFailed
+            && lhs.isCovered == rhs.isCovered
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -646,6 +666,11 @@ private struct HubRowList: View, Equatable {
     var body: some View {
         listBody()
             .modifier(HubListScrollPhaseModifier(isScrolling: $listIsScrolling))
+            // X39 — publish coverage to every decoration below (the rows' Matrix rain reads it from the
+            // environment). Set INSIDE this body, keyed off a value in `==`, so a covered/uncovered flip
+            // is guaranteed to reach the rain rather than relying on an environment change propagating
+            // through the `.equatable()` gate the parent wraps this list in.
+            .surfaceCovered(isCovered)
     }
 
     @ViewBuilder

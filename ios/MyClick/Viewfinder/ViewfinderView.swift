@@ -483,6 +483,12 @@ struct ViewfinderView: View {
     /// The named coordinate space the viewfinder's floating tool pill measures against.
     static let viewfinderPillSpace = "viewfinderPillSpace"
 
+    /// X39 — the cover token for "a card screen was PUSHED over the camera" (Settings, People, Clicks,
+    /// premises, and anything added later). Acquired in this view's `onDisappear` and released in its
+    /// `onAppear`, which between them are the app's general push signal — no per-destination wiring.
+    /// Sheets do not unmount the presenter, so they declare their own covers via `coversCameraPreview`.
+    static let navigationCoverToken = "camera.navigation"
+
     /// The viewfinder's pill tools — TOGGLES ONLY today (the card has no actions on this surface). The MIC
     /// toggle moved here off the old bottom-bar button: tapping the card's Mic tile flips `settings.micEnabled`
     /// exactly as the removed button did (the `onChange` below applies it live via `model.applyMicrophone`).
@@ -1052,6 +1058,11 @@ struct ViewfinderView: View {
                 // drag re-renders this sheet content with the new opacity.
                 .cardSurfaceOpacity(settings.cardOpacity)
         }
+        // X39 — a presented SHEET covers the camera without unmounting this view, so `onDisappear` (the
+        // push signal) never fires for it and it must declare its cover explicitly. This is the path
+        // behind the reported stutter: the hub sheet, then a Click's detail pushed inside the hub's own
+        // stack, with the camera still pumping frames into three observers underneath the whole thing.
+        .coversCameraPreview(showHub, model: model, token: "viewfinder.hub")
         // Offline Mode (K14): the reconnect dialog, the "Offline mode engaged" banner, and the
         // enter/exit observation, folded into ONE modifier so this large body stays type-checkable.
         .modifier(OfflineModeChrome(
@@ -1094,6 +1105,10 @@ struct ViewfinderView: View {
             }
         }
         .onAppear {
+            // X39 — the viewfinder is back on screen, so whatever was pushed over it is gone. Released
+            // BEFORE `start()` so the camera comes back publishing rather than starting into a stale
+            // cover. Paired with the `onDisappear` below; see the lifecycle note there.
+            model.setPreviewCovered(false, token: Self.navigationCoverToken)
             model.start()
             // Slice 3 refresh trigger (appear): re-decrypt the backend roster when the viewfinder
             // appears. The cold-launch fetch in the model's init may have landed fail-closed before the
@@ -1134,18 +1149,32 @@ struct ViewfinderView: View {
             }
             #endif
         }
-        // CAMERA LIFECYCLE IS SCENE-DRIVEN, NOT DISAPPEAR-DRIVEN (item 6 — keep the card-screen backdrop updating).
-        // We deliberately do NOT `model.stop()` here. `onDisappear` fires whenever a card screen is PUSHED onto
-        // the NavigationStack (Settings, People, Clicks, premises) — the viewfinder root disappears under the
-        // push — so stopping the camera here froze the shared `liveFrameStore` on its last frame, which is what
-        // the frosted `FrostedViewfinderBackdrop` behind those cards reads (the "live for a sub-second then
-        // freezes" Settings bug). Leaving the session running keeps frames flowing into the store (throttled to
-        // 1 Hz for card backdrops — `LiveFrameStore.backdropRefreshInterval`) so the backdrop still drifts
-        // behind every pushed card without repainting a full-screen blur every camera frame. The camera is
-        // instead torn down when the SCENE leaves `.active`
-        // (the onChange below), so a genuine background/teardown still releases the camera and GPS — a navigation
-        // push does not. `camera.start()`/`camera.stop()` are idempotent (guarded by `session.isRunning`).
-        .onDisappear { model.stopLocationUpdates() }
+        // CAMERA LIFECYCLE IS SCENE-DRIVEN, NOT DISAPPEAR-DRIVEN (item 6). We deliberately do NOT
+        // `model.stop()` here: `onDisappear` fires whenever a card screen is PUSHED onto the NavigationStack
+        // (Settings, People, Clicks, premises) — the viewfinder root disappears under the push — and tearing
+        // AVFoundation down on every push would make each return pay a full camera restart. The session is
+        // torn down when the SCENE leaves `.active` (the onChange below), so a genuine background still
+        // releases the camera and GPS while a navigation push does not. `camera.start()`/`camera.stop()` are
+        // idempotent (guarded by `session.isRunning`).
+        //
+        // WHAT A PUSH *DOES* DO NOW (X39): it declares a COVER over the preview. This exact `onDisappear` is
+        // the app's general "a card screen went over the camera" signal — it needs no per-screen wiring, so
+        // every current and future push is handled — and it stops the model publishing `displayImage` while
+        // the camera cannot be seen. That per-frame publish was landing on the main thread with three live
+        // observers above it, and it is what made a slow drag on a pushed screen stutter (~7 fps effective
+        // redraw, main-thread starvation).
+        //
+        // THE CONSEQUENCE, AND IT IS DELIBERATE: the frosted `FrostedViewfinderBackdrop` behind those cards
+        // reads the shared `liveFrameStore`, which now FREEZES on its last frame for as long as the card is
+        // up, instead of drifting at 1 Hz (`LiveFrameStore.backdropRefreshInterval`). This reverses the
+        // earlier item-6 intent of keeping the backdrop live behind a push. Carl approved the trade
+        // explicitly: a still backdrop behind a screen the user is reading is worth a smooth scroll, and it
+        // is far cheaper than a second downscaled-thumbnail pipeline built only to keep it moving. The cover
+        // is released in `onAppear` above, so the feed resumes the moment the camera is back on screen.
+        .onDisappear {
+            model.setPreviewCovered(true, token: Self.navigationCoverToken)
+            model.stopLocationUpdates()
+        }
         // Slice 3 refresh trigger (foreground): re-decrypt the backend roster whenever the app returns to
         // the foreground. A backgrounded app may have signed in / switched Click / had its session
         // refreshed; coming back re-fetches fail-closed so the recognition roster is current. Never reads

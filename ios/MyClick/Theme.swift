@@ -299,6 +299,10 @@ private struct FrostedBackdropTextModifier: ViewModifier {
 /// at camera rate; consumers observe at most one `@Published` tick per second (first frame immediate, then
 /// trailing flush of the latest frame). Screens that pass an explicit `translucentCardList(frame:)` bypass
 /// this store and are not capped (none in production today).
+///
+/// X39: 1 Hz is the cap while frames are flowing, but a card screen that COVERS the camera stops the
+/// writer entirely (`SurfaceCoverage.swift`), so the backdrop behind an open card is a FROZEN last frame,
+/// not a slow drift. The store simply holds its value — nothing here needs to know about coverage.
 @MainActor
 final class LiveFrameStore: ObservableObject {
     /// Callable from `ViewfinderModel` (nonisolated); all mutations happen via `publish(_:)` on the main queue.
