@@ -48,6 +48,40 @@ implemented:
       - ios/MyClick/Settings/SettingsView.swift
       tests:
       - ios/MyClickTests/Provenance/ProvenanceWriterReaderTests.swift
+  - id: stream-autoplay-preference
+    statement: Settings has a Stream section with one switch, "Autoplay in the grid". It is on by default, and
+      turning it off keeps the Stream grid still. Either way you can tap any video or Live Photo to play it, and
+      opening one full-screen always plays it. The change takes effect the next time you open the app.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - settings
+    - home
+    evidence:
+      code:
+      - ios/MyClick/Settings/SettingsView.swift
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayPolicy.swift
+      tests:
+      - ios/MyClickTests/AppSettingsTests.swift
+      - ios/MyClickTests/Stream/StreamAutoplayPolicyTests.swift
+  - id: developer-tools-ship-hidden
+    statement: The Settings > Developer section is present in the released app and hidden behind a deliberate
+      reveal rather than removed from the build, so what it says about the app is the truth about the app you are
+      running. The multi-account switcher is the exception — it is absent from the released build entirely.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/SettingsView.swift
+      - ios/MyClick/Settings/TicksView.swift
+      tests:
+      - ios/MyClickTests/Dev/DevAccountSwitcherTests.swift
+      - ios/MyClickTests/Settings/TickDisablerTests.swift
   honest_limits:
   - Some support information is technical and does not change product behavior.
   - Your own account name is one free-text field. It is not split into a first name and a surname, because

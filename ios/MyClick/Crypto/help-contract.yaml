@@ -54,6 +54,21 @@ implemented:
       - ios/MyClick/Crypto/GroupKeyDurabilityService.swift
       tests:
       - ios/MyClickTests/Crypto/GroupKeyDurabilityServiceTests.swift
+  - id: share-diagnostic-stays-on-the-device
+    statement: The sharing and key-exchange diagnostic writes only to this device, under the same at-rest
+      protection as your photos and excluded from iCloud and iTunes backups, so turning it on to chase a sharing
+      problem cannot carry key-exchange detail off the phone.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Crypto/ShareDiagnostic.swift
+      - ios/MyClick/Store/FileProtection.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
   honest_limits:
   - Authorized member devices necessarily decrypt the recognition roster they are allowed to use.
   failures: []

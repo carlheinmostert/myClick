@@ -132,7 +132,7 @@ enum LoupeDiagnostic {
                                                                           negativeInfinity: "-inf",
                                                                           nan: "nan")
             let data = try encoder.encode(snapshot)
-            try data.write(to: url, options: .atomic)
+            try FileProtection.writeProtected(data, to: url)
             print("[LoupeDiagnostic] wrote device-truth dump to \(url.path)")
             return url
         } catch {

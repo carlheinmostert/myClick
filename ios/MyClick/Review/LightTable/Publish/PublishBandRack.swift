@@ -59,26 +59,35 @@ final class GlazeTuning: ObservableObject {
 
     /// How FUZZY — the Gaussian radius the band content recedes behind. THE SHIPPED VALUE.
     ///
-    /// 5.0, down from 8 (Carl, build 1897: "it's better, but it's still too illegible. I definitely can't see
-    /// any rain moving or movement on it, for sure, so a little bit less would be good"). MOTION is the first
-    /// thing a Gaussian destroys: the matrix rain is fine vertical streaks, and at radius 8 they smear into a
-    /// flat wash — you lose the fact that the panel is ALIVE, which is a large part of recognising it as a panel
-    /// at all. Blur, not `dim`, was what remained: a black wash at 0.10 barely darkens anything. Text legibility
-    /// is preserved as UNREADABLE because the pills set 10-12pt — a radius of ~4+ already destroys glyph
-    /// structure, while streak motion survives to roughly half that again. Carl's acceptance is the boundary
-    /// between those two facts: "recognise the panel but not read the content".
-    static let defaultBlur: CGFloat = 5
+    /// 2.0, down from 5 (Carl, build 1907, dialled on Settings > Developer > Feel). Every drop — 8 → 5 → 2 — has
+    /// been Carl buying back MOTION, the first thing a Gaussian destroys: the matrix rain is fine vertical
+    /// streaks, and as the radius climbs they smear into a flat wash, losing the fact that the panel is ALIVE,
+    /// which is a large part of recognising it as a panel at all. At 5 he still could not see the rain move
+    /// (build 1897: "I definitely can't see any rain moving or movement on it, for sure").
+    ///
+    /// THIS IS AN EYE VERDICT — do not re-derive it from the arithmetic. The 8 → 5 note reasoned that a radius of
+    /// "~4+" was needed to destroy 10-12pt glyph structure, which predicts 2 leaves the pills readable and misses
+    /// the acceptance. Carl tuned the real band on device and accepted 2 against that same acceptance —
+    /// "recognise the panel but not read the content" — so it is the ESTIMATE that was refuted, not the value.
+    /// Blur now carries the glaze ALONE: `defaultDim` is 0.
+    static let defaultBlur: CGFloat = 2
     /// How DARK — the black dim's opacity over the band. THE SHIPPED VALUE.
     ///
-    /// 0.10, down from 0.50 (Carl, build 1851: "It is too unreadable. I want the element to go out of the focus
-    /// to the point where you can still recognise the panel but not read the content"). The dim CANNOT darken the
-    /// band's ground — `StreamingTheme.Palette.bg` is already RGB(7,8,9) — so a black wash over it buys nothing
-    /// and spends 100% of its effect on the only two things that are NOT already black: the pills (`ink`, near
-    /// white) and the `hairline` (white@0.14, halved to ~0.07 at 0.5). The hairline is the band's top edge — its
-    /// silhouette, and the whole cue that a panel is there at all. So dim is near-pure downside against Carl's
-    /// acceptance, and `blur` carries the load instead because blur is what actually destroys 10-12pt text while
-    /// preserving the gross luminance shape a panel reads by.
-    static let defaultDim: Double = 0.10
+    /// 0 — THE DIM IS OFF BY DEFAULT (Carl, build 1907, dialled on Settings > Developer > Feel; 0.10 before that,
+    /// 0.50 before that). Zero is where the two earlier drops were always heading, and it settles the argument
+    /// this comment used to make in the abstract: the dim CANNOT darken the band's ground, because
+    /// `StreamingTheme.Palette.bg` is already RGB(7,8,9) — so a black wash over it buys nothing and spends 100%
+    /// of its effect on the only two things that are NOT already black: the pills (`ink`, near white) and the
+    /// `hairline` (white@0.14). The hairline is the band's top edge — its silhouette, and the whole cue that a
+    /// panel is there at all. So the dim only ever ate the cues that make the band READ as a panel while doing
+    /// nothing to the ground it was meant to darken: near-pure downside, now measured at zero. `blur` carries
+    /// the glaze alone.
+    ///
+    /// THE DIAL STAYS, DEFAULTED OFF. Settings > Developer > Feel still exposes it and the overlay in `body`
+    /// still renders it — a 0 here is `Color.black.opacity(0)`, which draws nothing. Keeping a tunable parked at
+    /// 0 is deliberate, not an oversight: removing it would be a design change, and it costs nothing to leave the
+    /// question re-askable on glass.
+    static let defaultDim: Double = 0
 
     /// The LIVE fuzziness — starts at `defaultBlur`, moved by Settings > Developer > Feel (persisted via
     /// `AppSettings.glazeBlur`) or the AF69 rig's slider.
@@ -131,13 +140,14 @@ struct PublishBandRack: View {
                                                           style: .continuous)
     // AF51 / AF47 / AF69 — the glaze's two feel values (`blur` = the Gaussian radius the content recedes behind,
     // `dim` = a black overlay's opacity) USED to be two constants here. They now live on `GlazeTuning.shared`,
-    // where the rig can move them on glass; that object's defaults are the exact values this pair held.
+    // where Settings > Developer > Feel moves them on glass. They no longer hold what this pair held: the
+    // constants were 8 / 0.5, and Carl has since tuned them down to 2 / 0 on device.
     //
-    // WHAT THEY DO — and no claim about how it reads. The pair was NOT "tuned so the pills read near-unreadable
-    // but the band is still plainly THERE": Carl's device verdict on the shipped 8 / 0.5 is that the glaze is too
-    // aggressive and the band is NOT plainly there. The acceptance being tuned toward, verbatim: "go out of the
-    // focus to the point where you can still RECOGNISE THE PANEL but not READ THE CONTENT." AF69 exists so Carl
-    // picks the values on glass — see `GlazeTuning` and `-LightTableGlazeRepro`.
+    // SETTLED ON GLASS (Carl, build 1907) — no longer a pending question. The acceptance, verbatim: "go out of
+    // the focus to the point where you can still RECOGNISE THE PANEL but not READ THE CONTENT." The original
+    // 8 / 0.5 failed it in the aggressive direction — the glaze buried the band rather than setting it back —
+    // and two rounds of device tuning landed on blur 2 with the dim OFF entirely. See `GlazeTuning` for why the
+    // dim went to zero and why its dial is still there.
 
     /// The glaze is ON when the host reports the toolbar expanded — OR when the tuner pins it (rig only).
     private var glazed: Bool { dimmed || glaze.forceOn }
@@ -166,8 +176,10 @@ struct PublishBandRack: View {
             // while the rain and the chips go genuinely fuzzy. AF47 shipped the dim alone, on the belief that a
             // sampling effect could not read this surface — that caveat is about the UIKit stream grid; the band
             // is SwiftUI all the way down, so a real Gaussian works here, and it is what makes the backdrop
-            // RECEDE rather than merely darken. RADIUS, not identity, carries the state: the subtree never
-            // re-mounts, so the Matrix rain's `TimelineView` keeps its clock and the collapse restores clean.
+            // RECEDE rather than merely darken. As of build 1907 it IS the whole glaze — `dim` defaults to 0, so
+            // the tuning ended on the exact inverse of what AF47 shipped. RADIUS, not identity, carries the
+            // state: the subtree never re-mounts, so the Matrix rain's `TimelineView` keeps its clock and the
+            // collapse restores clean.
             .blur(radius: glazed ? glaze.blur : 0)
             .animation(.easeInOut(duration: 0.2), value: glazed)
             .clipShape(Self.bandShape)
@@ -179,17 +191,20 @@ struct PublishBandRack: View {
             // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
             .background(StreamingTheme.Palette.bg.opacity(0.92), in: Self.bandShape)
             .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
-            // AF47 — the glaze's DIM. It is layered over the blurred content, the ground AND the top hairline,
-            // but THE GROUND CANNOT DARKEN: `Palette.bg` is RGB(7,8,9) — already black, so black-over-black
-            // moves it ~3 of 255. So the earlier claim that the band "darkens as well as softens" is arithmetic
-            // that doesn't hold. Every visible point of this dim lands on the CONTENT (`ink` RGB(243,243,241),
-            // the matrix rain, the chip labels) and on the top `hairline` (white@0.14 → ~0.07 at dim 0.5) — and
-            // that hairline is the band's SILHOUETTE cue, the thing saying the band is still THERE. Dimming
-            // therefore trades away the very "plainly there" the glaze is supposed to keep, which is why the
-            // pair is tuned on glass (AF69) and not reasoned about here. Purely visual
-            // (`allowsHitTesting(false)`) so the band's arm/flick gestures and the toolbar's own dismiss scrim
-            // keep working beneath it; faded in/out on `glazed` on the same curve as the blur so the two move
-            // as one.
+            // AF47 — the glaze's DIM. INERT BY DEFAULT as of build 1907: `GlazeTuning.defaultDim` is 0, so this
+            // fills `Color.black.opacity(0)` and draws nothing until the Feel slider moves. It is NOT dead code —
+            // the dial stays and this is what it drives; see `GlazeTuning.defaultDim`.
+            //
+            // WHY IT LOST. It layers over the blurred content, the ground AND the top hairline, but THE GROUND
+            // CANNOT DARKEN: `Palette.bg` is RGB(7,8,9) — already black, so black-over-black moves it ~3 of 255.
+            // The earlier claim that the band "darkens as well as softens" was arithmetic that doesn't hold.
+            // Every visible point of a dim lands on the CONTENT (`ink` RGB(243,243,241), the matrix rain, the
+            // chip labels) and on the top `hairline` (white@0.14, which the old 0.5 halved to ~0.07) — and that
+            // hairline is the band's SILHOUETTE cue, the thing saying the band is still THERE. Dimming trades
+            // away the very "plainly there" the glaze exists to keep, and that is exactly what Carl's eye
+            // returned, twice: 0.5 → 0.10 → 0. Purely visual (`allowsHitTesting(false)`) so the band's arm/flick
+            // gestures and the toolbar's own dismiss scrim keep working beneath it; faded in/out on `glazed` on
+            // the same curve as the blur so the two move as one — at dim 0 that is a fade of nothing, harmless.
             .overlay {
                 Self.bandShape
                     .fill(Color.black.opacity(glazed ? glaze.dim : 0))

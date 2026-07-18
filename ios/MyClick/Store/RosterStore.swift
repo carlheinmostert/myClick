@@ -160,11 +160,16 @@ final class RosterStore {
     }
 
     #if MYCLICK_DEVELOPER
-    /// Re-point this store at a PER-ACCOUNT roster file and reload `people` from it — the DEBUG
-    /// multi-account switcher's local-roster isolation seam (mirrors `CryptoCore.repoint` for the
-    /// per-account key material). The single fixed `roster.json` is device-wide, so without this every
-    /// held account would see every other account's locally-enrolled people; this gives each held
-    /// account its OWN file, exactly as each gets its own Keychain key tags.
+    /// Re-point this store at a PER-ACCOUNT roster file and reload `people` from it — the account
+    /// switcher's local-roster isolation seam (mirrors `CryptoCore.repoint` for the per-account key
+    /// material). The single fixed `roster.json` is device-wide, so without this every held account
+    /// would see every other account's locally-enrolled people; this gives each held account its OWN
+    /// file, exactly as each gets its own Keychain key tags.
+    ///
+    /// Gated on MYCLICK_DEVELOPER (not the switcher's own MYCLICK_ACCOUNT_SWITCHER flag) only because its
+    /// caller chain `ViewfinderModel.repointLocalRoster` -> `localRosterGeneration` is read by RingNavShell
+    /// under MYCLICK_DEVELOPER. In Release this method is present but INERT: its sole caller is the account
+    /// switcher, which is compiled out of Release (ADR-0047), so nothing ever re-points the store there.
     ///
     /// `fileName` lives in the SAME Application Support directory as the bare `roster.json`. The
     /// legacy / first account passes the bare `"roster.json"` (so it is byte-identical to production —

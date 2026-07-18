@@ -104,8 +104,13 @@ enum StreamDecryptDiagnostic {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
         } else {
-            try? data.write(to: url, options: .atomic)
+            // First write: create the file WITH the at-rest posture in one atomic write (closes the
+            // create-then-protect window). P3.
+            try? FileProtection.writeProtected(data, to: url)
         }
+        // ADR-0005 scratch posture: NSFileProtectionComplete + backup exclusion, so this on-device diagnostic
+        // never rides out to iCloud. Best-effort.
+        try? FileProtection.protectExisting(url)
     }
     #endif
 }

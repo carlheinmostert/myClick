@@ -75,12 +75,13 @@ enum LoupeTapDiag {
         guard let url = fileURL(), let data = text.data(using: .utf8) else { return }
         let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) {
-            try? data.write(to: url, options: .atomic)
+            // Create WITH the at-rest posture in one atomic write (closes the create-then-protect window). P1/P3.
+            try? FileProtection.writeProtected(data, to: url)
             return
         }
         // Self-truncate: past the cap, start the file over (the interesting run is always the most recent one).
         if let size = (try? fm.attributesOfItem(atPath: url.path)[.size]) as? UInt64, size > maxFileBytes {
-            try? data.write(to: url, options: .atomic)
+            try? FileProtection.writeProtected(data, to: url)
             return
         }
         guard let handle = try? FileHandle(forWritingTo: url) else {
@@ -91,5 +92,8 @@ enum LoupeTapDiag {
         defer { try? handle.close() }
         _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
+        // ADR-0005 scratch posture: NSFileProtectionComplete + backup exclusion, so this on-device diagnostic
+        // never rides out to iCloud. Best-effort.
+        try? FileProtection.protectExisting(url)
     }
 }

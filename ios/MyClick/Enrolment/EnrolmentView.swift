@@ -59,8 +59,9 @@ struct EnrolmentView: View {
     /// `InlineNameField`.)
     @State private var didAutoFocusPersonName = false
 
-    /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
-    /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
+    /// App settings, injected at the app root. Read only by the gated developer readout, which is gated on
+    /// MYCLICK_DEVELOPER — a flag that ships in Release (ADR-0047), so the readout is present in a public build
+    /// but hidden at runtime behind the triple-tap reveal (not compiled out); the dependency is inert until then.
     @EnvironmentObject private var settings: AppSettings
     /// Dismisses the enrolment screen. Backs the leading "Done" toolbar button, which is exactly the
     /// same exit as the back chevron / interactive-swipe — leaving auto-saves the current person via the

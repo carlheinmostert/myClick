@@ -106,13 +106,13 @@ final class BiometricVerifierTests: XCTestCase {
     }
 
     func test_scoreRecognitionWouldAccept_isStillNotConfirmedForVerification() {
-        // 0.45 clears the 0.40 recognition bar but not the 0.50 verification bar. The SAME sample
+        // 0.48 clears the 0.47 recognition bar but not the 0.50 verification bar. The SAME sample
         // is "recognised" and yet "not confirmed" — which is the whole point of a separate bar.
         let sample = probeE0()
-        let person = enrolled("Sally", cosine: 0.45)
+        let person = enrolled("Sally", cosine: 0.48)
 
         let recognised = Matcher(threshold: Matcher.defaultThreshold).match(sample, against: [person])
-        XCTAssertTrue(recognised.isMatch, "precondition: 0.45 is a recognition match at the 0.40 bar")
+        XCTAssertTrue(recognised.isMatch, "precondition: 0.48 is a recognition match at the 0.47 bar")
 
         let d = verifier().verify(sample: sample, against: person)
         XCTAssertEqual(d.outcome, .notConfirmed,

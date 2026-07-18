@@ -153,16 +153,15 @@ final class StreamAutoplayController: ObservableObject {
         cancelZoneInactiveTeardown()
         // A pinned tap that has scrolled off-screen is no longer forceable — drop it.
         if let f = pendingForced, !candidates.contains(where: { $0.id == f }) { pendingForced = nil }
-        // REDUCE MOTION suppresses AUTOPLAY (accessibility), but still honours an explicit tap: keep only a
-        // pinned/tapped cell, never the visibility-driven autoplay pair.
-        let target: Set<BlobID>
-        if UIAccessibility.isReduceMotionEnabled {
-            target = pendingForced.map { Set([$0]) } ?? []
-        } else {
-            target = StreamAutoplayPolicy.resolve(candidates: candidates,
+        // AUTOPLAY GATE — fold BOTH suppression triggers into one flag the PURE policy consumes: the user's Settings
+        // preference (AF72, `model.autoplayEnabled`) AND system Reduce Motion (accessibility). Either off ⇒ no
+        // visibility-driven autoplay; an explicit tap (`pendingForced`) still forces exactly its cell. This replaces
+        // the old Reduce-Motion branch that lived OUTSIDE the policy — the whole gate is now inside the tested type.
+        let autoplayEnabled = !UIAccessibility.isReduceMotionEnabled && (model?.autoplayEnabled ?? true)
+        let target = StreamAutoplayPolicy.resolve(candidates: candidates,
                                                   currentlyPlaying: currentTarget,
-                                                  forced: pendingForced)
-        }
+                                                  forced: pendingForced,
+                                                  autoplayEnabled: autoplayEnabled)
         setTarget(target)
     }
 
@@ -178,9 +177,14 @@ final class StreamAutoplayController: ObservableObject {
             lastCandidates.append(.init(id: id, visibility: 1, isVideo: model?.isLivePhotoBlob(id) == false))
         }
         pendingForced = id
+        // Carry the SAME autoplay gate `updateCandidates` computes: with autoplay off, a forced tap must play ONLY
+        // the tapped cell — without this the policy defaults `autoplayEnabled: true` and its idle-slot-fill clause
+        // adds a neighbour video (S1). The tapped id is honoured regardless of the gate (an explicit user action).
+        let autoplayEnabled = !UIAccessibility.isReduceMotionEnabled && (model?.autoplayEnabled ?? true)
         let target = StreamAutoplayPolicy.resolve(candidates: lastCandidates,
                                                   currentlyPlaying: currentTarget,
-                                                  forced: id)
+                                                  forced: id,
+                                                  autoplayEnabled: autoplayEnabled)
         setTarget(target)
     }
 

@@ -39,6 +39,21 @@ implemented:
       - ios/MyClick/Camera/CapturedFrame.swift
       tests:
       - ios/MyClickTests/CameraOrientationPipelineTests.swift
+  - id: one-operating-point-for-stills-and-video
+    statement: Video is matched at the same recognition cut-off as stills. A face that would be obscured in a
+      photo is obscured in a clip taken at the same moment, because the video render reads the live operating
+      point when it renders rather than a fixed value compiled into the app.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoRenderWorkerThresholdParityTests.swift
   honest_limits:
   - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
     path.

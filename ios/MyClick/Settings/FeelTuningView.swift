@@ -49,7 +49,7 @@ struct FeelTuningView: View {
             FeelSlider(title: "Dim", value: $settings.glazeDim,
                        range: 0...1, step: 0.01, defaultValue: GlazeTuning.defaultDim,
                        identifier: "feel-glaze-dim",
-                       caption: "How DARK the band's black wash goes. It cannot darken the band's ground (already near-black), so it spends its whole effect on the pills and the top hairline — the panel's silhouette. Mostly downside; the slider reaches 0 so that can be seen rather than argued.")
+                       caption: "How DARK the band's black wash goes. It cannot darken the band's ground (already near-black), so it spends its whole effect on the pills and the top hairline — the panel's silhouette. That was mostly downside, and it now defaults to 0: the dim is OFF and blur carries the glaze alone. The dial stays so the question can be re-asked on glass.")
         } header: {
             Text("Light Table — STREAMS glaze")
                 .onFrostedBackdrop(.header)

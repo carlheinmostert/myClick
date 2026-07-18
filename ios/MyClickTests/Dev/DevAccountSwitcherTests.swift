@@ -1,4 +1,4 @@
-#if MYCLICK_DEVELOPER
+#if MYCLICK_ACCOUNT_SWITCHER
 import XCTest
 import Foundation
 @testable import MyClick

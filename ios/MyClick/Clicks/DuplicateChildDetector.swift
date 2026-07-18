@@ -39,7 +39,7 @@ import RecognitionKit
 struct DuplicateChildDetector {
     /// The match bar a Click-scoped roster person must clear (max cosine against the child's embeddings)
     /// to be surfaced as a likely duplicate. **0.55** — deliberately ABOVE the recognition match
-    /// threshold (`Matcher.defaultThreshold` = 0.40). This is a CONSENT-governance nudge, not a
+    /// threshold (`Matcher.defaultThreshold` = 0.47). This is a CONSENT-governance nudge, not a
     /// recognition decision: it should fire only on a confident same-face, since a false nudge wrongly
     /// implies "your child is already in this Click by someone else." 0.55 sits clear of the stranger
     /// band the bench measured (~0.32) and above the base recognition bar, trading a little recall for

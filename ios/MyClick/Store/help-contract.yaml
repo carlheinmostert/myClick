@@ -40,6 +40,20 @@ implemented:
       tests:
       - ios/MyClickTests/Pocket/PocketReconcileTests.swift
       - ios/MyClickTests/Pocket/PocketCommitTests.swift
+  - id: diagnostic-files-carry-the-scratch-posture
+    statement: The diagnostic files myClick writes on your device are treated like working photos — encrypted at
+      rest and kept out of iCloud and iTunes backups — so switching a diagnostic on never leaves an unprotected
+      copy behind. Append-mode writers re-apply the posture after every write, not only when the file is created.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Store/FileProtection.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
   honest_limits:
   - Encrypted working items persist until their lifecycle completes or the user discards them.
   failures: []

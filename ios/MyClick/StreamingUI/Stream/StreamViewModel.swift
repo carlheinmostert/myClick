@@ -120,6 +120,26 @@ final class StreamViewModel: ObservableObject {
     /// path. See `StreamDisplayCacheStore`.
     private let displayCache: StreamDisplayCacheStore?
 
+    /// The durable on-device USER-STATE store (PROTOCOL.md §8.22) — the home of LOVE, HIDE, and DWELL, keyed by
+    /// the PUBLICATION id (not by the local display copy). Distinct from `displayCache` on purpose: dropping the
+    /// display cache (a wipe, a sweep, a re-warm) must NOT take the viewer's marks with it, and — critically —
+    /// a video / Live Photo gets a user-state record even though it is NEVER display-cached, so it can be loved
+    /// and hidden. `nil` ONLY when the durable store could not open: the love/hide controls then render INERT
+    /// (they refuse a tap they cannot honour) rather than a tappable control that silently loses the mark, and
+    /// auto-love from dwell stops (the sampler is not built). See `StreamUserStateStore`.
+    private let userState: StreamUserStateStore?
+
+    /// Whether the durable user-state store is available. When false, the heart / eye controls render visibly
+    /// dead and DO NOT accept taps (PROTOCOL.md §8.22 / no-silent-fallbacks: the absence IS the signal). The UI
+    /// (`StreamPhotoStateCorner`) reads this to render an inert affordance.
+    var userStateAvailable: Bool { userState != nil }
+
+    /// The publication's own `root_expires_at` for `id` (the §8.22 reconcile backstop stored on a minted
+    /// user-state record). `.distantFuture` when the id is not in the current feed (a defensive mint).
+    private func rootExpiry(for id: BlobID) -> Date {
+        entries.first(where: { $0.id == id })?.expiresAt ?? .distantFuture
+    }
+
     /// The protected on-disk VIDEO cache (X71) — the video parallel of `displayCache`. A decrypted received
     /// movie is persisted here (version-keyed, `NSFileProtectionComplete` + backup-excluded) so RE-ENTERING the
     /// Stream plays it straight from disk instead of re-running the full 8-24 MB AES-GCM decrypt. Created on the
@@ -151,6 +171,11 @@ final class StreamViewModel: ObservableObject {
         didSet {
             guard oldValue != side else { return }
             AppSettings.storeStreamSide(side)   // Task C — persist the direction across full relaunch
+            // AF95b — a DIRECTION change swaps the whole feed for a different side's photos. Those are not
+            // arrivals, they are a different working set, so the next reload must RE-BASELINE the arrival ledger
+            // rather than admit every one of them (which would resurface already-seen photos of the other side
+            // under the Unseen filter). A deliberate act re-baselines — the same doctrine as filter re-entry.
+            unseenArrivalBaselineIsStale = true
             Task { await reload() }
         }
     }
@@ -750,7 +775,12 @@ final class StreamViewModel: ObservableObject {
             AppSettings.storeStreamUnseenFilter(unseenFilterOn)
             // Re-evaluate the sticky set only on ENTRY (this is a filter re-entry). Release it on exit so the
             // next entry recomputes from scratch.
-            if unseenFilterOn { captureUnseenStickySet() } else { unseenStickySet = nil }
+            if unseenFilterOn {
+                captureUnseenStickySet()
+            } else {
+                unseenStickySet = nil
+                unseenBaselineFeedIDs = nil   // AF95b — the arrival baseline shares the sticky set's lifecycle
+            }
         }
     }
 
@@ -775,6 +805,89 @@ final class StreamViewModel: ObservableObject {
         // the sticky set nil (⇒ pure `isUnseen`) until there is a real feed to capture at a genuine entry.
         guard !entries.isEmpty else { return }
         unseenStickySet = Set(entries.filter { isUnseen($0.id) }.map { $0.id })
+        // AF95b — the ARRIVAL baseline is taken at the SAME two moments as the sticky snapshot: every id in the
+        // feed right now is, by definition, not an arrival. Anything that shows up in `entries` after this is.
+        unseenBaselineFeedIDs = Set(entries.map { $0.id })
+    }
+
+    /// AF95b — every BlobID the feed has held since the sticky baseline was taken (filter entry / pull-to-refresh),
+    /// plus every arrival admitted since. `admitUnseenArrivals` diffs the freshly-listed feed against this to find
+    /// what is genuinely NEW, so an id that merely came and went (a transient failed listing wipes `entries` to
+    /// `[]`) can never be misread as an arrival and re-admit a photo the user already worked through. Nil exactly
+    /// when `unseenStickySet` is nil — the same fail-closed contract, the same lifecycle. ON-DEVICE ONLY.
+    private var unseenBaselineFeedIDs: Set<BlobID>?
+
+    /// AF95b — set when a deliberate DIRECTION change means the next reload's feed is a different working set, not
+    /// a batch of arrivals. Consumed (and cleared) by the next `reload()`, which re-baselines instead of admitting.
+    private var unseenArrivalBaselineIsStale = false
+
+    /// AF95b — admit ARRIVALS to the sticky unseen set at the instant they ENTER `entries`, unconditionally on
+    /// their seen-state.
+    ///
+    /// THE BUG THIS FIXES (Carl, build 1919 — switch to Unseen, publish, return to the Stream: the photo "flashed
+    /// up and disappeared"): `growUnseenStickySet` runs at the TAIL of `reload()`, many awaits after `entries` was
+    /// replaced — an entitlement probe, two reconcile listings and a cache reconcile later. The grid paints the
+    /// arrival the moment `entries` lands (the "flash"), and the ~1 Hz ViewTime sampler — running on its own timer,
+    /// not ours — accrues to that freshly-painted cell and flips it SEEN inside that window. Grow then unions only
+    /// *currently-unseen* ids, so it skips the very photo it exists to protect; the photo satisfies neither arm of
+    /// `displayFiltered`'s union and vanishes. Growing at the tail can never close that race, because the tail is
+    /// on the far side of it. Admitting at ENTRY can: at that instant the id is, by construction, brand new.
+    ///
+    /// SEEN-STATE IS DELIBERATELY NOT CONSULTED. "Arrived after you started working this inbox" is the whole
+    /// membership test. A photo you actually worked through is NOT re-admitted — it was already in the feed, so it
+    /// is in `unseenBaselineFeedIDs` and is not an arrival. Only `refresh()` / filter re-entry re-baselines.
+    /// Guards mirror the sticky set's: filter ON, and a real snapshot already exists (nil ⇒ fail-closed, pure
+    /// `isUnseen`, exactly as before). ON-DEVICE ONLY — derived from the listed feed, never a server seam.
+    private func admitUnseenArrivals() {
+        // CONSUME the direction-change flag unconditionally — before any guard — so it can never leak past the
+        // reload it was raised for and suppress a genuine arrival on some later one.
+        let isRebaseline = unseenArrivalBaselineIsStale
+        unseenArrivalBaselineIsStale = false
+        guard unseenFilterOn, let existing = unseenStickySet, let baseline = unseenBaselineFeedIDs else { return }
+        // A deliberate direction change re-baselines: this feed is a different working set, not arrivals.
+        if isRebaseline {
+            unseenBaselineFeedIDs = Set(entries.map { $0.id })
+            return
+        }
+        let arrivals = Set(entries.map { $0.id }).subtracting(baseline)
+        guard !arrivals.isEmpty else { return }
+        unseenStickySet = existing.union(arrivals)
+        unseenBaselineFeedIDs = baseline.union(arrivals)
+    }
+
+    /// AF95 — GROW the sticky unseen membership by UNIONING the currently-unseen ids into it. This COMPLEMENTS
+    /// `captureUnseenStickySet` (which REPLACES the snapshot at filter entry / pull-to-refresh): called at the
+    /// tail of every `reload()` (which also covers `handleLivePoke`), it admits any id that is unseen right now
+    /// but was not in the entry snapshot — e.g. a photo UN-HEARTED after entry, which becomes unseen without ever
+    /// being an arrival.
+    ///
+    /// AF95b — GROW IS NO LONGER THE ARRIVAL MECHANISM, and never could be: it runs at the reload TAIL, on the far
+    /// side of the window in which the ~1 Hz ViewTime sampler flips a freshly-painted arrival to seen, and it
+    /// unions only *currently-unseen* ids — so it skipped exactly the just-published photo it was added to protect
+    /// (Carl, build 1919: "flashed up and disappeared"). Arrivals are now admitted by `admitUnseenArrivals` at the
+    /// instant they ENTER `entries`, where freshness is guaranteed. Grow remains for the non-arrival case above.
+    /// GROW NEVER REMOVES — a photo already worked through (now seen) is not re-admitted,
+    /// because only *currently-unseen* ids are unioned in. Guards mirror `captureUnseenStickySet`:
+    ///   • only while the filter is ON (else the grow is meaningless);
+    ///   • only when a real snapshot already exists (`unseenStickySet != nil`) — preserving the nil = pure-
+    ///     `isUnseen` FAIL-CLOSED contract when the filter was never entered on a loaded feed;
+    ///   • skip an EMPTY feed (nothing to union, and never mint a set an entry didn't).
+    /// ON-DEVICE ONLY — derived from `viewTimes` / `favourites` / hide state, never a server seam.
+    private func growUnseenStickySet() {
+        guard unseenFilterOn, !entries.isEmpty, let existing = unseenStickySet else { return }
+        let currentlyUnseen = entries.filter { isUnseen($0.id) }.map { $0.id }
+        // S2 — BOUND the set: intersect the grown membership with the current `entries` ids so ids that scrolled
+        // out of the feed don't linger forever (they only cleared on pull-to-refresh before). An id absent from
+        // `entries` is non-displayable anyway — `displayFiltered`'s sticky clause can only keep a still-present
+        // entry visible — so pruning it cannot change the visible result, it only stops unbounded growth. Ids
+        // still in `entries` (including now-seen ones the sticky clause must keep) survive the intersection.
+        let entryIDs = Set(entries.map { $0.id })
+        unseenStickySet = existing.union(currentlyUnseen).intersection(entryIDs)
+        // AF95b — bound the arrival ledger the same way, for the same reason (it would otherwise accumulate every
+        // id the feed has ever held). Safe here and NOT at the assignment site: this runs only on a NON-EMPTY
+        // feed, so a transient failed listing (which wipes `entries` to `[]`) can never empty the ledger and make
+        // the whole feed look like arrivals on the next successful reload.
+        unseenBaselineFeedIDs = unseenBaselineFeedIDs?.intersection(entryIDs)
     }
 
     /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).
@@ -899,6 +1012,16 @@ final class StreamViewModel: ObservableObject {
     /// it must never reach playback. Keep this rule free of chrome terms.
     @Published private(set) var autoplaySuppressed = false
 
+    /// AF72 — the user's standing grid-AUTOPLAY preference (Settings, not the toolbar). DEFAULT ON; persisted in
+    /// `AppSettings`, survives launches. When OFF, the grid stops auto-playing motion cells; an explicit tap still
+    /// plays one, and 1-up is unaffected (the controller only reads this for the grid resolve). DELIBERATELY SEPARATE
+    /// from `autoplaySuppressed` (the transient 1-up/Focus ZONE flag): routing this through the zone would tear the
+    /// players down and break tap-to-play — this is a pure input to `StreamAutoplayPolicy.resolve`, folded with
+    /// system Reduce Motion in the controller. ON-DEVICE ONLY — never a server seam.
+    @Published var autoplayEnabled = AppSettings.streamAutoplayDefault {
+        didSet { AppSettings.storeStreamAutoplay(autoplayEnabled) }
+    }
+
     /// Publishes Focus overlay presence so bean visibility, ring-nav spine state, and ViewTime exclusivity stay
     /// in sync with the view.
     func setStreamFocusActive(_ active: Bool, focusedID: BlobID? = nil) {
@@ -1003,14 +1126,14 @@ final class StreamViewModel: ObservableObject {
     /// Refresh `favourites` from the on-disk sidecars (the explicit-choice subset). Called on reload and after
     /// a heart toggle so the heart + the filter reflect the persisted state.
     func refreshFavourites() {
-        guard let displayCache else { return }
-        favourites = displayCache.favourites()
+        guard let userState else { return }
+        favourites = userState.favourites()
     }
 
-    /// Refresh `hiddenPhotoIDs` from the on-disk sidecars. Called on reload and after a hide toggle.
+    /// Refresh `hiddenPhotoIDs` from the §8.22 user-state sidecars. Called on reload and after a hide toggle.
     func refreshHiddenPhotos() {
-        guard let displayCache else { return }
-        hiddenPhotoIDs = displayCache.hiddenPhotoIDs()
+        guard let userState else { return }
+        hiddenPhotoIDs = userState.hiddenPhotoIDs()
     }
 
     /// Whether `id` is hidden from the user's stream timeline.
@@ -1024,15 +1147,16 @@ final class StreamViewModel: ObservableObject {
     /// Hide or unhide a photo from the stream timeline. Persists to the encrypted sidecar. Clears peek if the
     /// peeked photo was hidden. ON-DEVICE ONLY — never a server write.
     func setPhotoHidden(_ id: BlobID, hidden: Bool) {
-        guard let displayCache else { return }
+        // INERT when the durable store is dead: the eye rendered visibly dead and should not have accepted this
+        // tap; if it somehow fires, refuse it rather than pretend to persist (no silent no-op).
+        guard let userState else { return }
         do {
-            try displayCache.setHiddenFromStream(id, hidden, requireCached: true)
+            // §8.22 — the record is MINTED ON DEMAND (no `requireCached` gate); a video / Live / not-yet-warmed
+            // still all get a record, so the write always lands or throws. AF44's `warmSidecarThenApply` is gone.
+            try userState.setHiddenFromStream(id, hidden, rootExpiresAt: rootExpiry(for: id))
             refreshHiddenPhotos()
             if hidden, peekedID == id { peekedID = nil }
             Haptics.tap()
-        } catch StreamDisplayCacheStoreError.sidecarNotCached(_) {
-            // AF44 — grid eye tap on a still whose display sidecar hasn't warmed yet: warm it, then apply once cached.
-            warmSidecarThenApply(id, .hide(hidden))
         } catch {
             flash("Couldn't save hide")
             Haptics.cutTear()
@@ -1108,23 +1232,24 @@ final class StreamViewModel: ObservableObject {
     /// republishes `favourites` / `viewTimes`. ON-DEVICE ONLY — never a server write, never synced, never a
     /// receipt. Fail-loud (a status flash) on a persist error.
     func toggleFavourite(_ id: BlobID) {
-        guard let displayCache else { return }
+        // INERT when the durable store is dead: the heart rendered visibly dead and should not have accepted the
+        // tap; refuse it rather than silently no-op.
+        guard let userState else { return }
         let wasFilled = effectiveHearted(id)
+        let expiry = rootExpiry(for: id)
         do {
             if wasFilled {
-                try displayCache.setFavourite(id, nil, requireCached: true)
-                try displayCache.resetViewTime(id)
+                try userState.setFavourite(id, nil, rootExpiresAt: expiry)
+                try userState.resetViewTime(id)
                 viewTimeSampler?.clearAccumulator(for: id)
             } else {
-                try displayCache.setFavourite(id, true, requireCached: true)
+                // §8.22 — MINTED ON DEMAND (no `requireCached`, no warm-then-apply): a video / Live / not-yet-warmed
+                // still all persist their love here, keyed by the publication rather than the display copy.
+                try userState.setFavourite(id, true, rootExpiresAt: expiry)
             }
             refreshFavourites()
             refreshViewTimes()
             if wasFilled { Haptics.tap() }
-        } catch StreamDisplayCacheStoreError.sidecarNotCached(_) {
-            // AF44 — grid heart tap on a still whose display sidecar hasn't warmed yet: warm it, then apply once
-            // cached. For an uncached photo `wasFilled` is false, so the deferred intent is always a plain love.
-            warmSidecarThenApply(id, .love)
         } catch {
             flash("Couldn't save the heart")
             Haptics.cutTear()
@@ -1135,82 +1260,24 @@ final class StreamViewModel: ObservableObject {
     /// a rightward "Love" verdict is idempotent and shares the same persisted favourite sidecar as a heart tap.
     func lovePhoto(_ id: BlobID) {
         guard !effectiveHearted(id) else { return }
-        guard let displayCache else { return }
+        // INERT when the durable store is dead.
+        guard let userState else { return }
         do {
-            try displayCache.setFavourite(id, true, requireCached: true)
+            // §8.22 — minted on demand; a video / Live / not-yet-warmed still all persist their love here.
+            try userState.setFavourite(id, true, rootExpiresAt: rootExpiry(for: id))
             refreshFavourites()
             refreshViewTimes()
-        } catch StreamDisplayCacheStoreError.sidecarNotCached(_) {
-            // AF44 — grid Love verdict on a still whose display sidecar hasn't warmed yet: warm it, then apply.
-            warmSidecarThenApply(id, .love)
         } catch {
             flash("Couldn't save the heart")
             Haptics.cutTear()
         }
     }
 
-    /// AF44 — a love/hide write deferred until the target photo's display-cache sidecar has warmed.
-    private enum DeferredSidecarWrite { case love, hide(Bool) }
-
-    /// AF44 — persist a love/hide whose target had NO display-cache sidecar yet: the single thing that separates a
-    /// GRID heart/eye tap from the 1-up path. In 1-up, opening the photo has already decrypted-and-cached it, so
-    /// the favourite/hidden sidecar write finds its record; in the grid you can tap the always-present heart/eye
-    /// (AF22) on a cell that is still decrypting, so `requireCached` threw `sidecarNotCached` and the banner fired.
-    /// Here we kick the decrypt that WRITES the sidecar, poll (bounded) until the record lands, and apply the write
-    /// once — so a grid love/hide persists the instant the bytes arrive. FAIL-LOUD, unchanged, in two cases: an id
-    /// that is not in the feed at all can never warm (surfaced immediately, matching the prior behaviour + the
-    /// fail-loud unit tests), and a photo that never caches within the window (e.g. a video / Live, which is never
-    /// display-cached — parity with 1-up, where those cannot be loved either) flashes the same status. ON-DEVICE ONLY.
-    private func warmSidecarThenApply(_ id: BlobID, _ write: DeferredSidecarWrite) {
-        guard let displayCache else { return }
-        let failMessage: String
-        switch write {
-        case .love: failMessage = "Couldn't save the heart"
-        case .hide: failMessage = "Couldn't save hide"
-        }
-        // Can only warm a photo that is actually in the feed (a real grid-cell tap). An unknown id can never
-        // cache — fail loud at once, exactly as before AF44 (and as the fail-loud unit tests assert).
-        guard entries.contains(where: { $0.id == id }) else {
-            flash(failMessage)
-            Haptics.cutTear()
-            return
-        }
-        ensureDecryptedForDisplay(id)
-        Task { @MainActor [weak self] in
-            let deadline = Date().addingTimeInterval(3)
-            while !displayCache.hasRecord(id), Date() < deadline {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-            }
-            guard let self else { return }
-            guard displayCache.hasRecord(id) else {
-                self.flash(failMessage)
-                Haptics.cutTear()
-                return
-            }
-            do {
-                switch write {
-                case .love:
-                    try displayCache.setFavourite(id, true, requireCached: true)
-                    self.refreshFavourites()
-                    self.refreshViewTimes()
-                case .hide(let hidden):
-                    try displayCache.setHiddenFromStream(id, hidden, requireCached: true)
-                    self.refreshHiddenPhotos()
-                    if hidden, self.peekedID == id { self.peekedID = nil }
-                }
-                Haptics.tap()
-            } catch {
-                self.flash(failMessage)
-                Haptics.cutTear()
-            }
-        }
-    }
-
     /// Refresh `viewTimes` from the on-disk sidecars merged with the live in-memory accumulator. Called on
     /// reload and after a flush so the heatmap reflects both persisted and freshly-accrued attention.
     func refreshViewTimes() {
-        guard let displayCache else { return }
-        var merged = displayCache.viewTimes()
+        guard let userState else { return }
+        var merged = userState.viewTimes()
         if let pending = viewTimeSampler?.accumulator {
             for (id, secs) in pending { merged[id, default: 0] += secs }
         }
@@ -1225,8 +1292,8 @@ final class StreamViewModel: ObservableObject {
     /// Fail-loud: a failed disk zero propagates so the caller can surface it (no silent fallbacks).
     @discardableResult
     func resetAllViewTimes() throws -> Int {
-        guard let displayCache else { return 0 }
-        let zeroed = try displayCache.resetAllViewTimes()
+        guard let userState else { return 0 }
+        let zeroed = try userState.resetAllViewTimes()
         viewTimeSampler?.clearAccumulator()
         viewTimes = [:]
         return zeroed
@@ -1487,13 +1554,15 @@ final class StreamViewModel: ObservableObject {
          photoSaver: PhotoSaving = PhotoLibrarySaver(),
          videoSaver: VideoSaving = PhotoLibrarySaver(),
          livePhotoSaver: LivePhotoSaving = PhotoLibrarySaver(),
-         displayCache: StreamDisplayCacheStore? = nil) {
+         displayCache: StreamDisplayCacheStore? = nil,
+         userState: StreamUserStateStore? = nil) {
         self.api = api
         self.readState = readState
         self.photoSaver = photoSaver
         self.videoSaver = videoSaver
         self.livePhotoSaver = livePhotoSaver
         self.displayCache = displayCache
+        self.userState = userState
         // X71 — the protected on-disk video cache runs on the SAME live-encrypted path as the stills display
         // cache: created only when a display cache is present (the mock / preview VM passes none), so tests and
         // the mock path never touch the filesystem. Fail-soft nil when Application Support is unavailable.
@@ -1511,6 +1580,9 @@ final class StreamViewModel: ObservableObject {
         self.heartFilterOn = AppSettings.storedStreamHeartFilter()
         self.showHiddenPhotos = AppSettings.storedStreamShowHiddenPhotos()
         self.unseenFilterOn = AppSettings.storedStreamUnseenFilter()
+        // AF72 — seed the persisted grid-autoplay preference before the publisher could fire (set the backing stored
+        // property directly so the `didSet` doesn't re-write the value it just read, mirroring `side` / `heartFilterOn`).
+        self.autoplayEnabled = AppSettings.storedStreamAutoplay()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -1527,11 +1599,13 @@ final class StreamViewModel: ObservableObject {
                 Task { await self?.handleLivePoke(poke) }
             }
             .store(in: &cancellables)
-        // Build the ViewTime sampler (Slice B) only where there's a display cache to flush into (the live
-        // encrypted path). The flush ADDS the accumulated per-photo seconds to the on-disk sidecars; after a
+        // Build the ViewTime sampler (Slice B) only where there's a durable USER-STATE store to flush into (the
+        // live encrypted path). The flush ADDS the accumulated per-photo seconds to the §8.22 sidecars; after a
         // flush we re-read so the heatmap reflects the just-persisted attention. ON-DEVICE ONLY — the flush
-        // target is the encrypted sidecar, never a server seam.
-        if let displayCache {
+        // target is the encrypted sidecar, never a server seam. Gating on `userState` (not `displayCache`) is
+        // the §8.22 entailment: if the durable store is dead the mark can't persist, so AUTO-LOVE FROM DWELL
+        // must also stop — we do not let the sampler fill a heart that can't be saved.
+        if let userState {
             self.viewTimeSampler = ViewTimeSampler(
                 areaShares: { [weak self] in
                     guard let self else { return [] }
@@ -1542,7 +1616,7 @@ final class StreamViewModel: ObservableObject {
                     self.refreshOnScreenAreaSharesFromLiveGrid()
                     return self.effectiveAreaShares
                 },
-                flush: { deltas in
+                flush: { [weak self] deltas in
                     // The flush runs on the main actor (the sampler is `@MainActor`); `addViewTime` is too.
                     // PERSIST ONLY — do NOT republish `viewTimes` here. At this point the disk already holds
                     // `deltas` but the sampler's accumulator has NOT yet been drained (the subtraction happens
@@ -1550,7 +1624,9 @@ final class StreamViewModel: ObservableObject {
                     // disk + accumulator = baseline + 2×deltas — a ~1 s transient double-count on the heatmap
                     // and the per-photo label (Item 1 must-fix). The sampler republishes via `onTick` AFTER it
                     // drains, which folds the corrected disk + drained-accumulator total.
-                    for (id, secs) in deltas { try displayCache.addViewTime(id, delta: secs) }
+                    for (id, secs) in deltas {
+                        try userState.addViewTime(id, delta: secs, rootExpiresAt: self?.rootExpiry(for: id) ?? .distantFuture)
+                    }
                 },
                 // LIVE REPAINT (Item 1): every ~1 Hz accruing tick re-merges the in-memory accumulator into
                 // the published `viewTimes` so the Spine heatmap AND the per-photo ViewTime labels increment
@@ -1662,6 +1738,12 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        // AF95b — ADMIT ARRIVALS HERE, at the instant the feed changes, NOT at the tail. This is the single
+        // funnel every arrival path flows through (`load`, `loadIfNeeded`, `refresh`, `handleLivePoke`,
+        // `injectArrival` all reach the feed only via this line), and it is the only point at which a just-
+        // published photo is guaranteed to still be fresh: from the very next await onwards the ~1 Hz ViewTime
+        // sampler can flip it seen out from under us. See `admitUnseenArrivals`.
+        admitUnseenArrivals()
         for id in Array(decryptedVideoURLs.keys) {
             guard let entry = raw.first(where: { $0.id == id }) else {
                 discardVideo(id)
@@ -1716,39 +1798,40 @@ final class StreamViewModel: ObservableObject {
         // Enumerate the CACHE vs the live set (NOT the wholesale-replaced in-memory `entries`, which would
         // miss a blob never listed this session). A failed shred is logged loudly (must-fix 2) and retried
         // on the next reload — never reported as a successful drop.
-        if let displayCache {
-            // The cache holds display copies from BOTH directions (your own OUTBOUND publishes AND the
-            // INBOUND receive feed). The absent-shred (must-fix 1) treats anything NOT in the live set as
-            // retracted, so it MUST reconcile against the COMPLETE live set across BOTH sides. Reconciling
-            // against only the currently-shown `side` (`raw`) wrongly shreds every cached blob from the
-            // OTHER side — e.g. while the feed sits on the empty inbound side, every cached outbound photo
-            // looks "absent" and the whole cache is wiped on Stream-open (the cold-relaunch re-download bug).
-            // listStream returns the whole live window per side (no paging, nextCursor==nil), so two listings
-            // are the complete set. CRUCIALLY: only absent-shred against a TRUSTWORTHY live set — BOTH listings
-            // succeeded AND the combined set is NON-EMPTY. An empty (or nil) set is an INCOMPLETE/not-yet-loaded
-            // view, so pass `nil` (launch-style: TTL/version/orphan sweeps only, NO absent-shred).
+        if displayCache != nil || userState != nil {
+            // Both stores hold entries from BOTH directions (your own OUTBOUND publishes AND the INBOUND receive
+            // feed). The absent-shred treats anything NOT in the live set as retracted, so it MUST reconcile
+            // against the COMPLETE live set across BOTH sides. listStream returns the whole live window per side
+            // (no paging), so two listings are the complete set. CRUCIALLY: only absent-shred against a
+            // TRUSTWORTHY live set — BOTH listings succeeded AND the combined set is NON-EMPTY. An empty (or nil)
+            // set is an INCOMPLETE/not-yet-loaded view, so pass `nil` (launch-style: expiry sweeps only, NO
+            // absent-shred) — the same guard the user-state store needs so a cold-launch empty listing does not
+            // erase every mark the viewer has ever made (§8.22).
             let inbound = try? await api.listAllStreams(side: .inbound)
             let outbound = try? await api.listAllStreams(side: .outbound)
-            do {
-                let allLive = (inbound ?? []) + (outbound ?? [])
-                if inbound != nil, outbound != nil, !allLive.isEmpty {
-                    try displayCache.reconcile(
-                        liveBlobIDs: Set(allLive.map { $0.id }),
-                        now: Date(),
-                        liveVersions: Dictionary(allLive.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a }))
-                } else {
-                    // INCOMPLETE / UNTRUSTED view — do NOT absent-shred; only sweep TTL/version/orphan. Covers
-                    // BOTH (a) a FAILED (nil) listing AND (b) a SUCCESSFUL-BUT-EMPTY listing. At a cold relaunch
-                    // the per-Click listing returns [] for a beat (before subscribed Clicks + group keys
-                    // resolve); treating that empty set as "everything was retracted" crypto-shredded the whole
-                    // freshly-warmed cache, then the real (non-empty) listing arrived too late — the cold-
-                    // relaunch re-download bug (confirmed on-device: reconcile liveCount=0 → absent=N, then a
-                    // second reconcile liveCount=224 once resolved). A genuinely-empty feed is harmless to
-                    // defer: its cache entries TTL-expire, and any later non-empty listing absent-shreds it.
-                    try displayCache.reconcile(liveBlobIDs: nil, now: Date())
+            let allLive = (inbound ?? []) + (outbound ?? [])
+            let trustworthy = inbound != nil && outbound != nil && !allLive.isEmpty
+            let liveIDs: Set<BlobID>? = trustworthy ? Set(allLive.map { $0.id }) : nil
+            if let displayCache {
+                do {
+                    if let liveIDs {
+                        try displayCache.reconcile(
+                            liveBlobIDs: liveIDs,
+                            now: Date(),
+                            liveVersions: Dictionary(allLive.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a }))
+                    } else {
+                        try displayCache.reconcile(liveBlobIDs: nil, now: Date())
+                    }
+                } catch {
+                    Self.cacheLog.error("display-cache reconcile shred incomplete (retried next reload): \(String(describing: error), privacy: .public)")
                 }
-            } catch {
-                Self.cacheLog.error("display-cache reconcile shred incomplete (retried next reload): \(String(describing: error), privacy: .public)")
+            }
+            // §8.22 — the user-state store's OWN reconcile, run at the SAME trustworthy-listing site: shred a
+            // mark only when its PUBLICATION is gone (absent from a trustworthy listing OR past its unfolded
+            // root expiry), never for a merely-local display-copy drop. Same nil-on-untrusted guard.
+            if let userState {
+                do { try userState.reconcile(livePublicationIDs: liveIDs, now: Date()) }
+                catch { Self.cacheLog.error("user-state reconcile shred incomplete (retried next reload): \(String(describing: error), privacy: .public)") }
             }
         }
         // Refresh the on-device ViewTime heatmap source after the cache settled (ADR-0022 Slice B/D). Reads
@@ -1767,6 +1850,13 @@ final class StreamViewModel: ObservableObject {
             ensureDecryptedForDisplay(priority, priority: .userInitiated)
             priorityDisplayBlobID = nil
         }
+        // AF95 — GROW (union) the sticky unseen set with whatever is currently unseen after this reload. This is
+        // the return-to-Stream and live-poke path (`handleLivePoke` → `reload`), so a photo published AFTER the
+        // filter was entered is admitted while it is still unseen and then STAYS put once ViewTime marks it seen,
+        // until an explicit pull-to-refresh (`refresh` still fully REPLACES the baseline). Runs after the seen
+        // flags / ViewTimes were refreshed above so `isUnseen` reads the just-settled state. No-op unless the
+        // filter is on and a real snapshot already exists (fail-closed nil contract preserved).
+        growUnseenStickySet()
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
@@ -2869,6 +2959,10 @@ final class StreamViewModel: ObservableObject {
                 // sweep catches it). The owner's own copy is gone from the cache the moment the retract lands.
                 do { try displayCache?.shred(id) }
                 catch { Self.cacheLog.error("retract: display-cache shred incomplete for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
+                // §8.22 — a retract IS the publication's death, so crypto-shred its user-state mark (love / hide /
+                // dwell) too. LOUD, never `try?` — a failed shred is retried by the next reconcile.
+                do { try userState?.shred(id) }
+                catch { Self.cacheLog.error("retract: user-state shred incomplete for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
                 // X71 — same LOUD shred for the protected on-disk VIDEO cache (mirrors the stills shred): remove
                 // every cached version of the retracted movie. A failed shred logs and is retried by the size-cap
                 // sweep. `discardVideo` above only dropped the in-memory map entry (it deliberately leaves cache

@@ -36,7 +36,9 @@ enum ProvenanceReport {
     }
 }
 
-/// Dev-only on-demand provenance report (ADR-0004 — compiled out of the public build). Pick photos, read
+/// Dev-only on-demand provenance report (gated on `#if MYCLICK_DEVELOPER`, which ships in Release per
+/// ADR-0047 — present in the public build but hidden at runtime behind the triple-tap reveal, not compiled out).
+/// Pick photos, read
 /// their stamps back with `ProvenanceReader`, and show a per-photo + batch-aggregate readout. Click ids are
 /// resolved to NAMES locally (via the live roster names), so the file stamp itself stays name-free.
 struct ProvenanceReportView: View {

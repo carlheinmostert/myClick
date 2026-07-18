@@ -118,7 +118,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     #if MYCLICK_DEVELOPER
     /// DEV-ONLY: milliseconds the last armed frame spent in the subject-only blur composite (graph build
     /// + render). Shown on the gated Developer readout line so the per-frame blur cost is measurable on
-    /// device; display-only, compiled out of release like the rest of the readout.
+    /// device; display-only. Gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is present in
+    /// the public build but hidden at runtime behind the triple-tap reveal like the rest of the readout — not
+    /// compiled out.
     @Published private(set) var blurMillis: Double?
     #endif
 
@@ -134,7 +136,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// eyewear look), each with its capture count and mean pairwise cosine ("n/a" for a look with <2 captures).
     /// Display/instrumentation only: no gate, no threshold, nothing here steers capture or matching. The view
     /// only renders it behind MYCLICK_DEVELOPER + the "Capture quality readout" toggle (the same gate as the
-    /// existing capture-quality readout), so a public build never shows it. Empty until review is entered.
+    /// existing capture-quality readout, which ships in Release per ADR-0047 but stays hidden at runtime), so a
+    /// public build never shows it unless a developer unlocks that readout. Empty until review is entered.
     @Published private(set) var setCohesionPerLook: [SetCohesionReadout] = []
 
     /// POOLED cross-look set cohesion (#282, Signal A): the mean pairwise cosine over EVERY banked capture
@@ -220,14 +223,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// Always-on logger for enrolment engine failures (detect / embed). Errors from Vision / CoreML are
     /// engine-state errors (request failed, model unavailable) and carry no pixel or face-vector content, so
     /// their `.public` descriptions are safe to log; we NEVER interpolate a frame, crop, or embedding here.
-    /// Unlike `windowLog`, this is NOT compiled out of release: a stuck enrolment in the field reads as "the
-    /// user isn't holding the pose", so the failure has to be visible in device logs to be diagnosable.
+    /// Unlike `windowLog` (which is dev-gated), this channel is always on in every build: a stuck enrolment in
+    /// the field reads as "the user isn't holding the pose", so the failure has to be visible in device logs to
+    /// be diagnosable.
     private let log = Logger(subsystem: "camera.myclick", category: "enrolment")
 
     #if MYCLICK_DEVELOPER
     /// DEV-ONLY structured logger for best-of-window instrumentation. One line per committed window records
     /// the seed-vs-best uplift, so the half-second window's value can be measured from device logs. Composite
-    /// scores are not PII, but the whole channel is still compiled out of release for a clean public build.
+    /// scores are not PII, but the whole channel is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047),
+    /// so it is present in the public build yet only exercised under the runtime-hidden Developer surface — a
+    /// clean public build never emits it unless a developer unlocks the readout. Not compiled out.
     private let windowLog = Logger(subsystem: "camera.myclick.ios", category: "enrolment")
     #endif
 
@@ -1332,8 +1338,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// number alone hides a cohesive second LOOK (its captures dilute against the base set), so both are
     /// reported. A LOOK with fewer than two captures has no pair and reports "n/a" rather than a fabricated
     /// value. No banner, no gate, no blocking — developer readout only. Embeddings are not pixels; the whole
-    /// channel is compiled out of release. Reuses RecognitionKit's `SetQuality.cohesion`, so the bench and the
-    /// app compute the identical number.
+    /// channel is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is present in the public
+    /// build but only exercised under the runtime-hidden Developer surface — not compiled out. Reuses
+    /// RecognitionKit's `SetQuality.cohesion`, so the bench and the app compute the identical number.
     private func logSetCohesion(_ captures: [QualityCapture]) {
         #if MYCLICK_DEVELOPER
         guard !captures.isEmpty else { return }
@@ -2001,7 +2008,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // qualifying frame, plus the per-capture alignment path (Signal B, #282: eyesAligned == true means the
         // ArcFace eye-landmark transform ran; false means the square-margin fallback — a silent slide onto the
         // weaker crop is a recall risk worth seeing). Neither composite scores nor the alignment bit are PII;
-        // the channel is still compiled out of release.
+        // the channel is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047) — present but only ever
+        // emitted under the runtime-hidden Developer surface, not compiled out.
         windowLog.info(
             "enrol-window slot=\(w.slot.name, privacy: .public) seed=\(stat.seed, format: .fixed(precision: 2), privacy: .public) best=\(stat.best, format: .fixed(precision: 2), privacy: .public) uplift=\(stat.uplift >= 0 ? "+" : "", privacy: .public)\(stat.uplift, format: .fixed(precision: 2), privacy: .public) improved=\(stat.improved, privacy: .public) improvementCount=\(stat.improvementCount, privacy: .public) eyesAligned=\(eyesAligned, privacy: .public)"
         )

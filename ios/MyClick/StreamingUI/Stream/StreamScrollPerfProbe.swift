@@ -16,7 +16,9 @@
 //   - hitches high + prepare fast + updateUIView fast + handler fast -> the stall is SwiftUI cell RESIZE/
 //     re-host as frames change (the cell chrome), not our callbacks.
 //
-// Dev-only (compiled out of release). Low overhead: timestamp math + one file append per gesture.
+// Dev-only. Gated on `#if DEBUG || MYCLICK_DEVELOPER`; MYCLICK_DEVELOPER ships in Release (ADR-0047), so this
+// is present in the public build but only reachable via the runtime-hidden Developer surface — not compiled out.
+// Low overhead: timestamp math + one file append per gesture.
 
 #if DEBUG || MYCLICK_DEVELOPER
 import UIKit
@@ -38,7 +40,14 @@ final class StreamScrollPerfProbe {
     private var updateN = 0, updateMaxMs = 0.0, updateSumMs = 0.0
     private var prepareN = 0, prepareMaxMs = 0.0, prepareSumMs = 0.0
 
+    /// Arm the probe for one gesture. AF99b — the Settings > Developer > Ticks "Stream gesture perf probe"
+    /// switch is consulted HERE, at the only place a link is created, so OFF means no `CADisplayLink` is ever
+    /// added to the main runloop rather than a per-frame callback that returns early. Live by construction: the
+    /// switch is re-read at every gesture start, so a flip lands on the very next drag with no relaunch.
+    /// `isActive` stays false while disarmed, which also collapses every `record*` call site to its existing
+    /// `isActive ? … : nil` no-op and skips the end-of-gesture file append.
     func begin(_ kind: String) {
+        guard AppSettings.storedTickStreamPerfProbe() else { return }
         reset()
         self.kind = kind
         isActive = true
@@ -105,6 +114,9 @@ final class StreamScrollPerfProbe {
         } else {
             try? stamped.data(using: .utf8)?.write(to: url)
         }
+        // ADR-0005 scratch posture: NSFileProtectionComplete + backup exclusion, so this on-device perf
+        // diagnostic never rides out to iCloud. Best-effort.
+        try? FileProtection.protectExisting(url)
     }
 }
 #endif

@@ -32,11 +32,11 @@ import NotificationCryptoKit
 //              horizontal `.offset(x:)` and `.clipped()` to the screen so a parked surface can NEVER peek:
 //                - surface == .camera     : Stream parked off the LEFT (x = -screenW), Light Table off the RIGHT
 //                                           (x = +screenW) — both fully off-screen; ONLY the camera shows.
-//                - surface == .stream     : Stream at x = 0 (covering the camera); the right handle / right
-//                                           cross-drag slides it back off the LEFT to reveal the camera.
-//                - surface == .lightTable : Light Table at x = 0; the left handle / left cross-drag slides it off
-//                                           the RIGHT to the camera.
-//                - WRAP (Stream <-> Light Table, handle only): a direct animated slide (one off as the other in).
+//                - surface == .stream     : Stream at x = 0 (covering the camera); the right handle TAP slides
+//                                           it back off the LEFT to reveal the camera.
+//                - surface == .lightTable : Light Table at x = 0; the left handle TAP slides it off the RIGHT
+//                                           to the camera.
+//                - WRAP (Stream <-> Light Table): a direct animated slide (one off as the other in).
 //   }
 //
 // `screenW` (the off-screen offset magnitude) prefers the injected `glassWidth`, else the overlay reader's width;
@@ -44,12 +44,11 @@ import NotificationCryptoKit
 // container is `.clipped()` to the screen, so any imperfect `screenW` can only fail to push a surface fully
 // off-screen and the clip then hides the sliver — the camera is robust to ANY measurement error.
 //
-// The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) use the narrow `crossDragStrip`
-// finger-tracking cross-drag (`.highPriorityGesture`): the incoming surface tracks the finger (`dragTranslation`)
-// sliding over the camera; release commits or settles back. The WRAP (Stream<->Light Table — the two ends of the
-// line) cross-drags the ACTIVE surface off in the drag direction and commits to the animated `wrap` jump (F14 —
-// was handle-only; now every edge has the same 60pt drag-handle affordance). The shell is `.ignoresSafeArea()`
-// so the overlay reader's `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
+// EVERY transition is a HANDLE TAP. D4 removed the edge cross-drag strips that F14 had added: no surface
+// carries a `crossDragStrip` any more, so `dragTranslation` below is written by nothing and stays 0 for the
+// life of the shell (the animated `cross`/`wrap` slides do all the moving). The reads of it that survive are
+// therefore dead branches — see `dragTranslation`. The shell is `.ignoresSafeArea()` so the overlay reader's
+// `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
 // notification count:
@@ -62,14 +61,13 @@ import NotificationCryptoKit
 // are none). No seeded mock content.
 //
 // GESTURE RULES (critical):
-//   - ALL three surfaces (Camera, Stream, Light Table) carry BOTH the peanut handle AND the edge cross-drag
-//     (`crossDragStrip`) on BOTH edges (F14). The two ADJACENT transitions (Camera<->Stream, Camera<->Light
-//     Table) cross-drag the neighbouring surface in/out; the two WRAP transitions (Stream<->Light Table) drag
-//     the active surface off and commit to the animated `wrap` jump (no neighbouring surface to slide in).
-//   - The Light Table's filmstrip pages photos with a horizontal swipe on the centred plate; the 32pt
-//     `crossDragStrip` is `highPriorityGesture` and owns the very edge, so an edge-swipe crosses surfaces
-//     while an interior swipe still pages the reel. (Device-verify the boundary — sim swipes can't surface the
-//     gesture-priority interaction that only shows on real touch hardware.)
+//   - ALL three surfaces (Camera, Stream, Light Table) carry the peanut handle on BOTH edges, and NOTHING
+//     ELSE. D4 removed the edge cross-drag strips: crossing and wrapping are handle TAPS, animated by
+//     `cross`/`wrap`. The only drag a ring handle recognises is its own VERTICAL reposition (see
+//     `PeanutHandle`), which never changes surface.
+//   - Because no cross-drag owns the screen edge, the Light Table's filmstrip keeps the full width for
+//     paging: a horizontal swipe anywhere on the centred plate pages the reel, with no edge boundary to
+//     arbitrate against.
 //
 // DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
 // (prototype)". The default/production camera path is byte-unchanged.
@@ -123,7 +121,18 @@ final class StreamHolder: ObservableObject {
             do { try cache.enforceSizeCap() }
             catch { StreamHolder.cacheLog.error("display-cache launch size-cap incomplete: \(String(describing: error), privacy: .public)") }
         }
-        self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
+        // PROTOCOL.md §8.22 — the durable USER-STATE store (love / hide / dwell), keyed by the publication, in
+        // its OWN directory + Keychain service so dropping the display cache never takes the viewer's marks with
+        // it. Launch reconcile with `nil` (live set not known yet) sweeps only records past their unfolded root
+        // expiry — never an absent-shred, which on a cold launch would erase every mark the viewer has made. A
+        // `nil` store (Application Support / Keychain unavailable) makes the love/hide controls render INERT
+        // (they refuse a tap they cannot honour) rather than silently losing marks.
+        let userState = StreamUserStateStore.openDefault()
+        if let userState {
+            do { try userState.reconcile(livePublicationIDs: nil, now: Date()) }
+            catch { StreamHolder.cacheLog.error("user-state launch reconcile incomplete: \(String(describing: error), privacy: .public)") }
+        }
+        self.model = StreamViewModel(api: client, readState: readState, displayCache: cache, userState: userState)
         modelChangeCancellable = model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -141,6 +150,26 @@ enum RingCameraPeanutVisibility {
 }
 
 struct RingNavShell: View {
+    /// THE UNDERLYING HAZARD, recorded here because this is the line that creates it (AF99c).
+    ///
+    /// `@ObservedObject` invalidates this body on `objectWillChange`, which fires for ANY `@Published`
+    /// property on the object — SwiftUI cannot tell them apart, and this body cannot opt out of the ones it
+    /// never reads. `ViewfinderModel` carries ~26 of them plus an explicit relay of the ENTIRE
+    /// `LightTableSession` published surface (`ViewfinderModel.swift`, `lightTableObserver`). So this one
+    /// line subscribes the whole shell — the camera preview PLUS both overlay surfaces — to every one of
+    /// them. Any single property that starts firing at rate re-creates the drag stutter, through a
+    /// different property, and the hunt starts over.
+    ///
+    /// AF99c moved the three that were measured firing at rate (the per-frame display frame, the
+    /// recognised-face overlay set, and the dev `cam` readout) onto `model.livePreview` — a separate
+    /// `LivePreviewStore` observable, which this body deliberately does not observe. That is a MITIGATION of
+    /// the measured cause, not a structural cure:
+    /// the rest still funnel through here. The structural cure is for this shell to stop observing
+    /// `ViewfinderModel` wholesale — to take the handful of values it actually reads
+    /// (`deviceScreenSize`, `deviceSafeArea`, `physicalOrientation`, `contributingClicks`,
+    /// `streamingClickIDs`, `processingCount`, `onTableCount`, `localRosterGeneration`, `familyClickIDs`)
+    /// as values or via a narrow façade. Deliberately NOT attempted in AF99c: that refactor is wide and it
+    /// sits on the live recognition path, so it wants its own change with its own device verification.
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
@@ -228,8 +257,13 @@ struct RingNavShell: View {
         return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
     }
 
-    /// The live horizontal drag offset while a cross-drag is in progress (points), added on top of the resting
-    /// offset so the panels track the finger. Zeroed (animated) when the drag ends. Same role as CameraStreamShell.
+    /// PERMANENTLY 0 SINCE D4 — the cross-drag it tracked no longer exists. Its only writer was
+    /// `edgeWithDrag`'s `crossDragStrip` binding, and `edgeWithDrag` has no call sites; the `= 0` resets in
+    /// `cross`/`wrap` are the sole remaining writes and they assign the value it already holds. Everything that
+    /// READS it (`overlayOffset`, the `cameraFreeze` gate, the surface-mount conditions) is therefore a dead
+    /// branch that always takes the zero path. Left standing with `edgeWithDrag` rather than ripped out
+    /// piecemeal — removing the state and reviving the drag later are both one clean change, and half of each
+    /// is worse than either. Was: the live horizontal drag offset the panels tracked the finger with.
     @State private var dragTranslation: CGFloat = 0
 
     /// The cross animation — a smooth horizontal move so it reads as "crossing to the next room" (~0.3s). Same
@@ -238,6 +272,15 @@ struct RingNavShell: View {
 
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
+
+    /// Name of the STATIONARY full-screen coordinate space the bean handles measure their vertical drag in.
+    /// Stamped on `edgeAffordances` — the layer that HOSTS the handles and is never itself moved by a bean drag —
+    /// and read by every `PeanutHandle`'s `DragGesture`. Directly mirrors `FloatingToolPill`'s
+    /// `coordinateSpaceName`, which its hosts stamp on the full-bleed container the pill floats inside
+    /// (`ViewfinderView.viewfinderPillSpace`, `StreamView.streamPillSpace`, `LightTableView.tablePillSpace`).
+    /// Without it the drag reads `.local` — the space of the very view the drag is offsetting. See
+    /// `PeanutHandle.dragCoordinateSpace`.
+    private static let beanDragSpace = "ring.bean.drag"
 
     /// Leading-edge inset for the Stream wrap handle while the timeline spine is EXPANDED wide — keeps the spine
     /// column gesture-free. The tab sits `offEdgeFraction` of its width off-screen, so reserve spine width PLUS
@@ -269,6 +312,20 @@ struct RingNavShell: View {
     }
 
     var body: some View {
+        // AF99c — THE INSTRUMENT. Both lines are `#if DEBUG`, never `#if MYCLICK_DEVELOPER`: `_printChanges()`
+        // is private SwiftUI API and must be incapable of reaching a shipped build, and MYCLICK_DEVELOPER is
+        // defined in Release (ADR-0047) so it would not stop it. Device installs build `-configuration Debug`,
+        // so this still reaches the iPhone where the stutter lives.
+        //
+        // Disarmed (the default) the first line is one static `Bool` compare and the second evaluates a `Bool`
+        // and discards a `()`. Armed, `_printChanges()` names the changed property on the console and the
+        // counter feeds the on-screen readout below — see `ShellRenderProbe` for why the shell must NOT observe
+        // the probe (an instrument that invalidated the body it counts would manufacture its own signal).
+        #if DEBUG
+        let _ = ShellRenderProbe.shared.noteBodyEvaluation()
+        let _ = ShellRenderProbe.armed ? Self._printChanges() : ()
+        #endif
+
         // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
         // `.overlay` — NO GeometryReader and NO `.ignoresSafeArea()` on the overlay container. That exact pair
         // (a greedy reader + a safe-area override inside the overlay) was silently collapsing the camera to a
@@ -416,6 +473,37 @@ struct RingNavShell: View {
                 showOfflineBanner: $showOfflineBanner,
                 showHub: $showHub,
                 bannerTopPadding: model.deviceSafeArea.top + 44))
+            // AF99c — the render probe's readout and its source list. A PLAIN overlay with no GeometryReader and
+            // no `ignoresSafeArea` (the pair that collapsed the camera to a ~265pt column on device — build 954),
+            // holding one small label that renders nothing while the probe is disarmed.
+            //
+            // `ShellRenderReadout` is a SIBLING view that owns the observation, so a probe publish re-renders
+            // that label and never this body. The shell deliberately does not observe the probe.
+            #if DEBUG
+            .overlay(alignment: .top) {
+                ShellRenderReadout()
+                    .padding(.top, model.deviceSafeArea.top + 4)
+            }
+            // Name every `ObservableObject` this body observes, so a re-evaluation can be blamed on the one that
+            // published. The shell owns the list (it is the list of things that invalidate it); the probe owns
+            // when to subscribe, and replays this closure whenever the switch arms it mid-session. Nothing is
+            // subscribed while disarmed — `watch` returns immediately.
+            .onAppear {
+                ShellRenderProbe.shared.activate { probe in
+                    probe.watch("ViewfinderModel", model)
+                    probe.watch("ReviewQueue", queue)
+                    probe.watch("AppSettings", settings)
+                    probe.watch("StreamHolder->StreamViewModel", streamHolder)
+                    probe.watch("ConnectivityModel", connectivity)
+                    probe.watch("AuthSessionModel", session)
+                    probe.watch("RosterAuthority", roster)
+                    probe.watch("ActionableCounts", actionableCounts)
+                    // `model.livePreview` is deliberately ABSENT: this body does not observe it (AF99c —
+                    // that is the fix), so watching it would set `pendingSource` on publishes that cause no
+                    // body evaluation here and mis-blame the NEXT unrelated render on it.
+                }
+            }
+            #endif
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
@@ -469,11 +557,14 @@ struct RingNavShell: View {
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
     /// magnitude `screenW`:
-    ///   - When that overlay is the active surface, it sits at `0 + dragTranslation` (centred over the camera).
-    ///   - Otherwise it parks one screen off its ring side: the Stream off the LEFT (`-screenW`), the Light Table
-    ///     off the RIGHT (`+screenW`) — plus the live drag so an incoming surface tracks the finger as it slides
-    ///     over the camera. Released drag commits (the `surface` flips) or settles back (`dragTranslation -> 0`).
+    ///   - When that overlay is the active surface, it sits centred over the camera (0).
+    ///   - Otherwise it parks one screen off its ring side: the Stream off the LEFT (`-screenW`), the Light
+    ///     Table off the RIGHT (`+screenW`).
     /// `screenW` is passed in per-pass (true glass when injected, else the reader) so it re-resolves on rotation.
+    ///
+    /// The `dragTranslation` term is DEAD since D4 — it is always 0, so this reduces to the two cases above and
+    /// the animated `surface` flip in `cross`/`wrap` does all the moving. Retained only so reviving the
+    /// cross-drag stays a one-line change; see `dragTranslation`.
     private func overlayOffset(for s: Surface, screenW: CGFloat) -> CGFloat {
         if surface == s { return dragTranslation }            // active overlay: centred (+ live drag)
         let parked: CGFloat = (s == .stream) ? -screenW : screenW   // Stream off LEFT, Light Table off RIGHT
@@ -503,7 +594,11 @@ struct RingNavShell: View {
         Color.black
             .overlay {
                 let showFreezeImage = surface != .lightTable || dragTranslation != 0
-                if showFreezeImage, let frame = model.displayImage {
+                // A plain SNAPSHOT read — this body deliberately does not observe `model.livePreview`
+                // (AF99c). That is exactly the semantics the name already promises: a FREEZE of the last
+                // frame, re-read whenever `surface` / `dragTranslation` re-evaluate this body, which is
+                // every moment it matters (drag start, surface change).
+                if showFreezeImage, let frame = model.livePreview.displayImage {
                     Image(decorative: frame, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFill()
@@ -596,8 +691,9 @@ struct RingNavShell: View {
             if let session = model.lightTable {
                 LightTableView(session: session,
                                // Camera is stopped on LT open — last obscured frame is a stable freeze
-                               // (no per-frame displayImage republish storm into LT layout).
-                               liveFrame: model.displayImage,
+                               // (no per-frame republish storm into LT layout). A plain snapshot read:
+                               // this body does not observe `model.livePreview` (AF99c).
+                               liveFrame: model.livePreview.displayImage,
                                saver: PhotoLibrarySaver(),
                                publishContext: PublishContext.live(
                                    contributingClicks: model.contributingClicks.map {
@@ -648,14 +744,11 @@ struct RingNavShell: View {
     /// `opacity 0` + `allowsHitTesting(false)` via the `visible:` flag), so the inactive handles never steal
     /// touches.
     //
-    // F14 — ALL three surfaces now carry BOTH the peanut handle AND the edge cross-drag (`edgeWithDrag`) on
-    // BOTH edges. The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) cross-drag the
-    // neighbouring surface in/out as before. The two WRAP transitions (Stream<->Light Table, the ends of the
-    // line) cross-drag the ACTIVE surface off in the drag direction (the camera root shows through mid-drag,
-    // covered by `cameraFreeze`) and commit to the animated `wrap` jump — so the WRAP edges get the same
-    // 60pt drag-handle affordance as the adjacent edges, even though there is no neighbouring surface to
-    // slide in during the drag. The handle's icon is universal: every handle pointing at a given destination
-    // renders that destination's glyph (`destinationGlyph`), so the affordance reads the same on every surface.
+    // D4 SUPERSEDED F14. F14 gave every edge a cross-drag strip alongside its handle; D4 took the strips back
+    // out, so all six edges below are built with `handleOnly` and `edgeWithDrag` has NO call site at all. Do
+    // not read the surviving `edgeWithDrag` as the live path — it is dead code kept for reference. The
+    // handle's icon is universal: every handle pointing at a given destination renders that destination's
+    // glyph (`destinationGlyph`), so the affordance reads the same on every surface.
     @ViewBuilder
     private var edgeAffordances: some View {
         ZStack {
@@ -732,15 +825,26 @@ struct RingNavShell: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // THE STATIONARY DRAG ANCHOR. This layer holds all six handles and is never displaced by a bean drag —
+        // a bean drag moves nothing but that one handle's own `.offset(y:)`, deep inside `PeanutHandle`. Naming
+        // it here gives every handle a fixed frame to measure its finger against, instead of `.local`, which is
+        // the handle's own space and therefore travels with the offset the drag is driving. Same construction as
+        // the floating tool pill's host surfaces. See `PeanutHandle.dragCoordinateSpace`.
+        .coordinateSpace(name: Self.beanDragSpace)
     }
 
     // MARK: - Edge composition helpers
 
-    /// A live edge STRIP carrying both the cross-drag AND the peanut handle — mounted on ALL three surfaces,
-    /// both edges (F14). A full-height clear strip owns the horizontal cross-drag; the handle rides its centre
-    /// as the affordance + tap target. Pinned to its screen edge via `alignment` and mounted/hit-testable only
-    /// when its surface is in view. The `commit` closure receives `true` when the drag passed the commit
-    /// threshold (the caller routes it to `cross`/`wrap` as appropriate for that edge).
+    /// DEAD CODE — ZERO call sites. This was F14's edge composition (a full-height clear strip owning the
+    /// horizontal cross-drag, with the handle riding its centre as the affordance + tap target); D4 removed
+    /// the cross-drag strips and moved every edge to `handleOnly`. Kept only so the construction is on hand if
+    /// the cross-drag is ever wanted back; whether it earns that keep is a separate decision, not this
+    /// comment's to make. It is also the ONLY writer of `dragTranslation`, which is why that state is now
+    /// permanently 0.
+    ///
+    /// If it is ever revived: pinned to its screen edge via `alignment`, mounted/hit-testable only when its
+    /// surface is in view, and the `commit` closure receives `true` when the drag passed the commit threshold
+    /// (the caller routes it to `cross`/`wrap` as appropriate for that edge).
     @ViewBuilder
     private func edgeWithDrag(edge: PeanutHandle.Edge,
                               handle: PeanutHandle,
@@ -771,10 +875,9 @@ struct RingNavShell: View {
         .allowsHitTesting(visible)
     }
 
-    /// A handle-ONLY edge (retained for any edge that wants the peanut handle with NO cross-drag — currently
-    /// unused after F14 wired every edge to `edgeWithDrag`, but kept so a future edge can opt out of the drag
-    /// without re-implementing the pin/visible/hit-test plumbing). The peanut handle alone, NO cross-drag strip.
-    /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
+    /// THE LIVE EDGE COMPOSITION — all six ring edges are built with this (D4). The peanut handle alone, NO
+    /// cross-drag strip. Pinned to its screen edge via `alignment` and mounted/hit-testable only when its
+    /// surface is in view.
     @ViewBuilder
     private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool, edgeInset: CGFloat = 0) -> some View {
         handle
@@ -871,7 +974,10 @@ struct RingNavShell: View {
             verticalOffsetFromCenter: beanVerticalOffset(key: key),
             liveOffsetForDrag: { beanVerticalOffset(key: key, translation: $0) },
             onDragEnded: { beanDragEnded(key: key, translation: $0) },
-            onReset: { beanReset(key: key) })
+            onReset: { beanReset(key: key) },
+            // Measure the reposition drag against the stationary `edgeAffordances` layer, never the handle's own
+            // (moving) local space — the pill's construction. See `beanDragSpace`.
+            dragCoordinateSpace: .named(Self.beanDragSpace))
     }
 
     // MARK: - Crossing + wrapping
@@ -916,7 +1022,7 @@ struct RingNavShell: View {
         let glass = ringScreenSize
         frozenRingScreenSize = glass
         LightTableOpenTrace.checkpoint("glass.frozen.\(Int(glass.width))x\(Int(glass.height))")
-        // Stop feeding @Published displayImage on this turn (no AV teardown yet).
+        // Stop feeding the live-preview store on this turn (no AV teardown yet).
         model.pausePreviewPublishing()
         LightTableOpenTrace.checkpoint("preview.publish.paused")
         var txn = Transaction()
@@ -984,19 +1090,27 @@ struct RingNavShell: View {
 // LEFT/RIGHT SYMMETRY (founder-reported fix): a leading (left) handle and a trailing (right) handle are exact
 // MIRROR IMAGES — identical 45%-off reveal magnitude, identical 0.275·W content inset measured from the
 // VISIBLE edge, identical sizes. Every left/right-dependent value is expressed as a single magnitude times a
-// mirrored sign (`visibleEdgeX` / `inwardSign` below), so there is no path by which one edge can stick out
-// further than the other.
+// mirrored sign (`visibleEdgeX` / `inwardSign` on `PeanutTabFace`), so there is no path by which one edge can
+// stick out further than the other.
+//
+// SPLIT: `PeanutHandle` owns the INTERACTION (the tap/double-tap/vertical-drag gestures, the live `@GestureState`
+// translation, the resolved placement offset, accessibility). Everything DRAWN — the glass chrome, the tab
+// outline, the destination glyph, the count numeral, and all the mirror geometry named above — lives in the
+// memoised `PeanutTabFace` below the handle, so a drag tick cannot rebuild it. See that type for why.
 
 struct PeanutHandle: View {
-    enum Edge {
+    /// `Equatable` is declared explicitly (not just synthesised) because it is load-bearing: `PeanutTabFace`'s
+    /// memoisation compares it to decide whether the expensive chrome may skip its body.
+    enum Edge: Equatable {
         case leading, trailing
         /// Map to the reused `crossDragStrip`'s edge type (CameraStreamShell's `EdgeHandle.Edge`), so the ring's
         /// cross-drag direction-clamp matches the shipped two-surface shell exactly.
         var crossEdge: EdgeHandle.Edge { self == .leading ? .leading : .trailing }
     }
 
-    /// The ring destinations a handle can point to (drives the TOP-lobe glyph).
-    enum Destination {
+    /// The ring destinations a handle can point to (drives the TOP-lobe glyph). `Equatable` for the same
+    /// memoisation reason as `Edge` above.
+    enum Destination: Equatable {
         case camera, stream, lightTable
         /// The SF Symbol name for the destinations that use one. `.stream` returns nil — it renders the
         /// custom `StreamMatrixGlyph` (the matrix-waterfall) instead of an SF Symbol (#F11), so this is only
@@ -1044,12 +1158,46 @@ struct PeanutHandle: View {
     /// keeps an instant single tap (no double-tap disambiguation delay) for legacy tap-only call sites.
     var onReset: (() -> Void)? = nil
 
+    /// The coordinate space the reposition drag is MEASURED IN. Must name a STATIONARY ancestor — never `.local`
+    /// on a handle whose own `.offset(y:)` is driven by this very drag. The gesture is attached BENEATH that
+    /// offset (see `body`), so a `.local` space is carried along by the thing the drag moves: each tick reports
+    /// its translation against a frame that the PREVIOUS tick displaced. That is a one-frame-delayed feedback
+    /// loop between the touch stream and the render, which reads on glass as a rhythmic stutter rather than a
+    /// clean track of the finger.
+    ///
+    /// Mirrors `FloatingToolPill` — the control that drags SMOOTHLY on these same surfaces, doing strictly more
+    /// per-tick work. It takes a `coordinateSpaceName`, its hosts stamp `.coordinateSpace(name:)` on the
+    /// full-bleed STATIONARY container, and all of its drags read `.named(...)` while riding a child that the
+    /// drag itself offsets. `RingNavShell` does the same for the six ring beans: `beanDragSpace`, stamped on the
+    /// stationary `edgeAffordances` layer.
+    ///
+    /// Defaults to `.local` for the legacy tap-only call sites (the DEBUG glyph rig, unit tests): they supply no
+    /// `liveOffsetForDrag`/`onDragEnded`, so nothing moves and the space is never read.
+    var dragCoordinateSpace: CoordinateSpace = .local
+
     /// The live vertical drag in points, owned BY THE HANDLE. `@GestureState` so the finger-tracking stays local
-    /// (only this ~60x96pt tab redraws per tick) and auto-zeroes the instant the gesture ends — pairing with
-    /// `onDragEnded`'s persist, which lands on the same turn. It was previously a `@State` pair on the shell,
-    /// which invalidated the shell's whole body — the live camera and both overlay surfaces — on every tick of
-    /// every drag: the handle jumped between repaints instead of tracking the finger.
+    /// to this handle and auto-zeroes the instant the gesture ends — pairing with `onDragEnded`'s persist, which
+    /// lands on the same turn. It was previously a `@State` pair on the shell, which invalidated the shell's
+    /// whole body — the live camera and both overlay surfaces — on every tick of every drag: the handle jumped
+    /// between repaints instead of tracking the finger.
+    ///
+    /// Reading this invalidates `PeanutHandle.body` per tick, and `DragGesture` ticks at the DISPLAY REFRESH
+    /// RATE (~120Hz on a ProMotion device), not at finger velocity. So `body` is kept deliberately thin: the
+    /// only thing it does with the value is resolve `placementOffsetY` and apply an `.offset(y:)`. The glass
+    /// material and its drop shadow sit behind `PeanutTabFace`'s `.equatable()` memo, which this value is NOT an
+    /// input to and therefore cannot dirty. The animated `Canvas` glyph is NOT covered by that memo — it drives
+    /// itself off the display link, see the correction on `PeanutTabFace` — but it was exonerated on device
+    /// (Reduce Motion: both beans stuttered identically), so it is not what this handle's cost problem is.
     @GestureState private var liveDragTranslation: CGFloat = 0
+
+    /// Whether a reposition drag is IN FLIGHT. Deliberately separate from the translation, because "is the finger
+    /// down" and "how far has it moved" are different questions and the translation cannot answer the first: it is
+    /// legitimately ZERO whenever the finger returns to its exact starting y mid-drag. `placementOffsetY` used to
+    /// test `liveDragTranslation != 0` and so read every such frame as "no drag", snapping the handle back to its
+    /// resting position under the finger. `FloatingToolPill` is immune to this by construction (`if let
+    /// dragCentre` — an absent optional, not a sentinel value); this flag gives the handle the same shape. Set on
+    /// the first `updating` tick and auto-cleared alongside the translation the instant the gesture ends.
+    @GestureState private var isDragging: Bool = false
 
     // MARK: Tunable geometry (Carl tunes on glass)
     //
@@ -1112,11 +1260,166 @@ struct PeanutHandle: View {
     static let streamGlyphHeight: CGFloat = glyphCanvasHeight
     static let countPointSize: CGFloat = 15
 
-    private var R: CGFloat { Self.R }
-    /// Full tab width (W = widthFactor·R ≈ 60pt, #15) and height (H = heightFactor·R ≈ 96pt). The legacy lobe
-    /// arithmetic (2R + gap) is retained inside `PeanutShape`; the live half-rounded tab sizes off the factors.
-    private var shapeWidth: CGFloat { R * Self.widthFactor }
-    private var shapeHeight: CGFloat { R * Self.heightFactor }
+    /// Full tab width (W = widthFactor·R ≈ 60pt, #15) and height (H = heightFactor·R ≈ 96pt). STATIC because
+    /// they derive purely from the tuning constants above: `PeanutHandle` needs the width for its outer
+    /// edge-pinned frame and the memoised `PeanutTabFace` needs both for the chrome it draws, and one
+    /// definition beats two that can drift apart. The legacy lobe arithmetic (2R + gap) is retained inside
+    /// `PeanutShape`; the live half-rounded tab sizes off the factors.
+    static let shapeWidth: CGFloat = R * widthFactor
+    static let shapeHeight: CGFloat = R * heightFactor
+
+    var body: some View {
+        // The tab FACE — glass chrome + destination glyph + count numeral, pushed 45% off the screen edge —
+        // now lives in `PeanutTabFace` behind an `.equatable()` memo (see that type for the why). NOTHING it
+        // draws depends on `liveDragTranslation`, so a drag tick evaluates only this thin wrapper: the memo
+        // compares equal, the face's body is not re-evaluated FROM HERE, and the finger just moves an
+        // already-rendered layer. "Not from here" is the whole claim — the `.stream` glyph's
+        // `TimelineView(.animation)` keeps re-rendering itself off the display link regardless, memo or no
+        // memo. See the CORRECTION on `PeanutTabFace`.
+        let tab = PeanutTabFace(edge: edge, destination: destination, count: count, active: active)
+            .equatable()
+
+        return interactiveTab(tab)
+            // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle,
+            // then apply the bean-placement vertical offset (nil ⇒ the historic centre). The root frame is
+            // exactly the shape width and pinned hard to the matching screen edge, so the off-edge reveal is the
+            // SOLE source of how far the peanut tucks — identical on both sides.
+            //
+            // #F14: FIXED width (`width:`, not `maxWidth:`). When a handle is mounted inside a narrower container
+            // a FLEXIBLE `maxWidth` let the tab collapse to that container instead of holding its full 60pt
+            // (`shapeWidth`); a hard `width` keeps the tab its true width regardless of the container it rides in.
+            .frame(maxHeight: .infinity, alignment: .center)
+            .offset(y: placementOffsetY)
+            .frame(width: Self.shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+            // Replaces the former `Button`'s implicit button semantics now that the tap is gesture-driven, so
+            // VoiceOver still announces one activatable button labelled `label` and UI tests keep resolving by id.
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAction { onTap() }
+    }
+
+    /// Where the handle renders vertically: its persisted resting offset, or — while a finger is on it — the live
+    /// offset resolved from `@GestureState` through the ring's own maths, so the drag lands exactly where the
+    /// release persists. This is the ONE place a drag tick's value is consumed, and the `.offset(y:)` above is
+    /// the ONE thing it moves — everything the tick used to rebuild now sits behind `PeanutTabFace`'s memo.
+    /// `nil` `verticalOffsetFromCenter` ⇒ the legacy vertical-CENTRE tap tab, which has no `liveOffsetForDrag`
+    /// either and so never moves.
+    ///
+    /// The in-flight test is `isDragging`, NOT `liveDragTranslation != 0`: a zero translation is a legitimate
+    /// mid-drag state (the finger back at its starting y), and testing it snapped the handle to rest under the
+    /// finger. See `isDragging`.
+    private var placementOffsetY: CGFloat {
+        guard isDragging, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
+        return liveOffsetForDrag(liveDragTranslation)
+    }
+
+    /// Attach the handle's gestures: the cross/wrap TAP always, plus — for ring handles (an `onReset` was
+    /// supplied) — the double-tap RESET and the vertical reposition DRAG. Legacy call sites (no `onReset`) keep
+    /// an instant single tap with no double-tap disambiguation delay. The drag uses an 8pt activation threshold
+    /// so a stationary tap always reads as a tap; only its VERTICAL translation is used (X stays pinned to the
+    /// edge by the caller, so the handle can never be pulled inward off its edge). `updating` (not `onChanged`)
+    /// keeps every tick inside this handle's own gesture state — see `liveDragTranslation`.
+    ///
+    /// `.highPriorityGesture`, not `.gesture` — matching `FloatingToolPill`, which uses it at every one of its
+    /// four drag attach points and drags smoothly. It ranks the reposition drag above anything the tab subtree
+    /// could recognise, so the drag can never be starved by a descendant recogniser (the failure this repo has
+    /// already paid for once, in `LightTableInspectEditor`'s loupe).
+    ///
+    /// WHY BOTH OF THOSE ARE COPIED RATHER THAN REASONED OUT, AND WHAT THAT COST. The two load-bearing choices
+    /// here — a NAMED STATIONARY coordinate space (`dragCoordinateSpace`) and `.highPriorityGesture` — are
+    /// taken wholesale from `FloatingToolPill` because it is the one control in this app that demonstrably
+    /// drags smoothly on these same three surfaces while doing strictly MORE per-tick work. Nine candidate
+    /// mechanisms were proposed and falsified on device before that comparison was made (among them the
+    /// animated glyph's `TimelineView` clock and the DEBUG memory watchdog, both since exonerated by their own
+    /// controls). If this drag regresses, copy the pill again before theorising again.
+    ///
+    /// THE DOUBLE-TAP STILL RESOLVES, and that is load-bearing (board test AF-T5). Two independent reasons.
+    /// (1) `minimumDistance: 8` — a `DragGesture` cannot recognise, and so cannot claim the touch or pre-empt
+    /// anything, until the finger has travelled 8pt. A double-tap is stationary, so the drag never enters the
+    /// arbitration at all and the taps resolve exactly as they did before. This is the same construction the
+    /// pill relies on for its tool button: a `minimumDistance: 4` drag attached `.highPriorityGesture` OVER a
+    /// `Button`, where the stationary tap still falls through to `openCard()`.
+    /// (2) Priority here is measured against the tab SUBTREE, and the two `.onTapGesture`s below are applied
+    /// OUTSIDE this drag, not inside it — their standing relative to the drag is what it always was. Raising
+    /// the drag above `tab`'s own recognisers cannot reorder gestures that are not in `tab`.
+    /// Order the taps double-then-single, as below, so the single waits on the double failing.
+    @ViewBuilder
+    private func interactiveTab<T: View>(_ tab: T) -> some View {
+        let dragged = tab.highPriorityGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: dragCoordinateSpace)
+                .updating($isDragging) { _, state, _ in state = true }
+                .updating($liveDragTranslation) { value, state, _ in state = value.translation.height }
+                .onEnded { onDragEnded?($0.translation.height) }
+        )
+        if let onReset {
+            dragged
+                .onTapGesture(count: 2) { onReset() }
+                .onTapGesture(count: 1) { onTap() }
+        } else {
+            dragged
+                .onTapGesture { onTap() }
+        }
+    }
+}
+
+// MARK: - PeanutTabFace — the handle's memoised chrome (the per-drag-tick cost fix)
+//
+// THE PROBLEM. `PeanutHandle.body` reads `placementOffsetY`, which reads the handle's `@GestureState` drag
+// translation. `DragGesture` callbacks fire at the DISPLAY REFRESH RATE (~120Hz on an iPhone 17 Pro), not at
+// finger velocity, so a single slow drag re-evaluated the whole handle body ~120 times a second — and that body
+// carried the two most expensive things the handle owns: the `.floatingToolsGlassChrome` glass
+// (`.ultraThinMaterial` + a gradient/stroke overlay + a drop shadow) and a `TimelineView(.animation)` driving a
+// `Canvas` behind `.drawingGroup()` (an offscreen render pass).
+//
+// THE FIX, mirroring `HubRowList` in `MyClicksHubView.swift`. There, the hub is invalidated far more often than
+// its rows change, so the parent takes VALUE snapshots of what the rows genuinely depend on, hands them to an
+// `.equatable()` child, and keeps the high-frequency source (the Light Table's `objectWillChange` relay) OUT of
+// the child's inputs — a tick that moved no row data compares equal and the expensive body is skipped. Same
+// shape here, with the drag translation playing the part of the per-frame publish: the four inputs below are
+// the COMPLETE set this face draws from, and the drag translation is not among them — it is not even reachable,
+// living on `PeanutHandle` as `@GestureState`. So no drag tick can dirty this view FROM ABOVE. The finger moves
+// an already-rendered layer via the parent's `.offset(y:)` and nothing here is re-evaluated on its account.
+//
+// CORRECTION (this claim was overstated when the memo landed in d4de4697). `.equatable()` suppresses exactly one
+// thing: PARENT-DRIVEN re-evaluation. It does NOT freeze this subtree. The destination glyph for `.stream` is a
+// `TimelineView(.animation)` driving a `Canvas`, and a `TimelineView(.animation)` is SELF-driving — it schedules
+// itself off the display link and re-renders every frame while `active` is true, memo or no memo, because
+// nothing about its clock passes through this view's inputs. So the earlier reading of this comment — that the
+// memo stops the animated glyph re-rendering during a drag — is false, and no measurement ever supported it.
+//
+// The self-driving glyph stays regardless: it has since been EXONERATED as a stutter cause on device, by the
+// Reduce Motion control (which stops that clock) leaving both beans stuttering identically. And the memo still
+// earns its keep on the glass chrome and its drop shadow, which genuinely ARE parent-driven only.
+//
+// What re-renders it from ABOVE: a notification `count` change, the surface flipping the handle's `active` flag,
+// or a different `edge`/`destination` — none of which can happen mid-drag.
+//
+// Everything below is moved VERBATIM out of `PeanutHandle` (mirror geometry, content placement, tab outline,
+// glyph selection, count numeral, the 45%-off-edge shift and the hit shape) — this is a rendering-COST change,
+// not a visual one, so the drawn result is byte-identical to before.
+private struct PeanutTabFace: View, Equatable {
+    let edge: PeanutHandle.Edge
+    let destination: PeanutHandle.Destination
+    /// The BOTTOM-lobe notification count. Always rendered (0 shows a muted "0"); >= 1 shows a RED numeral.
+    let count: Int
+    /// Whether the destination glyph's `TimelineView(.animation)` clock runs (the handle's on-screen flag).
+    let active: Bool
+
+    /// Written out rather than synthesised so the memo's inputs are auditable at a glance: these four are the
+    /// whole comparison, and the drag translation is absent by construction (it lives on `PeanutHandle`).
+    /// Mirrors `HubRowList.==`. Adding a stored property here REQUIRES adding it to this comparison, or the
+    /// face will render stale.
+    static func == (lhs: PeanutTabFace, rhs: PeanutTabFace) -> Bool {
+        lhs.edge == rhs.edge
+            && lhs.destination == rhs.destination
+            && lhs.count == rhs.count
+            && lhs.active == rhs.active
+    }
+
+    private var shapeWidth: CGFloat { PeanutHandle.shapeWidth }
+    private var shapeHeight: CGFloat { PeanutHandle.shapeHeight }
 
     // MARK: Mirror helpers — every left/right value is a magnitude × a mirrored sign, so the two edges match.
 
@@ -1130,7 +1433,7 @@ struct PeanutHandle: View {
     /// Horizontal offset that pushes 45% of the peanut off the screen edge. Leading pushes LEFT (negative);
     /// trailing pushes RIGHT (positive) — the same magnitude, mirrored.
     private var offEdgeShift: CGFloat {
-        let off = shapeWidth * Self.offEdgeFraction
+        let off = shapeWidth * PeanutHandle.offEdgeFraction
         return edge == .leading ? -off : off
     }
 
@@ -1139,14 +1442,14 @@ struct PeanutHandle: View {
     /// the docked screen edge. Expressed in the shape's local frame so `.position(x:)` lands it identically
     /// (mirrored) on both edges.
     private var contentX: CGFloat {
-        let base = visibleEdgeX + inwardSign * (shapeWidth * Self.contentInsetFraction)
+        let base = visibleEdgeX + inwardSign * (shapeWidth * PeanutHandle.contentInsetFraction)
         // Toward the inner/centre side = same direction as inward.
-        return base + inwardSign * Self.contentNudgeX
+        return base + inwardSign * PeanutHandle.contentNudgeX
     }
     /// Glyph Y = 0.3125·H (top third) − 2pt up.
-    private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
+    private var glyphY: CGFloat { shapeHeight * 0.3125 + PeanutHandle.glyphNudgeY }
     /// Count Y = 0.6875·H (bottom third) + 2pt down.
-    private var countY: CGFloat { shapeHeight * 0.6875 + Self.countNudgeY }
+    private var countY: CGFloat { shapeHeight * 0.6875 + PeanutHandle.countNudgeY }
 
     /// The count STRING shown in the bottom lobe (#15). Up to three digits render as-is (0…999); beyond three
     /// digits the value caps to "999+" so the numeral never overflows the widened tab's visible reveal. Negative
@@ -1161,7 +1464,7 @@ struct PeanutHandle: View {
     /// the RIGHT (round the trailing corners); trailing pushes off the RIGHT, so its visible edge is the LEFT
     /// (round the leading corners). Mirror images, like the rest of the handle's geometry.
     private func tabShape() -> UnevenRoundedRectangle {
-        let r = Self.cornerRadius
+        let r = PeanutHandle.cornerRadius
         switch edge {
         case .leading:   // tucks off LEFT -> visible (rounded) edge is the RIGHT
             return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
@@ -1183,21 +1486,18 @@ struct PeanutHandle: View {
         switch destination {
         case .stream:
             StreamMatrixGlyph(active: active)
-                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+                .frame(width: PeanutHandle.glyphCanvasWidth, height: PeanutHandle.glyphCanvasHeight)
         case .lightTable:
             LightTableStackGlyph(active: active)
-                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+                .frame(width: PeanutHandle.glyphCanvasWidth, height: PeanutHandle.glyphCanvasHeight)
         case .camera:
             CameraFocusGlyph(active: active)
-                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+                .frame(width: PeanutHandle.glyphCanvasWidth, height: PeanutHandle.glyphCanvasHeight)
         }
     }
 
     var body: some View {
-        // The tab FACE — glass chrome + destination glyph + count numeral, pushed 45% off the screen edge.
-        // Unchanged from before; only the interaction wrapper (was a `Button`) moved out, to compose the
-        // vertical reposition drag + the double-tap reset alongside the cross/wrap tap (`interactiveTab`).
-        let tab = ZStack(alignment: .topLeading) {
+        ZStack(alignment: .topLeading) {
             Color.clear
                 .frame(width: shapeWidth, height: shapeHeight)
                 .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
@@ -1209,7 +1509,7 @@ struct PeanutHandle: View {
             destinationGlyph
                 .position(x: contentX, y: glyphY)
             Text(countText)
-                .font(.system(size: Self.countPointSize, weight: .bold))
+                .font(.system(size: PeanutHandle.countPointSize, weight: .bold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()
@@ -1221,61 +1521,10 @@ struct PeanutHandle: View {
         // Push 45% of the handle off the screen edge — static, no dynamic glide.
         .offset(x: offEdgeShift)
         // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide, and make the
-        // VISIBLE tab (not its full 60pt frame) the tap + drag target.
+        // VISIBLE tab (not its full 60pt frame) the tap + drag target. Kept INSIDE the memoised face (it was
+        // always the last modifier on the tab): the hit region propagates out through `.equatable()` to the
+        // gestures `PeanutHandle.interactiveTab` attaches, exactly as it did when both lived in one body.
         .contentShape(tabShape().offset(x: offEdgeShift))
-
-        return interactiveTab(tab)
-            // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle,
-            // then apply the bean-placement vertical offset (nil ⇒ the historic centre). The root frame is
-            // exactly the shape width and pinned hard to the matching screen edge, so the off-edge reveal is the
-            // SOLE source of how far the peanut tucks — identical on both sides.
-            //
-            // #F14: FIXED width (`width:`, not `maxWidth:`). When a handle is mounted inside a narrower container
-            // a FLEXIBLE `maxWidth` let the tab collapse to that container instead of holding its full 60pt
-            // (`shapeWidth`); a hard `width` keeps the tab its true width regardless of the container it rides in.
-            .frame(maxHeight: .infinity, alignment: .center)
-            .offset(y: placementOffsetY)
-            .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
-            // Replaces the former `Button`'s implicit button semantics now that the tap is gesture-driven, so
-            // VoiceOver still announces one activatable button labelled `label` and UI tests keep resolving by id.
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(label)
-            .accessibilityIdentifier(identifier)
-            .accessibilityAction { onTap() }
-    }
-
-    /// Where the handle renders vertically: its persisted resting offset, or — while a finger is on it — the live
-    /// offset resolved from `@GestureState` through the ring's own maths, so the drag lands exactly where the
-    /// release persists. Kept as a property rather than inlined into the body: this body already sits near the
-    /// type-checker's budget. `nil` `verticalOffsetFromCenter` ⇒ the legacy vertical-CENTRE tap tab, which has no
-    /// `liveOffsetForDrag` either and so never moves.
-    private var placementOffsetY: CGFloat {
-        guard liveDragTranslation != 0, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
-        return liveOffsetForDrag(liveDragTranslation)
-    }
-
-    /// Attach the handle's gestures: the cross/wrap TAP always, plus — for ring handles (an `onReset` was
-    /// supplied) — the double-tap RESET and the vertical reposition DRAG. Legacy call sites (no `onReset`) keep
-    /// an instant single tap with no double-tap disambiguation delay. The drag uses an 8pt activation threshold
-    /// so a stationary tap always reads as a tap; only its VERTICAL translation is used (X stays pinned to the
-    /// edge by the caller, so the handle can never be pulled inward off its edge). `updating` (not `onChanged`)
-    /// keeps every tick inside this handle's own gesture state — see `liveDragTranslation`.
-    @ViewBuilder
-    private func interactiveTab<T: View>(_ tab: T) -> some View {
-        let dragged = tab.gesture(
-            DragGesture(minimumDistance: 8)
-                .updating($liveDragTranslation) { value, state, _ in state = value.translation.height }
-                .onEnded { onDragEnded?($0.translation.height) }
-        )
-        if let onReset {
-            dragged
-                .onTapGesture(count: 2) { onReset() }
-                .onTapGesture(count: 1) { onTap() }
-        } else {
-            dragged
-                .onTapGesture { onTap() }
-        }
     }
 }
 

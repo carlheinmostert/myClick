@@ -144,15 +144,16 @@ struct MyClicksHubView: View {
 
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
-        // them to an `.equatable()` child row list. `displayImage` republishes per camera frame (~15–30 Hz)
-        // and `ViewfinderModel` also forwards the Light Table's `objectWillChange`, so the hub — which holds
-        // `@ObservedObject model` for the live mute/placement data it genuinely needs — is invalidated at
-        // frame rate. The child compares these snapshots by value (`HubRowList: Equatable`); a pure
-        // `displayImage` tick leaves them all equal, so the expensive List body (the rows, the per-Click
-        // groupings, the placement dictionary) is SKIPPED and only recomputes on a real data change (a mute,
-        // a placement refresh, a Clicks/counts reload). The frosted backdrop tracks the camera through the
-        // injected `LiveFrameStore` (see `.translucentCardList()` below) — NOT through this body — so the
-        // live feed stays smooth while the hub stops re-rendering at framerate.
+        // them to an `.equatable()` child row list. `ViewfinderModel` forwards the Light Table's
+        // `objectWillChange`, so the hub — which holds `@ObservedObject model` for the live mute/placement
+        // data it genuinely needs — is invalidated far more often than its rows actually change. The child
+        // compares these snapshots by value (`HubRowList: Equatable`); a tick that moved none of them leaves
+        // them all equal, so the expensive List body (the rows, the per-Click groupings, the placement
+        // dictionary) is SKIPPED and only recomputes on a real data change (a mute, a placement refresh, a
+        // Clicks/counts reload). The per-camera-frame traffic no longer reaches this body at all: the
+        // display frame lives on `model.livePreview` (AF99c), which nothing here observes, and the frosted
+        // backdrop tracks the camera through the injected `LiveFrameStore` (see `.translucentCardList()`
+        // below) — so the live feed stays smooth while the hub never re-renders at framerate.
         let placements = Self.placementMap(model.clickPlacements)
         let recognising = Set(model.contributingClicks.map(\.clickID))
         // F6-H1 (device fix, build 1116): the pop-to-root closure is extracted ONCE here so it can be
@@ -259,7 +260,7 @@ struct MyClicksHubView: View {
                 showCreate = false
                 path = [.family]
             }
-            // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.displayImage`) so the hub
+            // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.livePreview.displayImage`) so the hub
             // body no longer touches the per-frame published frame — that's what lets the `.equatable()` child
             // above skip its body on a frame tick. The store is re-injected onto this sheet by ViewfinderView,
             // and resolves to the SAME obscured display frame the Light Table floats over.
@@ -518,8 +519,10 @@ private struct RefreshFailedBanner: View {
 }
 
 /// THE HUB ROW LIST (HIGH-1 + MED-1) — the actual `List` of Click rows, split out of `MyClicksHubView` so a
-/// per-camera-frame `displayImage` tick on the parent's `@ObservedObject model` can't rebuild it. Grouped by
-/// availability (Everywhere / place / Unavailable / Waiting), not the old Here / Not here now split.
+/// tick on the parent's `@ObservedObject model` that moved no row data can't rebuild it (the Light Table
+/// `objectWillChange` relay is the live source of those; the per-camera-frame traffic moved off the model
+/// entirely in AF99c). Grouped by availability (Everywhere / place / Unavailable / Waiting), not the old
+/// Here / Not here now split.
 private struct HubRowList: View, Equatable {
     /// The Clicks list + on-device name resolution — observed (low-frequency; republishes only on `load`).
     @ObservedObject var clicks: ClicksListModel

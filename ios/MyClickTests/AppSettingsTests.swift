@@ -163,26 +163,27 @@ final class AppSettingsTests: XCTestCase {
     }
 
     #if MYCLICK_DEVELOPER
-    // AI3 (fail-closed): the dev-only threshold override seeds from the 0.50 fail-closed dev STOPGAP
-    // (`matchThresholdDevDefault`), NOT the 0.40 constant, on first run — an absent key must NOT read back
-    // as 0.0 (a nonsense threshold), AND a fresh developer build must run stricter after the IMG_3260
-    // stranger-child false-accept (cosine 0.456 > 0.40). `effectiveMatchThreshold` mirrors it.
-    func test_matchThresholdOverrideDefaultsToDevStopgap() {
+    // AF87 (single operating point): the dev-only threshold override seeds from the ONE canonical
+    // operating point (`Matcher.defaultThreshold`, 0.47), NOT a separate dev stopgap — an absent key must
+    // NOT read back as 0.0 (a nonsense threshold), and a fresh developer build starts exactly ON the
+    // production cut-off. The old 0.50 `matchThresholdDevDefault` (the second home for the number) is
+    // deleted; there is now ONE constant and the slider is a live deviation from it.
+    func test_matchThresholdOverrideDefaultsToCanonicalOperatingPoint() {
         let s = AppSettings(defaults: suite())
-        XCTAssertEqual(AppSettings.matchThresholdDevDefault, 0.5, accuracy: 1e-9)
-        XCTAssertEqual(s.matchThresholdOverride, AppSettings.matchThresholdDevDefault, accuracy: 1e-9)
-        XCTAssertEqual(s.effectiveMatchThreshold, AppSettings.matchThresholdDevDefault, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.matchThresholdDevSeed, Matcher.defaultThreshold, accuracy: 1e-9)
+        XCTAssertEqual(s.matchThresholdOverride, Matcher.defaultThreshold, accuracy: 1e-9)
+        XCTAssertEqual(s.effectiveMatchThreshold, Matcher.defaultThreshold, accuracy: 1e-9)
     }
 
-    // AI3: the dev stopgap moves only the DEV seed — the canonical calibrated constant the release/production
-    // path reads (`Matcher.defaultThreshold`) is untouched at 0.40, and the two are deliberately DIFFERENT
-    // numbers with the dev seed STRICTER (higher). If they ever coincide again, either the stopgap was
-    // silently reverted or the production constant was moved — both are changes that must be deliberate.
-    func test_devStopgapDivergesFromReleaseConstantWhichStays040() {
-        XCTAssertEqual(Matcher.defaultThreshold, 0.40, accuracy: 1e-9,
-                       "the release/production match constant must stay the calibrated 0.40")
-        XCTAssertGreaterThan(AppSettings.matchThresholdDevDefault, Matcher.defaultThreshold,
-                             "the dev stopgap must be STRICTER (higher) than the shipped 0.40 constant — fail-closed")
+    // AF87: the recognition operating point is a SINGLE number, 0.47 — the measured genuine-match floor
+    // Carl chose as the one cut-off stills AND video both read. This is the tripwire AF87 was meant to
+    // trip: if it ever moves, that must be a deliberate decision (bench-calibrated), not a silent drift.
+    func test_canonicalOperatingPointIs047() {
+        XCTAssertEqual(Matcher.defaultThreshold, 0.47, accuracy: 1e-9,
+                       "the single recognition operating point must be 0.47 (AF87)")
+        // The dev seed IS the constant now — no separate, higher stopgap. One number.
+        XCTAssertEqual(AppSettings.matchThresholdDevSeed, Matcher.defaultThreshold, accuracy: 1e-9,
+                       "the dev slider seed must be the SAME constant — there is no second home for the number")
     }
 
     func test_matchThresholdOverridePersistsAndStaticReaderMatches() {
@@ -195,11 +196,11 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: d), 0.55, accuracy: 1e-9)
     }
 
-    // AI3: the construction-time static reader also falls back to the 0.50 dev stopgap when unset (the
-    // pipeline built before an AppSettings instance exists must run at the same stricter dev seed).
-    func test_storedEffectiveMatchThresholdDefaultsToDevStopgapWhenUnset() {
+    // AF87: the construction-time static reader falls back to the SAME canonical operating point when unset
+    // (the pipeline built before an AppSettings instance exists must run at the one cut-off, not 0.0).
+    func test_storedEffectiveMatchThresholdDefaultsToOperatingPointWhenUnset() {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: suite()),
-                       AppSettings.matchThresholdDevDefault, accuracy: 1e-9)
+                       Matcher.defaultThreshold, accuracy: 1e-9)
     }
 
     // The dev-only tiled-detector floor override (#130 / closing #51) seeds from the calibrated 0.06
@@ -407,12 +408,20 @@ final class AppSettingsTests: XCTestCase {
 
     /// A real stored ZERO is not absence and must round-trip — the flip side of the trap above. Dim, gloss and
     /// shadow all have 0 as a legitimate, reachable slider position.
+    ///
+    /// GLOSS IS THE VEHICLE BECAUSE ITS DEFAULT IS NON-ZERO (0.22). Glaze dim used to carry this test and no
+    /// longer can: `GlazeTuning.defaultDim` is itself 0 as of build 1907, so a dim that reads 0 proves nothing —
+    /// an absent key would read 0 too and the assertion would hold even with the seeding logic broken. The dim
+    /// assertions stay as a plain regression guard; gloss is what makes this test able to fail.
     func test_feelValueOfZeroRoundTripsRatherThanRereadingAsDefault() {
         defer { restoreFeelDefaults() }
         let d = suite()
         let a = AppSettings(defaults: d)
+        a.spineHandleGloss = 0
         a.glazeDim = 0
         let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.spineHandleGloss, 0)
+        XCTAssertEqual(SpineHandleTuning.shared.gloss, 0)
         XCTAssertEqual(b.glazeDim, 0)
         XCTAssertEqual(GlazeTuning.shared.dim, 0)
     }

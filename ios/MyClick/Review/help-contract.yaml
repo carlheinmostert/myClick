@@ -97,6 +97,23 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       tests:
       - ios/MyClickTests/LightTable/LightTableFrameTests.swift
+  - id: lens-decision-ledger-off-by-default
+    statement: The lens decision ledger — the on-disk record naming each recognised person and whether they were
+      kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is
+      written to disk at all; with it on the file is encrypted at rest and excluded from backup like every other
+      item on the table, and a write it cannot protect goes silent rather than landing unprotected.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/LensDecisionLedger.swift
+      - ios/MyClick/Review/AppSettings.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
   honest_limits:
   - Publishing cannot retract copies already delivered to another person's Photos.
   failures: []

@@ -28,6 +28,12 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     private func makeCache() throws -> StreamDisplayCacheStore {
         try StreamDisplayCacheStore(directory: dir, keyProvider: cacheKey)
     }
+    /// PROTOCOL.md §8.22 — the durable user-state store (love / hide / dwell). Its OWN directory + key, distinct
+    /// from the display cache, so love/hide/dwell survive a display-cache drop. Every VM here now takes one so
+    /// its heart / eye / heatmap read + write the §8.22 sidecars (the display cache no longer holds user state).
+    private func makeUserState() throws -> StreamUserStateStore {
+        try StreamUserStateStore(directory: dir.appendingPathComponent("userstate"), keyProvider: cacheKey)
+    }
     private func bytes(_ seed: UInt8) -> Data { Data(repeating: seed, count: 64) }
     private func entry(_ id: BlobID, click: ClickID, at: Date) -> StreamEntry {
         StreamEntry(id: id, clickID: click, side: .inbound, uploadedAt: at,
@@ -61,14 +67,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: a, displayJPEG: bytes(0xA1), expiresAt: Date().addingTimeInterval(3600), version: 0)
         try cache.store(blobID: b, displayJPEG: bytes(0xB1), expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.addViewTime(a, delta: 9)
-        try cache.addViewTime(b, delta: 3)
+        try userState.addViewTime(a, delta: 9)
+        try userState.addViewTime(b, delta: 3)
 
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()),
                                               entry(b, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()   // reload() calls refreshViewTimes()
 
         XCTAssertEqual(vm.viewTimes[a], 9)
@@ -80,14 +87,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let id = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: id, displayJPEG: bytes(0xC1), expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.addViewTime(id, delta: 6)
+        try userState.addViewTime(id, delta: 6)
         // An OUTBOUND blob so retract is permitted.
         let outbound = StreamEntry(id: id, clickID: click, side: .outbound, uploadedAt: Date(),
                                    expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
         AppSettings.storeStreamSide(.outbound)
         let api = CountingFakeRelay(entries: [outbound])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertEqual(vm.viewTimes[id], 6)
         vm.retract(id)
@@ -102,12 +110,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: a, displayJPEG: bytes(0x21), expiresAt: Date().addingTimeInterval(3600), version: 0)
         try cache.store(blobID: b, displayJPEG: bytes(0x22), expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.addViewTime(a, delta: 12.36)   // rounds to 12.4
+        try userState.addViewTime(a, delta: 12.36)   // rounds to 12.4
         // b stays at 0.
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertEqual(vm.viewTimeLabel(a), "12.4s", "one decimal + s suffix, rounded")
         XCTAssertEqual(vm.viewTimeLabel(b), "0.0s", "a never-viewed photo reads 0.0s")
@@ -120,12 +129,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: a, displayJPEG: bytes(0x31), expiresAt: Date().addingTimeInterval(3600), version: 0)
         try cache.store(blobID: b, displayJPEG: bytes(0x32), expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.addViewTime(a, delta: 9)
-        try cache.addViewTime(b, delta: 4)
+        try userState.addViewTime(a, delta: 9)
+        try userState.addViewTime(b, delta: 4)
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertEqual(vm.viewTimePeak, 9, "precondition: the heatmap has attention before reset")
 
@@ -138,7 +148,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         // Disk is zeroed too (not just the in-memory projection): a fresh refresh stays at 0.
         vm.refreshViewTimes()
         XCTAssertEqual(vm.viewTimeSeconds(a), 0, "disk ViewTime is zeroed — a refresh does not resurrect it")
-        XCTAssertEqual(cache.viewTime(a), 0, "the on-disk sidecar is zeroed in place (not shredded)")
+        XCTAssertEqual(userState.viewTime(a), 0, "the on-disk sidecar is zeroed in place (not shredded)")
     }
 
     // MARK: Heart Slice A — toggle/persist + the heart FILTER showing only effectively-hearted
@@ -147,9 +157,10 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let id = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: id, displayJPEG: bytes(0x71), expiresAt: Date().addingTimeInterval(3600), version: 0)
         let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertNil(vm.favourite(id), "no explicit choice yet")
         XCTAssertFalse(vm.effectiveHearted(id), "0 ViewTime + no choice ⇒ not hearted")
@@ -157,7 +168,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         vm.toggleFavourite(id)
         XCTAssertEqual(vm.favourite(id), true, "a tap on a non-hearted photo hearts it")
         XCTAssertTrue(vm.effectiveHearted(id))
-        XCTAssertEqual(cache.favourite(id), true, "the heart is persisted to the encrypted sidecar")
+        XCTAssertEqual(userState.favourite(id), true, "the heart is persisted to the encrypted sidecar")
 
         vm.toggleFavourite(id)
         XCTAssertNil(vm.favourite(id), "a second tap clears the explicit heart back to auto")
@@ -170,10 +181,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let id = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: id, displayJPEG: bytes(0x72), expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.addViewTime(id, delta: StreamSettings.keepThresholdSeconds + 5)   // auto-full
+        try userState.addViewTime(id, delta: StreamSettings.keepThresholdSeconds + 5)   // auto-full
         let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertNil(vm.favourite(id), "no explicit choice")
         XCTAssertTrue(vm.effectiveHearted(id), "auto-full ⇒ effectively hearted")
@@ -181,7 +193,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         vm.toggleFavourite(id)
         XCTAssertNil(vm.favourite(id), "tapping an auto-full photo leaves no explicit choice")
         XCTAssertEqual(vm.viewTimeSeconds(id), 0, "clearing a filled heart restarts ViewTime accumulation")
-        XCTAssertEqual(cache.viewTime(id), 0, "the persisted ViewTime is zeroed in the sidecar")
+        XCTAssertEqual(userState.viewTime(id), 0, "the persisted ViewTime is zeroed in the sidecar")
         XCTAssertFalse(vm.effectiveHearted(id), "with ViewTime reset and no explicit choice, the heart is empty")
     }
 
@@ -189,36 +201,38 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let id = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: id, displayJPEG: bytes(0x76), expiresAt: Date().addingTimeInterval(3600), version: 0)
         let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         vm.lovePhoto(id)
         XCTAssertTrue(vm.effectiveHearted(id), "a triage Love verdict hearts the photo")
-        XCTAssertEqual(cache.favourite(id), true, "Love persists through the same sidecar field as a heart tap")
+        XCTAssertEqual(userState.favourite(id), true, "Love persists through the same sidecar field as a heart tap")
 
         vm.lovePhoto(id)
         XCTAssertTrue(vm.effectiveHearted(id), "a second Love verdict is idempotent — it does not toggle off")
-        XCTAssertEqual(cache.favourite(id), true)
+        XCTAssertEqual(userState.favourite(id), true)
     }
 
     func test_heartFillFraction_clampsOverTheKeepThreshold() async throws {
         let click = UUID()
         let none = UUID(), half = UUID(), brim = UUID(), over = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [none, half, brim, over] {
             try cache.store(blobID: id, displayJPEG: bytes(0x75), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
         let keep = StreamSettings.keepThresholdSeconds
-        try cache.addViewTime(half, delta: keep / 2)
-        try cache.addViewTime(brim, delta: keep)
-        try cache.addViewTime(over, delta: keep * 3)   // clamps to 1
+        try userState.addViewTime(half, delta: keep / 2)
+        try userState.addViewTime(brim, delta: keep)
+        try userState.addViewTime(over, delta: keep * 3)   // clamps to 1
         let api = CountingFakeRelay(entries: [entry(none, click: click, at: Date()),
                                               entry(half, click: click, at: Date()),
                                               entry(brim, click: click, at: Date()),
                                               entry(over, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertEqual(vm.heartFillFraction(none), 0, accuracy: 1e-9, "0 ViewTime ⇒ empty")
         XCTAssertEqual(vm.heartFillFraction(half), 0.5, accuracy: 1e-9, "half the threshold ⇒ half-full")
@@ -230,11 +244,12 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let manual = UUID(), autoFull = UUID(), plain = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [manual, autoFull, plain] {
             try cache.store(blobID: id, displayJPEG: bytes(0x73), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
-        try cache.setFavourite(manual, true)                                  // manual heart
-        try cache.addViewTime(autoFull, delta: StreamSettings.keepThresholdSeconds + 1)   // auto-full
+        try userState.setFavourite(manual, true)                                  // manual heart
+        try userState.addViewTime(autoFull, delta: StreamSettings.keepThresholdSeconds + 1)   // auto-full
         // `plain` stays unviewed + no choice ⇒ not hearted.
         let now = Date()
         let api = CountingFakeRelay(entries: [
@@ -242,7 +257,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
             entry(autoFull, click: click, at: now.addingTimeInterval(-1)),
             entry(plain, click: click, at: now.addingTimeInterval(-2))
         ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         // Filter OFF ⇒ all three visible.
@@ -260,12 +275,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [a, b] {
             try cache.store(blobID: id, displayJPEG: bytes(0x74), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
         // Nothing hearted, nothing auto-full.
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         vm.heartFilterOn = true
         XCTAssertTrue(vm.visible.isEmpty, "no hearts ⇒ the filtered feed is empty")
@@ -276,13 +292,14 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let heartedHidden = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: heartedHidden, displayJPEG: bytes(0x75),
                         expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.setFavourite(heartedHidden, true)
-        try cache.setHiddenFromStream(heartedHidden, true)
+        try userState.setFavourite(heartedHidden, true)
+        try userState.setHiddenFromStream(heartedHidden, true)
 
         let api = CountingFakeRelay(entries: [entry(heartedHidden, click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         vm.heartFilterOn = true
         XCTAssertFalse(vm.showHiddenPhotos)
@@ -292,26 +309,52 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                       "only hidden hearts with showHidden off ⇒ honest empty state, not a blank grid")
     }
 
-    func test_lovePhoto_withoutSidecar_failsLoud() async throws {
+    // RE-AIMED (AF64 / PROTOCOL.md §8.22): these two used to pin the banner that WAS the bug — a love/hide on a
+    // photo with no display sidecar (a video, a Live, a not-yet-warmed still) threw `sidecarNotCached` and
+    // flashed "Couldn't save …". The §8.22 user-state store MINTS on demand, keyed by the publication rather
+    // than the display copy, so the mark now PERSISTS with no banner. (The forbidden reading — gating on a
+    // "cached" precondition and flashing when it fires — is gone; there is no `requireCached`.)
+    func test_lovePhoto_withoutDisplaySidecar_persistsToUserState() async throws {
         let uncached = UUID()
-        let cache = try makeCache()
-        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore(), displayCache: cache)
+        let userState = try makeUserState()
+        // No display cache and no cache.store — the photo is NOT display-cached, exactly the old failure case.
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore(), userState: userState)
 
         vm.lovePhoto(uncached)
 
-        XCTAssertFalse(vm.effectiveHearted(uncached))
-        XCTAssertEqual(vm.status, "Couldn't save the heart")
+        XCTAssertTrue(vm.effectiveHearted(uncached), "love persists even with no display copy")
+        XCTAssertEqual(userState.favourite(uncached), true, "the love landed in the §8.22 sidecar")
+        XCTAssertNil(vm.status, "no banner — the write succeeded (the bug is fixed)")
     }
 
-    func test_hidePhoto_withoutSidecar_failsLoud() async throws {
+    /// PROTOCOL.md §8.22 / AF64 — the INERT-AFFORDANCE reading. When the durable user-state store cannot open
+    /// (userState == nil), the model reports the controls unavailable so the UI (`StreamPhotoStateCorner`)
+    /// renders the heart / eye visibly dead and NON-accepting of taps. The model refuses a love/hide it cannot
+    /// persist (no crash, no banner) — the forbidden reading is a TAPPABLE control that silently does nothing;
+    /// here the control does not accept the tap at all, and auto-love from dwell is off (no sampler is built).
+    func test_deadUserStateStore_yieldsInertControls_notSilentNoOp() async throws {
+        let id = UUID()
+        // No userState store at all — the failure mode the inert affordance exists for.
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        XCTAssertFalse(vm.userStateAvailable, "a dead store reports controls unavailable ⇒ the UI renders them inert")
+        // A love/hide the UI should never have offered is refused, not silently pretended-successful.
+        vm.toggleFavourite(id)
+        vm.hidePhoto(id)
+        XCTAssertFalse(vm.effectiveHearted(id), "no love was recorded against a dead store")
+        XCTAssertFalse(vm.isPhotoHidden(id), "no hide was recorded against a dead store")
+        XCTAssertNil(vm.status, "no banner — the control is inert, the tap was never accepted")
+    }
+
+    func test_hidePhoto_withoutDisplaySidecar_persistsToUserState() async throws {
         let uncached = UUID()
-        let cache = try makeCache()
-        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore(), displayCache: cache)
+        let userState = try makeUserState()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore(), userState: userState)
 
         vm.hidePhoto(uncached)
 
-        XCTAssertFalse(vm.isPhotoHidden(uncached))
-        XCTAssertEqual(vm.status, "Couldn't save hide")
+        XCTAssertTrue(vm.isPhotoHidden(uncached), "hide persists even with no display copy")
+        XCTAssertTrue(userState.hiddenFromStream(uncached), "the hide landed in the §8.22 sidecar")
+        XCTAssertNil(vm.status, "no banner — the write succeeded (the bug is fixed)")
     }
 
     // MARK: AF5 — Unseen filter: sticky membership + new arrivals surface
@@ -323,13 +366,14 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [a, b] {
             try cache.store(blobID: id, displayJPEG: bytes(0xC1), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
         let now = Date()
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: now),
                                               entry(b, click: click, at: now.addingTimeInterval(-1))])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         vm.unseenFilterOn = true   // ENTRY ⇒ didSet captures the sticky set
@@ -337,7 +381,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(Set(vm.visible.map { $0.id }), [a, b])
 
         // SEE `a` — accrue ViewTime, then refresh the published map (as the ~1 Hz sampler would).
-        try cache.addViewTime(a, delta: 5)
+        try userState.addViewTime(a, delta: 5)
         vm.refreshViewTimes()
         XCTAssertFalse(vm.isUnseen(a), "a is now seen (ViewTime > 0)")
         XCTAssertEqual(Set(vm.visible.map { $0.id }), [a, b],
@@ -362,14 +406,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let pinned = UUID(), fresh = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [pinned, fresh] {
             try cache.store(blobID: id, displayJPEG: bytes(0xC2), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
-        try cache.setFavourite(fresh, true)   // hearted ⇒ NOT unseen at capture time
+        try userState.setFavourite(fresh, true)   // hearted ⇒ NOT unseen at capture time
         let now = Date()
         let api = CountingFakeRelay(entries: [entry(pinned, click: click, at: now),
                                               entry(fresh, click: click, at: now.addingTimeInterval(-1))])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         vm.unseenFilterOn = true
@@ -391,14 +436,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let seen = UUID(), unseen = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [seen, unseen] {
             try cache.store(blobID: id, displayJPEG: bytes(0xC3), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
-        try cache.addViewTime(seen, delta: 4)   // already seen
+        try userState.addViewTime(seen, delta: 4)   // already seen
         let now = Date()
         let api = CountingFakeRelay(entries: [entry(seen, click: click, at: now),
                                               entry(unseen, click: click, at: now.addingTimeInterval(-1))])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         XCTAssertTrue(vm.unseenFilterOn, "the persisted filter is on")
@@ -416,12 +462,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let mine = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: mine, displayJPEG: bytes(0xC4), expiresAt: Date().addingTimeInterval(3600), version: 0)
         let outbound = StreamEntry(id: mine, clickID: click, side: .outbound, uploadedAt: Date(),
                                    expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
         AppSettings.storeStreamSide(.outbound)
         let api = CountingFakeRelay(entries: [outbound])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         // Freshly published, 0 ViewTime ⇒ unseen for the FILTER; never for the BADGE.
@@ -454,9 +501,10 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: a, displayJPEG: bytes(0xC7), expiresAt: Date().addingTimeInterval(3600), version: 0)
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date())])   // inbound (setUp side = .inbound)
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertTrue(vm.isUnseen(a), "a fresh inbound photo is unseen")
         XCTAssertEqual(vm.inboundUnseenCount, 1, "and it contributes to the inbound badge")
@@ -477,14 +525,15 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: a, displayJPEG: bytes(0xC6), expiresAt: Date().addingTimeInterval(3600), version: 0)
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date())])   // inbound (setUp side = .inbound)
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertTrue(vm.isUnseen(a), "a fresh inbound photo is unseen")
         XCTAssertEqual(vm.inboundUnseenCount, 1, "a fresh inbound unseen photo contributes to the badge")
 
-        try cache.addViewTime(a, delta: 4)
+        try userState.addViewTime(a, delta: 4)
         vm.refreshViewTimes()
         XCTAssertEqual(vm.inboundUnseenCount, 0, "a dwelt-on inbound photo no longer badges")
     }
@@ -499,10 +548,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let pinned = UUID(), arrival = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         try cache.store(blobID: pinned, displayJPEG: bytes(0xC5), expiresAt: Date().addingTimeInterval(3600), version: 0)
         let now = Date()
         let api = CountingFakeRelay(entries: [entry(pinned, click: click, at: now)])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         vm.unseenFilterOn = true   // ENTRY captures the sticky set over the loaded feed
@@ -510,7 +560,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(Set(vm.visible.map { $0.id }), [pinned])
 
         // SEE `pinned` — accrue ViewTime so it is no longer unseen; the sticky set must keep it visible.
-        try cache.addViewTime(pinned, delta: 6)
+        try userState.addViewTime(pinned, delta: 6)
         vm.refreshViewTimes()
         XCTAssertFalse(vm.isUnseen(pinned), "pinned is now seen (ViewTime > 0)")
 
@@ -524,8 +574,222 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                       "AF5: a new inbound unseen arrival surfaces under the active Unseen filter immediately")
         XCTAssertTrue(ids.contains(pinned),
                       "STICKY preserved: the just-seen photo stays put across the arrival — it did not vanish")
-        XCTAssertEqual(vm.unseenStickySet, [pinned],
-                       "an automatic reload does NOT re-capture the sticky set (only entry / pull-to-refresh does)")
+        XCTAssertEqual(vm.unseenStickySet, [pinned, arrival],
+                       "AF95: an automatic reload does NOT re-CAPTURE (replace) the sticky set — the now-seen pinned is "
+                       + "kept, never dropped — but it does GROW it by unioning the currently-unseen arrival in, so the "
+                       + "arrival stays put once it is later seen (only entry / pull-to-refresh fully replaces)")
+    }
+
+    // MARK: AF95 — grow (union) the sticky set at reload so a photo published AFTER entry sticks
+
+    func test_unseenFilter_arrivalAfterEntry_becomesSeen_staysVisibleUntilRefresh() async throws {
+        // AF95 THE BUG: with the Unseen filter on, a photo that ARRIVES after filter entry appears (isUnseen arm),
+        // then the ~1 Hz ViewTime sampler marks it seen the instant it renders — and it self-filtered and VANISHED,
+        // because it was in the isUnseen arm only and never in the frozen sticky snapshot. The grow step unions the
+        // currently-unseen arrival into the sticky set at reload, so once it is seen the STICKY arm keeps it visible
+        // until an explicit pull-to-refresh.
+        let click = UUID()
+        let pinned = UUID(), arrival = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [pinned, arrival] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(pinned, click: click, at: now)])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        vm.unseenFilterOn = true   // ENTRY captures the sticky set over the loaded feed
+        XCTAssertEqual(vm.unseenStickySet, [pinned], "entry captures the currently-unseen feed")
+
+        // A photo published/arriving AFTER entry lands via reload; the grow step unions it into the sticky set.
+        api.simulateArrival(entry(arrival, click: click, at: now.addingTimeInterval(1)))
+        await vm.reload()
+        XCTAssertTrue(vm.isUnseen(arrival), "the fresh arrival is unseen on arrival")
+        XCTAssertEqual(vm.unseenStickySet, [pinned, arrival],
+                       "AF95 grow: the currently-unseen arrival is unioned into the sticky set at reload")
+
+        // The sampler marks the arrival SEEN the instant it renders (accrue ViewTime + republish `viewTimes`).
+        try userState.addViewTime(arrival, delta: 5)
+        vm.refreshViewTimes()
+        XCTAssertFalse(vm.isUnseen(arrival), "the arrival is now seen (ViewTime > 0)")
+        XCTAssertTrue(vm.visible.contains { $0.id == arrival },
+                      "AF95 FIX: a just-seen arrival STAYS put via the sticky arm — it does NOT vanish under your finger")
+
+        // Only a deliberate pull-to-refresh re-baselines: the now-seen arrival then drops.
+        await vm.refresh()
+        XCTAssertEqual(vm.unseenStickySet, [pinned], "refresh fully REPLACES — the seen arrival drops, still-unseen pinned stays")
+        XCTAssertFalse(vm.visible.contains { $0.id == arrival }, "the worked-through arrival clears on the explicit refresh")
+    }
+
+    func test_unseenFilter_grow_ownOutboundPublish_doesNotBumpInboundBadge() async throws {
+        // AF95 BADGE TRAP: growing the sticky set must NOT touch the app-icon badge. The badge is `inboundUnseenCount`
+        // / `isInboundUnseen`, `.inbound`-gated and independent of `unseenStickySet`. An OWN (outbound) publish is
+        // unseen for the FILTER (AF17) and gets grown into the sticky set, but must never bump the inbound badge.
+        let click = UUID()
+        let mine = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        try cache.store(blobID: mine, displayJPEG: bytes(0xF2), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let outbound = StreamEntry(id: mine, clickID: click, side: .outbound, uploadedAt: Date(),
+                                   expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
+        AppSettings.storeStreamSide(.outbound)
+        let api = CountingFakeRelay(entries: [outbound])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        vm.unseenFilterOn = true
+        await vm.reload()   // drive the grow step over the own-outbound feed
+        XCTAssertEqual(vm.unseenStickySet, [mine], "AF95 grow admits the own-outbound unseen publish to the sticky set")
+        XCTAssertTrue(vm.visible.contains { $0.id == mine }, "AF17: the own publish still APPEARS under the filter")
+        XCTAssertEqual(vm.inboundUnseenCount, 0,
+                       "AF95 badge trap: growing the sticky set with an own (outbound) publish never bumps the inbound badge")
+    }
+
+    func test_unseenFilter_workedThroughPhoto_notReadmittedByGrow_clearsOnRefresh() async throws {
+        // AF95 CONTRACT unregressed: a photo worked through (dwelt on ⇒ seen) must never be RE-ADMITTED by the grow
+        // step (grow only unions CURRENTLY-unseen ids) and must clear on the next pull-to-refresh (only `refresh`
+        // replaces the baseline). It stays visible via the sticky arm until then (grow never removes), then drops.
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [a, b] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xF3), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: now),
+                                              entry(b, click: click, at: now.addingTimeInterval(-1))])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [a, b], "entry captures both unseen")
+
+        // Work through `a` (dwell ⇒ seen), then a reload drives the grow step.
+        try userState.addViewTime(a, delta: 7)
+        vm.refreshViewTimes()
+        await vm.reload()
+        XCTAssertFalse(vm.isUnseen(a), "a is seen (worked through)")
+        XCTAssertEqual(vm.unseenStickySet, [a, b],
+                       "grow never REMOVES a — it stays sticky until refresh — and does not double-add (only b is currently unseen)")
+        XCTAssertTrue(vm.visible.contains { $0.id == a }, "the seen photo stays put until the explicit refresh")
+
+        // Pull-to-refresh re-baselines: the worked-through `a` clears, still-unseen `b` remains.
+        await vm.refresh()
+        XCTAssertEqual(vm.unseenStickySet, [b], "refresh recomputes — the worked-through photo drops")
+        XCTAssertFalse(vm.visible.contains { $0.id == a }, "AF95: a worked-through photo is not re-admitted; it clears on refresh")
+    }
+
+    // MARK: AF95b — an arrival that turns SEEN *during* the reload that delivered it
+
+    func test_unseenFilter_ownPublishSeenMidReload_staysVisible_untilRefresh() async throws {
+        // AF95b — CARL'S DEVICE SEQUENCE (build 1919), the one AF95's reload-tail grow did NOT fix: switch the
+        // Stream filter to Unseen FIRST, publish a photo, return to the Stream. The photo "flashed up and
+        // disappeared".
+        //
+        // THE MECHANISM: `reload()` replaces `entries` UP FRONT (the grid paints the arrival immediately — the
+        // "flash") and only unions the currently-unseen ids into the sticky set at its TAIL, several awaits later
+        // (an entitlement probe + two reconcile listings + a cache reconcile). The ~1 Hz ViewTime sampler runs on
+        // its own timer throughout: it accrues to the freshly-painted cell and flips it SEEN inside that window.
+        // By the time the tail grow runs, the arrival is no longer *currently unseen*, so grow — which unions only
+        // currently-unseen ids — skips the very photo it exists to protect. It then satisfies neither arm of
+        // `displayFiltered`'s union (not currently unseen, not in the sticky set) and VANISHES.
+        //
+        // The mid-reload sampler tick is driven here by the relay's `onListAllStreams` hook at the reconcile
+        // listing — which is genuinely after `entries = raw` and before the tail grow.
+        let click = UUID()
+        let existing = UUID(), mine = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [existing, mine] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xE1), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        AppSettings.storeStreamSide(.both)   // Carl's merged feed: his own publishes AND the inbox
+        defer { AppSettings.storeStreamSide(.inbound) }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(existing, click: click, at: now)])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        // 1. FILTER FIRST — switched on over the loaded feed, so the sticky set really is captured (non-nil).
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [existing], "the filter was entered on a loaded feed ⇒ a real snapshot exists")
+
+        // 2. PUBLISH — an own OUTBOUND photo lands in the relay's feed while the user is off in the camera.
+        api.simulateArrival(StreamEntry(id: mine, clickID: click, side: .outbound, uploadedAt: now.addingTimeInterval(1),
+                                        expiresAt: now.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0))
+
+        // 3. RETURN TO THE STREAM — the view's `.task` re-runs `loadIfNeeded()` ⇒ `reload()`. The arrival paints,
+        //    and the sampler accrues to it MID-reload (the hook fires on the post-assignment reconcile listing).
+        let badgeBefore = vm.inboundUnseenCount
+        var tickedOnce = false
+        api.onListAllStreams = { [weak vm] _ in
+            // Fire at the first listing that happens once the arrival is ALREADY in `entries` — i.e. the
+            // reconcile listing of this same `reload()`, after the grid painted it ("flashed up") and before the
+            // tail grow runs. Gating on the arrival's presence rather than a call index keeps the ordering
+            // honest no matter how many listings the surrounding code makes.
+            guard !tickedOnce, let vm, vm.entries.contains(where: { $0.id == mine }) else { return }
+            tickedOnce = true
+            try? userState.addViewTime(mine, delta: 1.2)   // the ~1 Hz sampler tick on the freshly-painted cell
+            vm.refreshViewTimes()
+        }
+        await vm.loadIfNeeded()
+        XCTAssertTrue(tickedOnce, "the mid-reload sampler tick really fired AFTER the arrival painted, inside `reload()`")
+        XCTAssertFalse(vm.isUnseen(mine), "the arrival turned SEEN inside the reload window (ViewTime > 0)")
+
+        // 4. THE CONTRACT: it must STILL be there. A photo does not vanish under your finger the instant it paints.
+        XCTAssertTrue(vm.unseenStickySet?.contains(mine) ?? false,
+                      "AF95b: an arrival is admitted to the sticky set when it ENTERS `entries`, not conditionally on "
+                      + "still being unseen several awaits later at the reload tail")
+        XCTAssertTrue(vm.visible.contains { $0.id == mine },
+                      "AF95b THE BUG: the just-published photo flashed up and disappeared — it must stay visible")
+
+        // The badge trap stays shut: an own outbound publish never badges you, sticky or not. Only the inbound
+        // `existing` contributes, exactly as it did before the publish.
+        XCTAssertEqual(vm.inboundUnseenCount, badgeBefore,
+                       "AF95b badge trap: admitting an own (outbound) publish to the sticky set never bumps the "
+                       + "inbound badge — the count is unchanged by the publish")
+        XCTAssertEqual(vm.inboundUnseenCount, 1, "only the inbound `existing` badges; `mine` is outbound")
+
+        // Only a deliberate pull-to-refresh re-baselines: the now-seen publish then drops.
+        await vm.refresh()
+        XCTAssertFalse(vm.visible.contains { $0.id == mine }, "the worked-through publish clears on the explicit refresh")
+    }
+
+    func test_unseenFilter_directionChange_doesNotResurrectSeenPhotosOfTheOtherSide() async throws {
+        // AF95b GUARD-RAIL: admitting arrivals by "is this id new to the feed?" must not mistake a DIRECTION change
+        // for a batch of arrivals. Switching In -> Out swaps `entries` wholesale for a different side's photos;
+        // admitting those would resurface already-SEEN photos under the Unseen filter. A deliberate direction
+        // change re-baselines the arrival ledger instead — the same doctrine as filter re-entry / pull-to-refresh.
+        let click = UUID()
+        let inboundUnseen = UUID(), oldOutboundSeen = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [inboundUnseen, oldOutboundSeen] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xE2), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try userState.addViewTime(oldOutboundSeen, delta: 30)   // long worked through, on the OTHER side
+        let now = Date()
+        let api = CountingFakeRelay(entries: [
+            entry(inboundUnseen, click: click, at: now),
+            StreamEntry(id: oldOutboundSeen, clickID: click, side: .outbound, uploadedAt: now.addingTimeInterval(-500),
+                        expiresAt: now.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)])
+        defer { AppSettings.storeStreamSide(.inbound) }
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()   // setUp side = .inbound
+
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [inboundUnseen], "the baseline is the inbound feed the user is working")
+
+        vm.side = .outbound   // a deliberate direction change (its didSet also spawns its own reload)
+        await vm.reload()
+        XCTAssertTrue(vm.entries.contains { $0.id == oldOutboundSeen }, "the outbound feed is now loaded")
+        XCTAssertFalse(vm.isUnseen(oldOutboundSeen), "it was worked through long ago")
+        XCTAssertFalse(vm.visible.contains { $0.id == oldOutboundSeen },
+                       "AF95b: a direction change RE-BASELINES — the other side's already-seen photos are not "
+                       + "arrivals and must not resurface under the Unseen filter")
     }
 
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
@@ -534,15 +798,16 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [a, b] {
             try cache.store(blobID: id, displayJPEG: bytes(0xD1), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
-        try cache.addViewTime(a, delta: 10)
-        try cache.addViewTime(b, delta: 2)
+        try userState.addViewTime(a, delta: 10)
+        try userState.addViewTime(b, delta: 2)
         let now = Date()
         let api = CountingFakeRelay(entries: [entry(a, click: click, at: now),
                                               entry(b, click: click, at: now.addingTimeInterval(-5))])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         vm.setZoom(.feed)
 
@@ -565,13 +830,14 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let hot = UUID(), cold = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         let dwell = StreamSettings.keepThresholdSeconds / 2.5     // genuinely sub-threshold at any threshold value
         XCTAssertLessThan(dwell, StreamSettings.keepThresholdSeconds,
                           "precondition: hot's dwell is below the keep threshold, so it is not love-capped here")
         for id in [hot, cold] {
             try cache.store(blobID: id, displayJPEG: bytes(0xE1), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
-        try cache.addViewTime(hot, delta: dwell)
+        try userState.addViewTime(hot, delta: dwell)
         // cold stays at 0
         let base = Date(timeIntervalSince1970: 1_700_000_000)   // a fixed instant
         let api = CountingFakeRelay(entries: [
@@ -580,7 +846,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
             StreamEntry(id: cold, clickID: click, side: .inbound, uploadedAt: base.addingTimeInterval(60),
                         expiresAt: base.addingTimeInterval(90 * 24 * 3600), faceCount: 1, renderSeed: 1, version: 0)
         ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         let w = try zoom(vm, toItemsPerRow: 2)
 
@@ -603,18 +869,19 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let lovedZeroDwell = UUID(), plain = UUID(), someDwell = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [lovedZeroDwell, plain, someDwell] {
             try cache.store(blobID: id, displayJPEG: bytes(0xA7), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
-        try cache.setFavourite(lovedZeroDwell, true)   // explicit heart, but NO ViewTime accrued
-        try cache.addViewTime(someDwell, delta: 3)     // below the keep threshold ⇒ scales by raw dwell
+        try userState.setFavourite(lovedZeroDwell, true)   // explicit heart, but NO ViewTime accrued
+        try userState.addViewTime(someDwell, delta: 3)     // below the keep threshold ⇒ scales by raw dwell
         let now = Date()
         let api = CountingFakeRelay(entries: [
             entry(lovedZeroDwell, click: click, at: now),
             entry(plain, click: click, at: now.addingTimeInterval(-1)),
             entry(someDwell, click: click, at: now.addingTimeInterval(-2))
         ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         vm.setZoom(.feed)
 
@@ -640,10 +907,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let lovedZeroDwell = UUID(), cold = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [lovedZeroDwell, cold] {
             try cache.store(blobID: id, displayJPEG: bytes(0xB7), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
-        try cache.setFavourite(lovedZeroDwell, true)   // explicit heart, 0 dwell
+        try userState.setFavourite(lovedZeroDwell, true)   // explicit heart, 0 dwell
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         let api = CountingFakeRelay(entries: [
             StreamEntry(id: lovedZeroDwell, clickID: click, side: .inbound, uploadedAt: base,
@@ -651,7 +919,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
             StreamEntry(id: cold, clickID: click, side: .inbound, uploadedAt: base.addingTimeInterval(60),
                         expiresAt: base.addingTimeInterval(90 * 24 * 3600), faceCount: 1, renderSeed: 1, version: 0)
         ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         let w = try zoom(vm, toItemsPerRow: 2)
 
@@ -672,6 +940,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let ids = (0..<12).map { _ in UUID() }
         let cache = try makeCache()
+        let userState = try makeUserState()
         let base = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8))!
         for id in ids {
             try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: base.addingTimeInterval(90 * 24 * 3600), version: 0)
@@ -681,7 +950,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let api = CountingFakeRelay(entries: ids.enumerated().map { i, id in
             entry(id, click: click, at: base.addingTimeInterval(Double(i) * 20 + (i < 6 ? 0 : 6 * 3600.0)))
         })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         XCTAssertEqual(vm.visible.count, 12)
 
@@ -715,17 +984,18 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let a = UUID(), b = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in [a, b] {
             try cache.store(blobID: id, displayJPEG: bytes(0xC3), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
-        try cache.setFavourite(a, true)
-        try cache.setFavourite(b, true)
+        try userState.setFavourite(a, true)
+        try userState.setFavourite(b, true)
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         let api = CountingFakeRelay(entries: [
             entry(a, click: click, at: base),
             entry(b, click: click, at: base.addingTimeInterval(-20))
         ])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         let w = try zoom(vm, toItemsPerRow: 2)
 
@@ -754,15 +1024,16 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let click = UUID()
         let ids = (0..<3).map { _ in UUID() }
         let cache = try makeCache()
+        let userState = try makeUserState()
         for id in ids {
             try cache.store(blobID: id, displayJPEG: bytes(0xD9), expiresAt: Date().addingTimeInterval(90 * 24 * 3600), version: 0)
         }
-        try cache.setFavourite(ids[2], true)   // the lone photo on the partial last row is loved
+        try userState.setFavourite(ids[2], true)   // the lone photo on the partial last row is loved
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         let api = CountingFakeRelay(entries: ids.enumerated().map { i, id in
             entry(id, click: click, at: base.addingTimeInterval(-Double(i) * 20))
         })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         let w = try zoom(vm, toItemsPerRow: 2)
 
@@ -783,8 +1054,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     func test_zoomReadout_describesTheContinuousSizeByColumnCount_notADiscreteLevel() async throws {
         let click = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         // At the Feed floor the readout is the actual photos, never a level word.
         vm.setRung(0)
@@ -816,8 +1088,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     func test_zoomReadout_isTheRenderedRowCount_atEveryWholeColumnStop_atEveryWidth() async throws {
         let click = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         var stopsChecked = 0
@@ -854,8 +1127,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     func test_settleZoomNoSnap_leavesScaleExactlyWhereThePinchLeftIt() async throws {
         let click = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         // Park the continuous scale at a NON-INTEGER rung position (between rung 2 and 3) — the state a pinch
@@ -891,10 +1165,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                     1290, 1292, 1298, 1305, 1310, 1318, 1325, 1330, 1840]
         let ids = mins.map { _ in UUID() }
         let cache = try makeCache()
+        let userState = try makeUserState()
         let api = CountingFakeRelay(entries: zip(ids, mins).map {
             entry($0.0, click: click, at: now.addingTimeInterval(-Double($0.1) * 60))
         })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         let coarsest = BucketLadder.count - 1
@@ -928,10 +1203,11 @@ final class StreamViewModelViewTimeTests: XCTestCase {
                     1290, 1292, 1298, 1305, 1310, 1318, 1325, 1330, 1840]
         let ids = mins.map { _ in UUID() }
         let cache = try makeCache()
+        let userState = try makeUserState()
         let api = CountingFakeRelay(entries: zip(ids, mins).map {
             entry($0.0, click: click, at: now.addingTimeInterval(-Double($0.1) * 60))
         })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         var reference: [[String]]?   // the cluster membership at the first zoomed rung, to compare the rest to
@@ -957,12 +1233,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
     func test_setVisibleBlocks_splitsBucketShareAcrossMembers() async throws {
         let click = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         // A bucket of 4 + a lone feed photo; assert the model's split feeds the sampler per-photo correctly by
         // exercising the same accrual the sampler runs each tick.
         let lone = UUID()
         let bucket = (0..<4).map { _ in UUID() }
         let api = CountingFakeRelay(entries: ([lone] + bucket).map { entry($0, click: click, at: Date()) })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         vm.setVisibleBlocks([
             ViewTimeBlockShare(members: [lone], share: 0.4),
@@ -989,12 +1266,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         // sampler seam the peek test uses) and assert a zoomed bucket member ACTUALLY accrues.
         let click = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         let bucket = (0..<4).map { _ in UUID() }
         for id in bucket {
             try cache.store(blobID: id, displayJPEG: bytes(0x91), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
         let api = CountingFakeRelay(entries: bucket.map { entry($0, click: click, at: Date()) })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
 
         // ZOOM OUT to a non-Feed rung — the exact configuration the old `isFeedLevel` guard blocked.
@@ -1021,12 +1299,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         // select-ON zero was the exclusion (`guard !selectMode`), not a dead timer.
         let click = UUID()
         let cache = try makeCache()
+        let userState = try makeUserState()
         let bucket = (0..<3).map { _ in UUID() }
         for id in bucket {
             try cache.store(blobID: id, displayJPEG: bytes(0x92), expiresAt: Date().addingTimeInterval(3600), version: 0)
         }
         let api = CountingFakeRelay(entries: bucket.map { entry($0, click: click, at: Date()) })
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         vm.setRung(3)
         vm.setVisibleBlocks([ViewTimeBlockShare(members: bucket, share: 1.0, height: 200)])

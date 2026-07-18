@@ -50,13 +50,22 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     private let store: EncryptedPocketStore
-    private let engine: RecognitionEngine
     private let obscurer: ImageObscuring
     /// Fresh roster at render time (PROTOCOL §8.16). Empty ⇒ obscure-all (fail-closed). Invoked on the
     /// worker queue at the start of each `renderOne`. Default `{ [] }` keeps headless tests fail-closed.
     /// Late-bound via `setRosterProvider` when the owner needs to capture `self` (same pattern as
     /// `setOnRendered`). Guarded by `lock`.
     private var _rosterProvider: @Sendable () -> [EnrolledPerson]
+    /// The LIVE recognition operating point at render time (AF87 — the video safety seam). Read once at the
+    /// start of each `renderOne`, exactly as the roster is, and used to build the render engine's matcher —
+    /// so a capture render obscures/keeps at the SAME cut-off the still path uses (`effectiveMatchThreshold`
+    /// via `ViewfinderModel.currentThreshold()`), never a stale compile-time constant. Before AF87 the video
+    /// engine was built ONCE at `Matcher.defaultThreshold` and never re-sourced, so a dev override (or any
+    /// future change to the operating point) never reached video and a stranger's child could be KEPT in a
+    /// clip that the still path would have obscured. Default `{ Matcher.defaultThreshold }` keeps headless
+    /// tests and the stream re-mask path on the canonical constant. Late-bound via `setThresholdProvider`;
+    /// guarded by `lock`. This late binding is what makes the regression test's stills==video property hold.
+    private var _thresholdProvider: @Sendable () -> Double
     /// Fired on a background queue AFTER the store has the render. Late-bound via `setOnRendered`.
     private var _onRendered: (@Sendable (Rendered) -> Void)?
     /// Render failures must clear a visible correction transaction; otherwise the
@@ -110,15 +119,14 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     init(store: EncryptedPocketStore,
-         engine: RecognitionEngine = RecognitionEngine(
-             pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
          obscurer: ImageObscuring = SegmentationObscurer(),
          rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
+         thresholdProvider: @escaping @Sendable () -> Double = { Matcher.defaultThreshold },
          onRendered: (@Sendable (Rendered) -> Void)? = nil) {
         self.store = store
-        self.engine = engine
         self.obscurer = obscurer
         self._rosterProvider = rosterProvider
+        self._thresholdProvider = thresholdProvider
         self._onRendered = onRendered
     }
 
@@ -138,6 +146,24 @@ final class VideoRenderWorker: @unchecked Sendable {
     func setRosterProvider(_ provider: @escaping @Sendable () -> [EnrolledPerson]) {
         lock.lock(); _rosterProvider = provider; lock.unlock()
     }
+
+    /// Late-bind the live-threshold provider (AF87). The owner (`ViewfinderModel`) binds this to the SAME
+    /// `currentThreshold()` reader the still path re-sources on every camera open, so the video render engine
+    /// matches at the live operating point rather than the compile-time constant. Same late-bind pattern as
+    /// `setRosterProvider`; both are read together at the top of each `renderOne`.
+    func setThresholdProvider(_ provider: @escaping @Sendable () -> Double) {
+        lock.lock(); _thresholdProvider = provider; lock.unlock()
+    }
+
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// Test-only (R1): resolve the currently-bound threshold provider — the exact value the NEXT `renderOne`
+    /// would build its engine at. Lets a test drive the REAL production binding (`ViewfinderModel.bindVideoThreshold`)
+    /// and assert the worker tracks the live operating point, without instantiating the whole camera model.
+    func resolvedThresholdForTesting() -> Double {
+        lock.lock(); defer { lock.unlock() }
+        return _thresholdProvider()
+    }
+    #endif
 
     // MARK: - Scheduling
 
@@ -202,7 +228,17 @@ final class VideoRenderWorker: @unchecked Sendable {
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
-        lock.lock(); let roster = _rosterProvider(); let progress = _onProgress; lock.unlock()
+        lock.lock()
+        let roster = _rosterProvider()
+        let threshold = _thresholdProvider()
+        let progress = _onProgress
+        lock.unlock()
+        // Build the render engine at the LIVE operating point (AF87 video safety fix). Constructing the
+        // pipeline is cheap — the MobileFaceNet model is a lazily-loaded singleton, so this only sets the
+        // matcher's threshold value (no model reload) — the same reasoning the still path's `buildPipelines`
+        // relies on. This is the seam that keeps video's cut-off equal to the still path's; both resolve
+        // `effectiveMatchThreshold`, so a stranger the still path would obscure is never KEPT in a clip.
+        let engine = RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: threshold))
         // Bind the per-frame progress (fraction + current/total frame counts) to THIS id so the Light Table
         // tile's in-place bar and "Processing N / M frames" label track real work.
         let onFrameProgress: ((Double, Int, Int) -> Void)? = progress.map { handler in

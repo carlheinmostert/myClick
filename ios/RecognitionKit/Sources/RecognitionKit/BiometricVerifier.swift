@@ -31,7 +31,7 @@ public struct BiometricVerifier {
     /// **BENCH-GATED — this is a PLACEHOLDER, not a calibrated number.** The design spec parks the
     /// exact value in "the open five percent" as a bench-gated tuning question, and it is the one
     /// number in this file that must not be guessed into production. 0.55 is a TUNABLE FIRST GUESS
-    /// chosen to be deliberately STRICTER than the 0.40 recognition bar (`Matcher.defaultThreshold`)
+    /// chosen to be deliberately STRICTER than the 0.47 recognition bar (`Matcher.defaultThreshold`)
     /// and to sit well clear of the ~0.32 stranger band the bench measured (#104) — it matches the
     /// bar `DuplicateChildDetector` already uses for the sibling "is this the same person?"
     /// question, which is the closest calibrated precedent we have.
