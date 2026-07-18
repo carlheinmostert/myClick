@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xcrun devicectl list *)",
+      "Bash(xcrun devicectl device info *)",
+      "Bash(xcrun simctl list *)",
+      "Bash(shasum *)",
+      "Bash(plutil -p *)",
+      "Bash(textutil -convert txt -stdout *)",
+      "Bash(pbcopy)",
+      "Bash(git worktree list *)",
+      "Bash(git merge-base *)",
+      "Bash(git rev-list *)",
+      "Bash(git ls-tree *)",
+      "mcp__ios-simulator__get_booted_sim_id",
+      "mcp__ios-simulator__ui_describe_all",
+      "mcp__ios-simulator__ui_find_element",
+      "mcp__ios-simulator__ui_view",
+      "mcp__ios-simulator__screenshot",
+      "mcp__0763488b-d2f4-41a8-86c0-b88041303b03__list_tables",
+      "mcp__0763488b-d2f4-41a8-86c0-b88041303b03__list_migrations",
+      "mcp__0763488b-d2f4-41a8-86c0-b88041303b03__get_logs",
+      "mcp__0763488b-d2f4-41a8-86c0-b88041303b03__get_advisors",
+      "mcp__ccd_session__mark_chapter",
+      "mcp__visualize__read_me",
+      "mcp__visualize__show_widget"
+    ]
+  }
+}
