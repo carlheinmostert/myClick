@@ -1064,19 +1064,27 @@ struct RingNavShell: View {
 // LEFT/RIGHT SYMMETRY (founder-reported fix): a leading (left) handle and a trailing (right) handle are exact
 // MIRROR IMAGES — identical 45%-off reveal magnitude, identical 0.275·W content inset measured from the
 // VISIBLE edge, identical sizes. Every left/right-dependent value is expressed as a single magnitude times a
-// mirrored sign (`visibleEdgeX` / `inwardSign` below), so there is no path by which one edge can stick out
-// further than the other.
+// mirrored sign (`visibleEdgeX` / `inwardSign` on `PeanutTabFace`), so there is no path by which one edge can
+// stick out further than the other.
+//
+// SPLIT: `PeanutHandle` owns the INTERACTION (the tap/double-tap/vertical-drag gestures, the live `@GestureState`
+// translation, the resolved placement offset, accessibility). Everything DRAWN — the glass chrome, the tab
+// outline, the destination glyph, the count numeral, and all the mirror geometry named above — lives in the
+// memoised `PeanutTabFace` below the handle, so a drag tick cannot rebuild it. See that type for why.
 
 struct PeanutHandle: View {
-    enum Edge {
+    /// `Equatable` is declared explicitly (not just synthesised) because it is load-bearing: `PeanutTabFace`'s
+    /// memoisation compares it to decide whether the expensive chrome may skip its body.
+    enum Edge: Equatable {
         case leading, trailing
         /// Map to the reused `crossDragStrip`'s edge type (CameraStreamShell's `EdgeHandle.Edge`), so the ring's
         /// cross-drag direction-clamp matches the shipped two-surface shell exactly.
         var crossEdge: EdgeHandle.Edge { self == .leading ? .leading : .trailing }
     }
 
-    /// The ring destinations a handle can point to (drives the TOP-lobe glyph).
-    enum Destination {
+    /// The ring destinations a handle can point to (drives the TOP-lobe glyph). `Equatable` for the same
+    /// memoisation reason as `Edge` above.
+    enum Destination: Equatable {
         case camera, stream, lightTable
         /// The SF Symbol name for the destinations that use one. `.stream` returns nil — it renders the
         /// custom `StreamMatrixGlyph` (the matrix-waterfall) instead of an SF Symbol (#F11), so this is only
@@ -1125,10 +1133,16 @@ struct PeanutHandle: View {
     var onReset: (() -> Void)? = nil
 
     /// The live vertical drag in points, owned BY THE HANDLE. `@GestureState` so the finger-tracking stays local
-    /// (only this ~60x96pt tab redraws per tick) and auto-zeroes the instant the gesture ends — pairing with
-    /// `onDragEnded`'s persist, which lands on the same turn. It was previously a `@State` pair on the shell,
-    /// which invalidated the shell's whole body — the live camera and both overlay surfaces — on every tick of
-    /// every drag: the handle jumped between repaints instead of tracking the finger.
+    /// to this handle and auto-zeroes the instant the gesture ends — pairing with `onDragEnded`'s persist, which
+    /// lands on the same turn. It was previously a `@State` pair on the shell, which invalidated the shell's
+    /// whole body — the live camera and both overlay surfaces — on every tick of every drag: the handle jumped
+    /// between repaints instead of tracking the finger.
+    ///
+    /// Reading this invalidates `PeanutHandle.body` per tick, and `DragGesture` ticks at the DISPLAY REFRESH
+    /// RATE (~120Hz on a ProMotion device), not at finger velocity. So `body` is kept deliberately thin: the
+    /// only thing it does with the value is resolve `placementOffsetY` and apply an `.offset(y:)`. Everything
+    /// expensive — the glass material, its drop shadow, and the animated `Canvas` glyph — lives behind
+    /// `PeanutTabFace`'s `.equatable()` memo, which this value is NOT an input to and therefore cannot dirty.
     @GestureState private var liveDragTranslation: CGFloat = 0
 
     // MARK: Tunable geometry (Carl tunes on glass)
@@ -1192,117 +1206,21 @@ struct PeanutHandle: View {
     static let streamGlyphHeight: CGFloat = glyphCanvasHeight
     static let countPointSize: CGFloat = 15
 
-    private var R: CGFloat { Self.R }
-    /// Full tab width (W = widthFactor·R ≈ 60pt, #15) and height (H = heightFactor·R ≈ 96pt). The legacy lobe
-    /// arithmetic (2R + gap) is retained inside `PeanutShape`; the live half-rounded tab sizes off the factors.
-    private var shapeWidth: CGFloat { R * Self.widthFactor }
-    private var shapeHeight: CGFloat { R * Self.heightFactor }
-
-    // MARK: Mirror helpers — every left/right value is a magnitude × a mirrored sign, so the two edges match.
-
-    /// The local x of the VISIBLE (inner) edge of the shape frame: leading handle pushes off the LEFT, so its
-    /// visible edge is the RIGHT (x = W); trailing pushes off the RIGHT, so its visible edge is the LEFT (x = 0).
-    private var visibleEdgeX: CGFloat { edge == .leading ? shapeWidth : 0 }
-    /// The sign that points from the visible edge INWARD (toward the shape centre): leading visible edge is the
-    /// right, so inward is −x; trailing visible edge is the left, so inward is +x.
-    private var inwardSign: CGFloat { edge == .leading ? -1 : 1 }
-
-    /// Horizontal offset that pushes 45% of the peanut off the screen edge. Leading pushes LEFT (negative);
-    /// trailing pushes RIGHT (positive) — the same magnitude, mirrored.
-    private var offEdgeShift: CGFloat {
-        let off = shapeWidth * Self.offEdgeFraction
-        return edge == .leading ? -off : off
-    }
-
-    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then a nudge TOWARD the INNER side
-    /// (screen centre) — K21 CORRECTION: device feedback showed the prior outward nudge jammed content against
-    /// the docked screen edge. Expressed in the shape's local frame so `.position(x:)` lands it identically
-    /// (mirrored) on both edges.
-    private var contentX: CGFloat {
-        let base = visibleEdgeX + inwardSign * (shapeWidth * Self.contentInsetFraction)
-        // Toward the inner/centre side = same direction as inward.
-        return base + inwardSign * Self.contentNudgeX
-    }
-    /// Glyph Y = 0.3125·H (top third) − 2pt up.
-    private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
-    /// Count Y = 0.6875·H (bottom third) + 2pt down.
-    private var countY: CGFloat { shapeHeight * 0.6875 + Self.countNudgeY }
-
-    /// The count STRING shown in the bottom lobe (#15). Up to three digits render as-is (0…999); beyond three
-    /// digits the value caps to "999+" so the numeral never overflows the widened tab's visible reveal. Negative
-    /// counts (never expected) clamp to 0.
-    private var countText: String {
-        let n = max(0, count)
-        return n > 999 ? "999+" : "\(n)"
-    }
-
-    /// The half-rounded TAB outline: only the VISIBLE (inner) corners are rounded; the screen-edge corners stay
-    /// square so the tab tucks flush against the edge. Leading handle pushes off the LEFT, so its visible edge is
-    /// the RIGHT (round the trailing corners); trailing pushes off the RIGHT, so its visible edge is the LEFT
-    /// (round the leading corners). Mirror images, like the rest of the handle's geometry.
-    private func tabShape() -> UnevenRoundedRectangle {
-        let r = Self.cornerRadius
-        switch edge {
-        case .leading:   // tucks off LEFT -> visible (rounded) edge is the RIGHT
-            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
-                                          bottomTrailingRadius: r, topTrailingRadius: r,
-                                          style: .continuous)
-        case .trailing:  // tucks off RIGHT -> visible (rounded) edge is the LEFT
-            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r,
-                                          bottomTrailingRadius: 0, topTrailingRadius: 0,
-                                          style: .continuous)
-        }
-    }
-
-    /// The TOP-lobe destination glyph. Every destination renders inside the same tall rectangle:
-    /// Stream keeps the matrix-waterfall, Light Table shuffles a tiny photo stack, and Camera pulses a calm
-    /// focus/aperture mark. Both edges are mirror images because the glyph is positioned via the shared `contentX`
-    /// above, not by anything inside this view.
-    @ViewBuilder
-    private var destinationGlyph: some View {
-        switch destination {
-        case .stream:
-            StreamMatrixGlyph(active: active)
-                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
-        case .lightTable:
-            LightTableStackGlyph(active: active)
-                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
-        case .camera:
-            CameraFocusGlyph(active: active)
-                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
-        }
-    }
+    /// Full tab width (W = widthFactor·R ≈ 60pt, #15) and height (H = heightFactor·R ≈ 96pt). STATIC because
+    /// they derive purely from the tuning constants above: `PeanutHandle` needs the width for its outer
+    /// edge-pinned frame and the memoised `PeanutTabFace` needs both for the chrome it draws, and one
+    /// definition beats two that can drift apart. The legacy lobe arithmetic (2R + gap) is retained inside
+    /// `PeanutShape`; the live half-rounded tab sizes off the factors.
+    static let shapeWidth: CGFloat = R * widthFactor
+    static let shapeHeight: CGFloat = R * heightFactor
 
     var body: some View {
-        // The tab FACE — glass chrome + destination glyph + count numeral, pushed 45% off the screen edge.
-        // Unchanged from before; only the interaction wrapper (was a `Button`) moved out, to compose the
-        // vertical reposition drag + the double-tap reset alongside the cross/wrap tap (`interactiveTab`).
-        let tab = ZStack(alignment: .topLeading) {
-            Color.clear
-                .frame(width: shapeWidth, height: shapeHeight)
-                .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
-
-            // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
-            // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
-            // destination draws the bespoke matrix-waterfall glyph (#F11); every other destination uses
-            // its SF Symbol.
-            destinationGlyph
-                .position(x: contentX, y: glyphY)
-            Text(countText)
-                .font(.system(size: Self.countPointSize, weight: .bold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
-                // RED numeral only when there's something to see; muted white at zero. No red background.
-                .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
-                .position(x: contentX, y: countY)
-        }
-        .frame(width: shapeWidth, height: shapeHeight)
-        // Push 45% of the handle off the screen edge — static, no dynamic glide.
-        .offset(x: offEdgeShift)
-        // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide, and make the
-        // VISIBLE tab (not its full 60pt frame) the tap + drag target.
-        .contentShape(tabShape().offset(x: offEdgeShift))
+        // The tab FACE — glass chrome + destination glyph + count numeral, pushed 45% off the screen edge —
+        // now lives in `PeanutTabFace` behind an `.equatable()` memo (see that type for the why). NOTHING it
+        // draws depends on `liveDragTranslation`, so a drag tick evaluates only this thin wrapper: the memo
+        // compares equal, the face's body is skipped, and the finger just moves an already-rendered layer.
+        let tab = PeanutTabFace(edge: edge, destination: destination, count: count, active: active)
+            .equatable()
 
         return interactiveTab(tab)
             // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle,
@@ -1315,7 +1233,7 @@ struct PeanutHandle: View {
             // (`shapeWidth`); a hard `width` keeps the tab its true width regardless of the container it rides in.
             .frame(maxHeight: .infinity, alignment: .center)
             .offset(y: placementOffsetY)
-            .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+            .frame(width: Self.shapeWidth, alignment: edge == .leading ? .leading : .trailing)
             // Replaces the former `Button`'s implicit button semantics now that the tap is gesture-driven, so
             // VoiceOver still announces one activatable button labelled `label` and UI tests keep resolving by id.
             .accessibilityElement(children: .ignore)
@@ -1327,9 +1245,10 @@ struct PeanutHandle: View {
 
     /// Where the handle renders vertically: its persisted resting offset, or — while a finger is on it — the live
     /// offset resolved from `@GestureState` through the ring's own maths, so the drag lands exactly where the
-    /// release persists. Kept as a property rather than inlined into the body: this body already sits near the
-    /// type-checker's budget. `nil` `verticalOffsetFromCenter` ⇒ the legacy vertical-CENTRE tap tab, which has no
-    /// `liveOffsetForDrag` either and so never moves.
+    /// release persists. This is the ONE place a drag tick's value is consumed, and the `.offset(y:)` above is
+    /// the ONE thing it moves — everything the tick used to rebuild now sits behind `PeanutTabFace`'s memo.
+    /// `nil` `verticalOffsetFromCenter` ⇒ the legacy vertical-CENTRE tap tab, which has no `liveOffsetForDrag`
+    /// either and so never moves.
     private var placementOffsetY: CGFloat {
         guard liveDragTranslation != 0, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
         return liveOffsetForDrag(liveDragTranslation)
@@ -1356,6 +1275,159 @@ struct PeanutHandle: View {
             dragged
                 .onTapGesture { onTap() }
         }
+    }
+}
+
+// MARK: - PeanutTabFace — the handle's memoised chrome (the per-drag-tick cost fix)
+//
+// THE PROBLEM. `PeanutHandle.body` reads `placementOffsetY`, which reads the handle's `@GestureState` drag
+// translation. `DragGesture` callbacks fire at the DISPLAY REFRESH RATE (~120Hz on an iPhone 17 Pro), not at
+// finger velocity, so a single slow drag re-evaluated the whole handle body ~120 times a second — and that body
+// carried the two most expensive things the handle owns: the `.floatingToolsGlassChrome` glass
+// (`.ultraThinMaterial` + a gradient/stroke overlay + a drop shadow) and a `TimelineView(.animation)` driving a
+// `Canvas` behind `.drawingGroup()` (an offscreen render pass).
+//
+// THE FIX, mirroring `HubRowList` in `MyClicksHubView.swift`. There, the hub is invalidated far more often than
+// its rows change, so the parent takes VALUE snapshots of what the rows genuinely depend on, hands them to an
+// `.equatable()` child, and keeps the high-frequency source (the Light Table's `objectWillChange` relay) OUT of
+// the child's inputs — a tick that moved no row data compares equal and the expensive body is skipped. Same
+// shape here, with the drag translation playing the part of the per-frame publish: the four inputs below are
+// the COMPLETE set this face draws from, and the drag translation is not among them — it is not even reachable,
+// living on `PeanutHandle` as `@GestureState`. So no drag tick can dirty this view. The finger moves an
+// already-rendered layer via the parent's `.offset(y:)` and nothing here re-runs.
+//
+// What DOES legitimately re-render it: a notification `count` change, the surface flipping the handle's `active`
+// flag, or a different `edge`/`destination` — none of which can happen mid-drag.
+//
+// Everything below is moved VERBATIM out of `PeanutHandle` (mirror geometry, content placement, tab outline,
+// glyph selection, count numeral, the 45%-off-edge shift and the hit shape) — this is a rendering-COST change,
+// not a visual one, so the drawn result is byte-identical to before.
+private struct PeanutTabFace: View, Equatable {
+    let edge: PeanutHandle.Edge
+    let destination: PeanutHandle.Destination
+    /// The BOTTOM-lobe notification count. Always rendered (0 shows a muted "0"); >= 1 shows a RED numeral.
+    let count: Int
+    /// Whether the destination glyph's `TimelineView(.animation)` clock runs (the handle's on-screen flag).
+    let active: Bool
+
+    /// Written out rather than synthesised so the memo's inputs are auditable at a glance: these four are the
+    /// whole comparison, and the drag translation is absent by construction (it lives on `PeanutHandle`).
+    /// Mirrors `HubRowList.==`. Adding a stored property here REQUIRES adding it to this comparison, or the
+    /// face will render stale.
+    static func == (lhs: PeanutTabFace, rhs: PeanutTabFace) -> Bool {
+        lhs.edge == rhs.edge
+            && lhs.destination == rhs.destination
+            && lhs.count == rhs.count
+            && lhs.active == rhs.active
+    }
+
+    private var shapeWidth: CGFloat { PeanutHandle.shapeWidth }
+    private var shapeHeight: CGFloat { PeanutHandle.shapeHeight }
+
+    // MARK: Mirror helpers — every left/right value is a magnitude × a mirrored sign, so the two edges match.
+
+    /// The local x of the VISIBLE (inner) edge of the shape frame: leading handle pushes off the LEFT, so its
+    /// visible edge is the RIGHT (x = W); trailing pushes off the RIGHT, so its visible edge is the LEFT (x = 0).
+    private var visibleEdgeX: CGFloat { edge == .leading ? shapeWidth : 0 }
+    /// The sign that points from the visible edge INWARD (toward the shape centre): leading visible edge is the
+    /// right, so inward is −x; trailing visible edge is the left, so inward is +x.
+    private var inwardSign: CGFloat { edge == .leading ? -1 : 1 }
+
+    /// Horizontal offset that pushes 45% of the peanut off the screen edge. Leading pushes LEFT (negative);
+    /// trailing pushes RIGHT (positive) — the same magnitude, mirrored.
+    private var offEdgeShift: CGFloat {
+        let off = shapeWidth * PeanutHandle.offEdgeFraction
+        return edge == .leading ? -off : off
+    }
+
+    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then a nudge TOWARD the INNER side
+    /// (screen centre) — K21 CORRECTION: device feedback showed the prior outward nudge jammed content against
+    /// the docked screen edge. Expressed in the shape's local frame so `.position(x:)` lands it identically
+    /// (mirrored) on both edges.
+    private var contentX: CGFloat {
+        let base = visibleEdgeX + inwardSign * (shapeWidth * PeanutHandle.contentInsetFraction)
+        // Toward the inner/centre side = same direction as inward.
+        return base + inwardSign * PeanutHandle.contentNudgeX
+    }
+    /// Glyph Y = 0.3125·H (top third) − 2pt up.
+    private var glyphY: CGFloat { shapeHeight * 0.3125 + PeanutHandle.glyphNudgeY }
+    /// Count Y = 0.6875·H (bottom third) + 2pt down.
+    private var countY: CGFloat { shapeHeight * 0.6875 + PeanutHandle.countNudgeY }
+
+    /// The count STRING shown in the bottom lobe (#15). Up to three digits render as-is (0…999); beyond three
+    /// digits the value caps to "999+" so the numeral never overflows the widened tab's visible reveal. Negative
+    /// counts (never expected) clamp to 0.
+    private var countText: String {
+        let n = max(0, count)
+        return n > 999 ? "999+" : "\(n)"
+    }
+
+    /// The half-rounded TAB outline: only the VISIBLE (inner) corners are rounded; the screen-edge corners stay
+    /// square so the tab tucks flush against the edge. Leading handle pushes off the LEFT, so its visible edge is
+    /// the RIGHT (round the trailing corners); trailing pushes off the RIGHT, so its visible edge is the LEFT
+    /// (round the leading corners). Mirror images, like the rest of the handle's geometry.
+    private func tabShape() -> UnevenRoundedRectangle {
+        let r = PeanutHandle.cornerRadius
+        switch edge {
+        case .leading:   // tucks off LEFT -> visible (rounded) edge is the RIGHT
+            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
+                                          bottomTrailingRadius: r, topTrailingRadius: r,
+                                          style: .continuous)
+        case .trailing:  // tucks off RIGHT -> visible (rounded) edge is the LEFT
+            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r,
+                                          bottomTrailingRadius: 0, topTrailingRadius: 0,
+                                          style: .continuous)
+        }
+    }
+
+    /// The TOP-lobe destination glyph. Every destination renders inside the same tall rectangle:
+    /// Stream keeps the matrix-waterfall, Light Table shuffles a tiny photo stack, and Camera pulses a calm
+    /// focus/aperture mark. Both edges are mirror images because the glyph is positioned via the shared `contentX`
+    /// above, not by anything inside this view.
+    @ViewBuilder
+    private var destinationGlyph: some View {
+        switch destination {
+        case .stream:
+            StreamMatrixGlyph(active: active)
+                .frame(width: PeanutHandle.glyphCanvasWidth, height: PeanutHandle.glyphCanvasHeight)
+        case .lightTable:
+            LightTableStackGlyph(active: active)
+                .frame(width: PeanutHandle.glyphCanvasWidth, height: PeanutHandle.glyphCanvasHeight)
+        case .camera:
+            CameraFocusGlyph(active: active)
+                .frame(width: PeanutHandle.glyphCanvasWidth, height: PeanutHandle.glyphCanvasHeight)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: shapeWidth, height: shapeHeight)
+                .floatingToolsGlassChrome(tabShape(), surface: .ringBean)
+
+            // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
+            // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
+            // destination draws the bespoke matrix-waterfall glyph (#F11); every other destination uses
+            // its SF Symbol.
+            destinationGlyph
+                .position(x: contentX, y: glyphY)
+            Text(countText)
+                .font(.system(size: PeanutHandle.countPointSize, weight: .bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+                // RED numeral only when there's something to see; muted white at zero. No red background.
+                .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
+                .position(x: contentX, y: countY)
+        }
+        .frame(width: shapeWidth, height: shapeHeight)
+        // Push 45% of the handle off the screen edge — static, no dynamic glide.
+        .offset(x: offEdgeShift)
+        // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide, and make the
+        // VISIBLE tab (not its full 60pt frame) the tap + drag target. Kept INSIDE the memoised face (it was
+        // always the last modifier on the tab): the hit region propagates out through `.equatable()` to the
+        // gestures `PeanutHandle.interactiveTab` attaches, exactly as it did when both lived in one body.
+        .contentShape(tabShape().offset(x: offEdgeShift))
     }
 }
 
