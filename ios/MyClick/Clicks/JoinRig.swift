@@ -207,6 +207,8 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
     func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {}
+    func relinquishCapture(clickID: UUID) async throws {}
+    func selfGrantCapture(clickID: UUID) async throws {}
     func approveCapture(clickID: UUID, accountID: UUID) async throws {}
     func declineCapture(clickID: UUID, accountID: UUID) async throws {}
     func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
@@ -225,6 +227,108 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func optOutPerson(clickID: UUID, personID: UUID) async throws {}
     func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {}
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
+}
+
+/// THE PHOTOGRAPHY THREE-STATE VISUAL RIG. Mounts the REAL `ClickDetailPhotographySection` four times over
+/// four seeded memberships, so the camera-less sim shows every state of the photographer toggle in one shot
+/// and the disabled-vs-enabled reading can be judged side by side rather than described.
+///
+/// The four, in the order they render:
+///   1. **on** — `canCapture` true. Toggle on, enabled, permanent email-disclosure line.
+///   2. **awaiting** — asked, no grant. Toggle **off** and DISABLED, "Waiting for an admin."
+///   3. **off, declined** — an admin turned them down. Toggle off, enabled, and the decline is SAID.
+///   4. **off, never asked** — the plain starting state. Toggle off, enabled, no line.
+///
+/// The named risk this rig exists to judge: a disabled toggle greys out, and grey conventionally reads
+/// "not available to you" rather than "we are waiting on someone else" — so in state 2 the caption carries
+/// all the semantic weight. Gated by `-PhotographyRig`.
+struct PhotographyRig: View {
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-PhotographyRig")
+    }
+
+    private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
+
+    /// One seeded case: the label the shot is read by, and the two fields the derivation consumes.
+    private struct Case: Identifiable {
+        let id = UUID()
+        let label: String
+        let canCapture: Bool
+        let requestState: CaptureRequestState
+    }
+
+    private static let cases: [Case] = [
+        Case(label: "1 — on", canCapture: true, requestState: .approved),
+        Case(label: "2 — awaiting", canCapture: false, requestState: .requested),
+        Case(label: "3 — off, declined", canCapture: false, requestState: .declined),
+        Case(label: "4 — off, never asked", canCapture: false, requestState: .none)
+    ]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(Self.cases) { seed in
+                    Section {
+                        Text(seed.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    ClickDetailPhotographySection(model: Self.model(for: seed))
+                }
+            }
+            .translucentCardList()
+            .navigationTitle("Photography states")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .environmentObject(AuthSessionModel())
+    }
+
+    /// A model already `.loaded` with one member — the viewer — in the seeded state. Loading is driven
+    /// here rather than by a `.task` so the shot never catches a spinner.
+    private static func model(for seed: Case) -> ClickMembersModel {
+        let m = ClickMembersModel(
+            clickID: UUID(),
+            selfAccountID: selfID,
+            viewerIsAdmin: false,
+            api: FakePhotographyApi(selfID: selfID,
+                                    canCapture: seed.canCapture,
+                                    requestState: seed.requestState),
+            decryptName: { _ in "Carl" })
+        Task { await m.load() }
+        return m
+    }
+}
+
+/// A deterministic fake for the photography rig: exactly one member — the viewer — in whichever
+/// `(canCapture, captureRequestState)` pair the case seeds. Every write is a no-op; the rig is for reading
+/// the four states, not for driving transitions.
+private final class FakePhotographyApi: ClickMembersApi, @unchecked Sendable {
+    let selfID: UUID
+    let canCapture: Bool
+    let requestState: CaptureRequestState
+    init(selfID: UUID, canCapture: Bool, requestState: CaptureRequestState) {
+        self.selfID = selfID
+        self.canCapture = canCapture
+        self.requestState = requestState
+    }
+
+    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
+        [ClickMemberRow(accountID: selfID, isAdmin: false, canCapture: canCapture,
+                        memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(),
+                        memberNameVersion: 1,
+                        captureRequestState: requestState)]
+    }
+    func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {}
+    func removeMember(clickID: UUID, accountID: UUID) async throws {}
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
+    func requestCapture(clickID: UUID) async throws {}
+    func relinquishCapture(clickID: UUID) async throws {}
+    func selfGrantCapture(clickID: UUID) async throws {}
+    func approveCapture(clickID: UUID, accountID: UUID) async throws {}
+    func declineCapture(clickID: UUID, accountID: UUID) async throws {}
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
+    func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] { [] }
 }
 
 /// THE DEPENDENTS-LIST VISUAL RIG. Mounts the REAL `ClickYourPeopleSubscreen` (the compact dependents

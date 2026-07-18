@@ -34,10 +34,21 @@ protocol ClickMembersApi: Sendable {
     /// An ADMIN turns a photographer request down (`decline_capture`, migration 0058 /
     /// ADR-0025). Admin-gated server-side; does NOT grant `can_capture`. The approve queue uses it.
     func declineCapture(clickID: UUID, accountID: UUID) async throws
-    /// An ADMIN revokes an existing photographer grant (`revoke_capture`, migration 0062 /
+    /// An ADMIN revokes an existing photographer grant (`revoke_capture`, migration 0065 /
     /// ADR-0025). Admin-gated server-side; flips `can_capture = false`. Distinct from
     /// `decline_capture` (turns down a request, never touches an existing grant).
     func revokeCapture(clickID: UUID, accountID: UUID) async throws
+    /// The VIEWER withdraws their OWN photographer grant (`relinquish_capture`, migration 0083 /
+    /// ADR-0025 §6). Self-scoped + member-gated server-side — deliberately NOT admin-gated: no admin
+    /// approves it and no admin can block it. Flips `can_capture = false` and resets the request state to
+    /// `none` so they may ask again. The Photography section's on → off edge uses it.
+    func relinquishCapture(clickID: UUID) async throws
+    /// An ADMIN grants the photographer role to their OWN membership in ONE atomic call
+    /// (`self_grant_capture`, migration 0083 / ADR-0025 §6). Admin-gated server-side and it RAISES for a
+    /// non-admin. Stamps `self_granted`, never `approved`, so the audit trail distinguishes a self-grant.
+    /// The Photography section's off → on edge uses it when the viewer is an admin — an admin gets no
+    /// waiting state.
+    func selfGrantCapture(clickID: UUID) async throws
     /// List the members with an OUTSTANDING photographer request, for the admin's approve/decline queue
     /// (`list_pending_capture_requests`, migration 0058 / ADR-0025). Admin-gated inside the query —
     /// a non-admin gets an empty list. Each row carries the member name ciphertext (decrypted on-device).
@@ -99,10 +110,11 @@ final class ClickMembersModel: ObservableObject {
         /// True for the viewer's OWN row — the UI labels it "(you)" and never offers the viewer a
         /// control to revoke their own admin (avoids locking yourself out of a Click you administer).
         let isSelf: Bool
-        /// Where this member sits in the photographer request-and-approve cycle (migration 0058 /
-        /// ADR-0025). On the viewer's OWN row it drives the "Request to be a photographer" affordance vs a
-        /// "Requested — waiting for an admin" note. Mutable so an optimistic local flip (request /
-        /// approve / decline) reflects before the write confirms.
+        /// Where this member sits in the photographer request-and-approve cycle (migration 0058 / 0083 /
+        /// ADR-0025). On the VIEWER's own row it feeds `photographyState(canCapture:requestState:)`, which
+        /// drives the Photography toggle on Click detail; on ANOTHER member's row the admin queue reads it.
+        /// Mutable so an optimistic local flip (request / approve / decline / relinquish / self-grant)
+        /// reflects before the write confirms.
         var captureRequestState: CaptureRequestState
         /// This member's durable per-Click receive scope (`membership.receive_scope`, migration 0052):
         /// off / mine / all. On the viewer's OWN row it's editable (a segmented picker bound to
@@ -192,10 +204,13 @@ final class ClickMembersModel: ObservableObject {
     /// network/decrypt failure for "no one's asking" and so never approving a real, waiting request. The view
     /// surfaces this as an inline error row with a Retry; cleared on a successful load.
     @Published var requestsLoadFailure: String?
-    /// True while the VIEWER's OWN "request to be a photographer" write is in flight (the button shows a
-    /// spinner + disables). One at a time, mirroring `changingScope`.
-    @Published private(set) var requestingRole: Bool = false
-    /// A failed photographer-request write fails loud here — surfaced as an alert by the view, cleared on
+    /// True while ANY of the viewer's OWN photographer-role writes is in flight — asking for the role
+    /// (`requestCapture`), withdrawing it (`relinquish`), or an admin self-granting it
+    /// (`selfGrantCapture`). One flag for all three because they are the same control on screen (the
+    /// Photography toggle) and must be one-at-a-time: the toggle disables while any is in flight, so a
+    /// double-tap can't race the backend. Mirrors `changingScope`.
+    @Published private(set) var changingPhotographerRole: Bool = false
+    /// A failed photographer-role write fails loud here — surfaced as an alert by the view, cleared on
     /// dismiss. The optimistic local flip is reverted before this is set.
     @Published var requestFailure: String?
     /// The account whose photographer request is currently being approved/declined (its row shows a
@@ -429,15 +444,15 @@ final class ClickMembersModel: ObservableObject {
     /// not to photographer. Optimistic local flip + fail-loud revert, mirroring `setReceiveScope`. One at
     /// a time.
     func requestCapture() async {
-        guard let selfAccountID else { return }            // no self row → nothing to request
-        guard requestingRole == false else { return }      // one request at a time
+        guard let selfAccountID else { return }                        // no self row → nothing to request
+        guard changingPhotographerRole == false else { return }        // one role write at a time
         guard case .loaded(var members) = state,
               let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
         let prior = members[idx].captureRequestState
         guard members[idx].canCapture == false else { return }              // already a photographer
         guard prior != .requested else { return }                          // already asked
-        requestingRole = true
-        defer { requestingRole = false }
+        changingPhotographerRole = true
+        defer { changingPhotographerRole = false }
         // Optimistic local flip so the row reads "waiting for an admin" at once.
         members[idx].captureRequestState = .requested
         state = .loaded(members)
@@ -453,6 +468,124 @@ final class ClickMembersModel: ObservableObject {
             }
             requestFailure = "Couldn't ask to be a photographer right now. Try again in a moment."
         }
+    }
+
+    /// The VIEWER withdraws their OWN photographer grant (`relinquish_capture`, migration 0083 /
+    /// ADR-0025 §6). Self-scoped: it targets the viewer's own membership, needs no admin rights, and no
+    /// admin can block it — a consent its subject cannot withdraw is not a consent. On success the
+    /// viewer's own row goes back to not-a-photographer with the request state reset to `.none` (NOT
+    /// `.declined` — they weren't turned down, and `.none` is what lets them ask again). Optimistic local
+    /// flip + fail-loud revert, mirroring `requestCapture`. One at a time.
+    func relinquish() async {
+        guard let selfAccountID else { return }                        // no self row → nothing to give up
+        guard changingPhotographerRole == false else { return }        // one role write at a time
+        guard case .loaded(var members) = state,
+              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
+        guard members[idx].canCapture else { return }                  // not a photographer → nothing to do
+        let priorCanCapture = members[idx].canCapture
+        let priorState = members[idx].captureRequestState
+        changingPhotographerRole = true
+        defer { changingPhotographerRole = false }
+        // Optimistic local flip so the toggle moves at once.
+        members[idx].canCapture = false
+        members[idx].captureRequestState = .none
+        state = .loaded(Self.sorted(members))
+        do {
+            try await api.relinquishCapture(clickID: clickID)
+            Haptics.tap()
+        } catch {
+            // Revert BOTH fields to what the server last confirmed and say so (never a silent fallback) —
+            // leaving the toggle reading "off" after a failed write would tell the viewer they had given
+            // up a biometric-processing capability they in fact still hold.
+            if case .loaded(var reverted) = state,
+               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
+                reverted[ridx].canCapture = priorCanCapture
+                reverted[ridx].captureRequestState = priorState
+                state = .loaded(Self.sorted(reverted))
+            }
+            requestFailure = "Couldn't stop being a photographer right now. You still are — try again in a moment."
+        }
+    }
+
+    /// An ADMIN grants the photographer role to their OWN membership (`self_grant_capture`, migration
+    /// 0083 / ADR-0025 §6) in ONE atomic call. An admin gets NO waiting state: the two-party rule protects
+    /// a member FROM an admin, and where one principal holds both roles there is no second party to
+    /// protect. Deliberately not `requestCapture()` then `approveRequest(self)` — two round-trips, not
+    /// atomic, and a failure between them would strand the admin in `.requested`, seeing THEMSELVES in
+    /// their own approval queue.
+    ///
+    /// Stamps `.selfGranted` locally to match what the server writes — never `.approved`, which would
+    /// make the admin's self-grant indistinguishable from a member's request that an admin approved.
+    /// Optimistic local flip + fail-loud revert. One at a time.
+    func selfGrantCapture() async {
+        guard viewerIsAdmin else { return }                            // the RPC raises for a non-admin
+        guard let selfAccountID else { return }                        // no self row → nothing to grant
+        guard changingPhotographerRole == false else { return }        // one role write at a time
+        guard case .loaded(var members) = state,
+              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
+        guard members[idx].canCapture == false else { return }         // already a photographer
+        let priorState = members[idx].captureRequestState
+        changingPhotographerRole = true
+        defer { changingPhotographerRole = false }
+        // Optimistic local flip so the toggle moves at once.
+        members[idx].canCapture = true
+        members[idx].captureRequestState = .selfGranted
+        state = .loaded(Self.sorted(members))
+        do {
+            try await api.selfGrantCapture(clickID: clickID)
+            Haptics.tap()
+        } catch {
+            if case .loaded(var reverted) = state,
+               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
+                reverted[ridx].canCapture = false
+                reverted[ridx].captureRequestState = priorState
+                state = .loaded(Self.sorted(reverted))
+            }
+            requestFailure = "Couldn't make you a photographer right now. Try again in a moment."
+        }
+    }
+
+    /// The three states the Photography toggle renders (ADR-0025 §6 / migration 0083). Lives on the model
+    /// rather than inside the view so the derivation below is directly testable — the reachability of the
+    /// `off` fall-through is the whole point of it.
+    enum PhotographyState: Equatable {
+        /// The role is held. Toggle on, enabled.
+        case on
+        /// Asked, waiting on an admin. Toggle **off** and disabled — rendering it *on* would claim a
+        /// grant that does not exist, and this surface reads fail-closed: it shows what you may DO, never
+        /// what you have ASKED to do.
+        case awaiting
+        /// Not a photographer and not waiting. Toggle off, enabled.
+        case off
+    }
+
+    /// Derive the toggle state from the two authoritative fields. **Total by construction**: `off` is the
+    /// fall-through, deliberately NOT an enumeration of `{none, declined}`.
+    ///
+    /// That matters because `!canCapture && state == .approved` is REACHABLE in real data:
+    /// `remove_member` (migration 0064) clears `can_capture` **without** resetting `capture_request_state`,
+    /// so a member who was removed and later rejoined carries `approved` with no grant. An enumeration
+    /// would leave that member unmapped and the section would render nothing — a member who simply cannot
+    /// find the control, with no error to explain why. `.selfGranted` would fall in the same hole. Any
+    /// future sixth value lands on `off`, which is the fail-closed reading.
+    static func photographyState(canCapture: Bool,
+                                 requestState: CaptureRequestState) -> PhotographyState {
+        if canCapture { return .on }
+        if requestState == .requested { return .awaiting }
+        return .off
+    }
+
+    /// True when the viewer is this Click's ONLY photographer — drives the warning shown before they
+    /// switch themselves off (ADR-0025 §6.4): withdrawing leaves nobody able to take photos under the
+    /// Click. It is a WARNING and never a block; blocking would make the exit conditional on someone
+    /// else's presence, which is exactly what the consent-withdrawal rule forbids.
+    ///
+    /// `false` before the list loads (we don't warn on a guess) and `false` for a viewer who isn't a
+    /// photographer. Counts across the loaded ACTIVE members, which is what `list_click_members` returns.
+    var viewerIsOnlyPhotographer: Bool {
+        guard let selfAccountID, case .loaded(let members) = state else { return false }
+        let photographers = members.filter(\.canCapture)
+        return photographers.count == 1 && photographers.first?.accountID == selfAccountID
     }
 
     /// Load the Click's photographer-request queue (admin-gated server-side — a non-admin gets an empty
@@ -516,8 +649,9 @@ final class ClickMembersModel: ObservableObject {
     }
 
     /// An ADMIN revokes another member's existing photographer grant (`revoke_capture`, migration
-    /// 0062). One at a time; fail-loud — a failed revoke leaves the flag unchanged and surfaces a
-    /// message. Refuses to touch the viewer's OWN row (self-revoke is not offered here).
+    /// 0065). One at a time; fail-loud — a failed revoke leaves the flag unchanged and surfaces a
+    /// message. Refuses to touch the viewer's OWN row — the viewer's own withdrawal is `relinquish()`,
+    /// a self-scoped act that needs no admin rights and lives on the Photography section.
     func revokeCapture(_ accountID: UUID) async {
         guard viewerIsAdmin else { return }
         guard accountID != selfAccountID else { return }
