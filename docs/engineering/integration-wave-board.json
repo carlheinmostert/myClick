@@ -1745,6 +1745,11 @@
               "text": "EXPECT ONE-TIME WEIRDNESS FIRST: on first launch after this build every heart reads empty and anything you had hidden is visible again. That is the deliberate clean break (loves do not migrate), NOT a bug - re-love what you want. Now the test: in the Stream find a VIDEO and a LIVE PHOTO. Tap the heart on each - it fills, NO red 'Couldn't save' banner. Tap the eye on each - it hides. Leave the Stream, come back: still loved, still hidden. Force-quit and reopen: STILL loved, still hidden. PASS = video and Live Photo now behave exactly like stills, which they never could before. [AF64]",
               "status": "Pending",
               "notes": "build 1919"
+            },
+            {
+              "id": "AF-T49",
+              "text": "Your Unseen bug. Switch the Stream filter to Unseen FIRST, then publish a photo, then come back to the Stream. PASS = your photo appears AND STAYS PUT - it does not flash up and vanish. It only leaves the list when you pull down to refresh. Also check the trap: publishing your own photo must NOT bump the app-icon badge, even though it shows under the filter. FAIL = it loads then disappears (the bug you found). [AF95]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1900,7 +1905,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b803e069",
+      "tip": "1bb9549f",
       "deviceBuild": null
     }
   ],
