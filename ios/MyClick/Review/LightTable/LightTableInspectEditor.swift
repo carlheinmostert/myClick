@@ -474,6 +474,79 @@ struct LightTableInspectEditor: View {
         liveScrubSurface.isReady && (liveScrubSurface.isPlaying || liveScrubSurface.isScrubbing)
     }
 
+    /// The render-movie surface currently DRIVING the aperture picture, or nil when the static poster
+    /// (`display`) is what's drawn. Mirrors the picture-source ladder in the aperture body EXACTLY — the same
+    /// order as the `.opacity` gate on the still image: the embedded video layer wins while it is ready, else
+    /// the Live key-photo scrub layer while it is playing / being dragged, else nobody. The face markers read
+    /// this same ladder (`displayFaces`), so the marker source can never disagree with the pixels underneath it.
+    ///
+    /// `liveAperture` (the X5 press-and-hold PHLivePhotoView preview) is deliberately NOT here: PHLivePhotoView
+    /// exposes no playback time, so there is no frame index to track to. Markers HIDE for the duration of that
+    /// press instead (the gate at the end of `markerLayer`) rather than sit frozen over moving pixels.
+    private var trackingSurface: EmbeddedRenderMovieController? {
+        if isEmbeddedVideo, videoSurface.isReady { return videoSurface }
+        if liveScrubActive { return liveScrubSurface }
+        return nil
+    }
+
+    /// THE FACES THE LOUPE DRAWS AND HIT-TESTS — per-frame track boxes while a render movie drives the picture,
+    /// `editFaces` (the still poster's set) at every other moment. This is what makes a video's face marker
+    /// follow its subject instead of sitting frozen at the key-photo position while the baked-in blur moves.
+    ///
+    /// DISPLAY + HIT-TEST ONLY (the invariant this whole property rests on). `editFaces` remains the sole
+    /// mutation target and the sole persistence baseline (`seedFingerprint`). A track face is a per-frame
+    /// PROJECTION of the sealed Pass-1 timeline, not an entry in the working copy: it is recomputed on every
+    /// tick and carries the TRACK's id, so writing one back into `editFaces` would corrupt the persisted face
+    /// set with a rect that was only ever true for one frame. Nothing here mutates; `handlePhotoTap`'s video
+    /// branch moves the SELECTION and stops.
+    ///
+    /// VANISH, NOT FREEZE. `faces(onFrame:)` returns empty for a frame no track was observed on, so a marker
+    /// disappears when its subject is occluded and returns when the tracker re-acquires it — no freeze, no
+    /// interpolation (a marker that lags its own blur defeats the purpose). Selection survives the gap for
+    /// free: the ids are TRACK ids, stable across frames, so a reappearing track is still the selected one.
+    ///
+    /// TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL. The marker projection measures against
+    /// `displayedImageSize`, the POSTER's pixels; `faces(onFrame:)` maps into the MOVIE's upright extent
+    /// (`VideoTrackTimeline.displaySize`). For a plain video those coincide, because the poster is generated
+    /// from the render movie with `appliesPreferredTrackTransform`. For a LIVE PHOTO they genuinely DO NOT:
+    /// `VideoRenderWorker.renderMovie` seals the full-res obscured shutter still as the poster ("full-res
+    /// obscured shutter still when sealed; else movie-res upright poster") while the timeline it seals
+    /// alongside stays in movie space. Treating them as one space would shrink every Live Photo's markers by
+    /// the still/movie ratio and pile them into the top-left corner. So both extents are read from their own
+    /// authority — the poster from the image actually drawn, the movie from the naturalSize + preferredTransform
+    /// the controller loaded off the movie actually playing — and the boxes are scaled between them.
+    ///
+    /// FALLS BACK TO `editFaces`, NEVER TO A GUESS, in the two honest gaps: a legacy clip sealed before the
+    /// timeline existed (`videoTracks == nil`), and the handful of ticks before the controller's async track
+    /// load lands (`nativeVideoSize` still zero). Both draw today's still-poster markers rather than invent
+    /// geometry, and both resolve themselves — the second within a frame or two of the surface going ready.
+    /// That zero-extent guard covers the clock as well as the geometry: the controller assigns duration and
+    /// track size in ONE main-actor hop, so a valid `nativeVideoSize` proves `durationSeconds` is the movie's
+    /// real duration and not the 1-second placeholder the time -> frame mapping would otherwise divide by.
+    private var displayFaces: [ReviewFace] {
+        guard let timeline = frame.videoTracks, let surface = trackingSurface else { return editFaces }
+        let native = surface.nativeVideoSize
+        let movieExtent = VideoTrackTimeline.displaySize(nativeSize: native,
+                                                        transform: surface.preferredTransform)
+        let poster = displayedImageSize
+        guard movieExtent.width > 0, movieExtent.height > 0,
+              poster.width > 0, poster.height > 0 else { return editFaces }
+        // Proportional time -> frame mapping (no persisted fps, no migration): the timeline derives its own
+        // frame count from its highest observation index.
+        let frameIndex = timeline.nearestFrameIndex(timeSeconds: surface.currentSeconds,
+                                                    durationSeconds: surface.durationSeconds) ?? 0
+        let sx = poster.width / movieExtent.width
+        let sy = poster.height / movieExtent.height
+        return timeline.faces(onFrame: frameIndex, nativeSize: native, transform: surface.preferredTransform)
+            .map { record in
+                var face = FaceBridge.face(from: record)
+                // `record.rect` is already upright movie-space; carry it the rest of the way into poster space.
+                face.rect = CGRect(x: record.rect.minX * sx, y: record.rect.minY * sy,
+                                   width: record.rect.width * sx, height: record.rect.height * sy)
+                return face
+            }
+    }
+
     /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
     private var dismissing: Bool { frameScale < frameFitScale - 0.001 }
     /// Backdrop dim fades out as the dismiss progresses, so the table reads as coming back UP behind the
@@ -1161,6 +1234,8 @@ struct LightTableInspectEditor: View {
     /// ellipses draw a dashed white oval and, when selected, a move/resize/delete handle row. Counter-scaled
     /// by the live zoom so the strokes + handles hold a constant on-screen size. The whole layer rides
     /// INSIDE the aperture content, so the photo's `scaleEffect`/`offset` carry the markers with the picture.
+    /// Its face set is `displayFaces` — the still working copy on a photo, the CURRENT FRAME's track boxes
+    /// while a render movie drives the picture — so a video's markers travel with their subjects.
     /// K17 — the temporary FACE-REVEAL while a manual blur is being moved/resized. Draws the UNOBSCURED original
     /// (the same pixels, at the same `fit` rect as the displayed image) clipped to the SELECTED manual mask's LIVE
     /// ellipse, so the face shows through the element you are positioning. Present ONLY while `activeHandle != nil`
@@ -1190,7 +1265,12 @@ struct LightTableInspectEditor: View {
     private func markerLayer(fit: CGRect) -> some View {
         let imageSize = displayedImageSize
         ZStack(alignment: .topLeading) {
-            ForEach(editFaces) { face in
+            // `displayFaces`, not `editFaces`: while a render movie drives the picture these are the CURRENT
+            // frame's track boxes, so the marker travels with its subject (and vanishes on a frame the track
+            // was not observed on). Everywhere else it IS `editFaces`, unchanged. Deliberately un-animated —
+            // the boxes step at the surface's 30Hz observer cadence, because smoothing would make the marker
+            // lag the blur it is describing.
+            ForEach(displayFaces) { face in
                 // Erased faces are gone from the photo — never draw a marker over the inpainted hole.
                 if !face.isRemoved {
                     let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
@@ -1245,6 +1325,11 @@ struct LightTableInspectEditor: View {
         // the two coincide and the marker positions (`displayRect` returns fit-LOCAL coords) land on their
         // faces with no extra offset. (An `.offset(fit.minX, fit.minY)` here would DOUBLE-shift off centre.)
         .frame(width: fit.width, height: fit.height)
+        // X5 — the press-and-hold Live preview is the ONE surface that plays WITHOUT a readable playhead
+        // (PHLivePhotoView exposes no time), so no marker can track it. Hide them for the press rather than
+        // leave poster-position boxes stranded over moving pixels; they return on release. Same condition as
+        // the still image's own opacity gate in the aperture body, for the same reason.
+        .opacity(liveAperture.isPlaying ? 0 : 1)
     }
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
@@ -2477,7 +2562,54 @@ struct LightTableInspectEditor: View {
         }
     }
 
+    /// K16 SELECT — which drawn face (if any) is under an aperture-space tap. Hit-tested in ON-SCREEN space by
+    /// projecting each face's rect FORWARD with the EXACT transform the marker layer draws it with, never by
+    /// inverting that transform: the inverse drifts on device, and a select computed from an un-projected image
+    /// point missed masks the user had tapped squarely (a ~498px miss in the device log). Whatever they tap ON
+    /// is what matches, because the comparison happens in the pixels they can see. Topmost (last-added) first,
+    /// so a newer manual ellipse over an older detected box wins the overlap. Erased faces are holes and never
+    /// match. Shared by the still router below and the video-track branch above it, so the two surfaces can
+    /// never drift apart on what "under the finger" means.
+    private func onScreenHit(at location: CGPoint, among faces: [ReviewFace],
+                             imageSize: CGSize, fit: CGRect, anchorPt: CGPoint) -> ReviewFace? {
+        faces.reversed().first { face in
+            guard !face.isRemoved else { return false }
+            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL, as drawn
+            let centre = LoupeProjection.displayPoint(
+                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
+                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
+            // The mask's on-screen half-extent: its fit-local size scaled by zoom (the displayed magnification).
+            let halfW = r.width / 2 * zoom + tapHitTolerance
+            let halfH = r.height / 2 * zoom + tapHitTolerance
+            return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
+        }
+    }
+
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
+        // VIDEO TRACK MARKERS ARE VIEW-ONLY, AND THEY ARE HIT-TESTED FIRST — ahead of the `editable` guard
+        // below, which a video loupe can never pass: `seed()` deliberately leaves `original` nil and latches
+        // `decryptFailed` for an embedded video (a movie is not a still editing source), so every tap on one
+        // would otherwise be dropped and a paused tap could never select the track you are looking at.
+        //
+        // A track face is not an `editFaces` entry. It carries the TRACK's id, it is recomputed every frame,
+        // and nothing may write it back (see `displayFaces`). So this branch does exactly one thing — it moves
+        // the SELECTION, which is pure view state. It never toggles obscure, never opens "Who is this?" (there
+        // is no in-memory frame to teach an identity against), and never places a mask. Tapping the selected
+        // track again clears it; tapping empty picture deselects, matching the still router's `.deselect`.
+        // Feeding these ids into that router instead would dead-end silently in `tapDetected`, which looks up
+        // `editFaces` by id and finds nothing.
+        //
+        // Because the ids are track ids, the selection is stable across frames: a track that vanishes behind an
+        // occlusion and reappears comes back STILL SELECTED. A brush owns the surface when armed, so this
+        // defers to the same mode gate the still path uses.
+        if !session.removeMode, !brushArmed, frame.videoTracks != nil, trackingSurface != nil {
+            let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+            let hitID = onScreenHit(at: location, among: displayFaces,
+                                    imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
+            selectedFaceId = (hitID == selectedFaceId) ? nil : hitID
+            LoupeTapDiag.log("route video-track-select id=\(LoupeTapDiag.id(hitID)) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            return
+        }
         guard editable, original != nil else {
             LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
             return
@@ -2512,29 +2644,13 @@ struct LightTableInspectEditor: View {
             return
         }
 
-        // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees). The device log
-        // showed a tap the user placed ON a mask un-projecting ~498px away from it, then routing to addManual: the
-        // INVERSE projection drifts on device, so a select computed only from the un-projected image point misses.
-        // The cure is to hit-test each mask by projecting its rect FORWARD to the displayed aperture point with the
-        // EXACT transform the marker layer draws it with (`LoupeProjection.displayPoint`) — the same forward map,
-        // never its fragile inverse — and measuring the tap against that on-screen rect (grown by the on-screen
-        // tolerances). Whatever the user taps ON is what gets selected, because we compare in the pixels they see.
-        // Topmost (last-added) first so a newer manual ellipse over an older detected box wins the overlap.
-        let onScreenHit = editFaces.reversed().first { face in
-            // Erased faces are holes — never select / never open "Who is this?" over the inpainted region.
-            guard !face.isRemoved else { return false }
-            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL, as drawn
-            // Project the mask's fit-local centre + corners to the displayed aperture point (forward transform),
-            // then test the tap against the on-screen ellipse/box grown by the select tolerance.
-            let centre = LoupeProjection.displayPoint(
-                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
-                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
-            // The mask's on-screen half-extent: its fit-local size scaled by zoom (the displayed magnification).
-            let halfW = r.width / 2 * zoom + tapHitTolerance
-            let halfH = r.height / 2 * zoom + tapHitTolerance
-            return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
-        }
-        if let hit = onScreenHit {
+        // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees), via the shared
+        // forward projection in `onScreenHit` (which carries the full rationale). `editFaces`, deliberately: the
+        // faces below this line feed the MUTATING router (toggle / place / teach), and only the working copy may
+        // reach it. A per-frame track box is never a mutation target, and the video branch at the top of this
+        // method has already returned by the time we get here.
+        let hit = onScreenHit(at: location, among: editFaces, imageSize: imageSize, fit: fit, anchorPt: anchorPt)
+        if let hit {
             let action = ManualPlacementGate.resolve(
                 hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
                 modeOn: session.manualObscureMode)
