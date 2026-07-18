@@ -1931,8 +1931,8 @@
             {
               "id": "AF-T48",
               "text": "EXPECT ONE-TIME WEIRDNESS FIRST: on first launch after this build every heart reads empty and anything you had hidden is visible again. That is the deliberate clean break (loves do not migrate), NOT a bug - re-love what you want. Now the test: in the Stream find a VIDEO and a LIVE PHOTO. Tap the heart on each - it fills, NO red 'Couldn't save' banner. Tap the eye on each - it hides. Leave the Stream, come back: still loved, still hidden. Force-quit and reopen: STILL loved, still hidden. PASS = video and Live Photo now behave exactly like stills, which they never could before. [AF64]",
-              "status": "Pending",
-              "notes": "build 1919"
+              "status": "Pass",
+              "notes": "Carl, build 1919, device: pass. Video + Live Photo love/hide works with no banner and survives leaving the Stream AND a force-quit relaunch - the new §8.22 encrypted user-state store is device-proven. Also proves the clean break landed cleanly (loves did not migrate; one-time empty hearts on first launch, as designed)."
             },
             {
               "id": "AF-T49",
@@ -2126,7 +2126,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cd546ea0",
+      "tip": "b5befa4e",
       "deviceBuild": null
     }
   ],
