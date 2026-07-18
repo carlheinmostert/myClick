@@ -1763,6 +1763,11 @@
               "text": "Settings > Developer. TWO new things. (1) A 'Memory watchdog' toggle, default OFF - when off the measuring genuinely does not run, not just the readout hidden (that was the complaint: turning the display off left the work running). Flip it on, the peak readout works; flip it off, it stops. (2) A 'Lens decision ledger' toggle, default OFF - this one used to write children's NAMES plus keep/obscure verdicts to a file that synced to iCloud, always on, with no switch. PASS = both toggles present, both default OFF, and each shows its code default with a Reset. [AF68][AF93][AF84]",
               "status": "Pending",
               "notes": "build 1919"
+            },
+            {
+              "id": "AF-T52",
+              "text": "Autoplay now has an off switch, and it lives in Settings (not the toolbar) because it is a standing preference. Settings > Stream > 'Autoplay in the grid', default ON. Turn it OFF, then open the Stream: grid videos sit still, nothing plays on its own. Now TAP one: it plays, right there in the grid - and ONLY that one, no neighbour starts up beside it. Turn it back on: videos autoplay again, still never more than two at once. NOTE: the flip takes effect next time the Stream loads, not on an already-open Stream - tell me if that annoys you and I will make it live. [AF72]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1918,7 +1923,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "535e6ce9",
+      "tip": "3121f314",
       "deviceBuild": null
     }
   ],
