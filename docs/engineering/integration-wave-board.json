@@ -1985,8 +1985,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "A/B rig: phone B (iPhone CHM 2, 12 mini) installed with myClick dev build 1919, built from feat/polish-light-table's UNCOMMITTED working tree (workline AF). Phone A (iPhone CHM, 17 Pro) left untouched on build 1918 from that same dirty tree. Phone A's exact code is NOT reproducible from any commit. Both phones on the .dev variant.",
+          "onDeviceBuild": "Not merged",
+          "build": "1919"
         }
       ]
     },
@@ -2005,7 +2006,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6f9ee3ea",
+      "tip": "3d58751c",
       "deviceBuild": null
     }
   ],
