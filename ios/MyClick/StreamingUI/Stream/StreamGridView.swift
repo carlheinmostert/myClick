@@ -1150,9 +1150,23 @@ struct StreamGridView: UIViewRepresentable {
         /// single continuous section the old fraction→SECTION mapping would always resolve to section 0 (the top),
         /// so the fraction now picks the target ITEM (the same `TimelineSpineGeometry.index(forFraction:count:)`
         /// mapping, over the flat item count), and we scroll that item's TOP to the viewport top (the eager `.top`
-        /// anchor), clamped to the scrollable range. `setContentOffset` triggers `scrollViewDidScroll`, which feeds
-        /// the auto-track + share publish so the thumb + heatmap settle immediately (the model stands the auto-track
-        /// down while `gridSpineIsDragging`, so this never fights the live drag).
+        /// anchor), clamped to the scrollable range.
+        ///
+        /// OCD14 — THE JUMP MUST RE-PUBLISH ITSELF. `setContentOffset` does fire `scrollViewDidScroll`, but that
+        /// publish is WORTHLESS on a jump: it runs SYNCHRONOUSLY inside the offset change, BEFORE the collection
+        /// view re-lays-out, so `publishAutoTrack`'s `visibleIndexRange` reads `indexPathsForVisibleItems` — still
+        /// the PRE-jump cells. The fraction it publishes equals the one already on the bridge, the bridge deadband
+        /// rejects it, and the thumb never moves. (The drag path never showed this because the drag writes
+        /// `scroll.fraction` itself on the way in; only tap-to-jump depends on this feedback loop for the answer.)
+        /// So settle the layout and publish again from the REAL post-jump visible set — the same
+        /// `layoutIfNeeded`-then-publish shape `publishSpineState` exists for. `publishSpineState` (not a bare
+        /// `publishAutoTrack`) because a programmatic jump fires neither `scrollViewDidEndDragging` nor
+        /// `scrollViewDidEndDecelerating`, so the ViewTime block shares + measured mark heights for the
+        /// newly-visible region have no other publish path either.
+        ///
+        /// Skipped while `gridSpineIsDragging`: a live drag calls this EVERY tick and already owns the fraction
+        /// (the model stands the auto-track down for the drag's life), so re-publishing would only add an
+        /// O(visible) `layoutAttributes` walk per tick for an answer that is discarded.
         func scrollGrid(toFraction frac: CGFloat) {
             guard let cv = collectionView, !appliedSections.isEmpty else { return }
             let total = appliedSections.reduce(0) { $0 + $1.items.count }
@@ -1167,6 +1181,8 @@ struct StreamGridView: UIViewRepresentable {
             let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
             let clamped = min(maxY, max(minY, targetTop - cv.adjustedContentInset.top))
             cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: clamped), animated: false)
+            guard !model.gridSpineIsDragging else { return }
+            publishSpineState()
         }
 
         // MARK: Prefetch — warm the look-ahead window
