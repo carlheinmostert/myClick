@@ -1937,8 +1937,8 @@
             {
               "id": "AF-T49",
               "text": "Your Unseen bug. Switch the Stream filter to Unseen FIRST, then publish a photo, then come back to the Stream. PASS = your photo appears AND STAYS PUT - it does not flash up and vanish. It only leaves the list when you pull down to refresh. Also check the trap: publishing your own photo must NOT bump the app-icon badge, even though it shows under the filter. FAIL = it loads then disappears (the bug you found). [AF95]",
-              "status": "Fail",
-              "notes": "Carl, build 1919, device: FAIL. The growUnseenStickySet fix did NOT hold on device. Analysis was 96% confident from the code (grow at reload() tail unions currently-unseen ids) and unit tests passed - so the mechanism is wrong or incomplete on the real device path. Awaiting Carl's description of the exact failure mode before re-diagnosing. DO NOT re-attempt from the same hypothesis - the code-level reasoning has now been falsified by the device once."
+              "status": "Pass",
+              "notes": "Carl, build 1921, device: PASS. The just-published photo now appears AND STAYS under the Unseen filter, leaving only on pull-to-refresh; own publish does not badge. Fixed by admitting arrivals at the moment they ENTER the entries array (unconditionally on seen-state, backed by a baseline feed ledger) instead of at the reload tail - the 1919 grow-at-tail attempt lost a race to the ~1Hz ViewTimeSampler and had zero observable effect. Reproduction test failed at HEAD and passes with the fix."
             },
             {
               "id": "AF-T50",
@@ -2208,7 +2208,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7cdd158a",
+      "tip": "3febc541",
       "deviceBuild": null
     }
   ],
