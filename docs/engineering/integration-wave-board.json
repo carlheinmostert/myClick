@@ -1755,7 +1755,8 @@
             {
               "id": "AF-T50",
               "text": "The bean handle stutter. Drag the bean/peanut handle slowly and continuously for 5+ seconds without lifting. PASS = smooth the whole way, no rhythmic hitch. A memory instrument was doing a heavy scan plus a file write ON THE MAIN THREAD every 2 seconds - the metronome beat you described. Do it FAST too (it was speed-independent), and on all three surfaces - they should improve together. Then double-tap the handle: it still springs back to 30 percent. [AF68]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 1919"
             }
           ],
           "stack": {
@@ -1911,7 +1912,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e244a53a",
+      "tip": "bfe9c08c",
       "deviceBuild": null
     }
   ],
