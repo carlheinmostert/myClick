@@ -1985,7 +1985,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "A/B rig: phone B (iPhone CHM 2, 12 mini) installed with myClick dev build 1919, built from feat/polish-light-table's UNCOMMITTED working tree (workline AF). Phone A (iPhone CHM, 17 Pro) left untouched on build 1918 from that same dirty tree. Phone A's exact code is NOT reproducible from any commit. Both phones on the .dev variant.",
+          "notes": "ON HOLD (2026-07-18) pending other worklines merging to integ/light-table-wave-july. RIG: phone A=carlhein@me.com (17 Pro, build 1918), phone B=carlhein@icloud.com (12 mini, build 1919). Both built from feat/polish-light-table (AF) working tree; that branch has since committed past us (now 1921+, incl. 4f404f07 'fix(stream): admit Unseen arrivals when they ENTER the feed'). BLOCKER FOUND: phone B Light Table publish rack showed zero destinations and Stream stuck on 'Loading your Stream'. Server verified CLEAN throughout (B has can_capture+active+streaming_enabled+current group key wrap on Click 21f883c9). Device log proved data loads fine (80 photos, entitled=true, clickWorldCount=1) but rendered=false - a RENDER fault, not data/permissions. Most likely already fixed by AF's 10:18 stream commit which our build predates. NEXT: rebuild BOTH phones from a pinned commit on the merged integ tip, then re-test. Do NOT wipe phone B - it is non-admin on 21f883c9 so has no vault escrow; a reinstall permanently loses that Click's group key until A re-admits. Filed: wave-board label allocator (#859) + 2 Light Table UI bugs. A/B cloud test-plan research complete (RPC surface, flow map, crypto contract) - not yet written up as a doc.",
           "onDeviceBuild": "Not merged",
           "build": "1919"
         }
@@ -2006,7 +2006,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6102e397",
+      "tip": "6a7c5a3a",
       "deviceBuild": null
     }
   ],
