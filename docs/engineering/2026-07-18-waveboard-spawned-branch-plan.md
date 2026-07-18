@@ -897,12 +897,21 @@ def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
         if branch and target:
             git(["fetch", "origin", branch], cwd=root, check=False)
             git(["fetch", "origin", target], cwd=root, check=False)
-            if not ref_exists(f"origin/{branch}", root=root):
-                merged = True  # gone from origin counts as landed-or-deleted
-            else:
+            if ref_exists(f"origin/{branch}", root=root):
                 merged = is_ancestor(
                     f"origin/{branch}", f"origin/{target}", root=root
                 )
+            elif ref_exists(branch, root=root):
+                # Never pushed. Judge the LOCAL ref against the remote target
+                # rather than calling it merged: a spawn that exists only on
+                # this machine is the most losable branch there is, and the old
+                # head-only code read "no origin ref" as landed.
+                merged = is_ancestor(branch, f"origin/{target}", root=root)
+            else:
+                # Nowhere at all. Unknown, not merged — member_state maps this
+                # to "unknown", which blocks. Fail-closed: a branch we cannot
+                # find is not a branch we can prove was merged.
+                merged = None
         out.append({**member, "state": member_state(member, merged=merged)})
     return out
 
