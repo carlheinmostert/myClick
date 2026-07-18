@@ -269,6 +269,15 @@ struct RingNavShell: View {
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
 
+    /// Name of the STATIONARY full-screen coordinate space the bean handles measure their vertical drag in.
+    /// Stamped on `edgeAffordances` — the layer that HOSTS the handles and is never itself moved by a bean drag —
+    /// and read by every `PeanutHandle`'s `DragGesture`. Directly mirrors `FloatingToolPill`'s
+    /// `coordinateSpaceName`, which its hosts stamp on the full-bleed container the pill floats inside
+    /// (`ViewfinderView.viewfinderPillSpace`, `StreamView.streamPillSpace`, `LightTableView.tablePillSpace`).
+    /// Without it the drag reads `.local` — the space of the very view the drag is offsetting. See
+    /// `PeanutHandle.dragCoordinateSpace`.
+    private static let beanDragSpace = "ring.bean.drag"
+
     /// Leading-edge inset for the Stream wrap handle while the timeline spine is EXPANDED wide — keeps the spine
     /// column gesture-free. The tab sits `offEdgeFraction` of its width off-screen, so reserve spine width PLUS
     /// that overhang or the handle still steals spine taps/drags. Zero when the spine is collapsed/hidden.
@@ -812,6 +821,12 @@ struct RingNavShell: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // THE STATIONARY DRAG ANCHOR. This layer holds all six handles and is never displaced by a bean drag —
+        // a bean drag moves nothing but that one handle's own `.offset(y:)`, deep inside `PeanutHandle`. Naming
+        // it here gives every handle a fixed frame to measure its finger against, instead of `.local`, which is
+        // the handle's own space and therefore travels with the offset the drag is driving. Same construction as
+        // the floating tool pill's host surfaces. See `PeanutHandle.dragCoordinateSpace`.
+        .coordinateSpace(name: Self.beanDragSpace)
     }
 
     // MARK: - Edge composition helpers
@@ -951,7 +966,10 @@ struct RingNavShell: View {
             verticalOffsetFromCenter: beanVerticalOffset(key: key),
             liveOffsetForDrag: { beanVerticalOffset(key: key, translation: $0) },
             onDragEnded: { beanDragEnded(key: key, translation: $0) },
-            onReset: { beanReset(key: key) })
+            onReset: { beanReset(key: key) },
+            // Measure the reposition drag against the stationary `edgeAffordances` layer, never the handle's own
+            // (moving) local space — the pill's construction. See `beanDragSpace`.
+            dragCoordinateSpace: .named(Self.beanDragSpace))
     }
 
     // MARK: - Crossing + wrapping
@@ -1132,6 +1150,23 @@ struct PeanutHandle: View {
     /// keeps an instant single tap (no double-tap disambiguation delay) for legacy tap-only call sites.
     var onReset: (() -> Void)? = nil
 
+    /// The coordinate space the reposition drag is MEASURED IN. Must name a STATIONARY ancestor — never `.local`
+    /// on a handle whose own `.offset(y:)` is driven by this very drag. The gesture is attached BENEATH that
+    /// offset (see `body`), so a `.local` space is carried along by the thing the drag moves: each tick reports
+    /// its translation against a frame that the PREVIOUS tick displaced. That is a one-frame-delayed feedback
+    /// loop between the touch stream and the render, which reads on glass as a rhythmic stutter rather than a
+    /// clean track of the finger.
+    ///
+    /// Mirrors `FloatingToolPill` — the control that drags SMOOTHLY on these same surfaces, doing strictly more
+    /// per-tick work. It takes a `coordinateSpaceName`, its hosts stamp `.coordinateSpace(name:)` on the
+    /// full-bleed STATIONARY container, and all of its drags read `.named(...)` while riding a child that the
+    /// drag itself offsets. `RingNavShell` does the same for the six ring beans: `beanDragSpace`, stamped on the
+    /// stationary `edgeAffordances` layer.
+    ///
+    /// Defaults to `.local` for the legacy tap-only call sites (the DEBUG glyph rig, unit tests): they supply no
+    /// `liveOffsetForDrag`/`onDragEnded`, so nothing moves and the space is never read.
+    var dragCoordinateSpace: CoordinateSpace = .local
+
     /// The live vertical drag in points, owned BY THE HANDLE. `@GestureState` so the finger-tracking stays local
     /// to this handle and auto-zeroes the instant the gesture ends — pairing with `onDragEnded`'s persist, which
     /// lands on the same turn. It was previously a `@State` pair on the shell, which invalidated the shell's
@@ -1140,10 +1175,21 @@ struct PeanutHandle: View {
     ///
     /// Reading this invalidates `PeanutHandle.body` per tick, and `DragGesture` ticks at the DISPLAY REFRESH
     /// RATE (~120Hz on a ProMotion device), not at finger velocity. So `body` is kept deliberately thin: the
-    /// only thing it does with the value is resolve `placementOffsetY` and apply an `.offset(y:)`. Everything
-    /// expensive — the glass material, its drop shadow, and the animated `Canvas` glyph — lives behind
-    /// `PeanutTabFace`'s `.equatable()` memo, which this value is NOT an input to and therefore cannot dirty.
+    /// only thing it does with the value is resolve `placementOffsetY` and apply an `.offset(y:)`. The glass
+    /// material and its drop shadow sit behind `PeanutTabFace`'s `.equatable()` memo, which this value is NOT an
+    /// input to and therefore cannot dirty. The animated `Canvas` glyph is NOT covered by that memo — it drives
+    /// itself off the display link, see the correction on `PeanutTabFace` — but it was exonerated on device
+    /// (Reduce Motion: both beans stuttered identically), so it is not what this handle's cost problem is.
     @GestureState private var liveDragTranslation: CGFloat = 0
+
+    /// Whether a reposition drag is IN FLIGHT. Deliberately separate from the translation, because "is the finger
+    /// down" and "how far has it moved" are different questions and the translation cannot answer the first: it is
+    /// legitimately ZERO whenever the finger returns to its exact starting y mid-drag. `placementOffsetY` used to
+    /// test `liveDragTranslation != 0` and so read every such frame as "no drag", snapping the handle back to its
+    /// resting position under the finger. `FloatingToolPill` is immune to this by construction (`if let
+    /// dragCentre` — an absent optional, not a sentinel value); this flag gives the handle the same shape. Set on
+    /// the first `updating` tick and auto-cleared alongside the translation the instant the gesture ends.
+    @GestureState private var isDragging: Bool = false
 
     // MARK: Tunable geometry (Carl tunes on glass)
     //
@@ -1249,8 +1295,12 @@ struct PeanutHandle: View {
     /// the ONE thing it moves — everything the tick used to rebuild now sits behind `PeanutTabFace`'s memo.
     /// `nil` `verticalOffsetFromCenter` ⇒ the legacy vertical-CENTRE tap tab, which has no `liveOffsetForDrag`
     /// either and so never moves.
+    ///
+    /// The in-flight test is `isDragging`, NOT `liveDragTranslation != 0`: a zero translation is a legitimate
+    /// mid-drag state (the finger back at its starting y), and testing it snapped the handle to rest under the
+    /// finger. See `isDragging`.
     private var placementOffsetY: CGFloat {
-        guard liveDragTranslation != 0, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
+        guard isDragging, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
         return liveOffsetForDrag(liveDragTranslation)
     }
 
@@ -1260,10 +1310,27 @@ struct PeanutHandle: View {
     /// so a stationary tap always reads as a tap; only its VERTICAL translation is used (X stays pinned to the
     /// edge by the caller, so the handle can never be pulled inward off its edge). `updating` (not `onChanged`)
     /// keeps every tick inside this handle's own gesture state — see `liveDragTranslation`.
+    ///
+    /// `.highPriorityGesture`, not `.gesture` — matching `FloatingToolPill`, which uses it at every one of its
+    /// four drag attach points and drags smoothly. It ranks the reposition drag above anything the tab subtree
+    /// could recognise, so the drag can never be starved by a descendant recogniser (the failure this repo has
+    /// already paid for once, in `LightTableInspectEditor`'s loupe).
+    ///
+    /// THE DOUBLE-TAP STILL RESOLVES, and that is load-bearing (board test AF-T5). Two independent reasons.
+    /// (1) `minimumDistance: 8` — a `DragGesture` cannot recognise, and so cannot claim the touch or pre-empt
+    /// anything, until the finger has travelled 8pt. A double-tap is stationary, so the drag never enters the
+    /// arbitration at all and the taps resolve exactly as they did before. This is the same construction the
+    /// pill relies on for its tool button: a `minimumDistance: 4` drag attached `.highPriorityGesture` OVER a
+    /// `Button`, where the stationary tap still falls through to `openCard()`.
+    /// (2) Priority here is measured against the tab SUBTREE, and the two `.onTapGesture`s below are applied
+    /// OUTSIDE this drag, not inside it — their standing relative to the drag is what it always was. Raising
+    /// the drag above `tab`'s own recognisers cannot reorder gestures that are not in `tab`.
+    /// Order the taps double-then-single, as below, so the single waits on the double failing.
     @ViewBuilder
     private func interactiveTab<T: View>(_ tab: T) -> some View {
-        let dragged = tab.gesture(
-            DragGesture(minimumDistance: 8)
+        let dragged = tab.highPriorityGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: dragCoordinateSpace)
+                .updating($isDragging) { _, state, _ in state = true }
                 .updating($liveDragTranslation) { value, state, _ in state = value.translation.height }
                 .onEnded { onDragEnded?($0.translation.height) }
         )
@@ -1293,11 +1360,22 @@ struct PeanutHandle: View {
 // the child's inputs — a tick that moved no row data compares equal and the expensive body is skipped. Same
 // shape here, with the drag translation playing the part of the per-frame publish: the four inputs below are
 // the COMPLETE set this face draws from, and the drag translation is not among them — it is not even reachable,
-// living on `PeanutHandle` as `@GestureState`. So no drag tick can dirty this view. The finger moves an
-// already-rendered layer via the parent's `.offset(y:)` and nothing here re-runs.
+// living on `PeanutHandle` as `@GestureState`. So no drag tick can dirty this view FROM ABOVE. The finger moves
+// an already-rendered layer via the parent's `.offset(y:)` and nothing here is re-evaluated on its account.
 //
-// What DOES legitimately re-render it: a notification `count` change, the surface flipping the handle's `active`
-// flag, or a different `edge`/`destination` — none of which can happen mid-drag.
+// CORRECTION (this claim was overstated when the memo landed in d4de4697). `.equatable()` suppresses exactly one
+// thing: PARENT-DRIVEN re-evaluation. It does NOT freeze this subtree. The destination glyph for `.stream` is a
+// `TimelineView(.animation)` driving a `Canvas`, and a `TimelineView(.animation)` is SELF-driving — it schedules
+// itself off the display link and re-renders every frame while `active` is true, memo or no memo, because
+// nothing about its clock passes through this view's inputs. So the earlier reading of this comment — that the
+// memo stops the animated glyph re-rendering during a drag — is false, and no measurement ever supported it.
+//
+// The self-driving glyph stays regardless: it has since been EXONERATED as a stutter cause on device, by the
+// Reduce Motion control (which stops that clock) leaving both beans stuttering identically. And the memo still
+// earns its keep on the glass chrome and its drop shadow, which genuinely ARE parent-driven only.
+//
+// What re-renders it from ABOVE: a notification `count` change, the surface flipping the handle's `active` flag,
+// or a different `edge`/`destination` — none of which can happen mid-drag.
 //
 // Everything below is moved VERBATIM out of `PeanutHandle` (mirror geometry, content placement, tab outline,
 // glyph selection, count numeral, the 45%-off-edge shift and the hit shape) — this is a rendering-COST change,
