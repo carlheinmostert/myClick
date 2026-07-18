@@ -682,6 +682,116 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertFalse(vm.visible.contains { $0.id == a }, "AF95: a worked-through photo is not re-admitted; it clears on refresh")
     }
 
+    // MARK: AF95b — an arrival that turns SEEN *during* the reload that delivered it
+
+    func test_unseenFilter_ownPublishSeenMidReload_staysVisible_untilRefresh() async throws {
+        // AF95b — CARL'S DEVICE SEQUENCE (build 1919), the one AF95's reload-tail grow did NOT fix: switch the
+        // Stream filter to Unseen FIRST, publish a photo, return to the Stream. The photo "flashed up and
+        // disappeared".
+        //
+        // THE MECHANISM: `reload()` replaces `entries` UP FRONT (the grid paints the arrival immediately — the
+        // "flash") and only unions the currently-unseen ids into the sticky set at its TAIL, several awaits later
+        // (an entitlement probe + two reconcile listings + a cache reconcile). The ~1 Hz ViewTime sampler runs on
+        // its own timer throughout: it accrues to the freshly-painted cell and flips it SEEN inside that window.
+        // By the time the tail grow runs, the arrival is no longer *currently unseen*, so grow — which unions only
+        // currently-unseen ids — skips the very photo it exists to protect. It then satisfies neither arm of
+        // `displayFiltered`'s union (not currently unseen, not in the sticky set) and VANISHES.
+        //
+        // The mid-reload sampler tick is driven here by the relay's `onListAllStreams` hook at the reconcile
+        // listing — which is genuinely after `entries = raw` and before the tail grow.
+        let click = UUID()
+        let existing = UUID(), mine = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [existing, mine] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xE1), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        AppSettings.storeStreamSide(.both)   // Carl's merged feed: his own publishes AND the inbox
+        defer { AppSettings.storeStreamSide(.inbound) }
+        let now = Date()
+        let api = CountingFakeRelay(entries: [entry(existing, click: click, at: now)])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()
+
+        // 1. FILTER FIRST — switched on over the loaded feed, so the sticky set really is captured (non-nil).
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [existing], "the filter was entered on a loaded feed ⇒ a real snapshot exists")
+
+        // 2. PUBLISH — an own OUTBOUND photo lands in the relay's feed while the user is off in the camera.
+        api.simulateArrival(StreamEntry(id: mine, clickID: click, side: .outbound, uploadedAt: now.addingTimeInterval(1),
+                                        expiresAt: now.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0))
+
+        // 3. RETURN TO THE STREAM — the view's `.task` re-runs `loadIfNeeded()` ⇒ `reload()`. The arrival paints,
+        //    and the sampler accrues to it MID-reload (the hook fires on the post-assignment reconcile listing).
+        let badgeBefore = vm.inboundUnseenCount
+        var tickedOnce = false
+        api.onListAllStreams = { [weak vm] _ in
+            // Fire at the first listing that happens once the arrival is ALREADY in `entries` — i.e. the
+            // reconcile listing of this same `reload()`, after the grid painted it ("flashed up") and before the
+            // tail grow runs. Gating on the arrival's presence rather than a call index keeps the ordering
+            // honest no matter how many listings the surrounding code makes.
+            guard !tickedOnce, let vm, vm.entries.contains(where: { $0.id == mine }) else { return }
+            tickedOnce = true
+            try? userState.addViewTime(mine, delta: 1.2)   // the ~1 Hz sampler tick on the freshly-painted cell
+            vm.refreshViewTimes()
+        }
+        await vm.loadIfNeeded()
+        XCTAssertTrue(tickedOnce, "the mid-reload sampler tick really fired AFTER the arrival painted, inside `reload()`")
+        XCTAssertFalse(vm.isUnseen(mine), "the arrival turned SEEN inside the reload window (ViewTime > 0)")
+
+        // 4. THE CONTRACT: it must STILL be there. A photo does not vanish under your finger the instant it paints.
+        XCTAssertTrue(vm.unseenStickySet?.contains(mine) ?? false,
+                      "AF95b: an arrival is admitted to the sticky set when it ENTERS `entries`, not conditionally on "
+                      + "still being unseen several awaits later at the reload tail")
+        XCTAssertTrue(vm.visible.contains { $0.id == mine },
+                      "AF95b THE BUG: the just-published photo flashed up and disappeared — it must stay visible")
+
+        // The badge trap stays shut: an own outbound publish never badges you, sticky or not. Only the inbound
+        // `existing` contributes, exactly as it did before the publish.
+        XCTAssertEqual(vm.inboundUnseenCount, badgeBefore,
+                       "AF95b badge trap: admitting an own (outbound) publish to the sticky set never bumps the "
+                       + "inbound badge — the count is unchanged by the publish")
+        XCTAssertEqual(vm.inboundUnseenCount, 1, "only the inbound `existing` badges; `mine` is outbound")
+
+        // Only a deliberate pull-to-refresh re-baselines: the now-seen publish then drops.
+        await vm.refresh()
+        XCTAssertFalse(vm.visible.contains { $0.id == mine }, "the worked-through publish clears on the explicit refresh")
+    }
+
+    func test_unseenFilter_directionChange_doesNotResurrectSeenPhotosOfTheOtherSide() async throws {
+        // AF95b GUARD-RAIL: admitting arrivals by "is this id new to the feed?" must not mistake a DIRECTION change
+        // for a batch of arrivals. Switching In -> Out swaps `entries` wholesale for a different side's photos;
+        // admitting those would resurface already-SEEN photos under the Unseen filter. A deliberate direction
+        // change re-baselines the arrival ledger instead — the same doctrine as filter re-entry / pull-to-refresh.
+        let click = UUID()
+        let inboundUnseen = UUID(), oldOutboundSeen = UUID()
+        let cache = try makeCache()
+        let userState = try makeUserState()
+        for id in [inboundUnseen, oldOutboundSeen] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xE2), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try userState.addViewTime(oldOutboundSeen, delta: 30)   // long worked through, on the OTHER side
+        let now = Date()
+        let api = CountingFakeRelay(entries: [
+            entry(inboundUnseen, click: click, at: now),
+            StreamEntry(id: oldOutboundSeen, clickID: click, side: .outbound, uploadedAt: now.addingTimeInterval(-500),
+                        expiresAt: now.addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)])
+        defer { AppSettings.storeStreamSide(.inbound) }
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
+        await vm.load()   // setUp side = .inbound
+
+        vm.unseenFilterOn = true
+        XCTAssertEqual(vm.unseenStickySet, [inboundUnseen], "the baseline is the inbound feed the user is working")
+
+        vm.side = .outbound   // a deliberate direction change (its didSet also spawns its own reload)
+        await vm.reload()
+        XCTAssertTrue(vm.entries.contains { $0.id == oldOutboundSeen }, "the outbound feed is now loaded")
+        XCTAssertFalse(vm.isUnseen(oldOutboundSeen), "it was worked through long ago")
+        XCTAssertFalse(vm.visible.contains { $0.id == oldOutboundSeen },
+                       "AF95b: a direction change RE-BASELINES — the other side's already-seen photos are not "
+                       + "arrivals and must not resurface under the Unseen filter")
+    }
+
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {

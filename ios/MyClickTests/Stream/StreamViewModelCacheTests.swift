@@ -436,6 +436,14 @@ final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     /// Push a new entry into the feed as though it just landed from the relay; the next `listAllStreams` /
     /// `listStream` returns it. Used by the AF5 new-arrival test to exercise the literal reload path.
     func simulateArrival(_ e: StreamEntry) { extraArrivals.append(e) }
+    /// AF95b regression support — fires on every `listAllStreams` with that call's 1-based index. `reload()`
+    /// lists TWICE: once up front (`fetchDisplayEntries`, BEFORE `entries` is replaced) and again for the
+    /// receiver-side reconcile (AFTER `entries` is replaced, BEFORE the sticky-set tail). A test installs this
+    /// to run work at that exact mid-reload instant — the truthful stand-in for the ~1 Hz ViewTime sampler
+    /// ticking while a multi-hundred-ms reload is still in flight. Unset for every other test ⇒ no behaviour
+    /// change.
+    var onListAllStreams: ((Int) -> Void)?
+    private var listAllStreamsCalls = 0
     private let plaintext: Data?
     /// The photographer's provenance token the relay "decrypted" out of the sealed payload (ADR-0040 §2.4) —
     /// carried on the ref exactly as `SupabaseStreamRelayApiClient` carries the opened envelope's token. `nil`
@@ -452,7 +460,9 @@ final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     }
 
     func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
-        allEntries.filter { $0.side == side && !retracted.contains($0.id) }
+        listAllStreamsCalls += 1
+        onListAllStreams?(listAllStreamsCalls)
+        return allEntries.filter { $0.side == side && !retracted.contains($0.id) }
     }
     func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage {
         let e = allEntries.filter { $0.clickID == clickID && $0.side == side && !retracted.contains($0.id) }

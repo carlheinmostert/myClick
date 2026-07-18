@@ -171,6 +171,11 @@ final class StreamViewModel: ObservableObject {
         didSet {
             guard oldValue != side else { return }
             AppSettings.storeStreamSide(side)   // Task C — persist the direction across full relaunch
+            // AF95b — a DIRECTION change swaps the whole feed for a different side's photos. Those are not
+            // arrivals, they are a different working set, so the next reload must RE-BASELINE the arrival ledger
+            // rather than admit every one of them (which would resurface already-seen photos of the other side
+            // under the Unseen filter). A deliberate act re-baselines — the same doctrine as filter re-entry.
+            unseenArrivalBaselineIsStale = true
             Task { await reload() }
         }
     }
@@ -770,7 +775,12 @@ final class StreamViewModel: ObservableObject {
             AppSettings.storeStreamUnseenFilter(unseenFilterOn)
             // Re-evaluate the sticky set only on ENTRY (this is a filter re-entry). Release it on exit so the
             // next entry recomputes from scratch.
-            if unseenFilterOn { captureUnseenStickySet() } else { unseenStickySet = nil }
+            if unseenFilterOn {
+                captureUnseenStickySet()
+            } else {
+                unseenStickySet = nil
+                unseenBaselineFeedIDs = nil   // AF95b — the arrival baseline shares the sticky set's lifecycle
+            }
         }
     }
 
@@ -795,15 +805,68 @@ final class StreamViewModel: ObservableObject {
         // the sticky set nil (⇒ pure `isUnseen`) until there is a real feed to capture at a genuine entry.
         guard !entries.isEmpty else { return }
         unseenStickySet = Set(entries.filter { isUnseen($0.id) }.map { $0.id })
+        // AF95b — the ARRIVAL baseline is taken at the SAME two moments as the sticky snapshot: every id in the
+        // feed right now is, by definition, not an arrival. Anything that shows up in `entries` after this is.
+        unseenBaselineFeedIDs = Set(entries.map { $0.id })
+    }
+
+    /// AF95b — every BlobID the feed has held since the sticky baseline was taken (filter entry / pull-to-refresh),
+    /// plus every arrival admitted since. `admitUnseenArrivals` diffs the freshly-listed feed against this to find
+    /// what is genuinely NEW, so an id that merely came and went (a transient failed listing wipes `entries` to
+    /// `[]`) can never be misread as an arrival and re-admit a photo the user already worked through. Nil exactly
+    /// when `unseenStickySet` is nil — the same fail-closed contract, the same lifecycle. ON-DEVICE ONLY.
+    private var unseenBaselineFeedIDs: Set<BlobID>?
+
+    /// AF95b — set when a deliberate DIRECTION change means the next reload's feed is a different working set, not
+    /// a batch of arrivals. Consumed (and cleared) by the next `reload()`, which re-baselines instead of admitting.
+    private var unseenArrivalBaselineIsStale = false
+
+    /// AF95b — admit ARRIVALS to the sticky unseen set at the instant they ENTER `entries`, unconditionally on
+    /// their seen-state.
+    ///
+    /// THE BUG THIS FIXES (Carl, build 1919 — switch to Unseen, publish, return to the Stream: the photo "flashed
+    /// up and disappeared"): `growUnseenStickySet` runs at the TAIL of `reload()`, many awaits after `entries` was
+    /// replaced — an entitlement probe, two reconcile listings and a cache reconcile later. The grid paints the
+    /// arrival the moment `entries` lands (the "flash"), and the ~1 Hz ViewTime sampler — running on its own timer,
+    /// not ours — accrues to that freshly-painted cell and flips it SEEN inside that window. Grow then unions only
+    /// *currently-unseen* ids, so it skips the very photo it exists to protect; the photo satisfies neither arm of
+    /// `displayFiltered`'s union and vanishes. Growing at the tail can never close that race, because the tail is
+    /// on the far side of it. Admitting at ENTRY can: at that instant the id is, by construction, brand new.
+    ///
+    /// SEEN-STATE IS DELIBERATELY NOT CONSULTED. "Arrived after you started working this inbox" is the whole
+    /// membership test. A photo you actually worked through is NOT re-admitted — it was already in the feed, so it
+    /// is in `unseenBaselineFeedIDs` and is not an arrival. Only `refresh()` / filter re-entry re-baselines.
+    /// Guards mirror the sticky set's: filter ON, and a real snapshot already exists (nil ⇒ fail-closed, pure
+    /// `isUnseen`, exactly as before). ON-DEVICE ONLY — derived from the listed feed, never a server seam.
+    private func admitUnseenArrivals() {
+        // CONSUME the direction-change flag unconditionally — before any guard — so it can never leak past the
+        // reload it was raised for and suppress a genuine arrival on some later one.
+        let isRebaseline = unseenArrivalBaselineIsStale
+        unseenArrivalBaselineIsStale = false
+        guard unseenFilterOn, let existing = unseenStickySet, let baseline = unseenBaselineFeedIDs else { return }
+        // A deliberate direction change re-baselines: this feed is a different working set, not arrivals.
+        if isRebaseline {
+            unseenBaselineFeedIDs = Set(entries.map { $0.id })
+            return
+        }
+        let arrivals = Set(entries.map { $0.id }).subtracting(baseline)
+        guard !arrivals.isEmpty else { return }
+        unseenStickySet = existing.union(arrivals)
+        unseenBaselineFeedIDs = baseline.union(arrivals)
     }
 
     /// AF95 — GROW the sticky unseen membership by UNIONING the currently-unseen ids into it. This COMPLEMENTS
     /// `captureUnseenStickySet` (which REPLACES the snapshot at filter entry / pull-to-refresh): called at the
-    /// tail of every `reload()` (which also covers `handleLivePoke`), it admits a photo PUBLISHED AFTER filter
-    /// entry into the sticky set while it is still unseen — so when its ViewTime later flips it to seen, the
-    /// sticky clause in `displayFiltered` keeps it visible until the next pull-to-refresh, instead of it
-    /// self-filtering the instant it renders (the AF95 bug: a just-published photo appears then vanishes under
-    /// the Unseen filter). GROW NEVER REMOVES — a photo already worked through (now seen) is not re-admitted,
+    /// tail of every `reload()` (which also covers `handleLivePoke`), it admits any id that is unseen right now
+    /// but was not in the entry snapshot — e.g. a photo UN-HEARTED after entry, which becomes unseen without ever
+    /// being an arrival.
+    ///
+    /// AF95b — GROW IS NO LONGER THE ARRIVAL MECHANISM, and never could be: it runs at the reload TAIL, on the far
+    /// side of the window in which the ~1 Hz ViewTime sampler flips a freshly-painted arrival to seen, and it
+    /// unions only *currently-unseen* ids — so it skipped exactly the just-published photo it was added to protect
+    /// (Carl, build 1919: "flashed up and disappeared"). Arrivals are now admitted by `admitUnseenArrivals` at the
+    /// instant they ENTER `entries`, where freshness is guaranteed. Grow remains for the non-arrival case above.
+    /// GROW NEVER REMOVES — a photo already worked through (now seen) is not re-admitted,
     /// because only *currently-unseen* ids are unioned in. Guards mirror `captureUnseenStickySet`:
     ///   • only while the filter is ON (else the grow is meaningless);
     ///   • only when a real snapshot already exists (`unseenStickySet != nil`) — preserving the nil = pure-
@@ -820,6 +883,11 @@ final class StreamViewModel: ObservableObject {
         // still in `entries` (including now-seen ones the sticky clause must keep) survive the intersection.
         let entryIDs = Set(entries.map { $0.id })
         unseenStickySet = existing.union(currentlyUnseen).intersection(entryIDs)
+        // AF95b — bound the arrival ledger the same way, for the same reason (it would otherwise accumulate every
+        // id the feed has ever held). Safe here and NOT at the assignment site: this runs only on a NON-EMPTY
+        // feed, so a transient failed listing (which wipes `entries` to `[]`) can never empty the ledger and make
+        // the whole feed look like arrivals on the next successful reload.
+        unseenBaselineFeedIDs = unseenBaselineFeedIDs?.intersection(entryIDs)
     }
 
     /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).
@@ -1670,6 +1738,12 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        // AF95b — ADMIT ARRIVALS HERE, at the instant the feed changes, NOT at the tail. This is the single
+        // funnel every arrival path flows through (`load`, `loadIfNeeded`, `refresh`, `handleLivePoke`,
+        // `injectArrival` all reach the feed only via this line), and it is the only point at which a just-
+        // published photo is guaranteed to still be fresh: from the very next await onwards the ~1 Hz ViewTime
+        // sampler can flip it seen out from under us. See `admitUnseenArrivals`.
+        admitUnseenArrivals()
         for id in Array(decryptedVideoURLs.keys) {
             guard let entry = raw.first(where: { $0.id == id }) else {
                 discardVideo(id)
