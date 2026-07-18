@@ -1985,6 +1985,11 @@
               "id": "AK-T1",
               "text": "Phone A publishes 3 photos to a streaming Click that Phone B is NOT in. A then invites and admits B. B opens that Click's Stream: it is EMPTY and the count reads zero - not blurred, not locked, not 'photos you cannot see'. [AK10]",
               "status": "Pending"
+            },
+            {
+              "id": "AK-T2",
+              "text": "Continuing AK-T1: A publishes a 4th photo. B sees exactly ONE photo - the 4th. The first three never appear, and no amount of pull-to-refresh, backgrounding, force-quitting or signing out and back in makes them show up. [AK10]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2012,7 +2017,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "851cd93e",
+      "tip": "28c68d5a",
       "deviceBuild": null
     }
   ],
