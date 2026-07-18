@@ -196,7 +196,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "73fb01f0",
+      "tip": "3430c0b3",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2222,7 +2222,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
             "count": 9,
             "building": 0
           },
-          "notes": "AK10 SHIPPED: migration 0083 (membership.admitted_at + 6th delivery-gate clause = the join window) applied to STAGING 2026-07-18 and verified live - 0 null rows, phone B backfilled to 29 Jun vs oldest photo 13 Jul, B still sees 81 blobs so day-zero holds. Branch rebased onto merged integ tip 73fb01f0, 1 commit ahead (37bd429c), NOT merged. This is a GATE not a LOCK - AK6 (real cryptographic exclusion, derived-chain, no escrow) remains stacked at 62% behind the unbuilt device-key ledger. Tests AK-T1..T5 on the board, all Pending. Fixed a push hazard: this worktree tracked origin/integ/light-table-wave-july so a bare push would have hit the shared wave.",
+          "notes": "END OF 2026-07-18. SHIPPED+VERIFIED: migration 0083 join window live on staging (AK10, tests AK-T1..T5 pending your run). DOC: two-phone cloud test plan on main + Library (AK5, c6d513af). BRANCH: rebased onto merged integ tip 73fb01f0, 1 commit ahead (0083 only), NOT merged, tree clean. PHONES: both on 1925 except phone B now on 1929 (rebuild of my branch). PHONE B IS UNUSABLE - OOM-killed, cannot sign in. ROOT CAUSE FOUND: camera keeps publishing behind the sign-in gate; fix needs (1) merge 3516b64c X39 from fix/video-face-marker-tracking for the SurfaceCoverage mechanism, (2) add a .coversCameraPreview declaration for the sign-in gate, which NO branch has. Not applied - crosses into another workline's unmerged work. My own attempted fix was reverted after failing on device. Stack: 11 open items, AK12 (this) is the launch blocker.",
           "onDeviceBuild": "Not merged",
           "build": "1919"
         }
@@ -2243,7 +2243,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bb2c1ed1",
+      "tip": "a8b8fd77",
       "deviceBuild": null
     }
   ],
