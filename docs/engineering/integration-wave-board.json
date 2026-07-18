@@ -1906,6 +1906,21 @@
             829
           ],
           "mergedAtSha": "7914100d"
+        },
+        {
+          "label": "OCD",
+          "featureBranch": "fix/video-face-marker-tracking",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -1924,7 +1939,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b5befa4e",
+      "tip": "07d6b860",
       "deviceBuild": null
     }
   ],
