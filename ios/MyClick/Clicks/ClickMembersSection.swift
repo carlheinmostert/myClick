@@ -452,49 +452,31 @@ struct ClickMembersSubscreen: View {
     /// is in flight every request row's buttons disable (one at a time). Plain text buttons — Approve in
     /// the blue action accent, Decline in destructive red — matching the pending-member row.
     ///
-    /// ONE row, like `PendingMemberApprovalRow`: the name block leading, the actions trailing and
-    /// VERTICALLY CENTERED against it, not stacked on a second row below. The same three guards keep a long
-    /// name from wrapping mid-word now that the buttons share its line — `Spacer(minLength: 12)`,
-    /// `.lineLimit(1)` + `.truncationMode(.tail)` on the name, `.layoutPriority(1)` on the button pair so
-    /// the name yields the width and the actions never compress. This is the TIGHTER of the two queues:
-    /// "Decline"/"Approve" is a wider pair than the member queue's "Reject"/"Approve".
+    /// Wears the shared `PendingApprovalRowLayout`: the actions sit on the SAME row as the name and
+    /// vertically centred against it, re-flowing beneath it (and finally to one action per line) only where
+    /// the name would collapse to a bare ellipsis or the labels would hyphen-break. This is the TIGHTEST of
+    /// the three queues — "Decline"/"Approve" is a wider pair than the other two's "Reject"/"Approve" — so
+    /// it hands off to the stacked shapes a step earlier than they do.
     @ViewBuilder private func captureRequestRow(_ request: ClickMembersModel.CaptureRequest) -> some View {
         let isDecidingThis = model.decidingRequest == request.accountID
         let busy = model.decidingRequest != nil
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.displayName)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                // Same single-line guard as the name — an unlimited `Text` in a squeezed column wraps to
-                // one character per line, which is the mid-word break this layout must never produce.
-                Text("Wants to take photos here")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        PendingApprovalRowLayout(
+            title: request.displayName,
+            subtitle: "Wants to take photos here",
+            isBusy: isDecidingThis
+        ) {
+            Button("Decline", role: .destructive) {
+                Task { await model.declineRequest(request.accountID) }
             }
-            Spacer(minLength: 12)
-            if isDecidingThis {
-                ProgressView()
-            } else {
-                HStack(spacing: 24) {
-                    Button("Decline", role: .destructive) {
-                        Task { await model.declineRequest(request.accountID) }
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    Button("Approve") {
-                        Task { await model.approveRequest(request.accountID) }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
-                    .disabled(busy)
-                }
-                .layoutPriority(1)
+            .buttonStyle(.borderless)
+            .disabled(busy)
+        } approve: {
+            Button("Approve") {
+                Task { await model.approveRequest(request.accountID) }
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .disabled(busy)
         }
         .padding(.vertical, 2)
     }
