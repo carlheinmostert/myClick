@@ -1643,7 +1643,7 @@
           "featureBranch": "feat/polish-light-table",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "MERGED to integ (73fb01f0); PR #874; device-verified builds 1919-1925",
           "worktree": "/Users/chm/dev/myclick-polish-light-table",
           "tests": [
             {
@@ -1963,7 +1963,15 @@
             "count": 69,
             "building": 33
           },
-          "notes": "2026-07-17 MERGED. PR #838 merged to integ as ee0ea3d4 (13:02Z), 114 commits: base sync (30 behind -> 0, brought GDPR/POPI wave 1), spine AF70/AF71, ~540 dead lines out (AF65/AF67), the \"N across\" float-floor fix (AF66, wrong on 272/781 widths), AF79 (staging was missing migrations 0078-0082, applied per-file, verified on device AND in the DB), AF80 (the dev Feel toolbar). PROTOCOL.md 8.22 landed in myclick-protocol (8d7bd16). Branch fast-forwarded to ee0ea3d4 and pushed; 0 behind / 0 ahead; baseMismatch FALSE. Build 1902 on Carl's phone (glaze fuzz 5 / dim 0.10, down from 8 / 0.5).
+          "notes": "2026-07-18 MERGED. PR #874 merged to integ as 73fb01f0 (16:16Z), 19 commits on top of ee0ea3d4: the AF87 video recognition SAFETY fix (VideoRenderWorker built its engine ONCE at the compile-time Matcher.defaultThreshold and never re-sourced it, so video stayed pinned at 0.40 while stills used the live cut-off - a stranger's child clearing 0.40 was KEPT in a clip the still path would have obscured; now one operating point, 0.47, for stills AND video, late-bound like the roster), Stream loves/hides on videos + Live Photos via the new PROTOCOL 8.22 sidecar-only encrypted user-state store (own key, keyed by publication id so a mark survives a re-blur, no eviction), the Unseen sticky fix (arrivals admitted when they ENTER the feed, not at the reload tail), the privacy lockdown (9 on-device diagnostic writers given NSFileProtectionComplete + backup exclusion via the new FileProtection.protectExisting; the lens-decision ledger - child NAMES alongside keep/obscure verdicts - was a LIVE production leak to iCloud on every lens resolve, now off by default behind a Settings gate and fail-closed), the developer menu made honest per ADR-0047 (~29 false comments corrected; the account switcher moved onto its own Debug-only MYCLICK_ACCOUNT_SWITCHER condition so it STOPS SHIPPING), the Settings > Stream autoplay preference, the shell re-render fix (78 whole-shell repaints/sec -> 1, live preview moved to its own LivePreviewStore), and the bean-handle drag cure. Device-verified by Carl on builds 1919, 1921, 1922, 1923, 1925. 2944 tests; failing set = the two long-standing held-for-Carl failures (FloatingToolPillHitTests glass-padding probe, StreamViewModelCacheTests video payload) plus two load-order flakes that pass in isolation.
+
+HELP CONTRACT - DONE HONESTLY THIS TIME. 9 of the 13 flagged contracts got real facts (12 new facts, commit 0bb3d06d): mode-a-capture, stream-publish-receive, settings-auth-help, light-table-editing, encrypted-pocket, private-key-boundaries, recognition-obscuring, app-shell, viewfinder. The other 4 (clicks-membership-premises, enrolment, people-and-looks, whats-new) are carried by an exemption whose reason is TRUE and mechanically checkable: every changed file in their owned trees - DuplicateChildDetector, MyClicksHubView, EnrolmentModel, EnrolmentView, PersonDetailView, VersionHistory - has ZERO changed non-comment lines against the base. Enforcement genuinely ran: HELP_CONTRACT_ENFORCEMENT=active, and the job's \"Enforce changed-file ownership and linked Help PR\" + \"Prove enforcement may be active\" steps both EXECUTED and passed - not skipped. This settles the \"OWED FROM THE MERGE\" item below for AF's own merges; #838's own PR body still wants correcting, and the ADR-0004-vs-ADR-0047 finding below still stands as a separate question.
+
+CAVEATS FROM THIS MERGE: the bean-handle drag fix landed TWO changes together (memoised handle chrome + the named stationary coordinate space / .highPriorityGesture swap copied from FloatingToolPill), so the cure is NOT isolated - verified on device, mechanism unproven. ~26 @Published properties on ViewfinderModel mean wholesale observation of it is still a latent hazard (now recorded as an honest_limit on the viewfinder and app-shell contracts rather than tribal knowledge). A second blanket relay, lightTableObserver (21 confirmed), is documented at the site but unfixed.
+
+--- carried forward from the #838 merge ---
+
+2026-07-17 MERGED. PR #838 merged to integ as ee0ea3d4 (13:02Z), 114 commits: base sync (30 behind -> 0, brought GDPR/POPI wave 1), spine AF70/AF71, ~540 dead lines out (AF65/AF67), the \"N across\" float-floor fix (AF66, wrong on 272/781 widths), AF79 (staging was missing migrations 0078-0082, applied per-file, verified on device AND in the DB), AF80 (the dev Feel toolbar). PROTOCOL.md 8.22 landed in myclick-protocol (8d7bd16). Branch fast-forwarded to ee0ea3d4 and pushed; 0 behind / 0 ahead; baseMismatch FALSE. Build 1902 on Carl's phone (glaze fuzz 5 / dim 0.10, down from 8 / 0.5).
 
 NOW: AF81 is the priority. Sequence is spec-first per house rule: draft the PROTOCOL.md 8.10.1 amendment -> Carl reviews -> land -> THEN gate the code. Carl's lease decision: the clear playback file lives FOR THE APP RUN, swept on device lock and on launch; NOT on surface exit, NOT on background. Rule 6 holds (never survives a launch, so \"session-only\" stays true to the section title). Rationale: the current rule treats \"the app is not showing this video\" as the threat boundary; the real boundary is \"someone other than the owner has the device\" = locked. OWED: the ~100ms decrypt+write per open is an ESTIMATE Carl partly decided on - measure on device and correct the spec prose if wrong. AF81's three symptoms are one absence - the encrypted video display entry 8.10 already mandates was never built: (1) StreamViewModelCacheTests.test_videoPayload_materializesProtectedPlayableMovie_notPosterImage red deliberately, (2) #836, (3) AF-T18 square videos via displayAspect.
 
@@ -1979,11 +1987,12 @@ OPEN DECISIONS (Carl's): the hit-test - verdict is the test CANNOT PASS (PROBE_T
 
 BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 33 things are not being built. The stack table lies about what is live; needs a cleanup pass.",
           "onDeviceBuild": "Not merged",
-          "build": "1921",
+          "build": "1925",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_polish-light-table.md",
-          "pr": 838,
+          "pr": 874,
           "prs": [
-            838
+            838,
+            874
           ]
         },
         {
@@ -2234,7 +2243,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "abaf5103",
+      "tip": "bc685379",
       "deviceBuild": null
     }
   ],
