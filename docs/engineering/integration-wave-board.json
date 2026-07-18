@@ -1749,7 +1749,8 @@
             {
               "id": "AF-T49",
               "text": "Your Unseen bug. Switch the Stream filter to Unseen FIRST, then publish a photo, then come back to the Stream. PASS = your photo appears AND STAYS PUT - it does not flash up and vanish. It only leaves the list when you pull down to refresh. Also check the trap: publishing your own photo must NOT bump the app-icon badge, even though it shows under the filter. FAIL = it loads then disappears (the bug you found). [AF95]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 1919"
             }
           ],
           "stack": {
@@ -1905,7 +1906,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1bb9549f",
+      "tip": "4e2631e3",
       "deviceBuild": null
     }
   ],
