@@ -1919,6 +1919,11 @@
               "id": "OCD-T1",
               "text": "Shoot a video where a recognised person walks across the frame. Open it in the loupe and press play. The green box moves with their face for the whole clip, instead of sitting frozen where it was at the start. [OCD1]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T2",
+              "text": "In that same playing clip, the box sits on top of the blur for an obscured stranger - the box and the blurred patch move together, never drifting apart. [OCD1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1960,7 +1965,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "701b0800",
+      "tip": "ec3cec18",
       "deviceBuild": null
     }
   ],
