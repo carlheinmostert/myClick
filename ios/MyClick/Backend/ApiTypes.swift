@@ -446,20 +446,37 @@ struct AcceptCaptureParams: Encodable, Sendable {
 // MARK: - Photographer role request-and-approve (migration 0058 / ADR-0025)
 
 /// Where a member sits in the photographer request-and-approve cycle (`membership.capture_request_state`,
-/// migration 0058 / ADR-0025). The photographer role is request-and-approve, never auto-granted on
+/// migration 0058 / 0083 / ADR-0025). The photographer role is request-and-approve, never auto-granted on
 /// admission: a member asks (`requested`), an admin grants (`approved`) or turns it down (`declined`).
 /// Distinct from `canCapture` — `canCapture` is the granted role; this is where the *request* stands.
-/// Decoded LENIENTLY (`.none` for an unknown/absent value) so a pre-migration response (column absent)
-/// and any future state both decode without throwing, mirroring `ReceiveScope`'s tolerant handling.
+///
+/// **Decoded leniently — an unknown value becomes `.none`.** The `init(from:)` below is what makes that
+/// true; the synthesised `Codable` conformance would THROW on a present-but-unrecognised string, and a
+/// throw here fails the whole `ClickMemberRow` decode and blanks the entire members list. A device can
+/// run against a server one migration AHEAD of it — 0083 adding `self_granted` is exactly that case — so
+/// tolerating an unknown state is the fail-closed reading: this field is advisory UI state while
+/// `canCapture` carries the authoritative grant, so an unrecognised value degrades one caption rather
+/// than the surface. (A previous comment here claimed this leniency and cited `ReceiveScope` as
+/// precedent; neither was true — `ReceiveScope` decodes strictly and still does.)
 enum CaptureRequestState: String, Codable, Hashable, Sendable {
     /// No outstanding request — the default for every membership.
     case none
     /// The member asked to be a photographer; awaiting an admin's decision.
     case requested
-    /// An admin approved; `canCapture` is now true.
+    /// An admin approved a member's request; `canCapture` is now true.
     case approved
     /// An admin turned the request down; the member may request again.
     case declined
+    /// An ADMIN granted the role to their OWN membership in one act (migration 0083 / ADR-0025 §6);
+    /// `canCapture` is now true. Deliberately distinct from `.approved`: `.approved` means *a member
+    /// asked and an admin said yes*, and a self-grant is not that. Keeping the two apart is what lets a
+    /// school's audit trail tell a self-grant from a peer-reviewed grant.
+    case selfGranted = "self_granted"
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = CaptureRequestState(rawValue: raw) ?? .none
+    }
 }
 
 /// `request_capture(p_click_id)` — the MEMBER asks to become a photographer (migration 0058
@@ -591,7 +608,8 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
     /// existing fakes/rigs/test helpers that predate it keep compiling.
     var receiveScope: ReceiveScope = .off
     /// Where this member sits in the photographer request-and-approve cycle (`capture_request_state`,
-    /// migration 0058 / ADR-0025): `none` / `requested` / `approved` / `declined`. DECODE-OPTIONAL with a
+    /// migration 0058 / 0083 / ADR-0025): `none` / `requested` / `approved` / `declined` / `self_granted`.
+    /// DECODE-OPTIONAL with a
     /// `.none` default — the column is ABSENT from `list_click_members()` until 0058 lands, so the deployed
     /// app must keep decoding the pre-migration shape; the default also defaults the synthesized memberwise
     /// init's parameter so existing fakes/rigs/test helpers keep compiling. Distinct from `canCapture`:

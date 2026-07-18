@@ -679,6 +679,12 @@ struct MyClickApp: App {
                 // glyph can be screenshotted + frame-grabbed on the camera-less sim without a signed-in account
                 // (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`.
                 StreamGlyphRig()
+            } else if PhotographyRig.isActive {
+                // The photographer three-state rig (ADR-0025 §6): mounts the REAL
+                // `ClickDetailPhotographySection` over four seeded memberships — on, awaiting,
+                // off-declined, off-never-asked — so every state of the toggle can be screenshotted and
+                // judged side by side on the camera-less sim. Gated by `-PhotographyRig`.
+                PhotographyRig()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
