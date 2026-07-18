@@ -38,22 +38,44 @@ struct PendingMemberApprovalRow: View {
         let isRejectingThis = model.rejecting == member.accountID
         let busy = model.admitting != nil || model.rejecting != nil
         let name = model.displayName(forAccount: member.accountID)
-        // Two-line layout: the name + "asked to join" gets the FULL width on top (so a name never wraps
-        // mid-word the way it did when two fixed-size buttons shared the line), and the actions sit on their
-        // own row below as plain TEXT buttons — Approve in the blue action accent, Reject in destructive red.
-        // No filled pills (a `.borderedProminent` Approve rendered a blank white capsule). Monochrome + the
-        // one action accent, like the rest of the app.
-        VStack(alignment: .leading, spacing: 8) {
+        // ONE row: the name block on the leading edge, the actions on the trailing edge VERTICALLY CENTERED
+        // against it (`.center` alignment) — matching `PendingApprovalApprovalRow` below, so the buttons sit
+        // at the row's mid-height whether the name block is one line or two, rather than floating on a second
+        // row of their own.
+        //
+        // This REPLACES a two-line layout that handed the name the full width on top, because a long name
+        // used to wrap MID-WORD once two fixed-size buttons shared its line. Three guards keep that fixed now
+        // that they share a line again: `Spacer(minLength: 12)` reserves a gap the name can't close;
+        // `.lineLimit(1)` + `.truncationMode(.tail)` make an over-long name TRUNCATE with an ellipsis instead
+        // of wrapping; and `.layoutPriority(1)` on the button pair means the buttons claim their full width
+        // first, so the NAME yields the space, never the actions. At the largest accessibility type sizes the
+        // name can be squeezed to little more than an ellipsis — an honest trade for keeping both actions
+        // legible and tappable.
+        //
+        // Plain TEXT buttons — Approve in the blue action accent, Reject in destructive red. No filled pills
+        // (a `.borderedProminent` Approve rendered a blank white capsule). Monochrome + the one action accent,
+        // like the rest of the app.
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(name ?? "New member · \(Self.shortID(member.accountID))").font(.body).foregroundStyle(.primary)
-                Text("Asked to join").font(.caption).foregroundStyle(.secondary)
+                Text(name ?? "New member · \(Self.shortID(member.accountID))")
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                // The subtitle needs the SAME single-line guard as the name: in a squeezed column an
+                // unlimited `Text` wraps to one character per line ("A / s / k / e / d …"), which is the
+                // mid-word break this layout must never produce.
+                Text("Asked to join")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 24) {
-                Spacer()
-                if isApprovingThis || isRejectingThis {
-                    ProgressView()
-                } else {
+            Spacer(minLength: 12)
+            if isApprovingThis || isRejectingThis {
+                ProgressView()
+            } else {
+                HStack(spacing: 24) {
                     Button("Reject", role: .destructive) {
                         Task { await model.reject(member.accountID); if model.admitFailure == nil { onChanged() } }
                     }
@@ -68,6 +90,7 @@ struct PendingMemberApprovalRow: View {
                     .foregroundStyle(.primary)
                     .disabled(busy)
                 }
+                .layoutPriority(1)
             }
         }
     }
