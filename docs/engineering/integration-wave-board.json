@@ -1914,7 +1914,13 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff",
-          "tests": [],
+          "tests": [
+            {
+              "id": "OCD-T1",
+              "text": "Shoot a video where a recognised person walks across the frame. Open it in the loupe and press play. The green box moves with their face for the whole clip, instead of sitting frozen where it was at the start. [OCD1]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -1954,7 +1960,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9ce1b8dc",
+      "tip": "701b0800",
       "deviceBuild": null
     }
   ],
