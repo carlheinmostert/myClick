@@ -60,6 +60,20 @@
           "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
         },
         {
+          "hash": "a690ff84f00cd3c1209ba5ac38df4283d111d4c54452b9d747fb31d3553eca27",
+          "id": "shell-steady-under-live-camera",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "home"
+          ],
+          "statement": "The navigation shell holds still while the camera is running. The live preview no longer repaints the ring, the Bean handles and the floating tool pill on every camera frame, so dragging a handle tracks your finger instead of stuttering against the preview."
+        },
+        {
           "hash": "cf78f4d3f1415b93791c10618c2afcdcae7727f7a5643e1413839c7bae48dc18",
           "id": "tap-only-ring-handles",
           "load_bearing": false,
@@ -85,7 +99,8 @@
         "icons": []
       },
       "honest_limits": [
-        "Some development-only diagnostics are intentionally outside the user contract."
+        "Some development-only diagnostics are intentionally outside the user contract.",
+        "The shell's steadiness depends on which camera state each view observes. A view that observes the whole viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather than one the structure guarantees on its own."
       ],
       "id": "app-shell",
       "mental_model": "The ring, Bean handles, and floating tool pill are one depth-based navigation system.",
@@ -211,6 +226,18 @@
     {
       "build": "current",
       "facts": [
+        {
+          "hash": "9d1f7d50e56232b0647dd4b32ffee9a4d7eadb3bd52da4aaddb3ae85da5923a2",
+          "id": "diagnostic-files-carry-the-scratch-posture",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The diagnostic files myClick writes on your device are treated like working photos — encrypted at rest and kept out of iCloud and iTunes backups — so switching a diagnostic on never leaves an unprotected copy behind. Append-mode writers re-apply the posture after every write, not only when the file is created."
+        },
         {
           "hash": "ba052e5af3da84a590a159cda48ac478158b3b69bb20e64e643276e4768522a8",
           "id": "encrypted-at-rest",
@@ -359,6 +386,19 @@
           "statement": "While the Light Table's floating toolbar is open, the STREAMS band behind it recedes behind a blur. You can still tell the panel is there and see that it is moving; you cannot read it."
         },
         {
+          "hash": "9dabf079d8fd44954db3fb1d1bab60d21a14a13422e560cf79d168e7a0fda045",
+          "id": "lens-decision-ledger-off-by-default",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "settings"
+          ],
+          "statement": "The lens decision ledger — the on-disk record naming each recognised person and whether they were kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is written to disk at all; with it on the file is encrypted at rest and excluded from backup like every other item on the table, and a write it cannot protect goes silent rather than landing unprotected."
+        },
+        {
           "hash": "c2baf479b8ab636cade0a2ab9b61ffae85a985589677c8560525baae34a1327b",
           "id": "protected-light-table",
           "load_bearing": true,
@@ -458,6 +498,19 @@
             "capture-review"
           ],
           "statement": "Mode A still capture feeds the recognition and obscuring pipeline before a result is offered for saving or publishing."
+        },
+        {
+          "hash": "3a1ab551ac65bd892c1c206d49fead417db46a82076b04a059d8075b57c80dff",
+          "id": "one-operating-point-for-stills-and-video",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "Video is matched at the same recognition cut-off as stills. A face that would be obscured in a photo is obscured in a clip taken at the same moment, because the video render reads the live operating point when it renders rather than a fixed value compiled into the app."
         }
       ],
       "failures": [],
@@ -708,6 +761,18 @@
           "statement": "Removing access rotates future Click key material but cannot retract already exported photos."
         },
         {
+          "hash": "45d01f691608ad93b9e2891b7611211f98193e54b8a406e8967213a0cc374246",
+          "id": "share-diagnostic-stays-on-the-device",
+          "load_bearing": true,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The sharing and key-exchange diagnostic writes only to this device, under the same at-rest protection as your photos and excluded from iCloud and iTunes backups, so turning it on to chase a sharing problem cannot carry key-exchange detail off the phone."
+        },
+        {
           "hash": "2906e0ffd7ff9045963931ee97b3ccb3148e57f327eff24dafc3cc603c61679b",
           "id": "structured-name-content-key",
           "load_bearing": true,
@@ -856,6 +921,18 @@
             "settings"
           ],
           "statement": "The user can choose supported face-obscuring styles, which are rendered on-device."
+        },
+        {
+          "hash": "1c2cdc334b37494e20da74a4e3a49f2a26af0fc17cd0f9ea795ca7a55d5418d7",
+          "id": "removal-diagnostic-stays-on-the-device",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The person-removal diagnostic writes only to this device, under the same at-rest protection as your photos and excluded from iCloud and iTunes backups, so turning it on never leaves an unprotected record of what was detected in a photo."
         }
       ],
       "failures": [],
@@ -881,6 +958,18 @@
     {
       "build": "current",
       "facts": [
+        {
+          "hash": "c1d4e086debb769f194cd251c531115e8d1b710df91010fdfdc8253af084a623",
+          "id": "developer-tools-ship-hidden",
+          "load_bearing": true,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The Settings > Developer section is present in the released app and hidden behind a deliberate reveal rather than removed from the build, so what it says about the app is the truth about the app you are running. The multi-account switcher is the exception — it is absent from the released build entirely."
+        },
         {
           "hash": "912d301373d22e446a62dd50d854bd63a0ea08c75db67cdb1d1773df320ced71",
           "id": "diagnostic-report",
@@ -916,6 +1005,20 @@
             "settings"
           ],
           "statement": "Signed-in users can inspect and manage passkey sign-in from Settings."
+        },
+        {
+          "hash": "528089b092c6c3b8f47572d650541c2c67ce7929ff39982668c14b5a9b845aa1",
+          "id": "stream-autoplay-preference",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home",
+            "settings"
+          ],
+          "statement": "Settings has a Stream section with one switch, \"Autoplay in the grid\". It is on by default, and turning it off keeps the Stream grid still. Either way you can tap any video or Live Photo to play it, and opening one full-screen always plays it. The change takes effect the next time you open the app."
         }
       ],
       "failures": [],
@@ -942,6 +1045,19 @@
       "build": "current",
       "facts": [
         {
+          "hash": "c166f85024cf4a397c7b51dac692f12f145b0fc094b022fa43a4b9c6371122c1",
+          "id": "grid-autoplay",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "Live Photos and videos play by themselves, muted, in the Stream grid. The Stream section of Settings turns that off, which leaves the grid still; tapping any one still plays it, and opening one full-screen plays it either way. Changing the switch takes effect the next time you open the app."
+        },
+        {
           "hash": "28c8657ef30b02d2b3a5b00d64872c83ff0220ca255e1b71fe323807ee86448a",
           "id": "grid-columns-readout",
           "load_bearing": false,
@@ -967,6 +1083,19 @@
             "home"
           ],
           "statement": "A Live Photo shares as one atomic pair, so its still frame and its motion travel together, arrive as a real press-and-hold Live Photo in the Stream, and save to Apple Photos as a genuine Live Photo; if either half is missing the whole item is refused rather than sharing a flattened still."
+        },
+        {
+          "hash": "f91d8dd72e9c0fedebccc105c45a91bd868e7ee4762ffd6a24dfd3636e9cc9a7",
+          "id": "marks-on-any-media-kind",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "A video or a Live Photo can be loved and hidden exactly like a still. Those marks are yours and stay on this phone in their own protected store, so clearing the display cache, re-blurring a photo or refreshing the feed cannot take them with it; a mark lasts as long as the publication it belongs to."
         },
         {
           "hash": "f93bd25cc53e14c5de805f7d3f5c40407ce2c3eab90559db44d504687ab41545",
@@ -1018,6 +1147,19 @@
             "home"
           ],
           "statement": "Inbound stream media is decrypted on-device into a protected local display cache with retention handling."
+        },
+        {
+          "hash": "6b9e015303c24521c130d8c8fe17240338b1322725e5da061a54e2a5fcc47a69",
+          "id": "unseen-holds-what-arrived",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "With the Unseen filter on, a photo that arrives while you are watching stays put once you have looked at it, instead of disappearing under your eyes the moment it counts as seen. Pull to refresh to clear the ones you have seen."
         }
       ],
       "failures": [],
@@ -1034,6 +1176,7 @@
       },
       "honest_limits": [
         "A publisher cannot retract a copy after a receiver exports it.",
+        "Loves, hides and dwell live only on the phone that made them. They are never escrowed or backed up, so a replaced or restored phone starts with none.",
         "A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render."
       ],
       "id": "stream-publish-receive",
@@ -1059,6 +1202,18 @@
           "statement": "The viewfinder presents the Clicks currently contributing recognised people."
         },
         {
+          "hash": "3590fa8542933b9f323b620796087a1d9180128fbd36702503b349adb3d59fb9",
+          "id": "live-preview-is-its-own-state",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "The live preview frame is published on its own, separate from the rest of the camera's state, so the running preview refreshes what it must without repainting the surrounding navigation chrome."
+        },
+        {
           "hash": "3f0d5019b697b9ba63425cde6a8f816189522180cb9f37c5fbb089b29ec5f6e7",
           "id": "offline-chrome",
           "load_bearing": true,
@@ -1082,7 +1237,9 @@
         "concepts": [],
         "icons": []
       },
-      "honest_limits": [],
+      "honest_limits": [
+        "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes."
+      ],
       "id": "viewfinder",
       "mental_model": "The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode picker.",
       "purpose": "Show what the camera can recognise before the shutter is pressed.",

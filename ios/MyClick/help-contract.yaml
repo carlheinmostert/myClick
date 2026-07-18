@@ -79,6 +79,24 @@ implemented:
       - ios/MyClick/RingNavShell.swift
       - ios/MyClick/Review/AppSettings.swift
       tests: []
+  - id: shell-steady-under-live-camera
+    statement: The navigation shell holds still while the camera is running. The live preview no longer repaints
+      the ring, the Bean handles and the floating tool pill on every camera frame, so dragging a handle tracks
+      your finger instead of stuttering against the preview.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/ShellRenderProbe.swift
+      - ios/MyClick/Viewfinder/LivePreviewStore.swift
+      tests:
+      - ios/MyClickTests/RingNavShellVisibilityTests.swift
   - id: orientation-aware-shell
     statement: Navigation chrome and camera controls adapt to device orientation.
     load_bearing: true
@@ -94,6 +112,9 @@ implemented:
       - ios/MyClickTests/CameraOrientationTests.swift
   honest_limits:
   - Some development-only diagnostics are intentionally outside the user contract.
+  - The shell's steadiness depends on which camera state each view observes. A view that observes the whole
+    viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather
+    than one the structure guarantees on its own.
   failures: []
 planned:
   status: none

@@ -103,8 +103,58 @@ implemented:
       - ios/MyClick/StreamingUI/Crypto/StreamEnvelopeCrypto.swift
       tests:
       - ios/MyClickTests/Stream/StreamEnvelopeCryptoTests.swift
+  - id: grid-autoplay
+    statement: Live Photos and videos play by themselves, muted, in the Stream grid. The Stream section of
+      Settings turns that off, which leaves the grid still; tapping any one still plays it, and opening one
+      full-screen plays it either way. Changing the switch takes effect the next time you open the app.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayController.swift
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayPolicy.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamAutoplayControllerTests.swift
+      - ios/MyClickTests/Stream/StreamAutoplayPolicyTests.swift
+  - id: marks-on-any-media-kind
+    statement: A video or a Live Photo can be loved and hidden exactly like a still. Those marks are yours and
+      stay on this phone in their own protected store, so clearing the display cache, re-blurring a photo or
+      refreshing the feed cannot take them with it; a mark lasts as long as the publication it belongs to.
+    load_bearing: true
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamUserStateStore.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamUserStateStoreTests.swift
+      - ios/MyClickTests/Stream/StreamHideTests.swift
+  - id: unseen-holds-what-arrived
+    statement: With the Unseen filter on, a photo that arrives while you are watching stays put once you have
+      looked at it, instead of disappearing under your eyes the moment it counts as seen. Pull to refresh to
+      clear the ones you have seen.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamViewModelViewTimeTests.swift
   honest_limits:
   - A publisher cannot retract a copy after a receiver exports it.
+  - Loves, hides and dwell live only on the phone that made them. They are never escrowed or backed up, so a
+    replaced or restored phone starts with none.
   - A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render.
   failures: []
 planned:

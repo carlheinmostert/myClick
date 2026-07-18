@@ -42,6 +42,21 @@ implemented:
       tests:
       - ios/MyClickTests/ObscureStyleTests.swift
       - ios/MyClickTests/ObscurerStyleRenderTests.swift
+  - id: removal-diagnostic-stays-on-the-device
+    statement: The person-removal diagnostic writes only to this device, under the same at-rest protection as
+      your photos and excluded from iCloud and iTunes backups, so turning it on never leaves an unprotected
+      record of what was detected in a photo.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Recognition/InpaintDiag.swift
+      - ios/MyClick/Store/FileProtection.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
   honest_limits:
   - Recognition can make mistakes; review remains part of the workflow.
   failures: []
