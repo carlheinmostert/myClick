@@ -857,6 +857,11 @@
           "desc": "Deterministic device matrix, fixtures, numbered checks, output verification, and reset procedure for Hub placement, narrow layouts, shared glass, bean handles, landscape hiding, and presentation-only provenance."
         },
         {
+          "file": "docs/test-scripts/2026-07-18-two-phone-cloud-test-plan.md",
+          "title": "Two-phone cloud test plan",
+          "desc": "Every cloud-facilitated behaviour between two accounts on two phones, as numbered plain-language recipes. Tier 1 is fully repeatable; a fenced Tier 2 covers the irreversible tests with what each costs and how to rebuild the rig. Also records the gaps where the model exists but no screen calls it."
+        },
+        {
           "file": "docs/superpowers/specs/2026-07-12-stream-continuous-grid-redesign.md",
           "title": "Spec — Stream continuous grid",
           "desc": "Make the zoomed Stream grid one continuous edge-to-edge surface (no per-bucket section headers, no ragged rows). Bucket divisions move off the grid — carried by faint spine ticks and the existing floating date bubble. Records the settled bucketing decision (day-periods: Morning 05:00–12:00, Afternoon 12:00–17:00, Evening 17:00–05:00-next-day, pre-05:00 folds into the prior day's Evening), the per-photo state mnemonic (unseen dot → heart on seen, crossed-eye + heart on hidden), and the scrub-strip-must-clear-the-spine fix — all one wave. Approved 2026-07-12."
