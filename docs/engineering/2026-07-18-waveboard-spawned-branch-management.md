@@ -218,6 +218,13 @@ all-members gate rather than its own head-only check.
 unmerged member of a live row. Its classifier already fails toward keep; this
 adds membership as an explicit keep reason so the table says *why*.
 
+**Move the skills into the repo.** `wb-session-*` currently live in
+`~/.claude/skills/` as plain directories, outside version control. Move them to
+`myClick/.claude/skills/` and symlink `~/.claude/skills/wb-session-*` at them,
+matching how the homefit skills are symlinked out of their own repo. Do this
+*first*, so every skill edit in this spec lands with history behind it rather
+than being reconstructed later from one Mac's filesystem.
+
 ## 6. Reconcile — adopting what already exists
 
 Twenty-plus branches are already unowned. `reconcile` maps them to their parent
@@ -267,7 +274,7 @@ two sanctioned exceptions (green verified, red delete).
   `~/.claude/skills/`, outside the repo, unlike the homefit skills which are
   symlinked out of their repo. This work exists on one Mac with no history and no
   backup until they are moved into `myClick/.claude/skills/` and symlinked. That
-  move is in scope (§10 names what is not).
+  move is the first task in §5, deliberately ahead of every skill edit here.
 - **Concurrent board writes clobber silently and exit 0.** Reconcile's adoption
   must be one mutation. Verify against `origin/main` after any batch.
 - **A close gate that fires too often gets routed around.** This is why `probe`
