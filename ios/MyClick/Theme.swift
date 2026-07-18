@@ -278,7 +278,7 @@ private struct FrostedBackdropTextModifier: ViewModifier {
 // MARK: - Dark card surface (the Light Table aesthetic, app-wide)
 
 /// The live camera frame the card screens float their glass plates over — the SAME frame the Light Table
-/// uses (`ViewfinderModel.displayImage`, the obscured display frame). There is one shared `ViewfinderModel`
+/// uses (`ViewfinderModel.livePreview.displayImage`, the obscured display frame). There is one shared `ViewfinderModel`
 /// for the whole app (`MyClickApp.viewfinder`), but only 3 of the 12 card screens can reach it directly;
 /// the other 9 (Clicks list/detail, roster, premises, create-Click, sign in, …) are pushed/sheet-presented
 /// several hops away with no model in scope. Rather than thread a `CGImage` through every navigation hop and
@@ -293,7 +293,7 @@ private struct FrostedBackdropTextModifier: ViewModifier {
 /// ## Backdrop refresh cap (application-wide standard)
 ///
 /// Card screens (`translucentCardList()` → `FrostedBackdropFromStore`) read `frame` here. The live camera
-/// preview uses `ViewfinderModel.displayImage` at full rate; this store is throttled to **1 Hz** so every
+/// preview uses `ViewfinderModel.livePreview.displayImage` at full rate; this store is throttled to **1 Hz** so every
 /// frosted card backdrop (Settings, Clicks hub, roster, sign-in gate, …) does not repaint a full-screen
 /// blur on every camera frame — that was causing heat and scroll jank on device. Writers call `publish(_:)`
 /// at camera rate; consumers observe at most one `@Published` tick per second (first frame immediate, then
@@ -438,7 +438,7 @@ extension View {
     ///      foreground automatically: white-on-grey, legible on the dark panels.
     ///
     /// `frame` is retained for source compatibility with the 3 screens that hold the `ViewfinderModel` and
-    /// passed `model.displayImage`; the solid page no longer needs a camera frame, so it is currently unused.
+    /// passed `model.livePreview.displayImage`; the solid page no longer needs a camera frame, so it is currently unused.
     ///
     /// Monochrome throughout: no hue, no colour-coding — the page/panel value step and the rim hairline carry
     /// the card shape (house rule). An earlier translucent-glass wave (frosted `.ultraThinMaterial` cards over
@@ -455,7 +455,7 @@ extension View {
 /// defaulted reader) so a screen mounted in a rig/preview with no store injected still renders (black +
 /// sheen fallback) rather than trapping on a missing environment object.
 private struct TranslucentCardListModifier: ViewModifier {
-    /// A frame handed in directly by a screen that holds the `ViewfinderModel` (`model.displayImage`).
+    /// A frame handed in directly by a screen that holds the `ViewfinderModel` (`model.livePreview.displayImage`).
     /// Takes precedence over the environment store.
     let explicitFrame: CGImage?
 

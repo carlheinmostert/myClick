@@ -152,6 +152,25 @@ enum RingCameraPeanutVisibility {
 }
 
 struct RingNavShell: View {
+    /// THE UNDERLYING HAZARD, recorded here because this is the line that creates it (AF99c).
+    ///
+    /// `@ObservedObject` invalidates this body on `objectWillChange`, which fires for ANY `@Published`
+    /// property on the object — SwiftUI cannot tell them apart, and this body cannot opt out of the ones it
+    /// never reads. `ViewfinderModel` carries ~26 of them plus an explicit relay of the ENTIRE
+    /// `LightTableSession` published surface (`ViewfinderModel.swift`, `lightTableObserver`). So this one
+    /// line subscribes the whole shell — the camera preview PLUS both overlay surfaces — to every one of
+    /// them. Any single property that starts firing at rate re-creates the drag stutter, through a
+    /// different property, and the hunt starts over.
+    ///
+    /// AF99c moved the three that were measured firing at rate (the per-frame display frame, the
+    /// recognised-face overlay set, and the dev `cam` readout) onto `model.livePreview`, which this body
+    /// deliberately does not observe. That is a MITIGATION of the measured cause, not a structural cure:
+    /// the rest still funnel through here. The structural cure is for this shell to stop observing
+    /// `ViewfinderModel` wholesale — to take the handful of values it actually reads
+    /// (`deviceScreenSize`, `deviceSafeArea`, `physicalOrientation`, `contributingClicks`,
+    /// `streamingClickIDs`, `processingCount`, `onTableCount`, `localRosterGeneration`, `familyClickIDs`)
+    /// as values or via a narrow façade. Deliberately NOT attempted in AF99c: that refactor is wide and it
+    /// sits on the live recognition path, so it wants its own change with its own device verification.
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
@@ -466,6 +485,9 @@ struct RingNavShell: View {
                     probe.watch("AuthSessionModel", session)
                     probe.watch("RosterAuthority", roster)
                     probe.watch("ActionableCounts", actionableCounts)
+                    // `model.livePreview` is deliberately ABSENT: this body does not observe it (AF99c —
+                    // that is the fix), so watching it would set `pendingSource` on publishes that cause no
+                    // body evaluation here and mis-blame the NEXT unrelated render on it.
                 }
             }
             #endif
@@ -556,7 +578,11 @@ struct RingNavShell: View {
         Color.black
             .overlay {
                 let showFreezeImage = surface != .lightTable || dragTranslation != 0
-                if showFreezeImage, let frame = model.displayImage {
+                // A plain SNAPSHOT read — this body deliberately does not observe `model.livePreview`
+                // (AF99c). That is exactly the semantics the name already promises: a FREEZE of the last
+                // frame, re-read whenever `surface` / `dragTranslation` re-evaluate this body, which is
+                // every moment it matters (drag start, surface change).
+                if showFreezeImage, let frame = model.livePreview.displayImage {
                     Image(decorative: frame, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFill()
@@ -649,8 +675,9 @@ struct RingNavShell: View {
             if let session = model.lightTable {
                 LightTableView(session: session,
                                // Camera is stopped on LT open — last obscured frame is a stable freeze
-                               // (no per-frame displayImage republish storm into LT layout).
-                               liveFrame: model.displayImage,
+                               // (no per-frame republish storm into LT layout). A plain snapshot read:
+                               // this body does not observe `model.livePreview` (AF99c).
+                               liveFrame: model.livePreview.displayImage,
                                saver: PhotoLibrarySaver(),
                                publishContext: PublishContext.live(
                                    contributingClicks: model.contributingClicks.map {
@@ -969,7 +996,7 @@ struct RingNavShell: View {
         let glass = ringScreenSize
         frozenRingScreenSize = glass
         LightTableOpenTrace.checkpoint("glass.frozen.\(Int(glass.width))x\(Int(glass.height))")
-        // Stop feeding @Published displayImage on this turn (no AV teardown yet).
+        // Stop feeding the live-preview store on this turn (no AV teardown yet).
         model.pausePreviewPublishing()
         LightTableOpenTrace.checkpoint("preview.publish.paused")
         var txn = Transaction()

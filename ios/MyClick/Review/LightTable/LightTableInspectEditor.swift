@@ -59,7 +59,7 @@ struct LightTableInspectEditor: View {
     /// Label builders, evaluated live against the resolved frame so they stay correct as the user pages.
     let frameNumberFor: (LightTableFrame) -> String
     let positionLabelFor: (LightTableFrame) -> String
-    /// The frosted backdrop's live frame — the same `ViewfinderModel.displayImage` the table floats over,
+    /// The frosted backdrop's live frame — the same `ViewfinderModel.livePreview.displayImage` the table floats over,
     /// so the loupe's translucency matches the surface it rose from. nil falls back to plain black inside
     /// `FrostedViewfinderBackdrop` (which still beats the old opaque `Color.black`).
     let liveFrame: CGImage?

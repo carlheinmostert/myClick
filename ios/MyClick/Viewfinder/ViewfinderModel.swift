@@ -22,24 +22,29 @@ enum ViewfinderPhysicalOrientation {
 /// Not @MainActor: the camera delivers frames on a background queue; we process there and
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
 final class ViewfinderModel: NSObject, ObservableObject {
-    @Published var displayImage: CGImage?
-    /// X38 — when false, camera-queue frame delivery skips `@Published displayImage` / live-frame
+    /// THE PER-FRAME CAMERA STATE — the obscured display frame, the smoothed recognised-face overlay set,
+    /// and the dev `cam` readout. Deliberately NOT `@Published` properties on this model (AF99c): the probe
+    /// measured `RingNavShell` re-rendering 78x in 5s during one bean-handle drag, worst second 18, which is
+    /// exactly `CameraSession.minFrameInterval` (1/18s) — the shell was repainting the camera plus BOTH
+    /// overlay surfaces once per delivered frame, because `ObservableObject` invalidation is object-level and
+    /// the shell observes this model wholesale. Splitting the per-frame traffic into its own object is the
+    /// same move `liveFrameStore` below already made; only the small views that draw this data observe it.
+    /// See `LivePreviewStore` for the full measurement and reasoning. This model does NOT relay the store's
+    /// `objectWillChange` — that would put the per-frame invalidation straight back on the shell.
+    let livePreview = LivePreviewStore()
+    /// X38 — when false, camera-queue frame delivery skips `livePreview` / live-frame
     /// store writes. RingNavShell pauses this *synchronously* on Light Table bean open so the shell
     /// stops re-rendering at preview FPS before the deferred `stop()` lands. Resume via `start()`.
     private let previewPublishLock = NSLock()
     private var previewPublishingEnabled: Bool = true
     /// The shared frame store the CARD SCREENS' frosted backdrop reads (Settings, Clicks, roster, premises,
-    /// the hub, …). It mirrors `displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
+    /// the hub, …). It mirrors `livePreview.displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
     /// so those screens float their glass plates over the same `FrostedViewfinderBackdrop` the Light Table
     /// uses, fed the live/last camera feed. Injected into the navigation stack + hub sheet in MyClickApp /
     /// ViewfinderView (see `liveFrameStore(_:)`); kept current by `publishDisplay(_:)`. Held by the model
     /// (one shared `ViewfinderModel` for the app) so every card screen, however deeply pushed, reads one
     /// source without threading a `CGImage` through every init.
     let liveFrameStore = LiveFrameStore()
-    /// Recognised faces for the current displayed frame, for the live coral outline + name overlay.
-    /// These are the TEMPORALLY SMOOTHED boxes (see `stabilizer`), not the raw per-frame detections,
-    /// so a still face's outline doesn't buzz. LIVE PREVIEW ONLY — never baked into the saved photo.
-    @Published var recognisedFaces: [RecognisedFace] = []
     @Published var lastError: String?
     /// True when the camera failed to start specifically because access is denied/restricted (#299). The
     /// view shows a distinct "camera access needed" alert with an Open-Settings button — a path the user
@@ -110,11 +115,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// while a switch is reconfiguring the session — a second tap mid-switch is dropped at the source, and
     /// the button reflects that it's busy. Updated on the main thread from `camera.onSwitchingChanged`.
     @Published private(set) var isSwitching: Bool = false
-
-    /// DIAGNOSTIC readout for the gated developer overlay (issue #4): the live `camera.debugCameraState`
-    /// (cached/actual camera position + last orientation), refreshed from the frame callback so flipping
-    /// can be watched toggle front<->back cleanly. Dev builds only; empty until the first frame.
-    @Published private(set) var debugCamera: String = ""
 
     /// LIVE ORIENTATION DIAGNOSIS readout for the gated developer overlay (item 5): the coordinator preview
     /// angle, device orientation, the `CGImagePropertyOrientation` actually applied, and the probe override —
@@ -667,6 +667,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self.videoRenderWorker?.enqueue(pending)
             }
         }
+        // THE RELAY, and the reason `ViewfinderModel` is NOT silent while the Light Table is up (AF99c
+        // follow-on finding). `pausePreviewPublishing()` + `stop()` on Light Table open silence the CAMERA
+        // path — `publishPreviewFrame` early-returns, so nothing per-frame publishes. This line is not on
+        // that path: it funnels `LightTableSession`'s ENTIRE published surface (~22 properties, including
+        // `renderProgress` and `renderFrameCounts`, which tick per rendered video frame while a video
+        // render is in flight) straight onto this model's `objectWillChange` — and therefore onto every
+        // observer of this model, including the whole ring shell. `ShellRenderProbe` cannot see through it
+        // either: a relayed publish is attributed to "ViewfinderModel", because that is genuinely which
+        // object fired. So a Light-Table-surface reading that blames ViewfinderModel may be THIS, not the
+        // camera. Left in place deliberately — the observing view does need to re-render as the table
+        // changes — but it is the next thing to look at if the stutter persists on the Light Table.
         lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         #if DEBUG
         // Start the session memory watchdog at launch (wave-suspend-detect — the measurement instrument).
@@ -729,7 +740,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.configure(); camera.start()
     }
 
-    /// X38 — cheap MainActor-safe gate: stop feeding `@Published displayImage` without tearing down
+    /// X38 — cheap MainActor-safe gate: stop feeding the `livePreview` store without tearing down
     /// AVFoundation yet (full `stop()` stays deferred past stub paint).
     func pausePreviewPublishing() {
         previewPublishLock.lock()
@@ -998,7 +1009,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Key still = press-instant display frame (PROTOCOL §8.18 default). Optional — render falls back
         // to a movie frame when nil. Do NOT call `capturePhoto` while the AVAssetWriter recorder is live
         // (same sensor stream — contention / hitch).
-        pendingLiveShutterStill = displayImage
+        pendingLiveShutterStill = livePreview.displayImage
         recordVideo()
         scheduleLivePhotoAutoStop()
     }
@@ -2166,8 +2177,8 @@ extension ViewfinderModel: CameraSessionDelegate {
             if !lastFrameWasSuspended {
                 // ENTER suspend: clear the recognised-face overlay once (not every frame).
                 lastFrameWasSuspended = true
-                DispatchQueue.main.async {
-                    self.recognisedFaces = []
+                DispatchQueue.main.async { @MainActor in
+                    self.livePreview.publishRecognisedFaces([])
                     self.stabilized = []
                 }
             }
@@ -2229,7 +2240,7 @@ extension ViewfinderModel: CameraSessionDelegate {
                                                        dt: dt,
                                                        params: self.stabilizeParams,
                                                        maxMisses: self.stabilizeMaxMisses)
-                self.recognisedFaces = self.stabilized.map(\.recognised)
+                self.livePreview.publishRecognisedFaces(self.stabilized.map(\.recognised))
             }
         } else {
             // PREVIEW-ONLY frame: NO detection. Obscure the new frame with the cached blur boxes (the SAME
@@ -2251,9 +2262,12 @@ extension ViewfinderModel: CameraSessionDelegate {
     @MainActor
     private func publishPreviewFrame(_ image: CGImage?, camState: String) {
         guard isPreviewPublishingEnabled else { return }
-        displayImage = image
+        // AF99c: both of these land on `livePreview`, NOT on this model — they fire at camera rate
+        // (18 fps cap) and used to invalidate every observer of `ViewfinderModel`, including the whole
+        // ring shell. Only the views that draw them observe the store now. Same gate, same cadence,
+        // same values; only the notification audience changed.
+        livePreview.publishFrame(image, camState: camState)
         liveFrameStore.publish(image)   // card frosted backdrop (1 Hz via LiveFrameStore)
-        debugCamera = camState
     }
 
     func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {

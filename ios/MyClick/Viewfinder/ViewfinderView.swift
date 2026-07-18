@@ -42,6 +42,68 @@ private struct RecognisedFaceOverlay: View {
     }
 }
 
+/// THE LIVE PREVIEW — the obscured camera frame plus the trust-display overlay over the recognised faces.
+///
+/// A SEPARATE view that owns the observation of `LivePreviewStore`, exactly like `ShellRenderReadout` owns
+/// the probe's and `FrostedBackdropFromStore` owns `LiveFrameStore`'s. That is the whole point of the split
+/// (AF99c): this data changes once per delivered camera frame (18 fps cap), so whoever observes it repaints
+/// at 18 fps. Confining that to this small view means the per-frame repaint no longer reaches
+/// `ViewfinderView`'s body — and, crucially, never reaches `RingNavShell`, which wraps the camera plus BOTH
+/// overlay surfaces and was measured re-rendering once per frame during a bean-handle drag.
+///
+/// The rendering itself is unchanged from when these lines lived inline in `ViewfinderView.body`: same
+/// `scaledToFit` framing, same full-bleed, same fail-closed spinner while there is no processed frame.
+private struct LivePreviewLayer: View {
+    @ObservedObject var store: LivePreviewStore
+
+    var body: some View {
+        if let img = store.displayImage {
+            Image(decorative: img, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFit()
+                // Live "trust display": a restrained white outline + name on each recognised face,
+                // so the user sees recognition working BEFORE the shutter. SwiftUI overlay only —
+                // these markers are NEVER written into the saved photo (the shutter saves the
+                // obscured CGImage with no overlays). Non-hit-testing so it never blocks the shutter.
+                .overlay {
+                    // Live "trust display" overlay — the realtime preview pass always runs (the
+                    // on/off toggle was removed), so these recognised-face markers are always drawn.
+                    // They are never baked into the saved photo.
+                    RecognisedFaceOverlay(
+                        faces: store.recognisedFaces,
+                        imageSize: CGSize(width: img.width, height: img.height))
+                }
+                // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
+                // black background's .ignoresSafeArea(). Without this the preview is confined to the
+                // safe area AND pushed below the NavigationStack nav bar; in landscape (a short
+                // screen) that inset shrank the 4:3 frame badly (build 52 fix). 4:3 in a wide screen
+                // is still pillarboxed on the sides (we keep .fit, never crop, so no face is hidden).
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+        } else {
+            // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
+            ProgressView().tint(.white)
+        }
+    }
+}
+
+/// The dev-gated `cam` diagnostic line. Its own view for the same reason as `LivePreviewLayer`:
+/// `debugCamera` is rewritten on EVERY delivered frame, so observing it anywhere larger would repaint
+/// that larger thing 18 times a second — which is precisely the bug AF99c measured.
+private struct CameraStateReadout: View {
+    @ObservedObject var store: LivePreviewStore
+
+    var body: some View {
+        Text("cam \(store.debugCamera.isEmpty ? "--" : store.debugCamera)")
+            .font(.system(size: 11, weight: .regular, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(.black.opacity(0.4), in: Capsule())
+            .padding(.leading, 14).padding(.top, 8)
+            .allowsHitTesting(false)
+    }
+}
+
 struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
@@ -585,33 +647,11 @@ struct ViewfinderView: View {
                     }
                     .ignoresSafeArea()
                 )
-            if let img = model.displayImage {
-                Image(decorative: img, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFit()
-                    // Live "trust display": a restrained white outline + name on each recognised face,
-                    // so the user sees recognition working BEFORE the shutter. SwiftUI overlay only —
-                    // these markers are NEVER written into the saved photo (the shutter saves the
-                    // obscured CGImage with no overlays). Non-hit-testing so it never blocks the shutter.
-                    .overlay {
-                        // Live "trust display" overlay — the realtime preview pass always runs (the
-                        // on/off toggle was removed), so these recognised-face markers are always drawn.
-                        // They are never baked into the saved photo.
-                        RecognisedFaceOverlay(
-                            faces: model.recognisedFaces,
-                            imageSize: CGSize(width: img.width, height: img.height))
-                    }
-                    // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
-                    // black background's .ignoresSafeArea(). Without this the preview is confined to the
-                    // safe area AND pushed below the NavigationStack nav bar; in landscape (a short
-                    // screen) that inset shrank the 4:3 frame badly (build 52 fix). 4:3 in a wide screen
-                    // is still pillarboxed on the sides (we keep .fit, never crop, so no face is hidden).
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
-            } else {
-                // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
-                ProgressView().tint(.white)
-            }
+            // AF99c — the live frame + trust-display overlay moved into `LivePreviewLayer`, which owns the
+            // observation of `model.livePreview`. This body must NOT observe that store: it repaints once
+            // per delivered camera frame, and containing that repaint to the one small view that draws it
+            // is the whole fix. Rendering is unchanged.
+            LivePreviewLayer(store: model.livePreview)
             // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
             // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
             // screen RIGHT when the phone is tilted left, the screen LEFT in the other landscape — and it does
@@ -736,13 +776,9 @@ struct ViewfinderView: View {
         #if MYCLICK_DEVELOPER
         .overlay(alignment: .topLeading) {
             if settings.showCameraDiagnostic {
-                Text("cam \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(.black.opacity(0.4), in: Capsule())
-                    .padding(.leading, 14).padding(.top, 8)
-                    .allowsHitTesting(false)
+                // AF99c — `debugCamera` is rewritten every delivered frame, so its observation is confined
+                // to `CameraStateReadout` rather than sitting on this body.
+                CameraStateReadout(store: model.livePreview)
             }
         }
         // ORIENTATION DIAGNOSIS HARNESS (item 5). The Settings toggle alone did nothing on the viewfinder — the
@@ -809,7 +845,10 @@ struct ViewfinderView: View {
                 Group {
                     if let lightTable = model.lightTable {
                         LightTableView(session: lightTable,
-                                       liveFrame: model.displayImage,
+                                       // Plain snapshot read (this body does not observe `livePreview`):
+                                       // the table wants the last obscured frame as a stable backdrop, not
+                                       // a per-frame republish storm into its layout.
+                                       liveFrame: model.livePreview.displayImage,
                                        saver: PhotoLibrarySaver(),
                                        // §13 Publish context — NOW LIVE (INV-3). The Light Table publishes
                                        // through the real `SupabaseStreamRelayApiClient` (the same staging relay

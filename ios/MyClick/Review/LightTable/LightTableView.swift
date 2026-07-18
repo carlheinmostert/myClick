@@ -128,7 +128,7 @@ private struct LightTableBands {
 
 struct LightTableView: View {
     @ObservedObject var session: LightTableSession
-    let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
+    let liveFrame: CGImage?                 // ViewfinderModel.livePreview.displayImage, for the frosted backdrop
     let saver: PhotoSaving
     /// The §13 Publish context: the streaming relay seam + the on-device Click-name resolver + the
     /// first-publish blast-radius counts. Optional + defaulted nil so existing call sites (the repro harness,

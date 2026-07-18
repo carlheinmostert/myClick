@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The frosted live-viewfinder backdrop the Light Table plate floats over. It draws the current live
-/// frame (`ViewfinderModel.displayImage`) blurred, with a soft top/bottom edge glow, so the table reads
+/// frame (`ViewfinderModel.livePreview.displayImage`) blurred, with a soft top/bottom edge glow, so the table reads
 /// as resting on the camera the photographer just shot from. Opaque (`blur(opaque:)` + a black base) so
 /// the plate's shadow lands on something solid; when there is no live frame it is plain black.
 ///
