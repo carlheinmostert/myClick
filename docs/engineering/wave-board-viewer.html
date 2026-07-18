@@ -188,7 +188,7 @@
 <script type="application/json" id="wave-board-embedded">
 {
   "meta": {
-    "updatedAt": "2026-07-17",
+    "updatedAt": "2026-07-18",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -1921,6 +1921,11 @@
               "text": "Enrol a person and go through the guided face capture. Read the directional prompts as they come up, and listen to them spoken: every one that asks for a head movement must LEAD with 'Slowly' - 'Slowly turn your head to the left', 'Slowly tip your head up', 'Slowly turn left and tip your chin up'. This exists because people were following the old prompts too eagerly and snapping their head over hard enough that the viewfinder lost both eyes and the enrolment failed. Best check: hand it to someone who has not enrolled before and watch whether they move gently. [AF26]",
               "status": "Pass",
               "notes": "Carl, build 1907, device: pass. Enrolment guided-capture prompts lead with 'Slowly' on every head-movement instruction, written and spoken - the fix for eager head-snaps that lost both eyes and failed enrolment."
+            },
+            {
+              "id": "AF-T47",
+              "text": "THE SAFETY ONE - do this first. Take a VIDEO of a person who is NOT on your roster - ideally someone who previously came through recognised (unobscured) in a video. PASS = their face is OBSCURED in the developed video, the same as it would be in a still. Then take a STILL of the same person: also obscured. Before this build, video ran a looser cut-off than stills (0.40 vs your 0.47), so a stranger who scored just over 0.40 was KEPT in video while stills correctly hid them. Both paths now read the same number. FAIL = the person is still visible in the video. [AF87]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2090,7 +2095,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "48660f39",
+      "tip": "f8d642f8",
       "deviceBuild": null
     }
   ],
