@@ -774,6 +774,10 @@ struct StreamView: View {
     /// hold open via `isPaintScrolling`) animates the feed to the new fraction. Clamped to 0...1.
     private func startAutoScroll() {
         guard autoScrollTimer == nil else { return }
+        // AF99b — the Settings > Developer > Ticks "Stream paint auto-scroll" switch, consulted where the timer
+        // is SCHEDULED. Off means no repeating main-runloop timer exists at all (the sweep simply does not
+        // auto-scroll); live by construction, since this is re-read every time a finger enters an edge band.
+        guard AppSettings.storedTickStreamAutoScroll() else { return }
         autoScrollTimer = Timer.scheduledTimer(withTimeInterval: PaintTuning.autoScrollTick, repeats: true) { _ in
             Task { @MainActor in
                 let delta = autoScrollVelocity * CGFloat(PaintTuning.autoScrollTick)

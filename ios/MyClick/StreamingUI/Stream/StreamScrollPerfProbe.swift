@@ -40,7 +40,14 @@ final class StreamScrollPerfProbe {
     private var updateN = 0, updateMaxMs = 0.0, updateSumMs = 0.0
     private var prepareN = 0, prepareMaxMs = 0.0, prepareSumMs = 0.0
 
+    /// Arm the probe for one gesture. AF99b — the Settings > Developer > Ticks "Stream gesture perf probe"
+    /// switch is consulted HERE, at the only place a link is created, so OFF means no `CADisplayLink` is ever
+    /// added to the main runloop rather than a per-frame callback that returns early. Live by construction: the
+    /// switch is re-read at every gesture start, so a flip lands on the very next drag with no relaunch.
+    /// `isActive` stays false while disarmed, which also collapses every `record*` call site to its existing
+    /// `isActive ? … : nil` no-op and skips the end-of-gesture file append.
     func begin(_ kind: String) {
+        guard AppSettings.storedTickStreamPerfProbe() else { return }
         reset()
         self.kind = kind
         isActive = true

@@ -177,13 +177,19 @@ struct SettingsView: View {
             // STANDING preference (Carl's call: it belongs in Settings, not the Stream toolbar which holds per-session
             // view toggles). Default ON. When off, the Stream grid stops auto-playing motion cells; an explicit tap
             // still plays one, and full-screen (1-up) playback is unaffected.
+            //
+            // NEXT-LAUNCH, AND THE FOOTER SAYS SO (AF99). Device-tested on build 1919: the flip does NOT reach an
+            // already-running session — the grid's autoplay decision is resolved from the persisted value earlier
+            // than a re-open re-reads it. Carl accepted that behaviour as-is and declined a live binding, so the
+            // honest repair was the COPY, not the wiring: the footer now states the restart plainly rather than
+            // leaving the user to discover it. Do not "fix" this into a live binding without asking him first.
             Section {
                 Toggle("Autoplay in the grid", isOn: $settings.streamAutoplay)
             } header: {
                 Text("Stream")
                     .onFrostedBackdrop(.header)
             } footer: {
-                Text("Live Photos and videos play automatically, muted, right in the Stream grid. Turn this off to keep the grid still — you can still tap any one to play it, and opening a photo full-screen always plays.")
+                Text("Live Photos and videos play automatically, muted, right in the Stream grid. Turn this off to keep the grid still — you can still tap any one to play it, and opening a photo full-screen always plays. Takes effect next time you open the app.")
                     .onFrostedBackdrop(.body)
             }
             .cardSurface()
@@ -414,6 +420,15 @@ struct SettingsView: View {
                     FeelTuningView(settings: settings)
                 }
                 devCaption("The feel values, tuned on real glass and persisted: the Light Table's STREAMS glaze (blur, dim), the Stream scrubber handle (width, fill, rim, gloss, shadow), and the Stream pinch gain. Every slider shows its number and applies live — read the value off the screen and report it back to bake it as the default.")
+
+                // TICKS (AF99b) — the periodic-ticker A/B rig, grouped behind one row for the same reason Feel
+                // is: Developer is a flat list and "it is getting far too popular" (Carl). Four switches, each
+                // disarming ONE repeating timer, all defaulting ON. Flipped one at a time against a live bean-
+                // handle drag, they identify a rhythmic stutter by elimination instead of by a third guess.
+                NavigationLink("Ticks") {
+                    TicksView(settings: settings)
+                }
+                devCaption("One switch per repeating timer in the app, all on by default. Drag a bean handle until you feel the beat, turn one off, drag again — the one that kills the beat is the culprit. Off stops the timer itself, not just its readout, and every switch applies immediately without a relaunch.")
 
                 FeelToggle(title: "Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic,
                            defaultValue: AppSettings.showStreamBeansDiagnosticDefault,

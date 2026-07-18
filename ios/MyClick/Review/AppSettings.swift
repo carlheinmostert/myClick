@@ -41,6 +41,12 @@ final class AppSettings: ObservableObject {
     /// records carry typed display names, so it must stay OFF unless a developer explicitly arms it.
     private static let lensDecisionLedgerKey = "lt.lensDecisionLedger"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
+    // TICKS (AF99b) — one key per periodic ticker, all defaulting ON (current behaviour). See the
+    // "Ticks" MARK below for why these exist and what each one disarms.
+    private static let tickViewTimeSamplerKey = "ticks.viewTimeSampler"
+    private static let tickLightTableModalLinkKey = "ticks.lightTableModalLink"
+    private static let tickStreamPerfProbeKey = "ticks.streamPerfProbe"
+    private static let tickStreamAutoScrollKey = "ticks.streamAutoScroll"
     private static let pillRestsKey = "pillRests"
     private static let beanHandlePositionsKey = "beanHandlePositions"
     /// Collapsed vs expanded floating toolbar, keyed by `PillCollapseGroup.rawValue` (viewfinder / lightTable / stream).
@@ -88,6 +94,16 @@ final class AppSettings: ObservableObject {
     static let lensDecisionOverlayDefault: Bool = false
     static let lensDecisionLedgerDefault: Bool = false
     static let memoryWatchdogDefault: Bool = false
+
+    // The TICK disablers (AF99b) all default TRUE — ON is today's behaviour, so an untouched install is
+    // bit-identical and the switch is a deliberate DEVIATION from shipped behaviour, exactly like
+    // `pauseDetectionDuringBurst`. A TRUE default means the absent-key seed must be explicit everywhere:
+    // `UserDefaults.bool(forKey:)` reads a missing key as FALSE, which would silently disarm every ticker on
+    // a fresh install — the opposite of the intent — so each reader probes `object(forKey:) == nil` first.
+    static let tickViewTimeSamplerDefault: Bool = true
+    static let tickLightTableModalLinkDefault: Bool = true
+    static let tickStreamPerfProbeDefault: Bool = true
+    static let tickStreamAutoScrollDefault: Bool = true
 
     /// The OPACITY of the dark card surface (the `translucentCardList` rows). 0.65, i.e. 35% see-through
     /// (Carl's chosen default): the content panels read as solid-enough dark-grey boxes for legibility
@@ -196,6 +212,64 @@ final class AppSettings: ObservableObject {
     /// the peak persisted by the last armed session is preserved across the flip — see `MemoryWatchdog.start`.
     @Published var memoryWatchdog: Bool {
         didSet { defaults.set(memoryWatchdog, forKey: Self.memoryWatchdogKey) }
+    }
+
+    // MARK: - Ticks (AF99b) — the periodic-ticker A/B rig
+    //
+    // WHY THESE EXIST. A rhythmic, position-independent stutter shows up while dragging a ring bean handle, at
+    // BOTH slow and fast drag speeds — the signature of a PERIODIC tick landing on main mid-gesture, not of a
+    // per-sample cost (which would scale with drag speed) or of a layout bug (which would move with position).
+    // `MemoryWatchdog` was the obvious suspect, was blamed, was fixed — and was EXONERATED: it is default-OFF,
+    // so on the build that stutters it never schedules at all. Two mechanisms have now been falsified, so this
+    // is deliberately NOT a third guess. It is an INSTRUMENT: one switch per periodic ticker in the tree, each
+    // defaulting ON (exactly today's behaviour), each DISARMING that one ticker when flipped. Carl flips them
+    // one at a time while dragging, and the culprit names itself — the same shape as the `memoryWatchdog`
+    // master switch and the Feel dials, both of which have already settled an argument that analysis could not.
+    //
+    // THE ONE RULE THESE MUST OBEY. Off must STOP THE WORK, never merely hide the output. That is the entire
+    // lesson of the retired `showPeakMemory`, which gated the readout while the sampler kept sampling: an
+    // early-returning tick body has ALREADY paid for the wakeup that called it, so gating the picture measures
+    // nothing. Every reader below is consulted where the timer is SCHEDULED, and every owning instrument
+    // re-reads it on `UserDefaults.didChangeNotification` so a flip lands mid-session with no relaunch — which
+    // is the whole point here, unlike a preference where next-launch is fine.
+    //
+    // NOT DEV-GATED AS PROPERTIES. The instruments that read these (`ViewTimeSampler`,
+    // `LightTableOverlayHitGate`, the Stream paint auto-scroll) are production files, so the readers must
+    // compile in every build — exactly like `storedMemoryWatchdog`. Only the Settings UI is
+    // MYCLICK_DEVELOPER-gated. Every default is TRUE, so an untouched install behaves bit-identically.
+
+    /// The Stream's ~1 Hz ViewTime sampler (`ViewTimeSampler`) — its `DispatchSourceTimer` on the MAIN queue
+    /// AND the ~1 Hz CoreMotion feed that drives the flat gate. THE PRIME SUSPECT: unlike the watchdog (whose
+    /// timer runs on a private queue and publishes nothing), this one ticks ON MAIN and each tick calls
+    /// `onTick` -> `refreshViewTimes()` -> a `@Published` republish -> a SwiftUI invalidation. Off cancels the
+    /// timer source and stops device-motion updates; on re-arms both if the four gates still hold.
+    @Published var tickViewTimeSampler: Bool {
+        didSet { defaults.set(tickViewTimeSampler, forKey: Self.tickViewTimeSamplerKey) }
+    }
+
+    /// The Light Table's modal-presence `CADisplayLink` (`PresentationPresenceView` in
+    /// `LightTableOverlayHitGate`) — 4 Hz, added to the MAIN runloop in `.common` mode, so it fires DURING
+    /// TRACKING (the exact property that made the old main-runloop watchdog land inside drags). Each tick walks
+    /// the window's presented-view-controller chain and may hop a `DispatchQueue.main.async` to write a
+    /// `@State` binding. Off invalidates the link; on re-adds it while the view is in a window.
+    @Published var tickLightTableModalLink: Bool {
+        didSet { defaults.set(tickLightTableModalLink, forKey: Self.tickLightTableModalLinkKey) }
+    }
+
+    /// The Stream grid's gesture perf probe (`StreamScrollPerfProbe`) — a `CADisplayLink` on the main runloop
+    /// in `.common` mode, begun on EVERY grid scroll and EVERY pinch, plus a file append per gesture. Off makes
+    /// `begin` a no-op, so no link is ever created; live by construction (the switch is re-read at each
+    /// gesture start).
+    @Published var tickStreamPerfProbe: Bool {
+        didSet { defaults.set(tickStreamPerfProbe, forKey: Self.tickStreamPerfProbeKey) }
+    }
+
+    /// The Stream's paint-sweep edge auto-scroll `Timer.scheduledTimer` — both the eager `StreamView` copy and
+    /// the `StreamGridView` collection-view copy, which are the same feature and so share one switch. Only ever
+    /// alive while a select-mode paint sweep parks a finger in an edge band. Off means the repeating timer is
+    /// never scheduled (the sweep then simply does not auto-scroll); live by construction.
+    @Published var tickStreamAutoScroll: Bool {
+        didSet { defaults.set(tickStreamAutoScroll, forKey: Self.tickStreamAutoScrollKey) }
     }
 
     /// Developer-only: the LIVE-PREVIEW orientation diagnosis harness (item 5). When ON, the camera stands up a
@@ -471,8 +545,12 @@ final class AppSettings: ObservableObject {
 
     /// AF72 — the user-facing Stream grid-AUTOPLAY preference. DEFAULT ON. When OFF, motion cells in the Stream
     /// GRID stop auto-playing (an explicit tap still plays one; 1-up is unaffected). A real end-user preference,
-    /// not a dev dial. Persisted via the same key `StreamViewModel` seeds from, so flipping it here and re-opening
-    /// the Stream takes effect. Takes effect the next time the Stream grid resolves its slots.
+    /// not a dev dial. Persisted via the same key `StreamViewModel` seeds from.
+    ///
+    /// TAKES EFFECT ON THE NEXT APP LAUNCH, not on the next Stream open (AF99). The older claim here — "the next
+    /// time the Stream grid resolves its slots" — did not survive a device test: on build 1919 a flip did not
+    /// reach the running session at all. Carl tested it, accepted the behaviour, and explicitly declined a live
+    /// binding, so the Settings footer now STATES the restart instead of the comment overstating the wiring.
     @Published var streamAutoplay: Bool {
         didSet { Self.storeStreamAutoplay(streamAutoplay, defaults: defaults) }
     }
@@ -500,6 +578,13 @@ final class AppSettings: ObservableObject {
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.memoryWatchdog = Self.storedMemoryWatchdog(defaults: defaults) // absent key -> memoryWatchdogDefault
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
+        // The TICK disablers (AF99b). Seeded through the SAME static readers the instruments themselves use,
+        // so the menu switch and the scheduling gate can never read a different value for the same key. Each
+        // absent key -> its TRUE default (never the `bool(forKey:)` false, which would disarm every ticker).
+        self.tickViewTimeSampler = Self.storedTickViewTimeSampler(defaults: defaults)
+        self.tickLightTableModalLink = Self.storedTickLightTableModalLink(defaults: defaults)
+        self.tickStreamPerfProbe = Self.storedTickStreamPerfProbe(defaults: defaults)
+        self.tickStreamAutoScroll = Self.storedTickStreamAutoScroll(defaults: defaults)
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         self.streamAutoplay = Self.storedStreamAutoplay(defaults: defaults) // absent key -> true (default ON)
         // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would
@@ -641,6 +726,37 @@ final class AppSettings: ObservableObject {
     static func storedMemoryWatchdog(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: memoryWatchdogKey) == nil { return memoryWatchdogDefault }
         return defaults.bool(forKey: memoryWatchdogKey)
+    }
+
+    // MARK: - Ticks — construction-free readers (AF99b)
+    //
+    // Each instrument consults its own switch WHERE IT SCHEDULES, and none of them holds an `AppSettings`
+    // (they are a sampler, a UIView and two gesture handlers), so these mirror `storedMemoryWatchdog`'s idiom:
+    // a static read of `UserDefaults.standard`, seeded from the SAME `tick*Default` constant the Settings menu
+    // displays, so a flipped constant can never make the menu and a fresh install disagree (T1).
+
+    /// Whether the ~1 Hz `ViewTimeSampler` (main-queue timer + CoreMotion feed) may run. Absent key -> ON.
+    static func storedTickViewTimeSampler(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: tickViewTimeSamplerKey) == nil { return tickViewTimeSamplerDefault }
+        return defaults.bool(forKey: tickViewTimeSamplerKey)
+    }
+
+    /// Whether the Light Table's 4 Hz modal-presence `CADisplayLink` may run. Absent key -> ON.
+    static func storedTickLightTableModalLink(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: tickLightTableModalLinkKey) == nil { return tickLightTableModalLinkDefault }
+        return defaults.bool(forKey: tickLightTableModalLinkKey)
+    }
+
+    /// Whether the Stream grid's per-gesture perf-probe `CADisplayLink` may run. Absent key -> ON.
+    static func storedTickStreamPerfProbe(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: tickStreamPerfProbeKey) == nil { return tickStreamPerfProbeDefault }
+        return defaults.bool(forKey: tickStreamPerfProbeKey)
+    }
+
+    /// Whether the Stream paint sweep's edge auto-scroll timer may be scheduled. Absent key -> ON.
+    static func storedTickStreamAutoScroll(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: tickStreamAutoScrollKey) == nil { return tickStreamAutoScrollDefault }
+        return defaults.bool(forKey: tickStreamAutoScrollKey)
     }
 
     /// Construction-free reader for the app-default obscure style, for call sites without an

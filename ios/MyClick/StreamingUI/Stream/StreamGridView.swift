@@ -1850,6 +1850,10 @@ struct StreamGridView: UIViewRepresentable {
         /// under the parked finger (the sweep must paint rows that slide under a STILL finger).
         private func startAutoScroll() {
             guard autoScrollTimer == nil else { return }
+            // AF99b — the SAME "Stream paint auto-scroll" switch the eager `StreamView` copy reads. One feature,
+            // two implementations (eager grid + collection view), so one switch: an A/B that disarmed only one
+            // of them would leave the other ticking and read as "no change". Consulted at the schedule point.
+            guard AppSettings.storedTickStreamAutoScroll() else { return }
             autoScrollTimer = Timer.scheduledTimer(
                 withTimeInterval: StreamView.PaintTuning.autoScrollTick, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.autoScrollTick() }

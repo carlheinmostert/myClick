@@ -119,12 +119,21 @@ final class PresentationPresenceView: UIView {
     var onChange: ((Bool) -> Void)?
     private var displayLink: CADisplayLink?
     private let tickProxy = DisplayLinkProxy()
+    /// AF99b — watches the Settings > Developer > Ticks "Light Table modal watcher" switch so a flip disarms
+    /// this link MID-SESSION. That liveness is the point: the switch is judged by feel against a live drag,
+    /// which a next-launch preference could not answer.
+    private var tickSettingObserver: NSObjectProtocol?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
         tickProxy.owner = self
+        tickSettingObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyTickSetting() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -145,8 +154,35 @@ final class PresentationPresenceView: UIView {
         onChange?(presented)
     }
 
+    /// AF99b — re-read the tick disabler and match it, live. Idempotent both ways (the every-key defaults
+    /// notification settles to a compare). Off-window views own no link in either state, so they short-circuit;
+    /// `didMoveToWindow` re-consults the switch when one is added back.
+    ///
+    /// THE HONEST LIMIT, since this link is not purely observational: with it disarmed, `hasPresentedModal`
+    /// stops being resampled, so the underlying-hit gate can hold a STALE modal reading until the next
+    /// window change. That is acceptable for a developer A/B lever that defaults ON and is flipped for the
+    /// length of a drag; it is stated here (and in the Settings caption) rather than discovered.
+    private func applyTickSetting() {
+        guard window != nil else { return }
+        if AppSettings.storedTickLightTableModalLink() {
+            // Already armed -> a pure compare, and deliberately so: `UserDefaults.didChangeNotification` fires
+            // on EVERY defaults write anywhere in the app (a dragged bean handle persists its height on
+            // release, for one), so re-sampling `refresh()` here would quietly ADD main-thread work to a hot
+            // path in the name of a diagnostic that is supposed to only ever remove it.
+            guard displayLink == nil else { return }
+            start()
+            refresh()
+        } else {
+            stop()
+        }
+    }
+
     private func start() {
         guard displayLink == nil else { return }
+        // AF99b — consulted where the link is CREATED, not inside `tick()`: a tick body that early-returns has
+        // already paid for the frame callback that called it, and this link runs in `.common` mode, i.e. it
+        // fires DURING TRACKING. Off = no link, no per-frame main-thread callback while a finger is down.
+        guard AppSettings.storedTickLightTableModalLink() else { return }
         let link = CADisplayLink(target: tickProxy, selector: #selector(DisplayLinkProxy.tick))
         // Modal present/dismiss is infrequent — 4 Hz is enough and cheap.
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 2, maximum: 8, preferred: 4)
@@ -159,7 +195,10 @@ final class PresentationPresenceView: UIView {
         displayLink = nil
     }
 
-    deinit { stop() }
+    deinit {
+        if let tickSettingObserver { NotificationCenter.default.removeObserver(tickSettingObserver) }
+        stop()
+    }
 }
 
 /// Breaks CADisplayLink's strong retain on its target so the presence view can deallocate.
