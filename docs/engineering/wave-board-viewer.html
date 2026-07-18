@@ -1927,6 +1927,11 @@
               "text": "THE SAFETY ONE - do this first. Take a VIDEO of a person who is NOT on your roster - ideally someone who previously came through recognised (unobscured) in a video. PASS = their face is OBSCURED in the developed video, the same as it would be in a still. Then take a STILL of the same person: also obscured. Before this build, video ran a looser cut-off than stills (0.40 vs your 0.47), so a stranger who scored just over 0.40 was KEPT in video while stills correctly hid them. Both paths now read the same number. FAIL = the person is still visible in the video. [AF87]",
               "status": "Pending",
               "notes": "build 1919"
+            },
+            {
+              "id": "AF-T48",
+              "text": "EXPECT ONE-TIME WEIRDNESS FIRST: on first launch after this build every heart reads empty and anything you had hidden is visible again. That is the deliberate clean break (loves do not migrate), NOT a bug - re-love what you want. Now the test: in the Stream find a VIDEO and a LIVE PHOTO. Tap the heart on each - it fills, NO red 'Couldn't save' banner. Tap the eye on each - it hides. Leave the Stream, come back: still loved, still hidden. Force-quit and reopen: STILL loved, still hidden. PASS = video and Live Photo now behave exactly like stills, which they never could before. [AF64]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2096,7 +2101,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6b3a4158",
+      "tip": "4acea6d0",
       "deviceBuild": null
     }
   ],
