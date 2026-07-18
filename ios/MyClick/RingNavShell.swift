@@ -32,11 +32,11 @@ import NotificationCryptoKit
 //              horizontal `.offset(x:)` and `.clipped()` to the screen so a parked surface can NEVER peek:
 //                - surface == .camera     : Stream parked off the LEFT (x = -screenW), Light Table off the RIGHT
 //                                           (x = +screenW) — both fully off-screen; ONLY the camera shows.
-//                - surface == .stream     : Stream at x = 0 (covering the camera); the right handle / right
-//                                           cross-drag slides it back off the LEFT to reveal the camera.
-//                - surface == .lightTable : Light Table at x = 0; the left handle / left cross-drag slides it off
-//                                           the RIGHT to the camera.
-//                - WRAP (Stream <-> Light Table, handle only): a direct animated slide (one off as the other in).
+//                - surface == .stream     : Stream at x = 0 (covering the camera); the right handle TAP slides
+//                                           it back off the LEFT to reveal the camera.
+//                - surface == .lightTable : Light Table at x = 0; the left handle TAP slides it off the RIGHT
+//                                           to the camera.
+//                - WRAP (Stream <-> Light Table): a direct animated slide (one off as the other in).
 //   }
 //
 // `screenW` (the off-screen offset magnitude) prefers the injected `glassWidth`, else the overlay reader's width;
@@ -44,12 +44,11 @@ import NotificationCryptoKit
 // container is `.clipped()` to the screen, so any imperfect `screenW` can only fail to push a surface fully
 // off-screen and the clip then hides the sliver — the camera is robust to ANY measurement error.
 //
-// The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) use the narrow `crossDragStrip`
-// finger-tracking cross-drag (`.highPriorityGesture`): the incoming surface tracks the finger (`dragTranslation`)
-// sliding over the camera; release commits or settles back. The WRAP (Stream<->Light Table — the two ends of the
-// line) cross-drags the ACTIVE surface off in the drag direction and commits to the animated `wrap` jump (F14 —
-// was handle-only; now every edge has the same 60pt drag-handle affordance). The shell is `.ignoresSafeArea()`
-// so the overlay reader's `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
+// EVERY transition is a HANDLE TAP. D4 removed the edge cross-drag strips that F14 had added: no surface
+// carries a `crossDragStrip` any more, so `dragTranslation` below is written by nothing and stays 0 for the
+// life of the shell (the animated `cross`/`wrap` slides do all the moving). The reads of it that survive are
+// therefore dead branches — see `dragTranslation`. The shell is `.ignoresSafeArea()` so the overlay reader's
+// `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
 // notification count:
@@ -62,14 +61,13 @@ import NotificationCryptoKit
 // are none). No seeded mock content.
 //
 // GESTURE RULES (critical):
-//   - ALL three surfaces (Camera, Stream, Light Table) carry BOTH the peanut handle AND the edge cross-drag
-//     (`crossDragStrip`) on BOTH edges (F14). The two ADJACENT transitions (Camera<->Stream, Camera<->Light
-//     Table) cross-drag the neighbouring surface in/out; the two WRAP transitions (Stream<->Light Table) drag
-//     the active surface off and commit to the animated `wrap` jump (no neighbouring surface to slide in).
-//   - The Light Table's filmstrip pages photos with a horizontal swipe on the centred plate; the 32pt
-//     `crossDragStrip` is `highPriorityGesture` and owns the very edge, so an edge-swipe crosses surfaces
-//     while an interior swipe still pages the reel. (Device-verify the boundary — sim swipes can't surface the
-//     gesture-priority interaction that only shows on real touch hardware.)
+//   - ALL three surfaces (Camera, Stream, Light Table) carry the peanut handle on BOTH edges, and NOTHING
+//     ELSE. D4 removed the edge cross-drag strips: crossing and wrapping are handle TAPS, animated by
+//     `cross`/`wrap`. The only drag a ring handle recognises is its own VERTICAL reposition (see
+//     `PeanutHandle`), which never changes surface.
+//   - Because no cross-drag owns the screen edge, the Light Table's filmstrip keeps the full width for
+//     paging: a horizontal swipe anywhere on the centred plate pages the reel, with no edge boundary to
+//     arbitrate against.
 //
 // DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
 // (prototype)". The default/production camera path is byte-unchanged.
@@ -163,8 +161,9 @@ struct RingNavShell: View {
     /// different property, and the hunt starts over.
     ///
     /// AF99c moved the three that were measured firing at rate (the per-frame display frame, the
-    /// recognised-face overlay set, and the dev `cam` readout) onto `model.livePreview`, which this body
-    /// deliberately does not observe. That is a MITIGATION of the measured cause, not a structural cure:
+    /// recognised-face overlay set, and the dev `cam` readout) onto `model.livePreview` — a separate
+    /// `LivePreviewStore` observable, which this body deliberately does not observe. That is a MITIGATION of
+    /// the measured cause, not a structural cure:
     /// the rest still funnel through here. The structural cure is for this shell to stop observing
     /// `ViewfinderModel` wholesale — to take the handful of values it actually reads
     /// (`deviceScreenSize`, `deviceSafeArea`, `physicalOrientation`, `contributingClicks`,
@@ -258,8 +257,13 @@ struct RingNavShell: View {
         return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
     }
 
-    /// The live horizontal drag offset while a cross-drag is in progress (points), added on top of the resting
-    /// offset so the panels track the finger. Zeroed (animated) when the drag ends. Same role as CameraStreamShell.
+    /// PERMANENTLY 0 SINCE D4 — the cross-drag it tracked no longer exists. Its only writer was
+    /// `edgeWithDrag`'s `crossDragStrip` binding, and `edgeWithDrag` has no call sites; the `= 0` resets in
+    /// `cross`/`wrap` are the sole remaining writes and they assign the value it already holds. Everything that
+    /// READS it (`overlayOffset`, the `cameraFreeze` gate, the surface-mount conditions) is therefore a dead
+    /// branch that always takes the zero path. Left standing with `edgeWithDrag` rather than ripped out
+    /// piecemeal — removing the state and reviving the drag later are both one clean change, and half of each
+    /// is worse than either. Was: the live horizontal drag offset the panels tracked the finger with.
     @State private var dragTranslation: CGFloat = 0
 
     /// The cross animation — a smooth horizontal move so it reads as "crossing to the next room" (~0.3s). Same
@@ -553,11 +557,14 @@ struct RingNavShell: View {
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
     /// magnitude `screenW`:
-    ///   - When that overlay is the active surface, it sits at `0 + dragTranslation` (centred over the camera).
-    ///   - Otherwise it parks one screen off its ring side: the Stream off the LEFT (`-screenW`), the Light Table
-    ///     off the RIGHT (`+screenW`) — plus the live drag so an incoming surface tracks the finger as it slides
-    ///     over the camera. Released drag commits (the `surface` flips) or settles back (`dragTranslation -> 0`).
+    ///   - When that overlay is the active surface, it sits centred over the camera (0).
+    ///   - Otherwise it parks one screen off its ring side: the Stream off the LEFT (`-screenW`), the Light
+    ///     Table off the RIGHT (`+screenW`).
     /// `screenW` is passed in per-pass (true glass when injected, else the reader) so it re-resolves on rotation.
+    ///
+    /// The `dragTranslation` term is DEAD since D4 — it is always 0, so this reduces to the two cases above and
+    /// the animated `surface` flip in `cross`/`wrap` does all the moving. Retained only so reviving the
+    /// cross-drag stays a one-line change; see `dragTranslation`.
     private func overlayOffset(for s: Surface, screenW: CGFloat) -> CGFloat {
         if surface == s { return dragTranslation }            // active overlay: centred (+ live drag)
         let parked: CGFloat = (s == .stream) ? -screenW : screenW   // Stream off LEFT, Light Table off RIGHT
@@ -737,14 +744,11 @@ struct RingNavShell: View {
     /// `opacity 0` + `allowsHitTesting(false)` via the `visible:` flag), so the inactive handles never steal
     /// touches.
     //
-    // F14 — ALL three surfaces now carry BOTH the peanut handle AND the edge cross-drag (`edgeWithDrag`) on
-    // BOTH edges. The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) cross-drag the
-    // neighbouring surface in/out as before. The two WRAP transitions (Stream<->Light Table, the ends of the
-    // line) cross-drag the ACTIVE surface off in the drag direction (the camera root shows through mid-drag,
-    // covered by `cameraFreeze`) and commit to the animated `wrap` jump — so the WRAP edges get the same
-    // 60pt drag-handle affordance as the adjacent edges, even though there is no neighbouring surface to
-    // slide in during the drag. The handle's icon is universal: every handle pointing at a given destination
-    // renders that destination's glyph (`destinationGlyph`), so the affordance reads the same on every surface.
+    // D4 SUPERSEDED F14. F14 gave every edge a cross-drag strip alongside its handle; D4 took the strips back
+    // out, so all six edges below are built with `handleOnly` and `edgeWithDrag` has NO call site at all. Do
+    // not read the surviving `edgeWithDrag` as the live path — it is dead code kept for reference. The
+    // handle's icon is universal: every handle pointing at a given destination renders that destination's
+    // glyph (`destinationGlyph`), so the affordance reads the same on every surface.
     @ViewBuilder
     private var edgeAffordances: some View {
         ZStack {
@@ -831,11 +835,16 @@ struct RingNavShell: View {
 
     // MARK: - Edge composition helpers
 
-    /// A live edge STRIP carrying both the cross-drag AND the peanut handle — mounted on ALL three surfaces,
-    /// both edges (F14). A full-height clear strip owns the horizontal cross-drag; the handle rides its centre
-    /// as the affordance + tap target. Pinned to its screen edge via `alignment` and mounted/hit-testable only
-    /// when its surface is in view. The `commit` closure receives `true` when the drag passed the commit
-    /// threshold (the caller routes it to `cross`/`wrap` as appropriate for that edge).
+    /// DEAD CODE — ZERO call sites. This was F14's edge composition (a full-height clear strip owning the
+    /// horizontal cross-drag, with the handle riding its centre as the affordance + tap target); D4 removed
+    /// the cross-drag strips and moved every edge to `handleOnly`. Kept only so the construction is on hand if
+    /// the cross-drag is ever wanted back; whether it earns that keep is a separate decision, not this
+    /// comment's to make. It is also the ONLY writer of `dragTranslation`, which is why that state is now
+    /// permanently 0.
+    ///
+    /// If it is ever revived: pinned to its screen edge via `alignment`, mounted/hit-testable only when its
+    /// surface is in view, and the `commit` closure receives `true` when the drag passed the commit threshold
+    /// (the caller routes it to `cross`/`wrap` as appropriate for that edge).
     @ViewBuilder
     private func edgeWithDrag(edge: PeanutHandle.Edge,
                               handle: PeanutHandle,
@@ -866,10 +875,9 @@ struct RingNavShell: View {
         .allowsHitTesting(visible)
     }
 
-    /// A handle-ONLY edge (retained for any edge that wants the peanut handle with NO cross-drag — currently
-    /// unused after F14 wired every edge to `edgeWithDrag`, but kept so a future edge can opt out of the drag
-    /// without re-implementing the pin/visible/hit-test plumbing). The peanut handle alone, NO cross-drag strip.
-    /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
+    /// THE LIVE EDGE COMPOSITION — all six ring edges are built with this (D4). The peanut handle alone, NO
+    /// cross-drag strip. Pinned to its screen edge via `alignment` and mounted/hit-testable only when its
+    /// surface is in view.
     @ViewBuilder
     private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool, edgeInset: CGFloat = 0) -> some View {
         handle
@@ -1264,7 +1272,10 @@ struct PeanutHandle: View {
         // The tab FACE — glass chrome + destination glyph + count numeral, pushed 45% off the screen edge —
         // now lives in `PeanutTabFace` behind an `.equatable()` memo (see that type for the why). NOTHING it
         // draws depends on `liveDragTranslation`, so a drag tick evaluates only this thin wrapper: the memo
-        // compares equal, the face's body is skipped, and the finger just moves an already-rendered layer.
+        // compares equal, the face's body is not re-evaluated FROM HERE, and the finger just moves an
+        // already-rendered layer. "Not from here" is the whole claim — the `.stream` glyph's
+        // `TimelineView(.animation)` keeps re-rendering itself off the display link regardless, memo or no
+        // memo. See the CORRECTION on `PeanutTabFace`.
         let tab = PeanutTabFace(edge: edge, destination: destination, count: count, active: active)
             .equatable()
 
@@ -1315,6 +1326,14 @@ struct PeanutHandle: View {
     /// four drag attach points and drags smoothly. It ranks the reposition drag above anything the tab subtree
     /// could recognise, so the drag can never be starved by a descendant recogniser (the failure this repo has
     /// already paid for once, in `LightTableInspectEditor`'s loupe).
+    ///
+    /// WHY BOTH OF THOSE ARE COPIED RATHER THAN REASONED OUT, AND WHAT THAT COST. The two load-bearing choices
+    /// here — a NAMED STATIONARY coordinate space (`dragCoordinateSpace`) and `.highPriorityGesture` — are
+    /// taken wholesale from `FloatingToolPill` because it is the one control in this app that demonstrably
+    /// drags smoothly on these same three surfaces while doing strictly MORE per-tick work. Nine candidate
+    /// mechanisms were proposed and falsified on device before that comparison was made (among them the
+    /// animated glyph's `TimelineView` clock and the DEBUG memory watchdog, both since exonerated by their own
+    /// controls). If this drag regresses, copy the pill again before theorising again.
     ///
     /// THE DOUBLE-TAP STILL RESOLVES, and that is load-bearing (board test AF-T5). Two independent reasons.
     /// (1) `minimumDistance: 8` — a `DragGesture` cannot recognise, and so cannot claim the touch or pre-empt

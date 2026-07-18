@@ -17,8 +17,10 @@ import Darwin
 /// it measures. Note how narrow that claim is: FOOTPRINT-NEUTRAL IS NOT THE SAME AS FREE. `task_info` is one
 /// Mach trap and genuinely cheap, but whoever calls it still pays for it, and a caller that reads the footprint
 /// honestly can still tax FEEL by occupying the main thread — see `MemoryWatchdog`, which did precisely that for
-/// months while this family of doc comments insisted it could not. Any thread may read: the Mach call takes
-/// `mach_task_self_`, so it reads the TASK and returns the same number from anywhere.
+/// months while this family of doc comments insisted it could not. (Real cost, since moved off main; NOT the
+/// drag stutter, which persisted on build 1919 with the watchdog off. The exoneration is on that class.) Any
+/// thread may read: the Mach call takes `mach_task_self_`, so it reads the TASK and returns the same number
+/// from anywhere.
 enum MemoryProbe {
     /// The process's current physical footprint in BYTES — `task_vm_info.phys_footprint`, the exact metric the
     /// kernel's Jetsam scorer reads. Returns `nil` if the Mach call fails (the probe stays honest: no reading
@@ -114,6 +116,14 @@ struct MemoryPeakTracker: Equatable {
 /// `UITrackingRunLoopMode` — the mode main is in while a finger is down — and blocked head-of-line against an
 /// 8.3ms frame budget. It now ticks on a private serial `.utility` queue (see `start()`): it costs a background
 /// thread's time and none of the frame budget.
+///
+/// AND YET THIS CLASS WAS NOT THE STUTTER. Build 1919 settled it: the watchdog was default-OFF — nothing
+/// scheduled, no wakeups, no VM walks — and the drag stuttered exactly as before. So everything above stands as
+/// a description of real main-thread work that was worth moving off main and worth putting behind a switch, and
+/// NONE of it stands as a diagnosis. Read the paragraphs above as "this was doing more than its doc admitted",
+/// never as "this is why the drag stuttered" — that inference is what the measurement rules out. The stutter's
+/// actual cause was in the drag itself (a `.local` coordinate space beneath the offset the drag drives; see
+/// `PeanutHandle.dragCoordinateSpace`), not in any instrument observing it.
 final class MemoryWatchdog {
     /// The shared instance the Settings readout reads and the app root starts. Lazily created on first
     /// access (the app root touches it at launch); a single watchdog per process is correct — there is one
@@ -135,8 +145,9 @@ final class MemoryWatchdog {
     /// measurable cost", as this line claimed for months. The bare footprint read is indeed one Mach trap, but
     /// every 4th tick (`breakdownWriteEveryNTicks`, ~2s of wall clock) adds a whole-VM-map walk + JSON encode +
     /// synchronous atomic write, and any new peak adds the same again. That is affordable only because the tick
-    /// no longer runs on main (see `start()`); on main it was a periodic frame-budget hit that landed hardest
-    /// during drags. 0.5s remains fine-grained enough to catch a burst's peak.
+    /// no longer runs on main (see `start()`); on main it was a periodic frame-budget hit, taken during drags
+    /// among everything else — a real cost, but not the drag stutter (see the exoneration on the class doc).
+    /// 0.5s remains fine-grained enough to catch a burst's peak.
     private let sampleInterval: TimeInterval = 0.5
 
     /// How many top categories the at-peak and current breakdowns persist. ~8 is enough to capture the

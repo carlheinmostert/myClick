@@ -65,8 +65,10 @@ struct SettingsView: View {
 
     #if DEBUG
     /// Presents the three-surface RING navigation prototype (Stream — Camera — Light Table) as a full-screen
-    /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
-    /// `#if DEBUG`). See `RingNavShell.swift`.
+    /// cover, so it is reachable on-device without relaunching with `-RingNav`. This ROW is `#if DEBUG`;
+    /// `RingNavShell` itself is NOT — it compiles unconditionally by design (it was deliberately lifted out of
+    /// the `#if DEBUG` `StreamingUIRig` so it can compile into a Release archive; see the header of
+    /// `RingNavShell.swift`). Only the Settings entry point is DEBUG-gated.
     @State private var showRingNav = false
     @State private var ringNavStreamRoute: StreamDeepLink?
     @StateObject private var ringNavStreamHolder = StreamHolder()
@@ -248,7 +250,8 @@ struct SettingsView: View {
                 // Ring nav (prototype) — the three-surface RING navigation (Stream — Camera — Light Table) with
                 // the new PeanutHandle edge handles, presented full-screen so the nav + handles can be FELT on
                 // device without relaunching with `-RingNav`. Throwaway prototype; the default camera path is
-                // untouched. DEBUG-only (RingNavShell is `#if DEBUG`).
+                // untouched. THIS BUTTON is DEBUG-only; `RingNavShell` is not — it compiles unconditionally
+                // (lifted out of `#if DEBUG` deliberately so it can ship in Release). See `showRingNav`.
                 Button("Ring nav (prototype)") { showRingNav = true }
                     .fullScreenCover(isPresented: $showRingNav) {
                         RingNavShell(model: viewfinder,
