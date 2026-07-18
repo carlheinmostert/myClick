@@ -312,6 +312,14 @@ struct MyClickApp: App {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: session.isGateUp)
+                // Silence the camera while the gate covers it. See `ViewfinderModel.isSuspendedByAuthGate`
+                // for the device evidence (iPhone 12 mini, jetsam `per-process-limit` at 2 GB within
+                // seconds of the gate being frontmost) and for why publishing-pause alone was not enough.
+                // `initial: true` matters: a cold launch raises the gate with no state change to observe,
+                // and that is exactly the case a new user hits.
+                .onChange(of: session.isGateUp, initial: true) { _, gateUp in
+                    viewfinder.setSuspendedByAuthGate(gateUp)
+                }
                 // Catch the magic-link callback. The OS hands us `myclick://login-callback`
                 // (see AuthService.callbackURL + the CFBundleURLTypes scheme in project.yml)
                 // when the user taps the link from their email. We exchange it for a session

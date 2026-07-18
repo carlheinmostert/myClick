@@ -723,7 +723,44 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return KeychainStoreKeyProvider()
     }
 
+    /// AUTH-GATE SUSPENSION. True while the root sign-in gate covers the camera. Written ONLY by
+    /// `MyClickApp`'s `session.isGateUp` observer, which is the single source of truth for the gate.
+    ///
+    /// WHY THIS EXISTS. Pausing preview PUBLISHING is not enough: `pausePreviewPublishing()` deliberately
+    /// leaves AVFoundation running, so capture and the whole recognition pipeline keep working and only the
+    /// display feed stops. Device-proven on an iPhone 12 mini (our MINIMUM supported device): with the gate
+    /// up the app still climbed to the 2 GB per-process cap and was jetsam-killed (`per-process-limit`)
+    /// within seconds, so a new user could not type an email address, let alone sign in. Silencing it needs
+    /// the Light Table's full pattern — `pausePreviewPublishing()` THEN `stop()` — which `stop()` already
+    /// does, and which also releases GPS. Recognition cannot work signed out anyway (no roster, no group
+    /// key), so every frame decoded behind this gate is work whose result is discarded.
+    ///
+    /// WHY A FLAG AND NOT JUST A `stop()` CALL. The camera is started from `ViewfinderView.onAppear` and
+    /// from scene-activation, and the viewfinder mounts UNDERNEATH the gate overlay — so a gate-driven
+    /// `stop()` races a view-driven `start()` with no guaranteed ordering. The guard in `start()` makes the
+    /// suspension authoritative no matter who calls what, or when.
+    ///
+    /// FAIL-SAFE DIRECTION. Only ever set true while the gate is genuinely up; the gate dismissing drives it
+    /// back to false and restarts the camera. Nothing else writes it.
+    private(set) var isSuspendedByAuthGate = false
+
+    /// Suspend or resume the camera for the sign-in gate. Idempotent: a repeat call in the same direction
+    /// does nothing, so it never restarts a running camera nor re-stops a stopped one.
+    func setSuspendedByAuthGate(_ suspended: Bool) {
+        guard isSuspendedByAuthGate != suspended else { return }
+        isSuspendedByAuthGate = suspended
+        if suspended {
+            stop()      // pauses publishing, tears down AVFoundation, stops GPS
+        } else {
+            start()     // the guard below now passes, so this is an ordinary camera open
+        }
+    }
+
     func start() {
+        // Refuse to open the camera while the sign-in gate covers it (see `isSuspendedByAuthGate`). This is
+        // the authoritative half of the suspension: `onAppear` and scene-activation both call `start()`
+        // without knowing about the gate, and one of them WILL fire after the gate raises.
+        guard !isSuspendedByAuthGate else { return }
         // Re-source the recognition threshold on each camera open. In production this is the calibrated
         // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
         // the live Settings > Developer slider override, so changing the slider and re-opening the camera
