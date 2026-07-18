@@ -196,7 +196,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "ee0ea3d4",
+      "tip": "73fb01f0",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2222,7 +2222,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
             "count": 9,
             "building": 0
           },
-          "notes": "ON HOLD (2026-07-18) pending other worklines merging to integ/light-table-wave-july. RIG: phone A=carlhein@me.com (17 Pro, build 1918), phone B=carlhein@icloud.com (12 mini, build 1919). Both built from feat/polish-light-table (AF) working tree; that branch has since committed past us (now 1921+, incl. 4f404f07 'fix(stream): admit Unseen arrivals when they ENTER the feed'). BLOCKER FOUND: phone B Light Table publish rack showed zero destinations and Stream stuck on 'Loading your Stream'. Server verified CLEAN throughout (B has can_capture+active+streaming_enabled+current group key wrap on Click 21f883c9). Device log proved data loads fine (80 photos, entitled=true, clickWorldCount=1) but rendered=false - a RENDER fault, not data/permissions. Most likely already fixed by AF's 10:18 stream commit which our build predates. NEXT: rebuild BOTH phones from a pinned commit on the merged integ tip, then re-test. Do NOT wipe phone B - it is non-admin on 21f883c9 so has no vault escrow; a reinstall permanently loses that Click's group key until A re-admits. Filed: wave-board label allocator (#859) + 2 Light Table UI bugs. A/B cloud test-plan research complete (RPC surface, flow map, crypto contract) - not yet written up as a doc.",
+          "notes": "AK10 SHIPPED: migration 0083 (membership.admitted_at + 6th delivery-gate clause = the join window) applied to STAGING 2026-07-18 and verified live - 0 null rows, phone B backfilled to 29 Jun vs oldest photo 13 Jul, B still sees 81 blobs so day-zero holds. Branch rebased onto merged integ tip 73fb01f0, 1 commit ahead (37bd429c), NOT merged. This is a GATE not a LOCK - AK6 (real cryptographic exclusion, derived-chain, no escrow) remains stacked at 62% behind the unbuilt device-key ledger. Tests AK-T1..T5 on the board, all Pending. Fixed a push hazard: this worktree tracked origin/integ/light-table-wave-july so a bare push would have hit the shared wave.",
           "onDeviceBuild": "Not merged",
           "build": "1919"
         }
@@ -2243,7 +2243,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bc685379",
+      "tip": "bb2c1ed1",
       "deviceBuild": null
     }
   ],
