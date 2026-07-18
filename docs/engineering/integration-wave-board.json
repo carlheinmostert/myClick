@@ -1944,6 +1944,11 @@
               "id": "OCD-T6",
               "text": "On a recognised person in a video, the name pill under the box shows the match score in brackets after the name (e.g. mary anne (0.46)), formatted identically to the same person's pill on a still photo. Compare the two side by side. [OCD2]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T7",
+              "text": "Take a Live Photo of a recognised person moving. In the loupe, drag the scrub bar. The box follows their face as you drag. [OCD1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -1985,7 +1990,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "58062ab6",
+      "tip": "d265b4a1",
       "deviceBuild": null
     }
   ],
