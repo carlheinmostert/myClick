@@ -406,34 +406,33 @@ struct ClickMembersSubscreen: View {
     /// One member asking to be a photographer, in the admin's approve/decline queue (ADR-0025): their name
     /// (decrypted on-device, fail-closed to the id-stub), and **Decline** / **Approve**. While a decision
     /// is in flight every request row's buttons disable (one at a time). Plain text buttons — Approve in
-    /// the blue action accent, Decline in destructive red — matching the pending-member row.
+    /// the ordinary white row text, Decline in destructive red — matching the other two pending queues.
+    ///
+    /// Wears the shared `PendingApprovalRowLayout`: the actions sit on the SAME row as the name and
+    /// vertically centred against it, re-flowing beneath it (and finally to one action per line) only where
+    /// the name would collapse to a bare ellipsis or the labels would hyphen-break. This is the TIGHTEST of
+    /// the three queues — "Decline"/"Approve" is a wider pair than the other two's "Reject"/"Approve" — so
+    /// it hands off to the stacked shapes a step earlier than they do.
     @ViewBuilder private func captureRequestRow(_ request: ClickMembersModel.CaptureRequest) -> some View {
         let isDecidingThis = model.decidingRequest == request.accountID
         let busy = model.decidingRequest != nil
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.displayName).font(.body).foregroundStyle(.primary)
-                Text("Wants to take photos here").font(.caption).foregroundStyle(.secondary)
+        PendingApprovalRowLayout(
+            title: request.displayName,
+            subtitle: "Wants to take photos here",
+            isBusy: isDecidingThis
+        ) {
+            Button("Decline", role: .destructive) {
+                Task { await model.declineRequest(request.accountID) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 24) {
-                Spacer()
-                if isDecidingThis {
-                    ProgressView()
-                } else {
-                    Button("Decline", role: .destructive) {
-                        Task { await model.declineRequest(request.accountID) }
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    Button("Approve") {
-                        Task { await model.approveRequest(request.accountID) }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
-                    .disabled(busy)
-                }
+            .buttonStyle(.borderless)
+            .disabled(busy)
+        } approve: {
+            Button("Approve") {
+                Task { await model.approveRequest(request.accountID) }
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .disabled(busy)
         }
         .padding(.vertical, 2)
     }
