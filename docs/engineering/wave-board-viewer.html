@@ -1944,7 +1944,7 @@
               "id": "AF-T50",
               "text": "The bean handle stutter. Drag the bean/peanut handle slowly and continuously for 5+ seconds without lifting. PASS = smooth the whole way, no rhythmic hitch. A memory instrument was doing a heavy scan plus a file write ON THE MAIN THREAD every 2 seconds - the metronome beat you described. Do it FAST too (it was speed-independent), and on all three surfaces - they should improve together. Then double-tap the handle: it still springs back to 30 percent. [AF68]",
               "status": "Fail",
-              "notes": "CAUSE FOUND, build 1922, device probe. Carl's reading: 'shell re-rendered 78x in 5s (worst second: 18) cause: ViewfinderModel 77, AppSettings 1'. So ~16 WHOLE-SHELL re-renders per second during a drag, 77 of 78 from ViewfinderModel - each repainting the camera preview PLUS both overlay surfaces, which is exactly why it feels identical on all three. STRUCTURE: ViewfinderModel is one shared ObservableObject with 45 @Published properties and the shell observes it wholesale, so high-frequency camera state (recognisedFaces - the live smoothed face outlines) invalidates everything. Precedent for the fix already exists in the same file: liveFrameStore was split out as its own object for this exact reason; the face-tracking state never was. FOUR mechanisms were falsified before this: gesture code, MemoryWatchdog (exonerated by its own default-off switch), the periodic-ticker inventory (all four off = worse, my rig was contaminating), and the StreamHolder->StreamViewModel relay (my leading suspect - the probe scores it ZERO of 78). Measurement beat four confident code-readings."
+              "notes": "Build 1923, device. SHELL RE-RENDER FIXED BUT STUTTER REMAINS. Carl's Stream reading after the fix: 'shell re-rendered 1x in 5s, cause: AppSettings 1' - down from 78x/18-worst-second. So the LivePreviewStore split genuinely eliminated the whole-shell invalidation (real efficiency win, keep it) but it was NOT the stutter, or not all of it. THIS OUTCOME WAS PRE-REGISTERED by both the external reviewer and the fix agent: PeanutHandle.body reads placementOffsetY (RingNavShell ~1203-1261), so EVERY gesture tick re-evaluates .ultraThinMaterial + drop shadow (.floatingToolsGlassChrome, Theme ~165-195) + an uncapped TimelineView + Canvas + .drawingGroup(). That is per-tick work at DISPLAY REFRESH RATE (~120Hz), untouched by the shell fix. My speed-independence argument never ruled this out - drag callbacks fire at screen rate, not finger velocity (reviewer's correction, and it was right). CURE PRECEDENT IN-REPO: the .equatable() memoisation at MyClicksHubView.swift:147-151 - extract the chrome into an Equatable child whose inputs EXCLUDE the drag translation, so a tick re-evaluates only a thin wrapper applying .offset(y:). Camera and Light Table not yet measured post-fix (Carl fatigued; the Light Table's lightTableObserver relay at ViewfinderModel:670 remains a separate known cause)."
             },
             {
               "id": "AF-T51",
@@ -2208,7 +2208,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "01527b02",
+      "tip": "5a3d74a7",
       "deviceBuild": null
     }
   ],
