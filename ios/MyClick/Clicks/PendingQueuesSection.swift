@@ -7,10 +7,10 @@ import SwiftUI
 ///
 ///   * a waiting member appears at the TOP of the **Members** subscreen, each row carrying **Approve** /
 ///     **Reject** (Approve runs the admit/distribute orchestration under the hood);
-///   * a waiting opt-in appears at the TOP of the **Recognised people** subscreen, each row carrying
+///   * a waiting opt-in appears at the TOP of the **Your people** subscreen, each row carrying
 ///     **Approve** / **Reject**;
 ///   * the pending count becomes the **attention badge** on each call-site row, so a Click still shows
-///     "Recognised people [4]" with a badge when something's waiting — you just approve it inside.
+///     "Your people [4]" with a badge when something's waiting — you just approve it inside.
 ///
 /// This file owns the two reusable per-item rows (`PendingMemberApprovalRow` /
 /// `PendingApprovalApprovalRow`) that those lists embed, plus the two subscreens the DEBUG visual rigs

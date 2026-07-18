@@ -742,16 +742,16 @@ struct MyClickApp: App {
                 // by `-OptInApprovalsRig`.
                 OptInApprovalsRig()
             } else if WhoIsInRig.isActive {
-                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL ClickMembersSection +
-                // ClickRecognisedPeopleSection side by side for an admin viewer, seeded by fakes, so the
-                // distinct "Members" (accounts, with rights tags + the admin toggle) and "Recognised
-                // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
-                // Supabase staging branch). Gated by `-WhoIsInRig`.
+                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL members subscreen +
+                // the "Shared with you" recognised-people subscreen side by side for an admin viewer,
+                // seeded by fakes, so the distinct "Members" (accounts, with rights tags + the admin
+                // toggle) and recognised-people (opted-in persons) lists render camera-less (migrations
+                // 0027/0028 live on the Supabase staging branch). Gated by `-WhoIsInRig`.
                 WhoIsInRig()
             } else if DependentsListRig.isActive {
-                // The restructured Recognised-people DEPENDENTS-LIST rig: mounts the REAL
-                // ClickRecognisedPeopleSubscreen for an admin viewer with a mix of own + others' dependents,
-                // so the compact one-list (yours marker + state pills) and the per-dependent sub-page render
+                // The DEPENDENTS-LIST rig: mounts the REAL ClickYourPeopleSubscreen for an admin viewer
+                // who guards one of the two people recognised here, so the compact own-dependents list
+                // (state pills + the whole-clear-set summary) and the per-dependent sub-page render
                 // camera-less. Gated by `-DependentsListRig`.
                 DependentsListRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {

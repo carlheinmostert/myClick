@@ -6,9 +6,11 @@ import RecognitionKit
 /// the house rule); a trimmed read-only About (the type badge only); and then every sub-collection as a
 /// uniform call-site row that drills into its own subscreen:
 ///
-///   * **Recognised people** (`ClickRecognisedPeopleRow`) — a two-toggle card per child the viewer guards
-///     (switch 1 = recognise / opt-in, immediate; switch 2 = appear in the streamed photos). For an
-///     admin, an "Others recognised here" section curates (removes) the people the admin doesn't guard.
+///   * **Your people** and **Shared with you** (`ClickRecognisedPeopleRows`) — the recognised roster, as
+///     TWO rows off one shared model: the people the viewer switched on here (each drilling into a
+///     two-switch sub-page — switch 1 = recognise / opt-in, immediate; switch 2 = appear in the streamed
+///     photos), and the people OTHER guardians switched on, view-only (an admin's rows carry the remove
+///     lever). They were one "Recognised people" row that re-split itself on the far side of the tap.
 ///   * **Members** (`ClickMembersRow`) — Add = "Create an Invite" (the old standalone Invite folded in).
 ///     For an admin, accounts WAITING to be let in appear at the top of its subscreen (Approve / Reject),
 ///     and the waiting count is the row's attention badge — the old "Pending members" queue folded in.
@@ -224,7 +226,7 @@ struct ClickDetailView: View {
                 // top of the relevant subscreen (Approve / Reject), and the waiting count is the row's
                 // attention badge — so the admin still sees, at a glance, that something needs them.
                 if isActiveMember {
-                    ClickRecognisedPeopleRow(
+                    ClickRecognisedPeopleRows(
                         clickID: clickID, clickName: committedName, category: category,
                         accountID: session.accountID,
                         enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
@@ -541,8 +543,23 @@ struct ClickDetailView: View {
 
 // MARK: - Streaming section (Click posture + personal prefs)
 
-/// The Streaming card on Click detail: admin Click settings (stream toggle, retention) plus the
-/// viewer's own receive scope and push prefs (moved up from the Members subscreen).
+/// The Streaming card on Click detail — **ONE card**, not three. The Click-wide posture an admin sets
+/// (stream on/off + retention) reads at the top; the viewer's OWN dials on that posture — **Receive** and
+/// **Notify me** — sit underneath it as QUIET rows (subdued labels, the control trailing).
+///
+/// The previous round shipped these as three sibling cards, each with its own header. Three peer cards say
+/// three peer decisions, and they aren't: the Click's streaming posture is the loud one, and receive /
+/// notify are personal preferences ON it. Folding them in says that with layout instead of copy.
+///
+/// Two things the fold has to get right:
+///
+///   * **The notify disable is row-scoped, never card-scoped.** "Notify me" is meaningless while Receive is
+///     off, so it greys out — but a Section-level `.disabled` would now also reach the stream toggle and the
+///     retention stepper above it, which Receive has no business gating. The notify rows carry their own
+///     `Group { }.disabled(...)`.
+///   * **A failed prefs load fails loud.** `ClickMembersModel.viewerMember` is `nil` until `.loaded`, so a
+///     `.failed` read would otherwise silently drop both rows and the card would look like the viewer
+///     simply has no settings. `viewerPrefsRows` shows an honest retry row instead (no silent fallbacks).
 private struct ClickDetailStreamingSection: View {
     let clickID: UUID
     let category: ClickCategory
@@ -603,8 +620,9 @@ private struct ClickDetailStreamingSection: View {
         )
 
         Group {
-            // BOX 1 — Retention (existing box, structurally unchanged: the stream toggle stays paired with
-            // retention here, since turning streaming off/on is the Click-wide posture retention governs).
+            // THE ONE STREAMING CARD. Click-wide posture first (the stream toggle stays paired with
+            // retention — turning streaming off/on is exactly the posture retention governs), then the
+            // viewer's own Receive / Notify me as quiet rows in the same card.
             Section {
                 Toggle("Stream this Click", isOn: streamingBinding)
                     .disabled(!isAdmin)
@@ -627,6 +645,12 @@ private struct ClickDetailStreamingSection: View {
                             .monospacedDigit()
                     }
                 }
+
+                // The viewer's own dials on that posture. Gated on an ACTIVE member with a session — both
+                // write under the viewer's identity, so neither is meaningful without one.
+                if isActiveMember, viewerAccountID != nil {
+                    viewerPrefsRows
+                }
             } header: {
                 Text("Streaming")
                     .onFrostedBackdrop(.header)
@@ -635,43 +659,6 @@ private struct ClickDetailStreamingSection: View {
                     .onFrostedBackdrop()
             }
             .cardSurface()
-
-            if isActiveMember, viewerAccountID != nil, let member = prefsModel.viewerMember {
-                // BOX 4 — Receive, its own standalone box, now shown BEFORE Notifications (K11 #1): you
-                // can't receive notifications for a Click you aren't receiving, so the setting that gates
-                // the other reads first. Heading is a normal section header (K11 #2 — no longer the
-                // oversized title font from the prior round) and carries no value on the right (K11 #3 —
-                // the segmented control below already shows the selection; the redundant label is gone).
-                Section {
-                    receiveRow(member)
-                } header: {
-                    Text("Receive")
-                        .onFrostedBackdrop(.header)
-                }
-                .cardSurface()
-
-                // BOX 3 — Notifications, its own standalone grey box, a peer of Retention. Heading dropped
-                // from "Click notifications" to just "Notifications" per the restructure. K11 #4: disabled
-                // (non-interactive, greyed) whenever Receive is off — `notificationsRow` already computes
-                // `pushDisabled` from `member.receiveScope == .off` and applies `.disabled(...)` to both the
-                // toggle and (via this section-level disable) the row as a whole.
-                Section {
-                    notificationsRow(member)
-                } header: {
-                    Text("Notifications")
-                        .onFrostedBackdrop(.header)
-                }
-                .cardSurface()
-                .disabled(member.receiveScope == .off)
-            } else if isActiveMember, viewerAccountID != nil, case .loading = prefsModel.state {
-                Section {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .cardSurface()
-            }
         }
         .task { if isActiveMember, viewerAccountID != nil { await prefsModel.load() } }
         .alert("Couldn't change that",
@@ -690,6 +677,50 @@ private struct ClickDetailStreamingSection: View {
         }
     }
 
+    /// The viewer's OWN prefs inside the Streaming card: **Receive**, then **Notify me**. Receive reads
+    /// first because it gates the other (K11 #1 — you can't be notified about a Click you aren't
+    /// receiving), and the notify rows carry their own `Group { }.disabled(...)` so that gate stops at
+    /// them instead of reaching the posture controls above.
+    ///
+    /// When there's no `viewerMember` yet the row says WHY, per state: still loading, or a load that
+    /// FAILED (fail-loud with a retry — a silently missing control would misread as "you have no
+    /// settings"). A `.loaded` read that simply doesn't contain the viewer shows nothing; there is no
+    /// personal membership row to render.
+    @ViewBuilder private var viewerPrefsRows: some View {
+        if let member = prefsModel.viewerMember {
+            receiveRow(member)
+            // ROW-scoped, not Section-scoped: the stream toggle and retention stepper share this card now
+            // and must stay live when Receive is off.
+            Group {
+                notificationsRow(member)
+            }
+            .disabled(member.receiveScope == .off)
+        } else {
+            switch prefsModel.state {
+            case .loading:
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
+                }
+            case .failed:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Couldn't load your receive settings. The Click's own streaming is unaffected.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Try again") { Task { await prefsModel.load() } }
+                        .font(.subheadline)
+                }
+                .accessibilityIdentifier("viewer-prefs-failed")
+            case .loaded:
+                EmptyView()
+            }
+        }
+    }
+
+    /// RECEIVE — the viewer's delivery scope, as a quiet row: a subdued label with the segmented control
+    /// TRAILING. `.labelsHidden()` drops the Picker's own label (the row's label is `LabeledContent`'s) and
+    /// `.fixedSize` holds the control at its intrinsic width, so it sits at the trailing edge instead of
+    /// stretching the full row — a full-width control would read as a headline decision, which this isn't.
     @ViewBuilder private func receiveRow(_ member: ClickMembersModel.Member) -> some View {
         let allowsEverything = (category != .school) || isAdmin || member.canCapture
         let showsEverything = allowsEverything || member.receiveScope == .all
@@ -697,18 +728,29 @@ private struct ClickDetailStreamingSection: View {
             get: { member.receiveScope },
             set: { newScope in Task { await prefsModel.setReceiveScope(newScope) } }
         )
-        Picker("Receive", selection: scopeBinding) {
-            Text("Off").tag(ReceiveScope.off)
-            Text("My family").tag(ReceiveScope.mine)
-            if showsEverything {
-                Text("Everything").tag(ReceiveScope.all)
+        LabeledContent {
+            Picker("Receive", selection: scopeBinding) {
+                Text("Off").tag(ReceiveScope.off)
+                Text("My family").tag(ReceiveScope.mine)
+                if showsEverything {
+                    Text("Everything").tag(ReceiveScope.all)
+                }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(prefsModel.changingScope)
+        } label: {
+            Text("Receive")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .disabled(prefsModel.changingScope)
     }
 
+    /// NOTIFY ME — the viewer's push poke, as the matching quiet row. Relabelled from "Notifications": in a
+    /// card the viewer's other row is "Receive", so the personal verb reads truer than the feature noun.
+    /// The toggle keeps its own `pushDisabled` gate (streaming off, or receive off) on top of the
+    /// row-scoped disable its caller applies.
     @ViewBuilder private func notificationsRow(_ member: ClickMembersModel.Member) -> some View {
         let pushDisabled = !streamingEnabled || member.receiveScope == .off
         let notificationsBinding = Binding<Bool>(
@@ -718,8 +760,15 @@ private struct ClickDetailStreamingSection: View {
                 Task { await prefsModel.setStreamNotificationsEnabled(newValue) }
             }
         )
-        Toggle("Notifications", isOn: notificationsBinding)
-            .disabled(prefsModel.changingNotifications || pushDisabled)
+        LabeledContent {
+            Toggle("Notify me", isOn: notificationsBinding)
+                .labelsHidden()
+                .disabled(prefsModel.changingNotifications || pushDisabled)
+        } label: {
+            Text("Notify me")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
         if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
             Text(helper)
                 .font(.caption)
@@ -727,11 +776,21 @@ private struct ClickDetailStreamingSection: View {
         }
     }
 
+    /// True when the viewer's own Receive / Notify me rows are ACTUALLY on screen. Gates the footer's
+    /// Receive sentence — a non-member (or a viewer whose prefs are still loading, or failed) would
+    /// otherwise read a footer describing controls they cannot see.
+    private var showsViewerPrefs: Bool {
+        isActiveMember && viewerAccountID != nil && prefsModel.viewerMember != nil
+    }
+
+    /// The one card's footer: the Click-wide streaming posture, plus — only when those rows render — a
+    /// sentence for the viewer's own two dials.
     private var streamingFooter: String {
-        if isActiveMember {
-            return "End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days."
-        }
-        return "When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days."
+        let posture = isActiveMember
+            ? "End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days."
+            : "When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days."
+        guard showsViewerPrefs else { return posture }
+        return posture + " Receive is yours alone — it sets whose photos from this Click reach your phone, and Notify me tells you when they land."
     }
 
     private func pushDisabledHelperText(receiveScope: ReceiveScope) -> String? {

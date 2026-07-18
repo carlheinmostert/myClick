@@ -130,13 +130,18 @@ private final class FakeOkDistributor: GroupKeyDistributing, @unchecked Sendable
     func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {}
 }
 
-/// THE "WHO'S IN" VISUAL RIG. Mounts the REAL `ClickMembersSection` + `ClickRecognisedPeopleSection`
+/// THE "WHO'S IN" VISUAL RIG. Mounts the REAL `ClickMembersSubscreen` + `ClickSharedWithYouSubscreen`
 /// (the two distinct member-list surfaces, Clicks UX wave-2 #4/#6) for an admin viewer, seeded by
-/// fakes so the "Members" list (with rights tags + the admin toggle) and the separate "Recognised
-/// people" list render camera-less — without the live `list_click_members` / `list_click_recognised_
+/// fakes so the "Members" list (with rights tags + the admin toggle) and the separate recognised-people
+/// list render camera-less — without the live `list_click_members` / `list_click_recognised_
 /// people` (migrations 0027/0028 live on the Supabase staging branch; production lacks them). The two
 /// sections being side by side is the point: it proves members (accounts) and recognised people
-/// (opted-in persons) read as DISTINCT lists. Gated by `-WhoIsInRig`; DEBUG-only.
+/// (opted-in persons) read as DISTINCT lists.
+///
+/// The recognised half is the "Shared with you" screen because this rig injects no guard set — the
+/// default `fetch_my_persons` seam has no backend here, so `guardedPersonIDs` lands empty and BOTH seeded
+/// people (Mila, Theo) are other guardians' children. That is the screen with names on it; "Your people"
+/// would render its empty state and prove nothing. Gated by `-WhoIsInRig`; DEBUG-only.
 struct WhoIsInRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-WhoIsInRig")
@@ -163,10 +168,10 @@ struct WhoIsInRig: View {
                             // on-device group-key decrypt. The third member has no ciphertext → fail-closed.
                             row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
                         }))
-                ClickRecognisedPeopleSubscreen(
+                ClickSharedWithYouSubscreen(
                     clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
                     accountID: Self.selfID,
-                    enrolledChildren: { [] }, isActiveMember: true, isAdmin: true,
+                    isActiveMember: true, isAdmin: true,
                     model: ClickRecognisedPeopleModel(
                         clickID: Self.clickID,
                         api: FakeWhoIsInApi(selfID: Self.selfID),
@@ -222,14 +227,14 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
 }
 
-/// THE DEPENDENTS-LIST VISUAL RIG. Mounts the REAL `ClickRecognisedPeopleSubscreen` (the restructured
-/// compact dependents LIST) for an ADMIN viewer who BOTH guards a dependent of their own AND has another
-/// guardian's dependent recognised here — so the proof shot shows the ONE mixed list (own + others), the
-/// "yours" marker (only present because the list is mixed), the read-only state pills (Recognised /
-/// Streamed / Hidden), and the "Enrol someone new" link rendered as a live in-app button (a no-op route is
-/// installed so the affordance shows without leaving the rig). Tapping a row pushes the real
-/// `ClickDependentDetailView` sub-page (the two switches + guidance copy). Gated by `-DependentsListRig`;
-/// DEBUG-only, never in a release build.
+/// THE DEPENDENTS-LIST VISUAL RIG. Mounts the REAL `ClickYourPeopleSubscreen` (the compact dependents
+/// LIST) for an ADMIN viewer who BOTH guards a dependent of their own AND has another guardian's dependent
+/// recognised here — so the proof shot shows the viewer's own row (Mila) with its read-only state pills
+/// (Recognised / Streamed / Hidden) and the summary line counting the WHOLE clear set (Mila + the other
+/// guardian's Theo, who now lists on the separate "Shared with you" screen), plus the "Enrol someone new"
+/// link rendered as a live in-app button (a real route is installed so the affordance shows without
+/// leaving the rig). Tapping a row pushes the real `ClickDependentDetailView` sub-page (the two switches +
+/// guidance copy). Gated by `-DependentsListRig`; DEBUG-only, never in a release build.
 struct DependentsListRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-DependentsListRig")
@@ -242,7 +247,7 @@ struct DependentsListRig: View {
     private static let ownPerson = EnrolledPerson(id: ownID, name: "Mila", captures: [])
 
     /// The seeded model — held by the rig so its `load()` can be kicked on appear (the production
-    /// `ClickRecognisedPeopleRow` does this via its own `.task`; the rig mounts the subscreen directly).
+    /// `ClickRecognisedPeopleRows` does this via its own `.task`; the rig mounts the subscreen directly).
     @StateObject private var model = ClickRecognisedPeopleModel(
         clickID: clickID,
         api: FakeWhoIsInApi(selfID: selfID),
@@ -259,7 +264,7 @@ struct DependentsListRig: View {
     private enum RigRoute: Hashable {
         /// A stand-in for the hub's `ClickDetailView` push — the intermediate parent screen.
         case clickDetail
-        /// The real Recognised-people subscreen host — pushed ON TOP of `clickDetail`, so the "Enrol
+        /// The real Your-people subscreen host — pushed ON TOP of `clickDetail`, so the "Enrol
         /// someone new" link fires TWO levels below the root (the exact depth BUG 1 silently no-op'd from).
         case recognised
         /// The family / enrol destination the link must reliably land on.
@@ -271,13 +276,13 @@ struct DependentsListRig: View {
     @State private var path: [RigRoute] = []
 
     var body: some View {
-        // A path-based stack mirroring the hub, pre-pushed to the DEEP position (the Recognised-people
+        // A path-based stack mirroring the hub, pre-pushed to the DEEP position (the Your-people
         // subscreen sits two levels in) so the "Enrol someone new" link fires from depth — the exact place
         // BUG 1's single-item route silently no-op'd. The fix replaces the whole path with `[.family]`.
         NavigationStack(path: $path) {
-            // Root — one tap drives the rig down to the deep Recognised-people position (root → clickDetail
+            // Root — one tap drives the rig down to the deep Your-people position (root → clickDetail
             // → recognised), so a human or a UI driver reaches the failing depth immediately.
-            Button("Open Recognised people (deep)") { path = [.clickDetail, .recognised] }
+            Button("Open Your people (deep)") { path = [.clickDetail, .recognised] }
                 .accessibilityIdentifier("rig-open-deep")
                 .navigationDestination(for: RigRoute.self) { route in
                     switch route {
@@ -287,10 +292,10 @@ struct DependentsListRig: View {
                         Text("Click detail (stand-in)")
                             .accessibilityIdentifier("rig-clickdetail")
                     case .recognised:
-                        ClickRecognisedPeopleSubscreen(
+                        ClickYourPeopleSubscreen(
                             clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
                             accountID: Self.selfID,
-                            enrolledChildren: { [Self.ownPerson] }, isActiveMember: true, isAdmin: true,
+                            enrolledChildren: { [Self.ownPerson] }, isActiveMember: true,
                             model: model)
                     case .family:
                         // The family / enrol landing — a recognisable marker the verification asserts on.
