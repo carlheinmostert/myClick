@@ -3,9 +3,9 @@ import SwiftUI
 import RecognitionKit
 
 /// THE JOIN VISUAL RIG. Mounts the REAL `JoinView` on the camera-less Simulator with its
-/// `JoinViewModel` seeded by a fake `InvitesApi` returning a sample `PeekInviteRow` and
-/// `isSignedIn: { true }` — so the invite **preview** and (after tapping Join) the **joined**
-/// confirmation render without a backend.
+/// `JoinViewModel` seeded by a fake `InvitesApi` (by default a sample `PeekInviteRow`; see the
+/// outcome flags below for the expired / failing peeks) and `isSignedIn: { true }` — so the invite
+/// **preview** and (after tapping Join) the **joined** confirmation render without a backend.
 ///
 /// Why a rig: the app points at PRODUCTION, but `peek_invite` / `join_click` (migration 0016)
 /// are only on the Supabase *staging* branch, so the live peek/join can't run on the sim. This
@@ -13,6 +13,20 @@ import RecognitionKit
 /// `-JoinRig`; DEBUG-only, never in a release build; changes nothing on a normal launch.
 ///
 /// Mirrors `ClicksBrowseRig`.
+///
+/// **The rig renders the PRODUCTION appearance, deliberately.** It used to force `.tint(.white)`,
+/// which no production ancestor applies — a root white tint was removed app-wide precisely because it
+/// poisoned every pushed / sheet-presented card screen (see `MyClickApp`). Combined with the
+/// Simulator's default LIGHT appearance, that made the rig's proof shot the one configuration in
+/// which this screen looked fine, and a real readability failure shipped behind it. Anything the rig
+/// adds that production does not is a place a bug can hide, so it now adds nothing.
+///
+/// Pass `-JoinRigExpired` or `-JoinRigError` to drive the two states that carry the secondary Close
+/// button; the default renders the invite preview. Each drives the REAL state machine through the seam
+/// `JoinViewModel` already gates on (a nil peek = expired, a throwing peek = error), so the rig never
+/// pokes at view state directly. Bare flags, like every other rig here — a `-key value` pair read
+/// through `UserDefaults` does NOT work alongside these, because the argument domain pairs the bare
+/// `-JoinRig` flag with whatever token follows it and swallows the key.
 struct JoinRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-JoinRig")
@@ -29,23 +43,49 @@ struct JoinRig: View {
         JoinView(model: JoinViewModel(token: "rig-token",
                                       clickName: "Greenfield 3B",
                                       inviterName: "Cat",
-                                      api: FakeJoinApi(),
+                                      api: FakeJoinApi(outcome: .fromLaunchArguments),
                                       isSignedIn: { true }))
             .environmentObject(session)
-            .tint(.white)
     }
 }
 
 /// A deterministic fake returning one school-Click preview and a successful join, mirroring the
-/// shape `peek_invite` / `join_click` emit.
+/// shape `peek_invite` / `join_click` emit. `outcome` selects which of the three peek results the
+/// real state machine then resolves into `.preview` / `.invalid` / `.error`.
 private final class FakeJoinApi: InvitesApi, @unchecked Sendable {
+    enum Outcome {
+        case preview
+        /// `peek_invite` resolving to nil — expired, revoked, used up, or not found.
+        case expired
+        /// A failing peek (no connection, RPC error). Fail-loud: the view shows the error state.
+        case error
+
+        /// Reads the bare `-JoinRigExpired` / `-JoinRigError` flags, defaulting to the invite preview.
+        static var fromLaunchArguments: Outcome {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-JoinRigExpired") { return .expired }
+            if args.contains("-JoinRigError")   { return .error }
+            return .preview
+        }
+    }
+
+    struct PeekFailed: Error {}
+
+    private let outcome: Outcome
+    init(outcome: Outcome) { self.outcome = outcome }
+
     func peekInvite(token: String) async throws -> PeekInviteRow? {
-        // The Click name is E2EE at rest (migration 0023) and the previewer is not a member, so the
-        // preview NEVER shows the real name — only the DERIVED non-PII id-stub placeholder (migration
-        // 0024 closes the legacy-plaintext leak). The join screen frames the invite by KIND, so the
-        // placeholder isn't shown directly anyway.
-        PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
-                      clickCategory: .school, memberCount: 12)
+        switch outcome {
+        case .expired: return nil
+        case .error:   throw PeekFailed()
+        case .preview:
+            // The Click name is E2EE at rest (migration 0023) and the previewer is not a member, so the
+            // preview NEVER shows the real name — only the DERIVED non-PII id-stub placeholder (migration
+            // 0024 closes the legacy-plaintext leak). The join screen frames the invite by KIND, so the
+            // placeholder isn't shown directly anyway.
+            return PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
+                                 clickCategory: .school, memberCount: 12)
+        }
     }
     func joinClick(inviteToken: String) async throws -> UUID { UUID() }
     func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {}
