@@ -1980,7 +1980,13 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-phone-a-to-b-testing",
-          "tests": [],
+          "tests": [
+            {
+              "id": "AK-T1",
+              "text": "Phone A publishes 3 photos to a streaming Click that Phone B is NOT in. A then invites and admits B. B opens that Click's Stream: it is EMPTY and the count reads zero - not blurred, not locked, not 'photos you cannot see'. [AK10]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 9,
             "building": 0
@@ -2006,7 +2012,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c6d513af",
+      "tip": "851cd93e",
       "deviceBuild": null
     }
   ],
