@@ -2012,7 +2012,7 @@
             "count": 9,
             "building": 0
           },
-          "notes": "2026-07-19: AK12/AK13/AK14 root cause FOUND AND FIXED (commit b24c666e, pushed). Unbounded async self-recursion in NotifKeyCacheRefresher.coalescedWarm: the follower branch read back the flag it had just set and re-entered under await, so no frame ever unwound; frames accumulated to the 2GB per-process cap. Signed-out launch guaranteed it (waitForBootstrap holds inFlightWarm 10s across all 6 launch call sites). NOT auth-conditioned - signed in the pass still does network I/O per Click, so overlap spins too, shorter. coalescedRefresh carried the IDENTICAL defect (signed-in-only reach: membership changes) - fixed too. Also short-circuits warmCacheForStreamClicks when signed out. Wave merged in clean. Sim: builds, 2960 tests, 2957 pass, 2 pre-existing unrelated failures. Build 1942 (CFBundleVersion 1941 - known xcconfig lag) INSTALLED on phone B (12 mini) as myClick dev, replacing 1930. Binary compiled 09:28:46, 7min after the 09:21:46 fix commit - fix is in it. AWAITING CARL: test 1 = cold launch signed out, survive 60s (was dying ~25s). NOTE: Instruments CANNOT prove this - profiling suppresses the fault (2m22s profiled vs 25s not); Allocations cannot see async frames at all. Migration 0083 prefix collision parked as #879.",
+          "notes": "2026-07-19 DEVICE-PROVEN: the runaway is FIXED. Build 1942 on phone B (12 mini). Carl PASS on: (1) cold launch signed out survives 60s+ (was dying ~25s), (2) email field accepts typing with no scrambling, (3) magic-link sign-in COMPLETES - phone B is signed in for the first time since 4 Jul. AK12/AK13/AK14 root cause confirmed as the unbounded async self-recursion in NotifKeyCacheRefresher.coalescedWarm (commit b24c666e, pushed, unmerged). coalescedRefresh carried the identical defect, also fixed. NEW ISSUE UNMASKED (test 4, NOT a regression from the fix): phone B shows orphanedClickBanner 'One of your Clicks can't be opened on this device' (ViewfinderModel.swift:1503, ADR-0019 Option D, #495) and Stream renders no photos. RULED OUT as collateral: performWarmCacheForStreamClicks only writes the NSE App-Group NotifCache, never the main key store or vault recovery - the path Carl's fix touched cannot starve group keys. Working hypothesis: phone B is a brand-new device identity holding no group-key wraps, and second-device key provisioning has likely NEVER run in the field because the launch crash made a second signed-in device impossible until today. Investigation open on the provisioning/vault-recovery path (GroupKeyDurabilityService, ADR-0019 Option B vs D, whether new-device differs from key-loss). Migration 0083 prefix collision parked as #879.",
           "onDeviceBuild": "Not merged",
           "build": "1942",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
@@ -2034,7 +2034,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f60d581e",
+      "tip": "d5c8876e",
       "deviceBuild": null
     }
   ],
