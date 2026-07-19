@@ -81,6 +81,22 @@ private final class FakeRotator: GroupKeyRotating, @unchecked Sendable {
     }
 }
 
+/// A fake `GroupKeyDistributing` recording the re-key call (#495). Shares the API fake's op log so a
+/// test can prove a re-key distributes WITHOUT rotating — the invariant that separates this from
+/// remove-and-re-invite.
+private final class FakeDistributor: GroupKeyDistributing, @unchecked Sendable {
+    var result: Result<Void, Error> = .success(())
+    private(set) var distributions: [(memberID: UUID, clickID: UUID)] = []
+    let opLog: () -> Void
+    init(onDistribute: @escaping () -> Void = {}) { self.opLog = onDistribute }
+
+    func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {
+        opLog()
+        distributions.append((newMemberID, clickID))
+        try result.get()
+    }
+}
+
 @MainActor
 final class ClickMembersModelTests: XCTestCase {
     /// remove/rotate + photographer approve/revoke are gated by
@@ -121,11 +137,74 @@ final class ClickMembersModelTests: XCTestCase {
 
     /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
     private func model(selfID: UUID? = nil, viewerIsAdmin: Bool = false, api: ClickMembersApi,
-                       rotator: GroupKeyRotating = FakeRotator()) -> ClickMembersModel {
+                       rotator: GroupKeyRotating = FakeRotator(),
+                       distributor: GroupKeyDistributing = FakeDistributor()) -> ClickMembersModel {
         ClickMembersModel(clickID: UUID(), selfAccountID: selfID, viewerIsAdmin: viewerIsAdmin,
-                          api: api, rotator: rotator, decryptName: { r in
+                          api: api, rotator: rotator, distributor: distributor, decryptName: { r in
             r.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
         })
+    }
+
+    // MARK: - Restore access (#495) — re-key one member without rotating
+
+    /// THE test. An admin re-keys a member: exactly one distribution to that member, and — the part
+    /// that matters — **no rotation**. Rotation is what remove-and-re-invite does, and it re-keys the
+    /// whole Click for everybody. If this ever starts rotating, a routine "they got a new phone" fix
+    /// becomes a disruptive event for every other member.
+    func test_reKeyMember_distributesToThatMember_andNeverRotates() async {
+        let api = FakeMembersApi()
+        let rotator = FakeRotator()
+        let distributor = FakeDistributor()
+        let target = UUID()
+        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api, rotator: rotator, distributor: distributor)
+
+        await m.reKeyMember(target)
+
+        XCTAssertEqual(distributor.distributions.count, 1, "exactly one wrap distributed")
+        XCTAssertEqual(distributor.distributions.first?.memberID, target, "and to the member the admin picked")
+        XCTAssertTrue(rotator.rotations.isEmpty, "#495: a re-key is an ADD, never a rotation")
+        XCTAssertNotNil(m.reKeyDone, "the admin is told it worked — nothing else on their screen changes")
+        XCTAssertNil(m.reKeyFailure)
+    }
+
+    /// A failed re-key fails loud and does NOT claim success. The commonest real cause is the member
+    /// not having published an identity key yet from their fresh install, which the copy names.
+    func test_reKeyMember_failureIsLoud_andDoesNotReportSuccess() async {
+        let api = FakeMembersApi()
+        let distributor = FakeDistributor()
+        distributor.result = .failure(NSError(domain: "test", code: 1))
+        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api, distributor: distributor)
+
+        await m.reKeyMember(UUID())
+
+        XCTAssertNotNil(m.reKeyFailure, "a failed re-key says so")
+        XCTAssertNil(m.reKeyDone, "and must never also claim it worked")
+    }
+
+    /// Governance gate: a non-admin viewer cannot re-key anyone, and the attempt never reaches crypto.
+    func test_reKeyMember_nonAdminViewer_isANoOp() async {
+        let api = FakeMembersApi()
+        let distributor = FakeDistributor()
+        let m = model(selfID: UUID(), viewerIsAdmin: false, api: api, distributor: distributor)
+
+        await m.reKeyMember(UUID())
+
+        XCTAssertTrue(distributor.distributions.isEmpty, "non-admins have no governance affordance")
+        XCTAssertNil(m.reKeyDone)
+    }
+
+    /// Never offered for your own row. Your own device heals from the vault (ADR-0019 Option B), and if
+    /// it cannot you hold no current key to distribute — so the call would throw a cryptic error rather
+    /// than do anything useful.
+    func test_reKeyMember_selfRow_isANoOp() async {
+        let api = FakeMembersApi()
+        let distributor = FakeDistributor()
+        let me = UUID()
+        let m = model(selfID: me, viewerIsAdmin: true, api: api, distributor: distributor)
+
+        await m.reKeyMember(me)
+
+        XCTAssertTrue(distributor.distributions.isEmpty, "re-keying yourself is never the answer")
     }
 
     // MARK: - Load + decrypt
