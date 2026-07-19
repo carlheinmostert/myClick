@@ -198,27 +198,27 @@ its executable spec are **not in this wave** — they live on commit `fea68ec7` 
 
 ## Open items
 
-One item needs Carl. The rest is scoped work.
+None outstanding. The design is settled and the work is scoped.
 
-### Escalation: "lands already in the Click" conflicts with the membership model
+### The invite requirement, stated correctly
 
-The design says an invited newcomer completes sign-up and lands **inside** the Click. The code says
-they land in a **pending membership awaiting admin admission** — migration 0017, and PROTOCOL.md §6.2.
-The app's own copy is deliberate about it: *"You've asked to join. An admin will let you in — you're
-not in yet."*
+An earlier draft of this document read "lands already in the Click" and flagged it as conflicting with
+the pending-membership model. That was an over-reading. Carl's intent, in his words: *"I didn't mean
+to bypass admin controls. I just meant that it's not forgotten and that the whole dance to get an
+account doesn't break down the purpose of the link itself."*
 
-This is not a UI detail. A pending member holds no group key, which is why the Click's name cannot
-even be displayed to them. Landing someone *inside* means either an admin pre-approves at invite time,
-or the invite token itself confers membership — a protocol change touching the E2EE membership model,
-not a screen change.
+So **admin admission stands unchanged.** The requirement is invite *survival*, not automatic
+membership. An invited newcomer completes account creation and verification and is delivered to the
+join step for the Click they were invited to — which, under the existing model, terminates honestly at
+*"You've asked to join. An admin will let you in — you're not in yet."*
 
-The question worth putting to Carl: **an invite link is issued by an admin — does issuing it count as
-admission?** The pending model exists to guard open join requests; a targeted, admin-issued link is
-arguably a different act. That is a product and protocol call, not a mechanic, and it should be made
-deliberately rather than absorbed into a login redesign.
+That is the correct terminus and needs no protocol change. What is broken today is the survival: the
+token lives only in SwiftUI state on the App struct with no persistence, and the magic-link callback
+URL does not carry the invite, so an app exit during the email round-trip loses it silently.
 
-Until it is settled, the invited-newcomer flow terminates at "you've asked to join" rather than at
-"you're in".
+There is a small bonus in this shape. The wait for admission is exactly when a new parent should
+enrol their own child — they have to do it anyway, and it fills otherwise dead time. The landing can
+offer enrolment rather than leaving them staring at a pending state.
 
 ### Scoped work, no decisions outstanding
 

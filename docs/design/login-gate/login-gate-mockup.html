@@ -305,28 +305,28 @@
       </div>
 
       <div class="cell">
-        <div class="cap"><span class="n">ii</span><span class="t">Straight through, no hunting</span></div>
+        <div class="cap"><span class="n">ii</span><span class="t">Delivered, not dropped</span></div>
         <div class="phone"><div class="screen">
           <div class="statusbar"><span>9:41</span><span>‧‧‧ ᯤ</span></div>
           <div class="gate">
             <div class="top">
-              <div class="mark" style="font-size:22px">You're in Kakak</div>
+              <div class="mark" style="font-size:22px">You've asked to join Kakak</div>
               <div class="pitch">
-                Your camera will recognise Kakak's people at its places.
-                Nobody else is recognised until you add your own.
+                An admin will let you in — you're not in yet.
+                Meanwhile, enrol the person you're here for.
               </div>
             </div>
             <div class="bottom">
               <div class="cta">Enrol someone</div>
               <div class="cta quiet">Later</div>
-              <div class="fine">Until then, everyone stays blurred — including your own.</div>
+              <div class="fine">Until you do, everyone stays blurred — including your own.</div>
             </div>
           </div>
         </div></div>
         <div class="notes">
-          <div class="note"><span class="k">1</span><span class="txt">They land <b>already in the Click</b>, not signed in and hunting for what they were invited to.</span></div>
-          <div class="note"><span class="k">2</span><span class="txt">Honest about the limit straight away: joining a Click <b>doesn't enrol anyone</b>. That surprise is better delivered here than at a school gate.</span></div>
-          <div class="note"><span class="k">3</span><span class="txt">"Later" is real — the camera's own prompt already routes to enrolment, so nobody is trapped.</span></div>
+          <div class="note"><span class="k">1</span><span class="txt">The invite <b>survived the whole dance</b> — account, code, verification — and delivered them to the join step. That's the requirement; admin admission is untouched.</span></div>
+          <div class="note"><span class="k">2</span><span class="txt">Honest terminus, in the app's existing words: <b>asked, not admitted</b>. A pending member holds no group key, which is why the Click's name comes from the link rather than the server.</span></div>
+          <div class="note"><span class="k">3</span><span class="txt">The wait is <b>the right moment to enrol</b> — they have to do it anyway, and it fills otherwise dead time instead of leaving them staring at a pending state.</span></div>
         </div>
       </div>
 
@@ -339,6 +339,31 @@
         leaves the app — the pending invite simply sits in memory until they're through. A magic link
         sends them out to Mail and back in through a second entry point, which is exactly where a held
         invite gets dropped. <b>The code choice and the invite promise are the same decision.</b>
+      </p>
+      <p style="margin-top:12px">
+        Confirmed by the recon: today the token lives only in SwiftUI state on the App struct, with no
+        persistence — and the magic-link callback URL doesn't carry the invite. So the hole is real
+        right now, and the code flow is what closes it.
+      </p>
+    </div>
+
+    <div class="flag">
+      <span class="tag">Admin admission is untouched</span>
+      <p>
+        An earlier draft of this had frame ii landing the newcomer <em>inside</em> the Click, which
+        would have meant a protocol change — a pending member holds no group key, which is why the
+        Click's name comes from the link rather than from the server. That was an over-reading.
+      </p>
+      <p style="margin-top:12px">
+        Carl's intent: <em>"I didn't mean to bypass admin controls. I just meant that it's not
+        forgotten and that the whole dance to get an account doesn't break down the purpose of the
+        link itself."</em>
+      </p>
+      <p style="margin-top:12px">
+        So the requirement is <b>survival, not membership</b>. Admission stays exactly as it is. What's
+        actually broken today is the surviving: the token lives only in view state with no persistence,
+        and the magic-link callback doesn't carry the invite — so an app exit during the email
+        round-trip loses it silently.
       </p>
     </div>
   </section>
