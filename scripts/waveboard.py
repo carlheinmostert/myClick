@@ -347,6 +347,24 @@ def _head_branch(members: list[dict], row: dict) -> str | None:
     return row.get("featureBranch")
 
 
+def _require_head(row: dict, head: str | None, *, branch: str, hint: str) -> str:
+    """Return `head`, or fail loud if it is None.
+
+    Both add_member and set_member fall back to the row's head as a non-probe
+    member's default mergeTarget. Row S on the live board carries
+    `featureBranch: null`, so that head can genuinely be unresolvable — and
+    writing `mergeTarget: None` in that case would read exactly like a probe.
+    That is a silent fallback on a load-bearing field, so both callers fail
+    loud here instead.
+    """
+    if head is None:
+        die(
+            f"row {row.get('label')} has no resolvable head branch; cannot "
+            f"set a mergeTarget for {branch!r}. {hint}"
+        )
+    return head
+
+
 def add_member(
     row: dict,
     wave: dict | None = None,
@@ -361,7 +379,9 @@ def add_member(
     A spawn merges into its head by default and a probe merges nowhere. Both
     patterns are already in the history — the af/* family merged straight to
     integ while workline V merged into feat/general2 — so the default is only a
-    default and `merge_target` always wins.
+    default and `merge_target` always wins. When neither an explicit target
+    nor a head is available for a non-probe member, _require_head fails loud
+    rather than defaulting to a silent `None`.
     """
     if role not in MEMBER_ROLES:
         die(f"bad role {role!r} — must be one of: {', '.join(MEMBER_ROLES)}")
@@ -381,9 +401,14 @@ def add_member(
         if stack_id is not None:
             existing["stackId"] = stack_id
     else:
-        target = merge_target if merge_target is not None else (
-            None if role == "probe" else head
-        )
+        if merge_target is not None:
+            target = merge_target
+        elif role == "probe":
+            target = None
+        else:
+            target = _require_head(
+                row, head, branch=branch, hint="Pass --merge-target explicitly."
+            )
         member = {
             "branch": branch,
             "role": role,
@@ -406,7 +431,26 @@ def set_member(
     role: str | None = None,
     status: str | None = None,
 ) -> dict:
-    """Change a member's role or status. At least one must be given."""
+    """Change a member's role or status. At least one must be given.
+
+    A role change is guarded the same way add_member guards a brand-new head:
+    a row has exactly one head, and `--role head` / `--role probe` are both
+    reachable from the branch-set CLI just like any other role, so this must
+    refuse both ways to break that invariant — promoting a second head while
+    one already stands, and demoting the only head to anything else (which
+    would leave the row with none). Because the second guard exists, a full
+    head handoff can never be expressed as a single branch-set call in either
+    order: demoting the old head first is refused (headless), promoting the
+    new one first is refused (a second head). branch-set therefore does not
+    support reassigning the head at all — re-register the row instead.
+
+    A role change also keeps mergeTarget honest: moving to probe clears it (a
+    probe merges nowhere), and moving off probe back to spawn restores the
+    head as the target — via the same _require_head fallback add_member uses,
+    so a headless row fails loud here too instead of leaving a stale or
+    silently-wrong target. mergeTarget is left untouched whenever the role
+    does not actually change, and always when only `status` is being set.
+    """
     if role is None and status is None:
         die("branch-set needs --role or --status")
     if role is not None and role not in MEMBER_ROLES:
@@ -419,8 +463,35 @@ def set_member(
     if target is None:
         known = ", ".join(m.get("branch") or "?" for m in members) or "(none)"
         die(f"{branch!r} is not a member of row {row.get('label')}. Members: {known}")
+
     if role is not None:
+        old_role = target.get("role")
+        current_head = _head_branch(members, row)
+        if role == "head" and current_head is not None and current_head != branch:
+            die(
+                f"row {row.get('label')} already has head {current_head!r}; a "
+                f"row has exactly one head. branch-set does not support head "
+                f"reassignment — re-register the row if the head must change."
+            )
+        if role != "head" and current_head == branch:
+            die(
+                f"{branch!r} is the only head of row {row.get('label')}; moving "
+                f"it to {role!r} would leave the row with no head. A row has "
+                f"exactly one head — branch-set does not support head "
+                f"reassignment."
+            )
+        if role != old_role:
+            if role == "probe":
+                target["mergeTarget"] = None
+            elif old_role == "probe" and role == "spawn":
+                target["mergeTarget"] = _require_head(
+                    row, current_head, branch=branch,
+                    hint="branch-set has no --merge-target flag; give the row "
+                         "a head first, or re-add this branch via branch-add "
+                         "with an explicit target.",
+                )
         target["role"] = role
+
     if status is not None:
         target["status"] = status
     row["branches"] = members
@@ -1159,6 +1230,8 @@ def cmd_update_row(args) -> int:
 
 def cmd_branch_add(args) -> int:
     root = repo_root()
+    if not args.branch and not args.label:
+        die("branch-add needs --branch or --label")
 
     def mutate(board: dict) -> dict:
         wave, row = find_row(board, branch=args.branch, label=args.label)

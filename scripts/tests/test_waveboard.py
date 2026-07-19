@@ -175,6 +175,27 @@ class AddMemberTest(unittest.TestCase):
         with self.assertRaises(wb.WaveboardError):
             wb.add_member(self.row, self.wave, branch="feat/child", role="banana")
 
+    def test_adding_a_non_probe_to_a_headless_row_is_refused(self):
+        # Row S on the live board really does carry featureBranch: null.
+        # Silently writing mergeTarget: None here would read exactly like a
+        # probe — fail loud instead (Finding 2).
+        row = {"label": "S", "featureBranch": None}
+        with self.assertRaises(wb.WaveboardError):
+            wb.add_member(row, self.wave, branch="feat/new")
+
+    def test_adding_a_probe_to_a_headless_row_still_works(self):
+        # A probe merges nowhere, so it needs no head to default to.
+        row = {"label": "S", "featureBranch": None}
+        wb.add_member(row, self.wave, branch="spike/x", role="probe")
+        self.assertIsNone(row["branches"][0]["mergeTarget"])
+
+    def test_a_headless_row_still_accepts_an_explicit_merge_target(self):
+        # The refusal is specifically for an UNRESOLVABLE default — an
+        # explicit --merge-target always wins, headless row or not.
+        row = {"label": "S", "featureBranch": None}
+        wb.add_member(row, self.wave, branch="feat/new", merge_target="staging")
+        self.assertEqual(row["branches"][0]["mergeTarget"], "staging")
+
 
 class SetMemberTest(unittest.TestCase):
     def setUp(self):
@@ -202,6 +223,72 @@ class SetMemberTest(unittest.TestCase):
     def test_setting_nothing_is_refused(self):
         with self.assertRaises(wb.WaveboardError):
             wb.set_member(self.row, self.wave, branch="feat/child")
+
+    def test_promoting_a_second_member_to_head_is_refused(self):
+        # feat/head is already the row's head; feat/child must not become a
+        # second one (the row would then have TWO heads).
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/child", role="head")
+
+    def test_demoting_the_only_head_is_refused(self):
+        # feat/head is the ONLY head; moving it off would leave the row with
+        # ZERO heads.
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/head", role="probe")
+
+    def test_head_reassignment_is_not_expressible_in_either_order(self):
+        # A full head handoff needs two things to happen at once: the old
+        # head stepping down and the new one stepping up. branch-set changes
+        # one member per call, so neither order works: demoting feat/head
+        # first is refused because it would leave the row headless, and
+        # promoting feat/child first is refused because feat/head still
+        # stands. branch-set intentionally does not support reassigning the
+        # head — re-registering the row is the only path.
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/head", role="spawn")
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/child", role="head")
+
+    def test_reclassifying_spawn_to_probe_clears_merge_target(self):
+        # A probe merges nowhere, so a stale mergeTarget left over from being
+        # a spawn would tell an inconsistent story (Finding 4).
+        wb.set_member(self.row, self.wave, branch="feat/child", role="probe")
+        self.assertIsNone(self.row["branches"][1]["mergeTarget"])
+
+    def test_reclassifying_probe_to_spawn_restores_the_head_as_merge_target(self):
+        # Start already-a-probe with mergeTarget genuinely None (not via two
+        # set_member calls back to back — pre-fix, neither call touches
+        # mergeTarget at all, so a probe->spawn->assert-feat/head round trip
+        # would pass for the wrong reason: the stale value from setUp's
+        # add_member never moved). Isolating the fixture this way means only
+        # the restore-on-un-probe behavior is under test.
+        self.row["branches"][1]["role"] = "probe"
+        self.row["branches"][1]["mergeTarget"] = None
+        wb.set_member(self.row, self.wave, branch="feat/child", role="spawn")
+        self.assertEqual(self.row["branches"][1]["mergeTarget"], "feat/head")
+
+    def test_reclassifying_probe_to_spawn_on_a_headless_row_is_refused(self):
+        # Same fail-loud fallback as add_member (Finding 2), reused here: a
+        # reclassified member needs a head to default to just as much as a
+        # freshly-added one does.
+        row = {
+            "label": "S",
+            "featureBranch": None,
+            "branches": [
+                {"branch": "spike/x", "role": "probe",
+                 "mergeTarget": None, "status": "open"},
+            ],
+        }
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(row, self.wave, branch="spike/x", role="spawn")
+
+    def test_setting_only_status_leaves_merge_target_untouched(self):
+        wb.set_member(self.row, self.wave, branch="feat/child", status="abandoned")
+        self.assertEqual(self.row["branches"][1]["mergeTarget"], "feat/head")
+
+    def test_reaffirming_the_same_role_leaves_merge_target_untouched(self):
+        wb.set_member(self.row, self.wave, branch="feat/child", role="spawn")
+        self.assertEqual(self.row["branches"][1]["mergeTarget"], "feat/head")
 
 
 class MemberStateTest(unittest.TestCase):
