@@ -1990,6 +1990,11 @@
               "id": "OCD-T15",
               "text": "About a third of a second after the camera starts, the grey dissolves away to reveal the camera picture. It fades, it does not snap. [OCD9]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T16",
+              "text": "The black bars either side of the viewfinder are still black, unchanged. [OCD9 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2075,7 +2080,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "32301279",
+      "tip": "c30d4f26",
       "deviceBuild": null
     }
   ],
