@@ -329,6 +329,24 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.decisionFailure ?? "")
         }
+        // RESTORE ACCESS (#495) — both outcomes are alerted, and the SUCCESS one is not decoration.
+        // Re-keying changes nothing the admin can see: the member is on another phone, and this screen
+        // looks identical afterwards. Without a confirmation the admin cannot tell a working fix from a
+        // silent no-op, and would keep tapping.
+        .alert("Couldn't restore their access",
+               isPresented: Binding(get: { model.reKeyFailure != nil },
+                                    set: { if !$0 { model.reKeyFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.reKeyFailure ?? "")
+        }
+        .alert("Access restored",
+               isPresented: Binding(get: { model.reKeyDone != nil },
+                                    set: { if !$0 { model.reKeyDone = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.reKeyDone ?? "")
+        }
         // X45 — REVOKE INVITE confirms INLINE now (the arm-then-confirm row above), so there is no modal
         // confirmation dialog here.
         //
@@ -381,6 +399,31 @@ struct ClickMembersSubscreen: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.changing != nil)
+
+                // RESTORE ACCESS (#495) — the remedy the fail-loud banner has always promised and the
+                // app never had. A member who reinstalled or moved phone minted a fresh Enclave key, so
+                // every wrap sealed to their old one is dead and this Click silently stops recognising
+                // anyone for them. Until now the only route was remove-then-re-invite, which rotates
+                // the key for everybody. This re-wraps the CURRENT key to their CURRENT key: one wrap,
+                // no rotation, nobody else touched.
+                //
+                // Always shown rather than gated on a "looks broken" signal, deliberately: the admin's
+                // phone cannot see whether another phone can open its wraps — that is only knowable on
+                // the member's device. Offering it conditionally would mean guessing, and guessing
+                // wrong hides the only fix. It is idempotent, so an unnecessary tap costs nothing.
+                Button {
+                    Task { await model.reKeyMember(member.accountID) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Restore their access")
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                        if model.reKeying == member.accountID { ProgressView() }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(model.reKeying != nil)
+                .accessibilityIdentifier("restore-member-access")
             }
 
             // The viewer's OWN photographer role is NOT here any more. It moved out to the **Photography**

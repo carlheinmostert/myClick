@@ -183,6 +183,14 @@ final class ClickMembersModel: ObservableObject {
     /// A failed removal fails loud here — surfaced as an alert by the view, cleared on dismiss. The
     /// state flip and the key rotation surface here distinctly so the admin knows which half failed.
     @Published var removeFailure: String?
+    /// The account currently being re-keyed (#495), or `nil` when none is in flight. One at a time.
+    @Published private(set) var reKeying: UUID?
+    /// A failed re-key fails loud here — alerted by the view, cleared on dismiss.
+    @Published var reKeyFailure: String?
+    /// A SUCCEEDED re-key says so, because the admin cannot otherwise tell: nothing about their own
+    /// screen changes, and the member they fixed is on a different phone. Silence after a governance
+    /// action reads as "did that work?", so we answer it.
+    @Published var reKeyDone: String?
 
     /// One member asking to be a photographer, as the admin approve/decline queue renders it (migration
     /// 0058 / ADR-0025): the account + their resolved (or fail-closed placeholder) name. `Identifiable`
@@ -237,6 +245,10 @@ final class ClickMembersModel: ObservableObject {
     /// Rotate the Click group key after a removal (the engine of revocation, §6.4/§9). Default wires
     /// `CryptoCore`; injectable so a test drives the flip → rotate ordering with a double.
     private let rotator: GroupKeyRotating
+    /// The distribute seam, reused verbatim from admission (#495 re-key). Wrapping the current group
+    /// key to a member's CURRENT identity public key is the same cryptographic act whether that member
+    /// is joining or has simply lost the key they were given — see `reKeyMember`.
+    private let distributor: GroupKeyDistributing
     /// Decrypt one member's name ciphertext on-device (via the held Click group key), or `nil`
     /// (fail-closed). Default wires `CryptoCore.openMemberName`. Injectable so a test resolves a
     /// seeded name without crypto.
@@ -251,6 +263,7 @@ final class ClickMembersModel: ObservableObject {
          viewerIsAdmin: Bool,
          api: ClickMembersApi = Backend.api,
          rotator: GroupKeyRotating = Backend.crypto,
+         distributor: GroupKeyDistributing = Backend.crypto,
          decryptName: ((ClickMemberRow) async -> String?)? = nil,
          decryptRequestName: ((CaptureRequestRow) async -> String?)? = nil) {
         self.clickID = clickID
@@ -258,6 +271,7 @@ final class ClickMembersModel: ObservableObject {
         self.viewerIsAdmin = viewerIsAdmin
         self.api = api
         self.rotator = rotator
+        self.distributor = distributor
         let clickIDForDecrypt = clickID
         self.decryptName = decryptName ?? { row in
             let nameBytes = row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
@@ -405,6 +419,58 @@ final class ClickMembersModel: ObservableObject {
     /// the admin retries (the server's `needs_rotation` honesty is the durable backstop). We drop the
     /// row from the local list only when BOTH halves land. Refuses to remove the viewer's OWN row (a
     /// self-remove from the admin surface is an accident waiting to lock someone out).
+    /// Re-key ONE member who can no longer open this Click (#495, ADR-0019 Option D's promised remedy).
+    ///
+    /// **The gap this closes.** A member's identity key is Secure-Enclave-bound and non-syncable, so it
+    /// does not survive a reinstall or a new phone — the device mints a fresh one. Every
+    /// `group_key_wrap` sealed to their OLD key is then unopenable, and the Click silently stops
+    /// recognising anyone for them. ADR-0019 Option B self-heals this from the vault, but
+    /// `distribute_group_key` is admin-gated server-side, so a member can only recover Clicks they
+    /// ADMIN. For a Click they merely joined, the fail-loud banner has always told them to "re-join, or
+    /// have an admin re-admit you" — and **there was no such action in the app.** The only route was
+    /// remove-then-re-invite, which rotates the key and is far heavier than the situation warrants.
+    ///
+    /// **Why this is safe, and why it is not a rotation.** This is an ADD, exactly as admission is
+    /// (§6.2): it wraps the CURRENT group key under the member's CURRENT identity public key and
+    /// upserts that one wrap. No new version is minted, no roster is re-wrapped, nobody else's wrap is
+    /// touched, and no history is re-keyed. Re-keying grants access to someone who already has it on
+    /// paper — nobody is being cut off — so forward secrecy is not in play. Rotation stays reserved for
+    /// leave/remove, where forward-only revocation is the whole point (§6.4, §9).
+    ///
+    /// It reuses `distributeCurrentGroupKey` verbatim rather than reimplementing the wrap, which also
+    /// means it inherits that path's guards: the admin must hold a current key, and the
+    /// validate-before-share check (#502/#503) proves that key actually opens this Click's content
+    /// before it is handed to anybody. An admin holding a divergent key cannot propagate it here.
+    ///
+    /// Idempotent and safe to repeat: the upsert simply rewrites the same wrap.
+    func reKeyMember(_ accountID: UUID) async {
+        guard viewerIsAdmin else { return }              // re-keying is a governance act; admins only
+        // Never offered for your own row. Your own device heals itself from the vault (ADR-0019
+        // Option B), and if it cannot, you hold no current key to distribute — the call below would
+        // throw anyway. Refusing here keeps the failure legible instead of cryptic.
+        guard accountID != selfAccountID else { return }
+        guard reKeying == nil else { return }            // one at a time
+        do {
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "restore a member's access")
+        } catch {
+            reKeyFailure = error.localizedDescription
+            return
+        }
+        reKeying = accountID
+        defer { reKeying = nil }
+        do {
+            try await distributor.distributeCurrentGroupKey(toNewMember: accountID, inClick: clickID)
+        } catch {
+            // Fail loud and plainly. The commonest real cause is the member never having published an
+            // identity key from their new install — they have to open the app once before an admin can
+            // key them — and that is worth saying rather than hiding behind "try again".
+            reKeyFailure = "Couldn't restore their access. If they've just reinstalled, ask them to open myClick once and sign in, then try again."
+            return
+        }
+        reKeyDone = "Done. They'll see this Click's people again next time their app refreshes."
+        Haptics.tap()
+    }
+
     func removeMember(_ accountID: UUID) async {
         guard viewerIsAdmin else { return }              // non-admins have no governance affordance
         guard accountID != selfAccountID else { return } // never remove yourself from this surface
