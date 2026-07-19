@@ -2333,14 +2333,14 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
           "featureBranch": "fix/admin-rekey-member",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Ready",
           "worktree": "/Users/chm/dev/myclick-rekey-member",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
+          "notes": "THE STREAM ROOT CAUSE, FOUND AND FIXED (2026-07-19). Three commits, pushed, UNMERGED. (1) dcb5aa6b admin 'Restore their access' — re-keys ONE member without rotating the Click (#495); the banner had promised 'have an admin re-admit you' and NO SUCH ACTION EXISTED. Device-tested by Carl on build 1946: PASS. (2) 6c44677f showsInitialLoading had no exit for 'loaded, entries present, every one FAILED', so the grid showed 'Loading your Stream...' FOREVER over tiles that had already permanently failed; now hands off once any decrypt resolves; extracted to a pure static with 7 branch tests (this predicate has been wrong on device TWICE). (3) f2be5202 migration 0087 — THE BIG ONE. Stream delivery has been broken for EVERY recipient since migration 0076: the ADR-0042 Flow meter's  is ambiguous against the function's own  OUT parameter and raises 42702 on every delivery. Hid completely because the meter is skipped for your OWN publications, so the publisher (the only account looking at Stream) never ran it. Presented as a crypto failure because 42702 -> edge fn 400 -> client  -> .notLive -> UI 'Couldn't decrypt' — three lossy mappings that cost hours in the key hierarchy chasing envelope binding and key divergence, none of which were involved. stream_delivery AND flow_usage_period were BOTH EMPTY after 801 delivery attempts. Migration 0087 APPLIED TO STAGING and verified as the recipient (VERDICT=SUCCEEDED rows=1, both ledgers wrote their first ever row); NOT applied to production. NOTE: the server fix is LIVE, so phone B should work on the EXISTING build 1946 with no reinstall. Lesson recorded: running the RPC under the recipient's request.jwt.claims took 30 seconds and gave the answer outright; it was available from the moment the two account ids were known.",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -2360,7 +2360,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b5dfc871",
+      "tip": "992a8857",
       "deviceBuild": null
     }
   ],
