@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-18",
+    "updatedAt": "2026-07-19",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -2012,7 +2012,7 @@
             "count": 9,
             "building": 0
           },
-          "notes": "END OF 2026-07-18. SHIPPED+VERIFIED: migration 0083 join window live on staging (AK10, tests AK-T1..T5 pending your run). DOC: two-phone cloud test plan on main + Library (AK5, c6d513af). BRANCH: rebased onto merged integ tip 73fb01f0, 1 commit ahead (0083 only), NOT merged, tree clean. PHONES: both on 1925 except phone B now on 1929 (rebuild of my branch). PHONE B IS UNUSABLE - OOM-killed, cannot sign in. ROOT CAUSE FOUND: camera keeps publishing behind the sign-in gate; fix needs (1) merge 3516b64c X39 from fix/video-face-marker-tracking for the SurfaceCoverage mechanism, (2) add a .coversCameraPreview declaration for the sign-in gate, which NO branch has. Not applied - crosses into another workline's unmerged work. My own attempted fix was reverted after failing on device. Stack: 11 open items, AK12 (this) is the launch blocker.",
+          "notes": "END OF 2026-07-18 (late). SHIPPED+VERIFIED: migration 0083 join window live on staging (AK10, tests AK-T1..T5 await Carl). DOC: two-phone cloud test plan on main + Library (AK5). COMMITTED UNMERGED on this branch: 05e3a760 camera-off-behind-gate (correct in principle, measured benefit NIL). SEPARATE WORKTREE myclick-x39-rebase: 7360adea covered-surface infrastructure rebased onto the wave, builds, 43 tests pass, merges clean with 05e3a760 - NOT pushed. PHONE B STILL UNUSABLE: cannot sign in. 3 fixes tried and reverted; magic link sent and tapped but the app died mid-exchange (server still shows last sign-in 4 Jul). ESTABLISHED: not the camera, not a regression (1925 dies too), not reproducible on simulator (flat 497MB) - it is device-only and signed-out-only, and has always been broken for first-run users on 4GB devices. Stack: 14 items, AK12 is the launch blocker at 55%.",
           "onDeviceBuild": "Not merged",
           "build": "1919"
         }
@@ -2033,7 +2033,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a8b8fd77",
+      "tip": "2a03547d",
       "deviceBuild": null
     }
   ],
