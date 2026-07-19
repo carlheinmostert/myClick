@@ -2125,6 +2125,11 @@
               "id": "OCD-T42",
               "text": "At your normal zoom, tapping the spine still lands where you expect - this already worked and must not have changed. [OCD18 regression]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T43",
+              "text": "When you tap the spine, the thumb still moves to where you tapped. That was a separate fix and must survive this one. [OCD18 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2225,7 +2230,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "aa729652",
+      "tip": "e7ddee28",
       "deviceBuild": null
     }
   ],
