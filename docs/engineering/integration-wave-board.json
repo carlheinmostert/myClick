@@ -2100,7 +2100,7 @@
           "featureBranch": "feat/phone-a-to-b-testing",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Merged",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-phone-a-to-b-testing",
           "tests": [
             {
@@ -2134,7 +2134,7 @@
             "building": 0
           },
           "notes": "MERGED to integ/light-table-wave-july at d2c87bb1 on 2026-07-19. Carries the AK12/AK13/AK14 launch blocker fix (coalescedWarm unbounded self-recursion; coalescedRefresh had the identical defect; warmCacheForStreamClicks short-circuits when signed out) - device-proven by Carl on build 1942: phone B survives 60s+, the email field accepts typing, and magic-link sign-in COMPLETES for the first time since 4 July. Also carries the 0083 prefix collision fix, renumbering the join window to 0086. Stack: AK1, AK12, AK13, AK14 all verified; AK2/AK4/AK7/AK8/AK9/AK11 cleared the 95 gate and are ready to build; AK6 parked on the device-key ledger (#889); AK15 is the ledger itself, gated at 72 pending three founder answers.",
-          "onDeviceBuild": "Unknown",
+          "onDeviceBuild": "Not merged",
           "build": "1942",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
         },
@@ -2185,7 +2185,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "05c9e8c9",
+      "tip": "5829ab8a",
       "deviceBuild": null
     }
   ],
