@@ -139,7 +139,9 @@ struct CollectionSubscreen<Content: View>: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         // White title on the frosted card backdrop — `.translucentCardList()` pins `.toolbarColorScheme(.light)`
-        // (panel-grey chrome), which reads dark-on-dark when the camera frame hasn't arrived yet.
+        // (panel-grey chrome) under its own `.toolbarBackground(.black.opacity(0.45))`, which reads dark-on-dark
+        // over a DARK LIVE CAMERA FRAME. NOT the no-frame case: `FrostedViewfinderBackdrop.noFrameSurface` is a
+        // light `Color(white: 0.62)`, so before the first frame lands panel-grey chrome is at its most legible.
         .toolbarColorScheme(.dark, for: .navigationBar)
         // DONE-TO-ROOT (#4): every Click sub-collection (Members, Recognised people, Places) drills in
         // through this one scaffold and so sits two+ levels deep — inherit the express "Done" that pops the
