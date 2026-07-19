@@ -1529,10 +1529,42 @@ final class StreamViewModel: ObservableObject {
     /// account: the entitlement-gate / heart-empty / normal empty state owns the surface, never a forever-spinner).
     /// So: not-yet-loaded ⇒ loading; loaded-with-photos-not-yet-painted ⇒ loading; loaded-and-empty ⇒ NOT loading.
     var showsInitialLoading: Bool {
+        Self.showsInitialLoading(
+            isColdStartLoading: isColdStartLoading,
+            bytesEncrypted: bytesEncrypted,
+            hasRenderedFirstPhoto: hasRenderedFirstPhoto,
+            loadedOnce: loadedOnce,
+            visibleIsEmpty: visible.isEmpty,
+            anyDisplayDecryptFailed: !displayDecryptFailed.isEmpty)
+    }
+
+    /// The pure predicate behind `showsInitialLoading`, extracted so every exit can be unit-tested. The
+    /// instance property owns no logic — it only reads the live inputs. This mapping has now been wrong
+    /// twice on device (once leaving a black window uncovered, once leaving a spinner up forever), which
+    /// is the argument for it being a pure function with a test per branch rather than prose in a getter.
+    static func showsInitialLoading(
+        isColdStartLoading: Bool,
+        bytesEncrypted: Bool,
+        hasRenderedFirstPhoto: Bool,
+        loadedOnce: Bool,
+        visibleIsEmpty: Bool,
+        anyDisplayDecryptFailed: Bool
+    ) -> Bool {
         if isColdStartLoading { return true }
         guard bytesEncrypted else { return false }            // mock / synthetic path paints instantly, no gap
         guard !hasRenderedFirstPhoto else { return false }    // first photo is up — hand off to the grid
-        if loadedOnce && visible.isEmpty { return false }     // ready-but-empty ⇒ normal empty state, not a spinner
+        if loadedOnce && visibleIsEmpty { return false }      // ready-but-empty ⇒ normal empty state, not a spinner
+        // A decrypt has RESOLVED — as a failure. The grid now has something honest to show ("Couldn't
+        // decrypt — tap to retry"), so the cover has done its job and must get out of the way.
+        //
+        // Without this there is no exit for "loaded, entries present, every one FAILED": the two guards
+        // above need a photo to paint (none ever will) and the clause above needs an EMPTY surface (it is
+        // full). So it fell through to `return true` and the spinner ran forever — telling the user
+        // "Loading your Stream..." about photos that had already permanently failed, while the one-up
+        // view underneath showed the truth. Device-observed 2026-07-19 on a recipient whose blobs could
+        // not be opened. The doc above always claimed "never a forever-spinner"; it covered only the
+        // empty case, and this is the full-but-failed one.
+        if anyDisplayDecryptFailed { return false }
         return true                                            // still loading, or loaded-not-yet-painted ⇒ cover the black
     }
 
