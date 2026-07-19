@@ -4,15 +4,24 @@ The helper is a single stdlib-only file invoked as
 `python3 <(git show origin/main:scripts/waveboard.py)`, so it cannot import a
 sibling module and cannot be imported as a package. It is loaded here by path.
 
-Everything tested here is a PURE function over plain dicts with git facts
-injected. Nothing in this file touches git, the network, or the real board.
+Most of what is tested here is a PURE function over plain dicts with git
+facts injected. Nothing in this file touches git, the network, or the real
+board. The one deliberate exception is MemberStatesTest/PruneLaneRowsTest
+(Finding I9): `_member_states` and `_prune_lane_rows` call the module's own
+git-plumbing functions (`ref_exists`, `is_ancestor`, `git_ok`) directly
+rather than taking them as injected parameters, so those two classes use
+`unittest.mock.patch.multiple` to swap in a fake git backend for the
+duration of each test — still never a real repo, real network, or the real
+board.
 """
 
 import copy
 import importlib.util
+import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HELPER = Path(__file__).resolve().parents[1] / "waveboard.py"
 _spec = importlib.util.spec_from_file_location("waveboard", HELPER)
@@ -1415,6 +1424,382 @@ class ApplyRowUpdatesMergeTargetTest(unittest.TestCase):
         wb._apply_row_updates(row, _row_update_args(merge_target="staging"))
         self.assertEqual(row["mergeTarget"], "staging")
         self.assertIsNone(row["branches"][0]["mergeTarget"])
+
+
+class _FakeGitState:
+    """A tiny fake git backend keyed by branch name, swapped in over the
+    module's ref_exists/is_ancestor/git_ok via mock.patch.multiple (see
+    `_patched_git` below). Used by MemberStatesTest and PruneLaneRowsTest
+    (Finding I9) to test `_member_states`/`_prune_lane_rows` without a real
+    repo, real network, or the real board.
+
+    Each branch in `branches` maps to one of:
+      - "merged": exists on origin, is_ancestor into any target is True.
+      - "open":   exists on origin, is_ancestor into any target is False.
+      - "gone":   exists nowhere -- neither origin nor a local checkout --
+                  and fetching it fails, same as a deleted remote branch.
+      - "local-only": exists ONLY as a bare local ref, never pushed; judged
+                  against the remote target via that local ref.
+    A name absent from `branches` (typically a mergeTarget like
+    "integ/wave") is treated as always-existing and always-fetchable, since
+    none of these tests exercise a broken mergeTarget.
+    """
+
+    def __init__(self, branches, fetch_fail=()):
+        self.branches = branches
+        self.fetch_fail = set(fetch_fail)
+
+    def _name(self, ref):
+        return ref[len("origin/"):] if ref.startswith("origin/") else ref
+
+    def ref_exists(self, ref, *, root=None):
+        state = self.branches.get(self._name(ref))
+        if state is None:
+            return True
+        if state == "gone":
+            return False
+        if state == "local-only":
+            return not ref.startswith("origin/")
+        return True
+
+    def is_ancestor(self, ancestor, descendant, *, root=None):
+        state = self.branches.get(self._name(ancestor))
+        if state == "merged":
+            return True
+        if state in ("open", "local-only"):
+            return False
+        return None
+
+    def git_ok(self, args, *, cwd=None):
+        if args and args[0] == "fetch" and len(args) >= 3:
+            name = args[2]
+            if name in self.fetch_fail:
+                return False
+            state = self.branches.get(name)
+            if state is None:
+                return True
+            return state in ("merged", "open")
+        return True
+
+
+def _patched_git(branches, fetch_fail=()):
+    fake = _FakeGitState(branches, fetch_fail=fetch_fail)
+    return mock.patch.multiple(
+        wb, ref_exists=fake.ref_exists, is_ancestor=fake.is_ancestor,
+        git_ok=fake.git_ok,
+    )
+
+
+class MemberStatesTest(unittest.TestCase):
+    """Finding I9: _member_states produces every state the close gate
+    classifies, and had zero dedicated tests. Mutation testing found "a
+    branch found nowhere reads as merged" survives the suite green -- a
+    mutation entirely in this function's own WIRING (which ref/branch maps
+    to which git call), not in member_state's classification, so no
+    member_state-level test catches it."""
+
+    def setUp(self):
+        self.wave = {"id": "w", "integrationBranch": "integ/wave"}
+
+    def test_a_probe_never_touches_git(self):
+        def _boom(*a, **k):
+            raise AssertionError("a probe must not need a live git verdict")
+
+        row = {
+            "label": "S", "featureBranch": None,
+            "branches": [{"branch": "spike/x", "role": "probe",
+                          "mergeTarget": None, "status": "open"}],
+        }
+        with mock.patch.multiple(wb, ref_exists=_boom, is_ancestor=_boom, git_ok=_boom):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "probe")
+
+    def test_a_merged_head_and_an_open_spawn_are_classified_independently(self):
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+            ],
+        }
+        with _patched_git({"feat/head": "merged", "feat/child": "open"}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        by_branch = {s["branch"]: s["state"] for s in states}
+        self.assertEqual(by_branch["feat/head"], "merged")
+        self.assertEqual(by_branch["feat/child"], "open")
+
+    def test_a_branch_found_nowhere_with_no_stored_status_reads_unknown_not_merged(self):
+        # The realistic shape: a genuinely gone branch also fails to fetch
+        # (git cannot fetch a named ref that does not exist on the
+        # remote), so Finding 1's OWN fetch_ok guard happens to be a second
+        # line of defence here too. See the next test for a version that
+        # isolates the "nowhere -> not merged" wiring from that guard.
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "open"}],
+        }
+        with _patched_git({"feat/head": "gone"}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "unknown")
+
+    def test_a_branch_found_nowhere_reads_unknown_even_if_its_fetch_reported_ok(self):
+        # Pins the mutation "a branch found nowhere reads as merged" in
+        # ISOLATION from Finding 1's fetch_ok guard. The sibling test above
+        # is the realistic shape (a truly gone branch also fails to
+        # fetch), but that means a mutation changing _member_states'
+        # `merged = None` to `merged = True` in its "nowhere at all" branch
+        # would be MASKED there: fetch_ok would also be False, and
+        # member_state's OWN "merged is True and not fetch_ok -> unknown"
+        # clause would swallow the mutation for an unrelated reason,
+        # letting it hide behind a real test that still happens to pass.
+        # Forcing the fetch to report success while both ref forms still
+        # resolve to nothing proves it is _member_states' "nowhere -> not
+        # merged" assignment doing the work, not a downstream accident.
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "open"}],
+        }
+
+        def _is_ancestor_must_not_be_called(a, b, root=None):
+            raise AssertionError(
+                "is_ancestor must not be called when neither ref form resolved"
+            )
+
+        with mock.patch.multiple(
+            wb,
+            ref_exists=lambda ref, root=None: False,
+            is_ancestor=_is_ancestor_must_not_be_called,
+            git_ok=lambda args, cwd=None: True,
+        ):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "unknown")
+
+    def test_a_branch_found_nowhere_with_a_recorded_merged_status_reads_merged(self):
+        # Finding I5's happy path, wired all the way through
+        # _member_states: git has nothing left to check, but the recorded
+        # disposition is trusted because there is nothing left for it to
+        # hide.
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "merged"}],
+        }
+        with _patched_git({"feat/head": "gone"}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "merged")
+
+    def test_a_local_only_unpushed_branch_is_judged_against_the_remote_target(self):
+        # Never pushed at all -- must be judged, not treated as merged nor
+        # as gone (the old head-only code read "no origin ref" as landed).
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "open"}],
+        }
+        with _patched_git({"feat/head": "local-only"}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "open")
+
+    def test_a_failed_fetch_downgrades_a_positive_verdict_to_unknown(self):
+        # Finding 1, wired all the way through _member_states: a fetch
+        # failure must forfeit a positive verdict, not just at the
+        # member_state unit level.
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "open"}],
+        }
+        with _patched_git({"feat/head": "merged"}, fetch_fail={"feat/head"}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "unknown")
+
+
+class PruneLaneRowsTest(unittest.TestCase):
+    """Finding I9: _prune_lane_rows is the only function in this file that
+    DELETES rows, and had zero dedicated tests. Mutation testing found
+    several semantic mutations survive the suite green, including "never
+    skip integration waves" (prune deletes wave rows), "worktree-gone drops
+    the row even with unresolved members," and "a branch found nowhere
+    reads as merged." Each test below is written to fail against its named
+    mutation; see the fix report for confirmation each one does."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        # A real, existing directory for the "worktree present" case, and a
+        # path guaranteed never to have been created for "worktree gone" --
+        # Path.exists() against real paths rather than mocking pathlib.
+        self.existing_worktree = self.tmp.name
+        self.gone_worktree = str(Path(self.tmp.name) / "never-created")
+
+    @staticmethod
+    def _board(wave):
+        return {"meta": {}, "waves": [wave]}
+
+    def test_integration_wave_rows_are_never_touched(self):
+        # A row that would otherwise plainly qualify for dropping (a single
+        # merged head, worktree gone) but sits in a wave with NO
+        # "kind": "lane" -- a real integration wave, confirmed against the
+        # live board: light-table-wave-july carries no "kind" key at all --
+        # must survive completely untouched. Pins "never skip integration
+        # waves."
+        wave = {
+            "id": "wave", "integrationBranch": "integ/wave",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.gone_worktree,
+                "branches": [{"branch": "feat/a", "role": "head",
+                              "mergeTarget": "integ/wave", "status": "open"}],
+            }],
+        }
+        board = self._board(wave)
+        with _patched_git({"feat/a": "merged"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(len(wave["rows"]), 1)
+
+    def test_a_row_with_an_unresolved_member_is_kept_even_when_the_worktree_is_gone(self):
+        # Pins "worktree-gone drops the row even with unresolved members."
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.gone_worktree,
+                "branches": [
+                    {"branch": "feat/a", "role": "head",
+                     "mergeTarget": "staging", "status": "open"},
+                    {"branch": "feat/spawn", "role": "spawn",
+                     "mergeTarget": "feat/a", "status": "open"},
+                ],
+            }],
+        }
+        board = self._board(wave)
+        with _patched_git({"feat/a": "merged", "feat/spawn": "open"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(len(wave["rows"]), 1)
+
+    def test_all_members_resolved_drops_the_row(self):
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.existing_worktree,
+                "branches": [
+                    {"branch": "feat/a", "role": "head",
+                     "mergeTarget": "staging", "status": "open"},
+                    {"branch": "feat/spawn", "role": "spawn",
+                     "mergeTarget": "feat/a", "status": "open"},
+                ],
+            }],
+        }
+        board = self._board(wave)
+        with _patched_git({"feat/a": "merged", "feat/spawn": "merged"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertTrue(changed)
+        self.assertEqual(wave["rows"], [])
+
+    def test_a_branch_found_nowhere_with_no_record_blocks_the_prune(self):
+        # Pins "a branch found nowhere reads as merged" at the full
+        # prune-decision layer: a gone, never-dispositioned branch must not
+        # look "cleaned up." Realistic shape (a truly gone branch also
+        # fails to fetch) -- see the next test for a version isolated from
+        # that fetch_ok side channel, same caveat as MemberStatesTest's
+        # sibling pair.
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.existing_worktree,
+                "branches": [{"branch": "feat/a", "role": "head",
+                              "mergeTarget": "staging", "status": "open"}],
+            }],
+        }
+        board = self._board(wave)
+        with _patched_git({"feat/a": "gone"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(len(wave["rows"]), 1)
+
+    def test_a_branch_found_nowhere_blocks_the_prune_even_if_its_fetch_reported_ok(self):
+        # Same isolation as MemberStatesTest's
+        # test_a_branch_found_nowhere_reads_unknown_even_if_its_fetch_reported_ok,
+        # one layer up: with the fetch_ok side channel neutralised (forced
+        # to report success), this proves the prune decision itself -- not
+        # an unrelated guard -- is what keeps an unrecorded, gone branch
+        # from being pruned.
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.existing_worktree,
+                "branches": [{"branch": "feat/a", "role": "head",
+                              "mergeTarget": "staging", "status": "open"}],
+            }],
+        }
+        board = self._board(wave)
+        with mock.patch.multiple(
+            wb,
+            ref_exists=lambda ref, root=None: False,
+            is_ancestor=lambda a, b, root=None: (_ for _ in ()).throw(
+                AssertionError("is_ancestor must not be called when nothing resolved")
+            ),
+            git_ok=lambda args, cwd=None: True,
+        ):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(len(wave["rows"]), 1)
+
+    def test_finding_i5_happy_path_a_merged_and_deleted_branch_prunes(self):
+        # The ordinary, correct flow this finding unblocks: merge the PR,
+        # delete the branch, remove the worktree, and record it
+        # (--status merged) before the branch disappeared.
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.gone_worktree,
+                "branches": [{"branch": "feat/a", "role": "head",
+                              "mergeTarget": "staging", "status": "merged"}],
+            }],
+        }
+        board = self._board(wave)
+        with _patched_git({"feat/a": "gone"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertTrue(changed)
+        self.assertEqual(wave["rows"], [])
+
+    def test_a_row_with_no_members_and_a_gone_worktree_still_drops(self):
+        # The pre-existing legacy fallback: row S on the live board carries
+        # featureBranch: null and no branches[] -- no members to resolve at
+        # all -- so pruning still keys off the worktree alone, same as
+        # before the member-gating existed.
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{"label": "S", "featureBranch": None,
+                      "worktree": self.gone_worktree}],
+        }
+        board = self._board(wave)
+        with _patched_git({}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertTrue(changed)
+        self.assertEqual(wave["rows"], [])
+
+    def test_a_row_with_no_members_and_an_existing_worktree_is_kept(self):
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{"label": "S", "featureBranch": None,
+                      "worktree": self.existing_worktree}],
+        }
+        board = self._board(wave)
+        with _patched_git({}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(len(wave["rows"]), 1)
 
 
 if __name__ == "__main__":
