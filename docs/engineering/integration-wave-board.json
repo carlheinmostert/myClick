@@ -2085,6 +2085,11 @@
               "id": "OCD-T34",
               "text": "On the next TestFlight upload, the build number App Store Connect shows matches the number the app displays in Settings. This already worked via the release script - confirm it still does. [OCD19 regression]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T35",
+              "text": "Take a Live Photo of someone moving across the frame. In the loupe, scrub until their face has clearly moved away from where it sits in the still. Tap the box on their face. The picture STOPS, the menu opens, and it names the person you tapped - not a neighbour. [OCD31]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2185,7 +2190,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a0a5a3b9",
+      "tip": "40aefe05",
       "deviceBuild": null
     }
   ],
