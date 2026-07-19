@@ -25,6 +25,11 @@ Scan every wave/lane's rows for `intoInteg == "Handover"`.
 
 ## 2. Enter the worktree
 
+**The continue session’s Cursor window must match the handed-off worktree** —
+do not resume until the workspace root is that row’s `worktree` (Workspace =
+workline). Mid-session switches use the same rule: the **EnterWorktree** tool,
+then rename the chat to `<worktree-folder> - <branch>`, before real work.
+
 Read the chosen row's `worktree` path (via `waveboard.py handover-get --branch
 <branch>`, which returns `handover`, `rowStatus`, `worktree`, `label`).
 
@@ -36,7 +41,7 @@ git fetch origin <branch>
 git worktree add <path> <branch>
 ```
 
-— then enter it.
+— then enter it and rename the chat to `<worktree-folder> - <branch>`.
 
 ## 3. Registration guard (now that we're in the worktree)
 
@@ -71,6 +76,9 @@ then pick up the work described in the handover doc.
 
 ## Rules
 
+- **Workspace = workline.** This session’s window must be the handed-off row’s
+  `worktree` before loading the doc or flipping status. Extends Carl’s
+  rename-after-checkout user rule to mid-session workline switches.
 - Never start fresh work under an old handover — the doc is the source of what
   to do next.
 - Fail loud if the worktree can't be entered or recreated, or the handover doc
