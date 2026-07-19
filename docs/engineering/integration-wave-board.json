@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-19",
+    "updatedAt": "2026-07-20",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -2130,6 +2130,11 @@
               "id": "OCD-T43",
               "text": "When you tap the spine, the thumb still moves to where you tapped. That was a separate fix and must survive this one. [OCD18 regression]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T44",
+              "text": "Open a Click. Its name in the top bar is white and clearly readable, and the back chevron is white too. Check in a dark room with the camera seeing very little - that is the worst case. [OCD34]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2230,7 +2235,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e7ddee28",
+      "tip": "edfd1d1e",
       "deviceBuild": null
     }
   ],
