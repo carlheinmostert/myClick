@@ -2115,6 +2115,11 @@
               "id": "OCD-T40",
               "text": "Zoom the timeline spine out until the marks are visibly different heights. Tap one specific mark. The feed lands on THAT photo, not near it. Before this fix, an uneven zoomed-out spine sent you somewhere else. [OCD18]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T41",
+              "text": "Tap the small strip of empty track ABOVE all the marks - the feed goes to the newest photo. Tap below all of them - it goes to the oldest. Neither does nothing. [OCD18]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2215,7 +2220,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4b8236c9",
+      "tip": "2b15c148",
       "deviceBuild": null
     }
   ],
