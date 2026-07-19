@@ -2100,6 +2100,11 @@
               "id": "OCD-T37",
               "text": "THE ONE THAT MATTERS MOST. Turn Blur mode ON, then tap face markers repeatedly while scrubbing. No blur smudge is ever painted where you tapped. Before this fix a missed tap silently placed one. [OCD31]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T38",
+              "text": "Pause the clip (not scrubbing) and tap a face. The menu opens exactly as it did before - this path already worked and must not have changed. [OCD31 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2200,7 +2205,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fbb748f0",
+      "tip": "c395f366",
       "deviceBuild": null
     }
   ],
