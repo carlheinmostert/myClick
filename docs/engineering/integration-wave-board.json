@@ -2012,9 +2012,9 @@
             "count": 9,
             "building": 0
           },
-          "notes": "END OF 2026-07-18 (late). SHIPPED+VERIFIED: migration 0083 join window live on staging (AK10, tests AK-T1..T5 await Carl). DOC: two-phone cloud test plan on main + Library (AK5). COMMITTED UNMERGED on this branch: 05e3a760 camera-off-behind-gate (correct in principle, measured benefit NIL). SEPARATE WORKTREE myclick-x39-rebase: 7360adea covered-surface infrastructure rebased onto the wave, builds, 43 tests pass, merges clean with 05e3a760 - NOT pushed. PHONE B STILL UNUSABLE: cannot sign in. 3 fixes tried and reverted; magic link sent and tapped but the app died mid-exchange (server still shows last sign-in 4 Jul). ESTABLISHED: not the camera, not a regression (1925 dies too), not reproducible on simulator (flat 497MB) - it is device-only and signed-out-only, and has always been broken for first-run users on 4GB devices. Stack: 14 items, AK12 is the launch blocker at 55%.",
+          "notes": "2026-07-19: AK12/AK13/AK14 root cause FOUND AND FIXED (commit b24c666e, pushed). Unbounded async self-recursion in NotifKeyCacheRefresher.coalescedWarm: the follower branch read back the flag it had just set and re-entered under await, so no frame ever unwound; frames accumulated to the 2GB per-process cap. Signed-out launch guaranteed it (waitForBootstrap holds inFlightWarm 10s across all 6 launch call sites). NOT auth-conditioned - signed in the pass still does network I/O per Click, so overlap spins too, shorter. coalescedRefresh carried the IDENTICAL defect (signed-in-only reach: membership changes) - fixed too. Also short-circuits warmCacheForStreamClicks when signed out. Wave merged in clean. Sim: builds, 2960 tests, 2957 pass, 2 pre-existing unrelated failures. Build 1942 (CFBundleVersion 1941 - known xcconfig lag) INSTALLED on phone B (12 mini) as myClick dev, replacing 1930. Binary compiled 09:28:46, 7min after the 09:21:46 fix commit - fix is in it. AWAITING CARL: test 1 = cold launch signed out, survive 60s (was dying ~25s). NOTE: Instruments CANNOT prove this - profiling suppresses the fault (2m22s profiled vs 25s not); Allocations cannot see async frames at all. Migration 0083 prefix collision parked as #879.",
           "onDeviceBuild": "Not merged",
-          "build": "1919",
+          "build": "1942",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
         }
       ]
@@ -2034,7 +2034,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1dbf95c2",
+      "tip": "f60d581e",
       "deviceBuild": null
     }
   ],
