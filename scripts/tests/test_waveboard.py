@@ -1062,6 +1062,74 @@ class StaleProposalsTest(unittest.TestCase):
         )
 
 
+class AdoptProposalTest(unittest.TestCase):
+    """Finding I8: adoption used to resolve a proposal's row by LABEL
+    (find_row(board, label=...)), which next_label_for_wave hands out
+    independently PER wave/lane -- a fresh standing lane's row "A" and an
+    integration wave's own row "A" are two different rows that happen to
+    share a label. find_row(label=...) returns the first match across ALL
+    waves, so a lane row could silently receive spawns that belonged to the
+    wave's row "A", or vice versa. Resolving by the proposal's parent BRANCH
+    (unique board-wide, same as everywhere else find_row(branch=...) is
+    used) removes the ambiguity."""
+
+    def test_adopts_onto_the_row_that_actually_owns_the_parent_branch(self):
+        # Two waves, each with an unrelated row confusingly ALSO labelled
+        # "A" -- the exact shape next_label_for_wave produces for real
+        # (each wave/lane starts its own lettering from scratch).
+        board = {
+            "waves": [
+                {"id": "wave", "integrationBranch": "integ/wave",
+                 "rows": [{"label": "A", "featureBranch": "feat/wave-a"}]},
+                {"id": "staging", "kind": "lane", "integrationBranch": "staging",
+                 "rows": [{"label": "A", "featureBranch": "feat/lane-a"}]},
+            ]
+        }
+        proposal = {
+            "branch": "feat/child", "parent": "feat/lane-a", "label": "A",
+            "state": "open", "role": "spawn",
+        }
+        applied = wb.adopt_proposal(board, proposal)
+        self.assertTrue(applied)
+        wave_row = board["waves"][0]["rows"][0]
+        lane_row = board["waves"][1]["rows"][0]
+        # The wave's row "A" -- which a label-keyed lookup could easily have
+        # hit first -- must be completely untouched.
+        self.assertNotIn("branches", wave_row)
+        self.assertEqual(
+            [m["branch"] for m in lane_row["branches"]],
+            ["feat/lane-a", "feat/child"],
+        )
+
+    def test_an_unresolvable_parent_is_reported_not_applied(self):
+        board = _board([{"label": "A", "featureBranch": "feat/a"}])
+        proposal = {
+            "branch": "feat/child", "parent": "feat/gone", "label": "A",
+            "state": "open", "role": "spawn",
+        }
+        self.assertFalse(wb.adopt_proposal(board, proposal))
+
+    def test_a_merged_state_also_sets_the_new_members_status(self):
+        board = _board([{"label": "A", "featureBranch": "feat/a"}])
+        proposal = {
+            "branch": "feat/child", "parent": "feat/a", "label": "A",
+            "state": "merged", "role": "spawn",
+        }
+        wb.adopt_proposal(board, proposal)
+        _, row = wb.find_row(board, branch="feat/child")
+        self.assertEqual(row["branches"][1]["status"], "merged")
+
+    def test_an_open_state_leaves_the_new_members_status_as_open(self):
+        board = _board([{"label": "A", "featureBranch": "feat/a"}])
+        proposal = {
+            "branch": "feat/child", "parent": "feat/a", "label": "A",
+            "state": "open", "role": "spawn",
+        }
+        wb.adopt_proposal(board, proposal)
+        _, row = wb.find_row(board, branch="feat/child")
+        self.assertEqual(row["branches"][1]["status"], "open")
+
+
 class BoardBranchMapTest(unittest.TestCase):
     """cmd_sweep's ownership map must cover every member, not just the head —
     the same shape of gap Task 3 found in find_row (matching only

@@ -1179,6 +1179,37 @@ def stale_proposals(board: dict, proposals: list[dict]) -> list[str]:
     ]
 
 
+def adopt_proposal(board: dict, proposal: dict) -> bool:
+    """Apply one reconcile proposal to `board`. Returns True if applied.
+
+    Resolves the target row by the proposal's PARENT BRANCH NAME —
+    `find_row(board, branch=proposal["parent"])` — never by its label
+    (Finding I8). A label is only unique WITHIN one wave/lane:
+    `next_label_for_wave` hands out "A" independently per wave, so a fresh
+    standing lane's row "A" and an integration wave's own row "A" are two
+    different rows that happen to share a label. `find_row(board,
+    label=...)` returns the FIRST match across ALL waves — with `--adopt`
+    able to record on the order of a hundred proposals from `reconcile
+    --adopt` in one run, a lane row could silently receive spawns that
+    belonged to the wave's row "A" instead, or vice versa.
+
+    A branch name has no such collision: every member branch is recorded on
+    exactly one row, board-wide — the exact invariant `owned_branches` and
+    every other `find_row(branch=...)` call in this file already lean on.
+    `proposal["parent"]` is never a guess here — it is `best_parent`, drawn
+    straight from `row_members()` during `cmd_reconcile`'s own scan — so
+    resolving by it is strictly as safe as resolving by branch anywhere
+    else, and removes the label collision entirely.
+    """
+    wave, row = find_row(board, branch=proposal["parent"])
+    if row is None:
+        return False
+    add_member(row, wave, branch=proposal["branch"], role=proposal["role"])
+    if proposal["state"] == "merged":
+        set_member(row, wave, branch=proposal["branch"], status="merged")
+    return True
+
+
 def cmd_reconcile(args) -> int:
     """Map every unowned local branch to its parent row. Read-only unless --adopt.
 
@@ -1381,12 +1412,7 @@ def cmd_reconcile(args) -> int:
         for p in proposals:
             if p["branch"] in stale:
                 continue
-            wave, row = find_row(b, label=p["label"])
-            if row is None:
-                continue
-            add_member(row, wave, branch=p["branch"], role=p["role"])
-            if p["state"] == "merged":
-                set_member(row, wave, branch=p["branch"], status="merged")
+            adopt_proposal(b, p)
         touch_meta(b)
         return b
 
