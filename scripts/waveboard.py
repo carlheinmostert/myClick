@@ -1157,13 +1157,37 @@ def _commit_time(sha: str, root: Path, *, resolve=None) -> int | None:
     return int(out) if out.isdigit() else None
 
 
+def stale_proposals(board: dict, proposals: list[dict]) -> list[str]:
+    """Which `proposals` name a branch ALREADY claimed by some row on `board`.
+
+    `cmd_reconcile --adopt` computes `proposals` once, up front, against a
+    board read at the start of a scan that can take several minutes.
+    `apply_write` then re-fetches a FRESH board immediately before each write
+    attempt (by design), but nothing previously re-checked whether a
+    proposal's branch had since been claimed by a different row in the
+    meantime — a concurrent session registering a new row mid-run is not
+    hypothetical, it happened for real during this feature's own
+    development. `find_row(board, branch=...)` already answers "is this
+    branch on any row" (used exactly this way by `owned_branches`, just
+    reused here as a per-proposal filter); this is a pure, board-shaped
+    check with no git of its own, so it is testable without a repo.
+    """
+    return [
+        p["branch"]
+        for p in proposals
+        if find_row(board, branch=p["branch"])[1] is not None
+    ]
+
+
 def cmd_reconcile(args) -> int:
     """Map every unowned local branch to its parent row. Read-only unless --adopt.
 
     Even with --adopt this writes the board exactly ONCE (see `mutate` below),
     never a write per branch — concurrent update-row clobbers silently and
     exits 0, so a loop of individual writes would lose proposals under any
-    concurrent board activity.
+    concurrent board activity. `mutate` also re-checks each proposal against
+    the board it actually runs against — see its own comment for why
+    `proposals`, computed once up front, can go stale by write time.
     """
     root = repo_root()
     board = read_board(root)
@@ -1334,8 +1358,29 @@ def cmd_reconcile(args) -> int:
 
     # Adopt as ONE mutation. A write per branch would race: concurrent
     # update-row clobbers silently and exits 0.
+    #
+    # `mutate` runs against a FRESHLY-fetched board — apply_write re-fetches
+    # origin/main immediately before every write attempt, by design — which
+    # can differ from the `board` this command read minutes ago, before the
+    # whole-repo scan above. A concurrent session can register one of these
+    # branches as its own row in the meantime; this is not hypothetical, it
+    # happened mid-development of this feature (fix/admin-rekey-member was
+    # registered as row AM by another session between two live runs). Skip
+    # any now-stale proposal (see stale_proposals) and report it, rather
+    # than failing the whole adoption for one race, or writing that branch
+    # onto a second row on top of whichever one just claimed it. `skipped`
+    # is cleared on each call: apply_write can retry `mutate` from scratch
+    # against a newer fetch on a non-fast-forward rejection, and only the
+    # attempt that actually lands should be reported.
+    skipped: list[str] = []
+
     def mutate(b: dict) -> dict:
+        stale = set(stale_proposals(b, proposals))
+        skipped.clear()
+        skipped.extend(sorted(stale))
         for p in proposals:
+            if p["branch"] in stale:
+                continue
             wave, row = find_row(b, label=p["label"])
             if row is None:
                 continue
@@ -1350,6 +1395,12 @@ def cmd_reconcile(args) -> int:
         f"docs(wave-board): adopt {len(proposals)} spawned branches",
         dry_run=args.dry_run,
     )
+    if skipped:
+        print(
+            f"waveboard: skipped {len(skipped)} stale proposal(s) already "
+            "claimed by another row by write time: " + ", ".join(sorted(skipped)),
+            file=sys.stderr,
+        )
     return 0
 
 

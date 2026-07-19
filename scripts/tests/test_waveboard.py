@@ -906,5 +906,61 @@ class ResolveRefTest(unittest.TestCase):
         self.assertEqual(probed, ["feat/local"])
 
 
+class StaleProposalsTest(unittest.TestCase):
+    """A proposal computed against the board reconcile read at the START of
+    its multi-minute scan can go stale by the time --adopt actually writes:
+    apply_write re-fetches a FRESH board immediately before each write
+    attempt, and a concurrent session can register the same branch as its
+    own row in between. Not hypothetical — it happened mid-development of
+    this feature (fix/admin-rekey-member was registered as row AM by another
+    session between two live reconcile runs)."""
+
+    def test_a_branch_already_claimed_by_a_row_is_stale(self):
+        board = _board([{"label": "AM", "featureBranch": "fix/admin-rekey-member"}])
+        proposals = [
+            {"branch": "fix/admin-rekey-member", "parent": "feat/x", "label": "AF"},
+        ]
+        self.assertEqual(
+            wb.stale_proposals(board, proposals), ["fix/admin-rekey-member"]
+        )
+
+    def test_a_branch_still_unclaimed_is_not_stale(self):
+        board = _board([{"label": "A", "featureBranch": "feat/a"}])
+        proposals = [{"branch": "feat/unclaimed", "parent": "feat/a", "label": "A"}]
+        self.assertEqual(wb.stale_proposals(board, proposals), [])
+
+    def test_only_the_claimed_ones_are_reported_from_a_mixed_batch(self):
+        board = _board([{"label": "AM", "featureBranch": "fix/admin-rekey-member"}])
+        proposals = [
+            {"branch": "fix/admin-rekey-member", "parent": "feat/x", "label": "AF"},
+            {"branch": "feat/still-free", "parent": "feat/x", "label": "AF"},
+        ]
+        self.assertEqual(
+            wb.stale_proposals(board, proposals), ["fix/admin-rekey-member"]
+        )
+
+    def test_a_branch_claimed_only_as_a_spawn_member_is_also_stale(self):
+        # find_row checks every member, not just featureBranch — a proposal
+        # racing against a branch-add on some OTHER row (not just a fresh
+        # register) must be caught too.
+        row = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/spawned-elsewhere", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+            ],
+        }
+        board = _board([row])
+        proposals = [
+            {"branch": "feat/spawned-elsewhere", "parent": "feat/other", "label": "Z"},
+        ]
+        self.assertEqual(
+            wb.stale_proposals(board, proposals), ["feat/spawned-elsewhere"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
