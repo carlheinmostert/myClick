@@ -202,7 +202,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "405bd6f6",
+      "tip": "d71bfa65",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2327,9 +2327,9 @@
             "count": 9,
             "building": 0
           },
-          "notes": "MERGED to integ/light-table-wave-july at d2c87bb1 on 2026-07-19. Carries the AK12/AK13/AK14 launch blocker fix (coalescedWarm unbounded self-recursion; coalescedRefresh had the identical defect; warmCacheForStreamClicks short-circuits when signed out) - device-proven by Carl on build 1942: phone B survives 60s+, the email field accepts typing, and magic-link sign-in COMPLETES for the first time since 4 July. Also carries the 0083 prefix collision fix, renumbering the join window to 0086. Stack: AK1, AK12, AK13, AK14 all verified; AK2/AK4/AK7/AK8/AK9/AK11 cleared the 95 gate and are ready to build; AK6 parked on the device-key ledger (#889); AK15 is the ledger itself, gated at 72 pending three founder answers.",
+          "notes": "Six stack items built and MERGED to integ/light-table-wave-july at d71bfa65 (2026-07-19), wave tip pushed. AK2 location-blame (+ real CHECKING state), AK4 stale AASA comment, AK7 co-guardian inbox mounted at top of My Family + account-scoped badge, AK8 person-delete arm-then-confirm on both paths + try? removed, AK9 retract consequence cue restored to PillNode (covers Apply brush + Shred all too), AK11 join_click receive_scope default + backfill (migration 0088, NOT yet applied to staging). One hand-resolved conflict in RosterListView (both the removal banner and the co-guardian section mount above the people list; banner first) - verified mechanically against a clean 3-way merge. Build 1975 green: 3030 tests, 2 pre-existing failures proven on base 405bd6f6, 1 load flake passing in isolation. Filed/updated #890 error lossiness, #891 anon-executable functions, #892 vault escrow relocation, #893 co-guardian key-material gap, plus comments on #455 #560 #757 #826. Protocol delta group-key-recipient-wrap-v1 drafted LOCAL-ONLY UNPUSHED on protocol/group-key-recipient-wrap-v1 in myclick-protocol. OWED: device test of swipe/retract/co-guardian, apply migration 0088 to staging, five founder decisions (vault escrow scope, app-icon badge, location posture for non-photographers, push the protocol branch, local-vs-server delete failure copy).",
           "onDeviceBuild": "Not merged",
-          "build": "1942",
+          "build": "1975",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
         },
         {
@@ -2379,7 +2379,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fc803b8e",
+      "tip": "a0a5a3b9",
       "deviceBuild": null
     }
   ],
