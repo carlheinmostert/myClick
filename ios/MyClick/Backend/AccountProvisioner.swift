@@ -11,6 +11,11 @@ import os
 protocol AccountProvisioningApi {
     @discardableResult
     func createAccount(authRef: String, identityPubkeyBase64: String?) async throws -> UUID
+    /// The identity public key the SERVER currently has registered for an account (base64), or nil
+    /// when none is published. Needed by ADR-0048 Stage 0 so a device can tell whether the single
+    /// `account.identity_public_key` slot holds ITS key or another device's — see
+    /// `AccountProvisioner.Outcome.secondaryDevice`.
+    func fetchAccountPubkey(accountID: UUID) async throws -> String?
 }
 
 extension ApiClient: AccountProvisioningApi {}
@@ -140,9 +145,17 @@ actor AccountProvisioner {
     /// the hood it is just a `.family`-category Click.
     static let firstClickName = "My family"
 
-    /// The account ids successfully provisioned this launch. Cleared implicitly by process
-    /// restart (the server is the durable source of truth; this is only a cheap fast-path).
-    private var provisioned: Set<UUID> = []
+    /// The accounts successfully provisioned this launch, and WHAT the outcome was. Cleared
+    /// implicitly by process restart (the server is the durable source of truth; this is only a
+    /// cheap fast-path).
+    ///
+    /// Holds the `Outcome` rather than bare membership so the fast-path replays the SAME answer.
+    /// A set would have made `.secondaryDevice` a once-only report: the first call returns it, and
+    /// every later call in the same launch returns `.provisioned` — so any UI keyed off the
+    /// secondary state would silently show "normal" on a re-ask. The safety invariant never
+    /// depended on this (recovery is skipped either way), but the *reported* state has to be
+    /// stable or it is not a state, it is a race.
+    private var provisioned: [UUID: Outcome] = [:]
 
     /// The account ids whose first Click has been ensured this launch (the in-process fast-path
     /// twin of `provisioned`). The durable cross-launch idempotency is the persisted home-Click
@@ -184,6 +197,21 @@ actor AccountProvisioner {
     enum Outcome: Equatable {
         /// The account row exists and the identity public key was published.
         case provisioned
+        /// The account row exists, but the server's single identity-key slot holds a DIFFERENT
+        /// device's key — this device is a secondary (ADR-0048 Stage 0, #880).
+        ///
+        /// Sign-in itself succeeded; what this device must not do is touch shared key state. It
+        /// deliberately SKIPS the ADR-0019 Option B recovery pass, because that pass re-wraps the
+        /// group key under the LOCAL identity key and `distribute_group_key` upserts on
+        /// `(group_key_version_id, account_id)` — so running it here would overwrite the wrap the
+        /// registered device depends on, orphaning it. That overwrite, repeated on every cold
+        /// launch by both devices, is the ping-pong loop #880 describes. Refusing to re-wrap is
+        /// what actually stops it; migration 0085's non-destructive registration only stops the
+        /// key-slot half.
+        ///
+        /// Multi-device support proper needs the per-Click device-key ledger (PROTOCOL.md §6.2)
+        /// and per-device recipient wraps (§6.2.2) — ADR-0048 Stages 1+2, indivisible.
+        case secondaryDevice
     }
 
     /// The on-screen outcome of ensuring the account's first (family) Click, for the signed-in
@@ -214,8 +242,8 @@ actor AccountProvisioner {
     /// - Throws: any error from `CryptoCore.bootstrap()` or `createAccount` — never swallowed.
     @discardableResult
     func ensureProvisioned(accountID: UUID, authRef: String) async throws -> Outcome {
-        // Fast-path: already provisioned this launch.
-        if provisioned.contains(accountID) { return .provisioned }
+        // Fast-path: already provisioned this launch — replay the recorded outcome verbatim.
+        if let recorded = provisioned[accountID] { return recorded }
 
         // Coalesce concurrent calls: if a provision is already in flight for this account, await
         // the SAME task rather than starting a second `create_account` (issue #337). The actor's
@@ -241,9 +269,37 @@ actor AccountProvisioner {
         // 2. Mint the account row and publish the identity public key (base64) in one
         //    idempotent RPC. The server resolves the principal from auth.uid(); we pass the
         //    auth ref (email) it stores and the base64 public key it records.
+        let myPubkeyBase64 = identityPublicKey.base64EncodedString()
         try await api.createAccount(
             authRef: authRef,
-            identityPubkeyBase64: identityPublicKey.base64EncodedString())
+            identityPubkeyBase64: myPubkeyBase64)
+
+        // 2b. ADR-0048 Stage 0 (#880) — is the registered key OURS?
+        //
+        // `account.identity_public_key` is a single slot, and before migration 0085 whichever
+        // device signed in last silently overwrote it. 0085 makes the stored key win, so on a
+        // second device `create_account` is now a no-op rather than a theft — which means the
+        // slot may legitimately hold ANOTHER device's key at this point. We have to look.
+        //
+        // Fail-OPEN on a read failure, deliberately: a network blip must not strand a legitimate
+        // primary device in secondary mode (that would skip its recovery pass and leave it unable
+        // to open its own Clicks). The cost of guessing wrong in this direction is one extra
+        // re-wrap; guessing wrong in the other direction breaks the device that actually owns the
+        // account. Compared on the base64 the server returns, decoded, so whitespace/newline
+        // differences in the encoding can never masquerade as a key mismatch.
+        if let registered = try? await api.fetchAccountPubkey(accountID: accountID),
+           let registeredBytes = Data(base64Encoded: registered, options: .ignoreUnknownCharacters),
+           registeredBytes != identityPublicKey {
+            Self.log.error(
+                """
+                ADR-0048 Stage 0: this device is NOT the registered identity device for account \
+                \(accountID, privacy: .public). Skipping the Option B recovery pass so we do not \
+                overwrite the registered device's group-key wraps (#880). Sign-in stands; Clicks \
+                will not open on this device until it claims the account or Stages 1+2 land.
+                """)
+            provisioned[accountID] = .secondaryDevice
+            return .secondaryDevice
+        }
 
         // 3. ADR-0019 Option B — group-key DURABILITY recovery. After the identity + vault keys are
         //    bootstrapped (step 1) and the account row exists (step 2), and BEFORE the first roster
@@ -254,7 +310,7 @@ actor AccountProvisioner {
         await recoverDurableGroupKeys(accountID: accountID)
 
         // Only mark provisioned AFTER a successful round-trip, so a failure retries.
-        provisioned.insert(accountID)
+        provisioned[accountID] = .provisioned
         return .provisioned
     }
 
