@@ -2105,6 +2105,11 @@
               "id": "OCD-T38",
               "text": "Pause the clip (not scrubbing) and tap a face. The menu opens exactly as it did before - this path already worked and must not have changed. [OCD31 regression]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T39",
+              "text": "Open a plain video (not a Live Photo). Its markers are still select-only and the picture does not pan when you drag - unchanged. [OCD31 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2205,7 +2210,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c395f366",
+      "tip": "763b0294",
       "deviceBuild": null
     }
   ],
