@@ -2660,7 +2660,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_branches)
 
     sp = sub.add_parser(
-        "close-check", help="members blocking a close (exit 1 if any)"
+        "close-check",
+        help="members blocking a close (exit 0 = clear; nonzero = do not proceed)",
     )
     sp.add_argument("--branch", default=None)
     sp.add_argument("--label", default=None)
