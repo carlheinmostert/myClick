@@ -1667,6 +1667,32 @@ class MemberStatesTest(unittest.TestCase):
             states = wb._member_states(row, self.wave, Path("/unused"))
         self.assertEqual(states[0]["state"], "unknown")
 
+    def test_branch_gone_is_not_set_merely_because_merged_is_none_for_an_unrelated_reason(self):
+        # Finding 2: mutation testing found that setting branch_gone = True
+        # UNCONDITIONALLY inside _member_states (rather than only in the
+        # "resolved nowhere at all" branch) survives the suite green. Here
+        # the branch itself resolves FINE (ref_exists finds an origin ref),
+        # but `merged` still comes back None for a totally different
+        # reason -- an unresolvable mergeTarget, which is_ancestor reports
+        # as None, same as git does for a ref it cannot find -- and the row
+        # carries a stale "merged" status. branch_gone must stay False in
+        # this shape, because _member_states never took the "nowhere"
+        # branch at all: clean code blocks (unknown); a mutant that sets
+        # branch_gone unconditionally wrongly clears (merged). An empty
+        # `branches` map makes both the branch and the mergeTarget resolve
+        # as "always exists" to the fake (see _FakeGitState), so
+        # is_ancestor falls through to its own None default -- the
+        # "target does not exist" shape -- while ref_exists still finds the
+        # branch.
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "merged"}],
+        }
+        with _patched_git({}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "unknown")
+
     def test_a_local_only_unpushed_branch_is_judged_against_the_remote_target(self):
         # Never pushed at all -- must be judged, not treated as merged nor
         # as gone (the old head-only code read "no origin ref" as landed).
