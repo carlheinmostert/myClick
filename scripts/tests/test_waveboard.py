@@ -605,6 +605,44 @@ class UnresolvedMembersTest(unittest.TestCase):
         states = {"feat/head": "merged", "feat/child": "merged", "spike/x": "probe"}
         self.assertEqual(wb.unresolved_members(self.row, self.wave, states), [])
 
+    def test_a_memberless_row_is_vacuously_clear(self):
+        # Finding 4: the live board's row S shape (featureBranch: null, no
+        # branches[]) -- row_members returns [], so there is nothing to
+        # iterate and nothing can be unresolved. cmd_close_check reads this
+        # as EXIT 0 on purpose (see its own docstring); _prune_lane_rows
+        # reads the same [] but does NOT treat it as drop-eligible on its
+        # own (see _has_members and _prune_lane_rows' docstring) -- a
+        # deliberate divergence pinned on the prune side by
+        # PruneLaneRowsTest's memberless-row tests.
+        row = {"label": "S", "featureBranch": None}
+        self.assertEqual(wb.unresolved_members(row, self.wave, {}), [])
+
+
+class HasMembersTest(unittest.TestCase):
+    """Finding 4: the explicit, named "does this row have anything to
+    check" primitive both cmd_close_check and _prune_lane_rows now share,
+    replacing _prune_lane_rows' old implicit read of its own `states` dict
+    truthiness for the same question."""
+
+    def test_a_row_with_stored_branches_has_members(self):
+        row = {"label": "U", "featureBranch": "feat/head",
+               "branches": [{"branch": "feat/head", "role": "head",
+                             "mergeTarget": "integ/wave", "status": "open"}]}
+        self.assertTrue(wb._has_members(row, None))
+
+    def test_a_legacy_row_with_only_featurebranch_has_members(self):
+        # The synthesised-head shape row_members exists to support.
+        row = {"label": "U", "featureBranch": "feat/head"}
+        self.assertTrue(wb._has_members(row, None))
+
+    def test_row_s_shape_has_no_members(self):
+        row = {"label": "S", "featureBranch": None}
+        self.assertFalse(wb._has_members(row, None))
+
+    def test_a_row_with_an_empty_branches_list_has_no_members(self):
+        row = {"label": "S", "featureBranch": None, "branches": []}
+        self.assertFalse(wb._has_members(row, None))
+
 
 class DriftVerdictTest(unittest.TestCase):
     def setUp(self):

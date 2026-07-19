@@ -384,6 +384,25 @@ def row_members(row: dict, wave: dict | None = None) -> list[dict]:
     ]
 
 
+def _has_members(row: dict, wave: dict | None) -> bool:
+    """Whether `row` has ANY branch members at all (Finding 4).
+
+    A memberless row is real, not hypothetical: the live board's row S
+    (`featureBranch: null`, no `branches[]`) is one, and a row freshly
+    registered by wb-session-start but not yet `register`ed/`branch-add`ed
+    is transiently another. `unresolved_members` returns `[]` for one just
+    as it would for a row where every member happens to be resolved — the
+    two shapes are indistinguishable from that return value alone. Named
+    here explicitly, and used by both `cmd_close_check` and
+    `_prune_lane_rows`, so neither has to re-derive "did this row ever have
+    anything to check" its own way (`_prune_lane_rows` used to infer it
+    indirectly from whether its own local `states` dict came back
+    non-empty — correct, but only by coincidence of that dict's
+    construction, not because it named the actual question it was asking).
+    """
+    return bool(row_members(row, wave))
+
+
 def _head_branch(members: list[dict], row: dict) -> str | None:
     for m in members:
         if m.get("role") == "head":
@@ -677,6 +696,15 @@ def unresolved_members(row: dict, wave: dict | None, states: dict) -> list[dict]
     disposition before it ever looks at `merged`. A probe is a probe whether
     or not we have proof; only "no verdict AND no structural exemption"
     should block.
+
+    A MEMBERLESS row (see `_has_members`) returns `[]` here vacuously — there
+    is no member to iterate, so none can be unresolved. `cmd_close_check` and
+    `_prune_lane_rows` are the two callers, and they read that same empty
+    list differently ON PURPOSE: see each one's own docstring for why (in
+    short: close-check has nothing it could be hiding an orphaned branch
+    behind, so vacuous is a real "clear"; prune is destructive — it deletes
+    the row — so it additionally requires `_has_members` before treating
+    vacuous as drop-eligible).
     """
     blocked = []
     for member in row_members(row, wave):
@@ -1234,6 +1262,23 @@ def _prune_lane_rows(board: dict, root: Path) -> bool:
     row with no members at all falls back to the worktree-gone check, same as
     before this gate existed.
 
+    Deliberately NOT the same read as `cmd_close_check` gives a memberless
+    row (Finding 4). Both start from the same `unresolved_members` — which
+    returns `[]` for a memberless row exactly as it would for one where
+    every member happens to be resolved — but this function additionally
+    requires `_has_members` before treating that as drop-eligible via the
+    line below, where close-check does not. Deliberate, not an oversight:
+    close-check only answers "is anything blocking," and a memberless row
+    has nothing to block on, so vacuous really is clear there. This
+    function DELETES the row, and a memberless row is not always vacuous —
+    it can be one freshly created by wb-session-start that has not yet
+    reached `register`/`branch-add`, i.e. a session actively in progress
+    with real work sitting in its worktree and nothing recorded yet to
+    protect it. For that shape, the worktree-gone fallback below is the
+    ONLY thing standing between "no members" and silently deleting an
+    in-progress session's row out from under it, so it must not be
+    bypassed by treating an empty member list as self-evidently resolved.
+
     Returns True if anything changed. Integration-wave rows are never touched.
     """
     changed = False
@@ -1253,7 +1298,7 @@ def _prune_lane_rows(board: dict, root: Path) -> bool:
             annotated = _member_states(row, wave, root)
             states = {m["branch"]: m["state"] for m in annotated if m.get("branch")}
             blocked = unresolved_members(row, wave, states)
-            if not blocked and states:
+            if not blocked and _has_members(row, wave):
                 drop = True
                 reason = "all members merged or dispositioned"
 
@@ -2418,6 +2463,18 @@ def cmd_close_check(args) -> int:
 
     Never calls apply_write and never pushes — this only answers the
     question "can this row's workline close", it does not act on the answer.
+
+    A row with no members at all (`_has_members` false — the live board's
+    row S, or a row not yet past its first `register`/`branch-add`) is
+    "clear" here, EXIT 0, deliberately (Finding 4): `unresolved_members`
+    returns `[]` because there is no member to be unresolved, and this gate
+    only ever asks whether some member is blocking — a memberless row has
+    nothing that could be an orphaned branch, so there is nothing to
+    protect against. `_prune_lane_rows` reads the SAME empty `[]` from the
+    same function and reaches a DIFFERENT, additionally worktree-gated
+    verdict for a memberless row on purpose — it deletes the row outright,
+    a strictly more destructive act than this read-only gate's answer, so
+    it cannot afford the same vacuous reading (see its own docstring).
     """
     root = repo_root()
     if not args.branch and not args.label:
