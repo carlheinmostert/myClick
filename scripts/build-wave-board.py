@@ -305,7 +305,16 @@ def embed_html(data: dict[str, Any]) -> None:
         print("Embed markers not found in wave-board-viewer.html", file=sys.stderr)
         raise SystemExit(1)
 
-    HTML_PATH.write_text(pattern.sub(embed, html, count=1), encoding="utf-8")
+    # A STRING replacement to re.sub processes backslash escapes in that
+    # string (\n -> a real newline, \\ -> a single backslash, an unknown
+    # \<letter> can even raise). `embed` is JSON text riddled with exactly
+    # those sequences (\n, \t, \\, \" from json.dumps; \/ from the </ guard
+    # above), so a string replacement silently corrupts it -- a JSON string
+    # value's escaped "\n" becomes a literal raw newline byte sitting inside
+    # the embedded <script> block, which is invalid JSON (a raw control
+    # character in a string) and fails to parse in both Python and JS. A
+    # replacement FUNCTION is never escape-processed, so pass one.
+    HTML_PATH.write_text(pattern.sub(lambda _m: embed, html, count=1), encoding="utf-8")
 
 
 def main() -> int:
