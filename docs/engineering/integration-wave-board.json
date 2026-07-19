@@ -2065,6 +2065,11 @@
               "id": "OCD-T30",
               "text": "Repeat both checks with the Create sheet open instead of a detail screen - drag smooth while it is up, rain moving again after you dismiss it. [OCD3]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T31",
+              "text": "Open the Light Table publish band. Its rain still animates. It is now capped rather than running at full display rate, so it may look very slightly less fluid - confirm that reads fine rather than stuttery. [OCD3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2165,7 +2170,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c69bd803",
+      "tip": "55914dd4",
       "deviceBuild": null
     }
   ],
