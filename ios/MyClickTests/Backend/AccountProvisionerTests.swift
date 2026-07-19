@@ -28,12 +28,23 @@ final class AccountProvisionerTests: XCTestCase {
         let returnedAccountID = UUID()
         /// When set, every `createAccount` throws this — to exercise fail-loud propagation.
         var errorToThrow: Error?
+        /// What the server reports as the account's REGISTERED identity key (ADR-0048 Stage 0).
+        /// `nil` = nothing published yet, i.e. this device is the first — the default, so every
+        /// pre-existing test keeps exercising the primary-device path unchanged.
+        var registeredPubkeyBase64: String?
+        /// When set, `fetchAccountPubkey` throws — exercising the deliberate fail-OPEN.
+        var pubkeyFetchError: Error?
 
         @discardableResult
         func createAccount(authRef: String, identityPubkeyBase64: String?) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             calls.append(CreateCall(authRef: authRef, identityPubkeyBase64: identityPubkeyBase64))
             return returnedAccountID
+        }
+
+        func fetchAccountPubkey(accountID: UUID) async throws -> String? {
+            if let pubkeyFetchError { throw pubkeyFetchError }
+            return registeredPubkeyBase64
         }
     }
 

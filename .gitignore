@@ -7,6 +7,10 @@
 # Xcode
 build/
 DerivedData/
+# XcodeBuildMCP writes its derived data to a per-worktree `.derived-*` directory
+# (a session default that overrides the per-call path), which `DerivedData/` misses.
+# ~1.3 GB regrows on every build in a worktree, so it must never be committable.
+.derived*/
 *.xcuserstate
 xcuserdata/
 *.xcscmblueprint
