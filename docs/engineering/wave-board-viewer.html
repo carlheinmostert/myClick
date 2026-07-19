@@ -2340,19 +2340,18 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
             "count": 0,
             "building": 0
           },
-          "notes": "THE STREAM ROOT CAUSE, FOUND AND FIXED (2026-07-19). Three commits, pushed, UNMERGED.
+          "notes": "DEVICE-CONFIRMED BY CARL 2026-07-19: the Stream UI on phone B is WORKING. Root cause fixed and proven end to end.
 
-1. dcb5aa6b - admin \"Restore their access\" re-keys ONE member without rotating the Click (#495). The fail-loud banner had promised \"have an admin re-admit you\" and NO SUCH ACTION EXISTED; the only route was remove-then-re-invite, which rotates the key for everyone. Device-tested by Carl on build 1946: PASS.
+Three commits on fix/admin-rekey-member, pushed, NONE MERGED:
+1. dcb5aa6b - admin \"Restore their access\" re-keys ONE member without rotating the Click, closing #495. The fail-loud banner had promised \"have an admin re-admit you\" and no such action existed. Device-tested PASS on build 1946.
+2. 6c44677f - showsInitialLoading had no exit for \"loaded, entries present, every one FAILED\", so the grid showed \"Loading your Stream...\" forever over tiles that had permanently failed. Pure static, 7 branch tests.
+3. f2be5202 - migration 0087. Stream delivery was broken for EVERY recipient since 0076: the ADR-0042 Flow meter ON CONFLICT column list names blob_id, ambiguous against the function's own blob_id OUT parameter, raising 42702 on every recipient delivery. Hid because the meter is skipped for your OWN publications, so the publisher - the only account looking at Stream - never ran it. Presented as a crypto failure through three lossy mappings: 42702 to edge-fn 400 to client default arm to notLive to UI \"Couldn't decrypt\".
 
-2. 6c44677f - showsInitialLoading had no exit for \"loaded, entries present, every one FAILED\", so the grid showed \"Loading your Stream...\" FOREVER over tiles that had already permanently failed. Now hands off once any decrypt resolves. Extracted to a pure static with 7 branch tests; this predicate has been wrong on device TWICE.
+MIGRATION 0087 IS APPLIED TO STAGING and now device-confirmed working. Fix is server-side, so it took effect on the EXISTING build 1946 with no reinstall.
 
-3. f2be5202 - migration 0087, THE BIG ONE. Stream delivery has been broken for EVERY recipient since migration 0076. The ADR-0042 Flow meter uses an ON CONFLICT column list naming blob_id, which is ambiguous against the function's own blob_id OUT parameter, and raises 42702 on every recipient delivery. It hid completely because the meter is skipped for your OWN publications, so the publisher - the only account looking at Stream - never ran it. It presented as a crypto failure because 42702 becomes an edge-function 400, which the client maps through its default arm to notLive, which the UI words as \"Couldn't decrypt\". Three lossy mappings that cost hours in the key hierarchy chasing envelope binding and key divergence, neither of which was ever involved. Corroborating: stream_delivery AND flow_usage_period were BOTH EMPTY after 801 delivery attempts in one morning.
+PRODUCTION IS NOT AFFECTED - verified. Prod wmfunnzchykqkkeuqmev is still at 2026-06-23 and never received 0076, so it never had the meter or the bug. It is about four weeks behind staging: when prod is next promoted it must take 0076 and 0087 TOGETHER, never 0076 alone, or it acquires this outage on the way.
 
-MIGRATION 0087 IS APPLIED TO STAGING and verified as the recipient: VERDICT=SUCCEEDED rows=1, with both ledgers writing their first ever row. NOT applied to production.
-
-IMPORTANT FOR TESTING: the fix is server-side and LIVE, so phone B should work on the EXISTING build 1946 with no reinstall.
-
-LESSON: running the RPC under the recipient request.jwt.claims took 30 seconds and gave the answer outright. It was available from the moment the two account ids were known.",
+OWED: nothing merged; no test asserts the meter actually writes a row (filed #886, which also covers the empty billing history - stream_delivery and flow_usage_period have never held a row); the error-mapping lossiness that turned a SQL identifier problem into a crypto accusation has no issue yet and is the reason this took hours.",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -2372,7 +2371,7 @@ LESSON: running the RPC under the recipient request.jwt.claims took 30 seconds a
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ee46e299",
+      "tip": "53723d59",
       "deviceBuild": null
     }
   ],
