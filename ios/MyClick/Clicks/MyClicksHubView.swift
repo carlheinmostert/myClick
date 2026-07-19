@@ -138,6 +138,26 @@ struct MyClicksHubView: View {
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
 
+    /// The My Family row's spoken label — folds the enrolled count AND any owed co-guardian requests into
+    /// one phrase, so VoiceOver reads the same facts the row's caption + attention badge show (mirrors the
+    /// My Clicks button's label). Static and pure so it is testable without mounting the hub.
+    static func familyRowAccessibilityLabel(enrolledPeopleCount: Int,
+                                            coGuardianRequests: Int,
+                                            isStale: Bool) -> String {
+        var phrase = "My Family. \(enrolledPeopleCount) enrolled."
+        if coGuardianRequests > 0 {
+            // Plain interpolation, NOT `^[…](inflect: true)`: that markup is only resolved by
+            // `LocalizedStringKey`, and this is a plain `String` handed to `.accessibilityLabel` — the
+            // markup would be spoken verbatim.
+            let noun = coGuardianRequests == 1 ? "co-guardian request" : "co-guardian requests"
+            phrase += isStale
+                ? " \(coGuardianRequests) \(noun) waiting on you, last known."
+                : " \(coGuardianRequests) \(noun) waiting on you."
+        }
+        phrase += " Opens your family to enrol."
+        return phrase
+    }
+
     /// Hub streaming rows keep `.animated` motion and pause via `HubScrollDecorationPolicy.matrixAnimates`
     /// while the list is scrolling (X12 — permanent `.frozen(at: 0)` was the build-1598 resume regression).
     static let rowMatrixMotion: MatrixFlowMotion = .animated
@@ -880,6 +900,10 @@ private struct HubRowList: View, Equatable {
         .frame(width: 28, height: 52)
     }
 
+    /// The pinned My Family row. Unlike a Click row it carries no action rail, and its badge is the
+    /// ACCOUNT-scoped co-guardian request count (`counts.coGuardianRequests`) rather than a Click-keyed
+    /// total — the accept/decline inbox for those requests lives at the top of the `RosterListView` this
+    /// row opens, so the badge is the drill-down cue that something is waiting in there.
     @ViewBuilder private func familyRowView(_ row: MyClickRow) -> some View {
         HStack(spacing: 12) {
             Button {
@@ -894,6 +918,7 @@ private struct HubRowList: View, Equatable {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    CountBadge(count: counts.coGuardianRequests, isStale: counts.isStale)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -903,7 +928,10 @@ private struct HubRowList: View, Equatable {
             .buttonStyle(.plain)
         }
         .accessibilityIdentifier("hub-family")
-        .accessibilityLabel("My Family. \(enrolledPeopleCount) enrolled. Opens your family to enrol.")
+        .accessibilityLabel(MyClicksHubView.familyRowAccessibilityLabel(
+            enrolledPeopleCount: enrolledPeopleCount,
+            coGuardianRequests: counts.coGuardianRequests,
+            isStale: counts.isStale))
     }
 
     @ViewBuilder private func waitingToJoinRow(_ row: MyClickRow) -> some View {

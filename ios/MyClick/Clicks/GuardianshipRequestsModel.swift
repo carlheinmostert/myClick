@@ -20,8 +20,15 @@ extension ApiClient: GuardianshipRequestApi {}
 /// #339). Declining closes the request without adding them.
 ///
 /// Account-scoped, NOT Click-scoped: `list_guardianship_requests_for_me` returns requests across every
-/// child the caller guards, so this lives on the Clicks hub (the guardian's home), not on one Click's
-/// detail screen.
+/// child the caller guards, so it cannot hang off one Click's detail screen.
+///
+/// It hangs off MY FAMILY instead — `GuardianshipRequestsSection` renders inline at the top of
+/// `RosterListView`, and the count becomes the attention badge on the hub's My Family row
+/// (`ActionableCountsModel.coGuardianRequests`, which is account-scoped for the same reason). That is the
+/// inline-queue doctrine the other approval queues follow (see `PendingQueuesSection`): the queue lives at
+/// the top of the list holding the records it decides about, and the call-site row wears the badge. An
+/// earlier note here said this lived "on the Clicks hub" — it meant `ClicksListView`, the standalone
+/// manage-Clicks screen `MyClicksHubView` retired, which is precisely how this inbox became unreachable.
 ///
 /// Fail-loud throughout (CLAUDE.md "no silent fallbacks"): a failed list lands in `.failed`; a failed
 /// accept / decline surfaces a message and leaves the row in place. On SUCCESS the row drops AND a brief
