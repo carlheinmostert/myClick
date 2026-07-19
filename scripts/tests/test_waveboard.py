@@ -10,6 +10,7 @@ injected. Nothing in this file touches git, the network, or the real board.
 
 import copy
 import importlib.util
+import types
 import unittest
 from pathlib import Path
 
@@ -1121,6 +1122,91 @@ class BoardBranchMapTest(unittest.TestCase):
     def test_a_row_with_no_branch_contributes_nothing(self):
         board = _board([{"label": "S", "featureBranch": None}])
         self.assertEqual(wb.board_branch_map(board), {})
+
+
+def _row_update_args(**overrides):
+    """A no-op update-row args object; only the given fields are set.
+
+    _apply_row_updates reads every one of these attributes unconditionally
+    (most via `args.x is not None`), so a stand-in needs all of them present
+    even when a given test only cares about one.
+    """
+    base = dict(
+        status=None, notes=None, pr=None, build=None, merge_target=None,
+        handover=None, worktree=None, stack_count=None, stack_building=None,
+        test=None, test_text=None, test_remove=None,
+    )
+    base.update(overrides)
+    return types.SimpleNamespace(**base)
+
+
+class ApplyRowUpdatesMergeTargetTest(unittest.TestCase):
+    """Finding I6: on a row with a materialised branches[], update-row
+    --merge-target used to write ONLY row["mergeTarget"]. row_members() (and
+    everything built on it -- the close gate, `branches`) reads the HEAD
+    member's own mergeTarget instead and never consulted the row-level
+    field, so the two silently and permanently diverged the first time
+    --merge-target was called on a row that already had branches[]."""
+
+    def test_merge_target_updates_the_row_level_field(self):
+        row = {"label": "A", "featureBranch": "feat/a", "mergeTarget": "integ/old"}
+        wb._apply_row_updates(row, _row_update_args(merge_target="integ/new"))
+        self.assertEqual(row["mergeTarget"], "integ/new")
+
+    def test_merge_target_also_updates_the_materialised_heads_own_value(self):
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "mergeTarget": "integ/old",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/old", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+            ],
+        }
+        wb._apply_row_updates(row, _row_update_args(merge_target="integ/new"))
+        self.assertEqual(row["mergeTarget"], "integ/new")
+        self.assertEqual(row["branches"][0]["mergeTarget"], "integ/new")
+        # The spawn merges into the head, not the wave -- a row-level
+        # mergeTarget update must not touch it.
+        self.assertEqual(row["branches"][1]["mergeTarget"], "feat/head")
+
+    def test_a_legacy_row_with_no_materialised_branches_gets_no_branches_key(self):
+        # Nothing to synchronise: row_members() synthesises the implicit
+        # head FROM row["mergeTarget"] on every read for a legacy row, so
+        # the two cannot diverge until branches[] actually exists -- and
+        # this update must not be what MATERIALISES it.
+        row = {"label": "A", "featureBranch": "feat/a", "mergeTarget": "integ/old"}
+        wb._apply_row_updates(row, _row_update_args(merge_target="integ/new"))
+        self.assertNotIn("branches", row)
+
+    def test_merge_target_absent_leaves_everything_untouched(self):
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "mergeTarget": "integ/old",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/old", "status": "open"},
+            ],
+        }
+        wb._apply_row_updates(row, _row_update_args(status="Blocked"))
+        self.assertEqual(row["mergeTarget"], "integ/old")
+        self.assertEqual(row["branches"][0]["mergeTarget"], "integ/old")
+
+    def test_a_materialised_row_with_no_head_member_is_left_alone(self):
+        # An all-probe row has no head to synchronise -- must not raise and
+        # must not invent one.
+        row = {
+            "label": "S", "featureBranch": None,
+            "mergeTarget": None,
+            "branches": [
+                {"branch": "spike/x", "role": "probe",
+                 "mergeTarget": None, "status": "open"},
+            ],
+        }
+        wb._apply_row_updates(row, _row_update_args(merge_target="staging"))
+        self.assertEqual(row["mergeTarget"], "staging")
+        self.assertIsNone(row["branches"][0]["mergeTarget"])
 
 
 if __name__ == "__main__":

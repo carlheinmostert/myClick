@@ -1931,6 +1931,22 @@ def _apply_row_updates(row: dict, args) -> None:
         row["build"] = str(args.build)
     if args.merge_target is not None:
         row["mergeTarget"] = args.merge_target
+        # Keep the row-level field and the HEAD member's own mergeTarget
+        # from silently diverging once branches[] exists (Finding I6): the
+        # close gate and `branches` read row_members()'s member value, while
+        # `status` and the generated viewer read this row-level field.
+        # Before this, update-row only ever touched the row-level one, so
+        # the two told different stories forever after the first
+        # --merge-target call on a row that had already gained a
+        # branches[] key. A legacy row with no branches[] yet needs no
+        # update here: row_members() synthesises its implicit head FROM
+        # row["mergeTarget"] on every read, so the two are structurally
+        # incapable of diverging until the row actually materialises one
+        # (see row_members' own docstring).
+        for member in row.get("branches") or []:
+            if member.get("role") == "head":
+                member["mergeTarget"] = args.merge_target
+                break
     if args.handover is not None:
         row["handover"] = args.handover
     if args.worktree is not None:
