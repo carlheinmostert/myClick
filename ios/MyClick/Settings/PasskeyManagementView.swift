@@ -101,13 +101,18 @@ struct PasskeyManagementView: View {
                     Task { await addPasskey() }
                 } label: {
                     HStack {
+                        if isWorking { ProgressView().padding(.trailing, 4) }
                         Text("Add a passkey")
-                        if isWorking {
-                            Spacer()
-                            ProgressView()
-                        }
                     }
+                    .frame(maxWidth: .infinity)
                 }
+                // The screen's ONE primary action, so it gets the full-width house prominent style. NOT a
+                // bare Button: `translucentCardList()` pins the List's `.tint` to `CardSurfacePalette.panel`
+                // so the nav bar reads panel-grey, and a tint-following style renders this label in that same
+                // near-black on the near-black card plate — invisible. `StableProminentButtonStyle` ignores
+                // the tint entirely (opaque blue fill, hard-coded white label), so it stays legible on any
+                // camera backdrop. Its static fill also avoids the per-frame flicker of `.borderedProminent`.
+                .buttonStyle(StableProminentButtonStyle())
                 .disabled(isWorking)
             }
             .cardSurface()

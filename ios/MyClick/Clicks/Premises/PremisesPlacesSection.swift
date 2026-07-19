@@ -187,7 +187,12 @@ struct PlacesSubpageView: View {
                 if case .failed(let message) = model.state {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(message).font(.callout).foregroundStyle(.secondary)
+                        // Opaque blue fill + white label: a tint-following style would inherit the
+                        // `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the
+                        // environment for the nav bar and render this near-black on the near-black card
+                        // plate. Content-width — an inline recovery, not the screen's main action.
                         Button("Try again") { Task { await model.load() } }
+                            .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
                     }
                 }
                 if case .loaded = model.state {

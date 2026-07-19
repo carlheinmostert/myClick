@@ -284,7 +284,12 @@ struct ClickMembersSubscreen: View {
                 case .failed(let message):
                     VStack(alignment: .leading, spacing: 6) {
                         Text(message).font(.callout).foregroundStyle(.secondary)
+                        // Opaque blue fill + white label: a tint-following style would inherit the
+                        // `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the
+                        // environment for the nav bar and render this near-black on the near-black card
+                        // plate. Content-width — an inline recovery, not the screen's main action.
                         Button("Try again") { Task { await model.load() } }
+                            .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
                     }
                 case .loaded(let members):
                     if members.isEmpty {
@@ -373,8 +378,16 @@ struct ClickMembersSubscreen: View {
                 Button {
                     Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
                 } label: {
-                    // Label-scoped `.primary`: `.foregroundStyle` on the `Button` itself is ignored by
-                    // `.plain` on dark card plates — the text inherits `CardSurfacePalette.panel` tint.
+                    // Explicit `.primary` so the label renders white on the dark card plate under the
+                    // forced dark colorScheme.
+                    //
+                    // This is scoped to the label purely as a style choice — NOT because button-scoped
+                    // would fail. An earlier note here claimed `.foregroundStyle` on the `Button` is
+                    // "ignored by `.plain`" and that the text inherits the `CardSurfacePalette.panel`
+                    // tint; both halves are wrong. `.plain` is precisely the style that does NOT consult
+                    // `.tint` (that is `.automatic` / `.borderless`), and button-scoped `.foregroundStyle`
+                    // does reach a `.plain` label — the "Approve" button in `captureRequestRow(_:)` below
+                    // relies on exactly that and renders correctly. Either placement works here.
                     Text(member.isAdmin ? "Remove admin" : "Make admin")
                         .font(.callout)
                         .foregroundStyle(.primary)

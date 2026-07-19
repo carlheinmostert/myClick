@@ -713,8 +713,13 @@ struct ClickDetailPhotographySection: View {
                         Text("Couldn't load whether you're a photographer here. Nothing has changed — this is only what we can show you.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        // Content-width: an INLINE recovery inside one section of a multi-section screen,
+                        // not the screen's main action — a full-width capsule here would shout. The
+                        // prominent style is what makes it legible at all; see the note on the
+                        // "Cancel request" button below for the tint mechanism it sidesteps. (No `.font`
+                        // here — the style sets the label font itself, so one would be a silent no-op.)
                         Button("Try again") { Task { await model.load() } }
-                            .font(.subheadline)
+                            .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
                     }
                     .accessibilityIdentifier("photography-load-failed")
                 case .loaded:
@@ -814,15 +819,22 @@ struct ClickDetailPhotographySection: View {
             Button("Cancel request") {
                 Task { await model.cancelCaptureRequest() }
             }
-            .font(.subheadline)
-            // Restore the ACTION tint. `translucentCardList()` pins the whole List's tint to
-            // `CardSurfacePalette.panel` (white 0.16) so the NAV BAR's chrome reads as panel-grey; a plain
-            // Button in the list BODY inherits that same tint and renders near-black on a near-black card,
-            // effectively invisible. `.buttonStyle(.borderless)` + the app accent puts this back where an
-            // action belongs. (The two `Button("Try again")` error-path rows on this screen inherit the
-            // same suppressed tint — pre-existing, and left alone here.)
-            .buttonStyle(.borderless)
-            .tint(Color.accentColor)
+            // LEGIBILITY ON A CARD PLATE — the house convention. `translucentCardList()` pins the whole
+            // List's tint to `CardSurfacePalette.panel` (white 0.16) so the NAV BAR's chrome reads
+            // panel-grey. `.tint` is an environment value, so it reaches every descendant: a button in the
+            // list BODY whose style FOLLOWS the tint (`.automatic`, `.borderless`) renders near-black on a
+            // near-black card, effectively invisible.
+            //
+            // This previously used `.borderless` + `.tint(Color.accentColor)`. That is hue-correct but
+            // CONTRAST-FRAGILE — a translucent label over the live camera backdrop measured 1.63:1 on a
+            // bright scene and 1.94:1 with no camera frame, barely better than the bug it replaced.
+            // `StableProminentButtonStyle` is the settled answer instead: an OPAQUE blue fill with a
+            // hard-coded white label never consults the tint at all, so contrast is a constant 4.02:1 no
+            // matter what the camera is pointed at.
+            //
+            // `expandsToFullWidth: false` because this is an INLINE row action sitting beside the toggle it
+            // undoes — full width is reserved for a screen's main action.
+            .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
             .disabled(model.changingPhotographerRole)
             .accessibilityIdentifier("photography-cancel-request")
         }
@@ -1020,8 +1032,9 @@ private struct ClickDetailStreamingSection: View {
                     Text("Couldn't load your receive settings. The Click's own streaming is unaffected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    // Content-width inline recovery — same reasoning as the Photography retry above.
                     Button("Try again") { Task { await prefsModel.load() } }
-                        .font(.subheadline)
+                        .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
                 }
                 .accessibilityIdentifier("viewer-prefs-failed")
             case .loaded:

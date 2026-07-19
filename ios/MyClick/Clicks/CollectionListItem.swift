@@ -49,9 +49,12 @@ struct CollectionRow<Destination: View>: View {
             } label: {
                 HStack(spacing: 12) {
                     // White-on-grey on the card plate: `translucentCardList()` pins `.tint` to
-                    // `CardSurfacePalette.panel`, so `Color.accentColor` and `.borderless` buttons read as
-                    // dark grey on the dark panel. Match the title — `.primary` under the forced dark
-                    // colorScheme renders white.
+                    // `CardSurfacePalette.panel`, so any button whose style FOLLOWS that tint (`.automatic`,
+                    // `.borderless`) reads as dark grey on the dark panel. An explicit `Color.accentColor`
+                    // FILL is not affected — it still paints blue, which is why
+                    // `StableProminentButtonStyle` is the legible house action style here (and why its own
+                    // notes record a device-observed blue flicker, not a grey one). Match the title —
+                    // `.primary` under the forced dark colorScheme renders white.
                     Image(systemName: systemImage)
                         .font(.body)
                         .foregroundStyle(.primary)
@@ -139,7 +142,11 @@ struct CollectionSubscreen<Content: View>: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         // White title on the frosted card backdrop — `.translucentCardList()` pins `.toolbarColorScheme(.light)`
-        // (panel-grey chrome), which reads dark-on-dark when the camera frame hasn't arrived yet.
+        // (panel-grey chrome), which reads dark-on-dark whenever the LIVE camera frame behind the bar is
+        // dark. The no-frame case is the opposite and is not the reason for this override: with no frame,
+        // `FrostedViewfinderBackdrop` falls back to its LIGHT `noFrameSurface` grey (white 0.62), which is
+        // exactly when panel-grey chrome reads best. Since the backdrop is whatever the camera happens to
+        // be pointed at, a fixed panel-grey cannot be safe on it — so pin the title to white here.
         .toolbarColorScheme(.dark, for: .navigationBar)
         // DONE-TO-ROOT (#4): every Click sub-collection (Members, Recognised people, Places) drills in
         // through this one scaffold and so sits two+ levels deep — inherit the express "Done" that pops the
