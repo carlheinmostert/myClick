@@ -2168,7 +2168,7 @@
             }
           ],
           "stack": {
-            "count": 34,
+            "count": 36,
             "building": 0
           },
           "notes": "Four branches merged to integ 947ba909. VERIFIED: compile clean incl. test targets (167s); suite 2969 tests / 1 skipped / 2 failures, both the known baseline pair BY NAME, NO new failures; both new test files ran (ClickMembersModelTests 36 cases, StreamGridJumpPublishTimingTests 3). MIGRATION NUMBERING CLOSED 2026-07-19 - Carl: LEAVE IT. The 0083 collision was already cleared the day before by f0e48b7f renaming join-window to 0086 on feat/phone-a-to-b-testing; my question was posed on a stale premise. Renaming needs NO db action here (applies go via MCP apply_migration which mints its own timestamp; filenames and schema_migrations already diverge by design per ADR-0043). NO RENUMBER WORK. Residual to note: the wave's replay folder lacks the join-window migration entirely (it lives only on the unmerged phone-a-to-b branch) while it IS live on staging. STILL UNAPPLIED to staging: 0083_self_capture_control and 0084_cancel_capture_request - both needed before a device test of Cancel/Photography. NEVER run supabase db push against staging (mixed version space; --include-all re-runs applied DDL). NEVER re-apply the join-window migration (re-stamps admitted_at, cuts members off from Stream history, irreversible). Docs debt: #882 (11 fictional ADR-0025 citations, 2 in the PG catalog), #883 (9 stale comments), #884 (pre-existing duplicate 0065 in the replay folder).",
@@ -2265,7 +2265,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0f85dd63",
+      "tip": "9a113605",
       "deviceBuild": null
     }
   ],
