@@ -85,6 +85,12 @@ struct PersonDetailView: View {
     /// A FAILED look removal, surfaced loudly (never silently): nil = no failure pending. Distinct from
     /// `removeFailure` (the taught-seat removal) so the two destructive paths never cross wires.
     @State private var removeLookFailure: String?
+    /// A FAILED WHOLE-PERSON removal ("Remove from roster"), surfaced loudly: nil = no failure pending.
+    /// A third, separate state deliberately — `removeFailure` is the taught-seat removal and
+    /// `removeLookFailure` is the variant-set removal; all three destructive paths keep their own wire so
+    /// one failing can never be reported as another. Was a swallowed `try?` that dismissed the screen as
+    /// though the purge had worked.
+    @State private var removePersonFailure: String?
 
     // `ExpandedCell` (and its `Seat`) is a top-level value type in `ExpandedLookSheets.swift`:
     // `CompassPoseGrid` constructs it on a cell tap and hands it to this parent's `expandedCell` state,
@@ -252,21 +258,18 @@ struct PersonDetailView: View {
             .cardSurface()
 
             Section {
-                Button(role: .destructive) {
-                    // Route through the authority so the removal ALSO purges the server (migration 0056) and
-                    // refreshes the published people — not just the local store. The tombstone is recorded
-                    // inside `delete` before the server call, so a purge failure still keeps the person out
-                    // of the #473 heal. Fail-soft on the UI: dismiss regardless (the person IS gone locally
-                    // + tombstoned); the loud server-error log + tombstone-backed retry cover a purge blip.
-                    let personID = person.id
-                    Task {
-                        try? await roster.delete(personID)
-                        onChange()
-                        dismiss()
-                    }
-                } label: {
-                    Label("Remove from roster", systemImage: "trash")
-                }
+                // X45 — arm-then-confirm INLINE (no modal popup), exactly like "Remove this look" above:
+                // the first tap arms the row and states the consequence plainly, the second tap purges the
+                // person. This is the most irreversible action in the app and it used to fire on a single
+                // tap; it now shares the app-wide destructive gate, and the shared `RosterRemoval` copy, with
+                // the My Family swipe.
+                InlineConfirmButton(
+                    title: "Remove from roster",
+                    systemImage: "trash",
+                    confirmVerb: "remove",
+                    message: RosterRemoval.confirmMessage,
+                    accessibilityID: "remove-from-roster",
+                    action: { removeFromRoster() })
             }
             .cardSurface()
         }
@@ -405,6 +408,45 @@ struct PersonDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(removeLookFailure ?? "")
+        }
+        // FAIL LOUD on a failed WHOLE-PERSON purge. This was a `try?` that swallowed the throw and then
+        // dismissed regardless — telling the user the person was gone when the removal had not landed,
+        // the exact silent fallback the house rules forbid on a destructive path. We now say plainly that
+        // it didn't work, in the SAME words the My Family list uses for the same failure. OK dismisses,
+        // returning to the list — which `onChange` has already re-read, so it shows the store's truth
+        // (the person still there if the local removal failed, gone if only the server purge did).
+        .alert("Couldn't remove this person",
+               isPresented: Binding(get: { removePersonFailure != nil },
+                                    set: { if !$0 { removePersonFailure = nil } })) {
+            Button("OK", role: .cancel) { dismiss() }
+        } message: {
+            Text(removePersonFailure ?? "")
+        }
+    }
+
+    // MARK: - Remove from roster (the confirmed whole-person purge)
+
+    /// Purge this person everywhere — the CONFIRMED half of the app's most irreversible action, reached
+    /// only from the second tap on the arm-then-confirm row above.
+    ///
+    /// Routes through the authority so the removal ALSO purges the server (migration 0056) and refreshes
+    /// the published people, not just the local store. The tombstone is recorded inside `delete` before
+    /// the server call, so even a failed purge keeps the person out of the #473 heal — nothing resurrects
+    /// while the retry is pending.
+    ///
+    /// Fail LOUD, never `try?`: a removal that didn't land surfaces the alert and does NOT dismiss on its
+    /// own. `onChange()` runs on BOTH outcomes so the list behind us re-reads the store's truth rather
+    /// than an optimistic row.
+    private func removeFromRoster() {
+        let personID = person.id
+        Task {
+            let failure = await RosterRemoval.purge(personID) { try await roster.delete($0) }
+            onChange()
+            guard failure == nil else {
+                removePersonFailure = failure
+                return
+            }
+            dismiss()
         }
     }
 
