@@ -134,6 +134,12 @@
     .status-Fail { color: var(--bad); font-weight: 600; }
     .status-Blocked { color: var(--warn); font-weight: 600; }
     .status-Deferred { color: var(--muted); }
+    ul.members { margin: 4px 0 0 0; padding-left: 14px; list-style: none; }
+    ul.members li { font-size: 0.85em; opacity: 0.85; line-height: 1.5; }
+    ul.members li::before { content: "\21B3"; margin-right: 4px; opacity: 0.6; }
+    .member-role { opacity: 0.6; }
+    .member-merged, .member-abandoned, .member-probe { opacity: 0.55; }
+    .member-open .member-role { color: var(--warn); }
     .device-on-phone { color: var(--ok); font-weight: 600; }
     .device-needs-rebuild { color: var(--warn); font-weight: 600; }
     .device-not-merged { color: var(--muted); }
@@ -196,7 +202,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "3430c0b3",
+      "tip": "002efd32",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2243,7 +2249,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a8b8fd77",
+      "tip": "53723d59",
       "deviceBuild": null
     }
   ],
@@ -2415,7 +2421,29 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
 
       let rows = (w.rows || []).map(raw => {
         const r = normalizeRow(raw);
-        const fb = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
+        // A row owns a SET of branches. Everything except the head is rendered
+        // beneath it, because a spawned branch that is invisible here is a
+        // branch that gets merged by nobody. Most live rows carry no
+        // `branches[]` at all (legacy synthesised head) and must degrade to
+        // exactly the old single-line rendering.
+        const head = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
+        const spawns = (r.branches || []).filter(m => m.role !== 'head');
+        const members = spawns.length
+          ? '<ul class="members">' + spawns.map(m => {
+              // A probe is inherently a resolved, non-blocking member
+              // regardless of whatever `status` it happens to carry (it
+              // merges nowhere), so role wins over status for the state
+              // class. Suppress the redundant "probe · probe" by only
+              // appending status text when it says something status alone
+              // doesn't already say.
+              const state = m.role === 'probe' ? 'probe' : (m.status || 'open');
+              const extra = (state === 'open' || state === m.role) ? '' : ` · ${esc(state)}`;
+              return `<li class="member-${esc(state)}">`
+                + `<code>${esc(m.branch)}</code> `
+                + `<span class="member-role">${esc(m.role)}${extra}</span></li>`;
+            }).join('') + '</ul>'
+          : '';
+        const fb = head + members;
         const st = rollUpStatus(r.tests, testById);
         const mergedSha = r.mergedAtSha ? `<code>${esc(r.mergedAtSha)}</code>` : '';
         // On a standing lane, the "into integ" column shows base → mergeTarget
