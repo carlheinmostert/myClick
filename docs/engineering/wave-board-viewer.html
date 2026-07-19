@@ -2290,6 +2290,11 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
               "id": "OCD-T33",
               "text": "THE ACTUAL FIX, and it is a terminal check not a tap. In any freshly-created worktree, the FIRST build now stamps the right number. Before, a new worktree's first build shipped 1500 while the app displayed the true number - a gap of 450. [OCD19]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T34",
+              "text": "On the next TestFlight upload, the build number App Store Connect shows matches the number the app displays in Settings. This already worked via the release script - confirm it still does. [OCD19 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2401,7 +2406,7 @@ OWED: nothing merged; no test asserts the meter actually writes a row (filed #88
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "252b9b6c",
+      "tip": "96f1360d",
       "deviceBuild": null
     }
   ],
