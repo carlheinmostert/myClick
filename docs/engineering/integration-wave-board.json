@@ -2025,6 +2025,11 @@
               "id": "OCD-T22",
               "text": "Turn on airplane mode, open a Click, and let a section fail to load. The 'Try again' button under the error message is as easy to see as the message itself. Repeat on Members, Recognised people, and Places. [OCD24]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T23",
+              "text": "THE KEY ONE. Do the same 'Try again' check twice - once in a bright room, once in a dark one, with the camera seeing very different scenes. The button must look equally readable BOTH times. The old bug was that its legibility rode on whatever the camera was pointed at. [OCD24]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2110,7 +2115,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c6954d21",
+      "tip": "9bbca45e",
       "deviceBuild": null
     }
   ],
