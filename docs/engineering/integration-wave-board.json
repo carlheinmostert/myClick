@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "3430c0b3",
+      "tip": "947ba909",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1965,6 +1965,11 @@
               "id": "OCD-T10",
               "text": "Open a video shot before this build (an older clip already in the pocket). It still opens normally and shows its boxes as it did before. Nothing crashes and nothing is blank. [OCD1]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T11",
+              "text": "Open the Stream and expand the timeline spine. Tap a spot on the track. The feed jumps there AND the thumb moves to where you tapped - before this fix the feed jumped but the thumb stayed put. [OCD14]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2050,7 +2055,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "92215d10",
+      "tip": "bf4432bc",
       "deviceBuild": null
     }
   ],
