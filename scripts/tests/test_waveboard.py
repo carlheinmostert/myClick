@@ -493,5 +493,255 @@ class DriftVerdictTest(unittest.TestCase):
         self.assertEqual(v["label"], "U")
 
 
+class PickParentTest(unittest.TestCase):
+    """The discriminator: does the child share commits with a candidate BEYOND
+    their common integration point? An ancestor test alone claims almost every
+    row, because every branch cut off integ has dozens of ancestors."""
+
+    def test_a_branch_sharing_only_integ_has_no_parent(self):
+        # The chore/help-review-* case: cut off integ, related to nothing.
+        parent = wb.pick_parent(
+            "chore/help",
+            ["feat/head"],
+            merge_base=lambda a, b: "INTEG_SHA",
+            integ_base="INTEG_SHA",
+            commit_time=lambda sha: 100,
+        )
+        self.assertIsNone(parent)
+
+    def test_a_true_descendant_finds_its_parent(self):
+        parent = wb.pick_parent(
+            "feat/child",
+            ["feat/head"],
+            merge_base=lambda a, b: "HEAD_SHA",
+            integ_base="INTEG_SHA",
+            commit_time=lambda sha: 100,
+        )
+        self.assertEqual(parent, "feat/head")
+
+    def test_the_closest_parent_wins_when_several_qualify(self):
+        # feat/outer is an ancestor of feat/inner, which is an ancestor of the
+        # child. The child belongs to feat/inner — the NEWEST merge-base.
+        bases = {"feat/outer": "OLD_SHA", "feat/inner": "NEW_SHA"}
+        times = {"OLD_SHA": 100, "NEW_SHA": 200}
+        parent = wb.pick_parent(
+            "feat/child",
+            ["feat/outer", "feat/inner"],
+            merge_base=lambda cand, child: bases[cand],
+            integ_base="INTEG_SHA",
+            commit_time=lambda sha: times[sha],
+        )
+        self.assertEqual(parent, "feat/inner")
+
+    def test_an_unresolvable_candidate_is_skipped_not_claimed(self):
+        parent = wb.pick_parent(
+            "feat/child",
+            ["feat/gone", "feat/head"],
+            merge_base=lambda cand, child: (
+                None if cand == "feat/gone" else "HEAD_SHA"
+            ),
+            integ_base="INTEG_SHA",
+            commit_time=lambda sha: 100,
+        )
+        self.assertEqual(parent, "feat/head")
+
+    def test_no_candidates_means_no_parent(self):
+        self.assertIsNone(
+            wb.pick_parent(
+                "feat/child", [],
+                merge_base=lambda a, b: "X",
+                integ_base="INTEG_SHA",
+                commit_time=lambda sha: 1,
+            )
+        )
+
+    def test_a_branch_is_never_its_own_parent(self):
+        parent = wb.pick_parent(
+            "feat/head",
+            ["feat/head"],
+            merge_base=lambda a, b: "HEAD_SHA",
+            integ_base="INTEG_SHA",
+            commit_time=lambda sha: 100,
+        )
+        self.assertIsNone(parent)
+
+
+class TrueAncestorsTest(unittest.TestCase):
+    """pick_parent's own discriminator (shares history beyond integ) is not
+    enough on its own: a branch that never touched `child` at all can still
+    tie on the exact same merge-base VALUE as the real parent, if that value
+    is the real parent's own tip and the other branch was independently
+    spawned off that same tip. true_ancestors is what tells the two apart —
+    found by running the real board through reconcile, not invented up front
+    (feat/lt-live-photo-timer ties feat/live-photo-output against three
+    unrelated cousins spawned off the same commit)."""
+
+    def test_a_genuine_ancestor_survives(self):
+        survivors = wb.true_ancestors(
+            "feat/child", ["feat/head"],
+            merge_base=lambda cand, child: "HEAD_SHA",
+            self_sha=lambda b: "HEAD_SHA",
+        )
+        self.assertEqual(survivors, ["feat/head"])
+
+    def test_a_cousin_sharing_the_real_parents_own_tip_is_excluded(self):
+        # feat/head is genuinely upstream of the child — its OWN tip is the
+        # merge-base. feat/cousin was independently spawned off feat/head's
+        # tip (not off the child, and the child is not spawned off it
+        # either), so feat/cousin's merge-base with the child is ALSO
+        # feat/head's tip — identical value — even though feat/cousin's own
+        # resolved commit is something else entirely (its own extra work).
+        # Only feat/head is a true ancestor of the child.
+        bases = {"feat/head": "HEAD_SHA", "feat/cousin": "HEAD_SHA"}
+        selves = {"feat/head": "HEAD_SHA", "feat/cousin": "COUSIN_SHA"}
+        survivors = wb.true_ancestors(
+            "feat/child", ["feat/cousin", "feat/head"],  # cousin listed FIRST
+            merge_base=lambda cand, child: bases[cand],
+            self_sha=lambda b: selves[b],
+        )
+        self.assertEqual(survivors, ["feat/head"])
+
+    def test_an_unresolvable_merge_base_is_excluded(self):
+        survivors = wb.true_ancestors(
+            "feat/child", ["feat/gone"],
+            merge_base=lambda cand, child: None,
+            self_sha=lambda b: "GONE_SHA",
+        )
+        self.assertEqual(survivors, [])
+
+    def test_no_candidates_means_no_survivors(self):
+        survivors = wb.true_ancestors(
+            "feat/child", [],
+            merge_base=lambda cand, child: "X",
+            self_sha=lambda b: "X",
+        )
+        self.assertEqual(survivors, [])
+
+    def test_combined_with_pick_parent_the_tie_resolves_regardless_of_list_order(self):
+        # The full real-board bug shape: THREE cousins plus the real parent
+        # all tie on merge-base value and commit time. pick_parent alone,
+        # handed the unfiltered list, resolves ties by whichever candidate
+        # comes first — fragile, board-order-dependent (the exact class of
+        # bug Task 7 found in drift_verdict). Pre-filtering through
+        # true_ancestors removes the cousins outright, so pick_parent never
+        # has a tie left to (mis)resolve — the cousins are listed BEFORE the
+        # real parent here specifically to prove order no longer matters.
+        bases = {
+            "feat/cousin_z": "HEAD_SHA",
+            "feat/cousin_a": "HEAD_SHA",
+            "feat/head": "HEAD_SHA",
+        }
+        selves = {
+            "feat/cousin_z": "Z_SHA",
+            "feat/cousin_a": "A_SHA",
+            "feat/head": "HEAD_SHA",
+        }
+        times = {"HEAD_SHA": 100}
+        candidates = ["feat/cousin_z", "feat/cousin_a", "feat/head"]
+
+        survivors = wb.true_ancestors(
+            "feat/child", candidates,
+            merge_base=lambda cand, child: bases[cand],
+            self_sha=lambda b: selves[b],
+        )
+        parent = wb.pick_parent(
+            "feat/child", survivors,
+            merge_base=lambda cand, child: bases[cand],
+            integ_base="INTEG_SHA",
+            commit_time=lambda sha: times[sha],
+        )
+        self.assertEqual(parent, "feat/head")
+
+    def test_a_true_ancestor_must_not_be_excluded_for_also_matching_integ_base(self):
+        # A second, distinct real-board bug (feat/ortu-stream-baseline-attempt):
+        # the closest true parent (Q) is ALSO the most recently merged row
+        # into integ at the moment the child was cut, so
+        # merge_base(integ, child) lands on exactly Q's own tip too --
+        # indistinguishable, in the commit graph, from "shares nothing with Q
+        # beyond integ". pick_parent's own filter treats that coincidence as
+        # a reason to exclude Q, handing the row to a more distant,
+        # genuinely-wrong ancestor (K) instead. Once true_ancestors has
+        # already proven Q is a real ancestor, matching integ_base is not a
+        # reason to throw it out -- being the newest merged row is exactly
+        # why it SHOULD win. This is why cmd_reconcile calls pick_parent with
+        # integ_base=None: true_ancestors already did the (stronger)
+        # discrimination job pick_parent's own integ_base proxy exists for.
+        bases = {"feat/k": "K_SHA", "feat/q": "Q_SHA"}
+        selves = {"feat/k": "K_SHA", "feat/q": "Q_SHA"}
+        times = {"K_SHA": 100, "Q_SHA": 200}
+        survivors = wb.true_ancestors(
+            "feat/child", ["feat/k", "feat/q"],
+            merge_base=lambda cand, child: bases[cand],
+            self_sha=lambda b: selves[b],
+        )
+        self.assertEqual(set(survivors), {"feat/k", "feat/q"})  # both genuine
+
+        # Passing the real integ_base (Q's tip, since Q merged in last)
+        # reproduces the bug: Q gets wrongly excluded, K wins by default.
+        buggy = wb.pick_parent(
+            "feat/child", survivors,
+            merge_base=lambda cand, child: bases[cand],
+            integ_base="Q_SHA",
+            commit_time=lambda sha: times[sha],
+        )
+        self.assertEqual(buggy, "feat/k")
+
+        # cmd_reconcile's actual call shape (integ_base=None) lets the
+        # newest genuine ancestor win, as it should.
+        fixed = wb.pick_parent(
+            "feat/child", survivors,
+            merge_base=lambda cand, child: bases[cand],
+            integ_base=None,
+            commit_time=lambda sha: times[sha],
+        )
+        self.assertEqual(fixed, "feat/q")
+
+
+class OwnedBranchesTest(unittest.TestCase):
+    """reconcile must never treat a branch it already owns as an unowned
+    child looking for a parent."""
+
+    def test_row_members_are_owned(self):
+        board = _board([{"label": "A", "featureBranch": "feat/a"}])
+        self.assertIn("feat/a", wb.owned_branches(board))
+
+    def test_a_spawned_members_branch_is_owned_too(self):
+        row = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+            ],
+        }
+        owned = wb.owned_branches(_board([row]))
+        self.assertIn("feat/head", owned)
+        self.assertIn("feat/child", owned)
+
+    def test_the_waves_own_integration_branch_is_owned_even_with_no_rows(self):
+        # A fresh standing lane with zero rows still owns its trunk — nothing
+        # depends on a row existing first.
+        board = {
+            "waves": [{"id": "w", "integrationBranch": "integ/wave", "rows": []}]
+        }
+        self.assertIn("integ/wave", wb.owned_branches(board))
+
+    def test_the_integration_branch_is_owned_even_though_merged_rows_are_true_ancestors_of_it(self):
+        # The exact real-board shape: most merged rows really ARE
+        # git-ancestors of the integration branch's own tip (that is what
+        # "merged in" means), so true_ancestors alone cannot keep the trunk
+        # out of the scan — it must be excluded up front, unconditionally.
+        board = _board([
+            {"label": "A", "featureBranch": "feat/a"},
+            {"label": "B", "featureBranch": "feat/b"},
+        ])
+        owned = wb.owned_branches(board)
+        self.assertIn("integ/wave", owned)
+        self.assertIn("feat/a", owned)
+        self.assertIn("feat/b", owned)
+
+
 if __name__ == "__main__":
     unittest.main()

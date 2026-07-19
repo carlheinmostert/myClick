@@ -643,6 +643,124 @@ def drift_verdict(board: dict, branch: str, *, descends_from) -> dict:
     return {"drift": True, "parent": best_parent, "label": best_label}
 
 
+# --- Branch reconciliation ---------------------------------------------------
+#
+# `reconcile` maps an UNOWNED local branch to the row it was spawned from —
+# the batch counterpart to drift_verdict's one-branch-at-a-time alarm.
+# `pick_parent` is the per-wave discriminator: a plain ancestor test alone
+# claims almost every row, because every branch cut off an integration branch
+# has dozens of ancestors. `true_ancestors` and `owned_branches` close two
+# more gaps found only by running the real board through this — see their
+# docstrings.
+
+
+def pick_parent(
+    child: str,
+    candidates: list[str],
+    *,
+    merge_base,
+    integ_base: str | None,
+    commit_time,
+) -> str | None:
+    """The closest true parent of `child` among `candidates`, or None.
+
+    `merge_base(candidate, child)` returns a sha or None; `integ_base` is
+    merge_base(integrationBranch, child); `commit_time(sha)` returns an int.
+    All injected so the decision is testable without a repo.
+
+    A plain ancestor test is useless here: every branch cut off an integration
+    branch has dozens of ancestors, so it would claim almost every row as a
+    parent. The discriminator is whether the child shares commits with the
+    candidate BEYOND their common integration point. When the two merge-bases
+    are equal, the child and the candidate merely share integ and are unrelated.
+    Where several candidates survive, the NEWEST merge-base is the closest
+    parent, not the most distant ancestor.
+    """
+    best = None
+    best_time = None
+    for candidate in candidates:
+        if candidate == child:
+            continue
+        base = merge_base(candidate, child)
+        if base is None or base == integ_base:
+            continue
+        when = commit_time(base)
+        if when is None:
+            continue
+        if best_time is None or when > best_time:
+            best, best_time = candidate, when
+    return best
+
+
+def true_ancestors(
+    child: str,
+    candidates: list[str],
+    *,
+    merge_base,
+    self_sha,
+) -> list[str]:
+    """Narrow `candidates` to those that are GENUINE ancestors of `child`.
+
+    Sharing a merge-base with `child` beyond the integration point — pick_parent's
+    own discriminator — is necessary but not sufficient. In a stacked wave,
+    several candidates can share the IDENTICAL merge-base value with `child`
+    when that shared point is itself one candidate's own tip and the others
+    are independent branches spawned off that SAME tip: cousins of `child`,
+    not parents of it. Left to pick_parent alone, the newest-merge-base tie
+    among cousins-plus-the-real-parent would resolve by whichever happens
+    first in the candidate list — the exact board-order fragility Task 7
+    found in drift_verdict, just one level further in.
+
+    Confirmed on the real board: feat/lt-live-photo-timer ties
+    feat/live-photo-output (row U, a genuine ancestor) against
+    feat/show-anyway-video-loupe / feat/lt-embedded-video-loupe /
+    feat/lt-show-anyway-scrub (rows Z / AD / AC — all independently spawned
+    off row U's own tip, none of them themselves ancestors of the child) —
+    all four report the IDENTICAL merge-base value and commit time against
+    feat/lt-live-photo-timer. Only row U's branch is a true ancestor: its own
+    resolved commit IS that shared merge-base value. The cousins' own resolved
+    commits are each something later (their own extra commits), so they fail
+    this check and never reach pick_parent's tie-break at all.
+
+    `self_sha(branch)` returns the branch's own resolved commit (or None) —
+    typically `merge_base(branch, branch)`, since a ref's merge-base with
+    itself is exactly its own resolved commit.
+    """
+    survivors = []
+    for candidate in candidates:
+        base = merge_base(candidate, child)
+        if base is not None and base == self_sha(candidate):
+            survivors.append(candidate)
+    return survivors
+
+
+def owned_branches(board: dict) -> set[str]:
+    """Every branch name `reconcile` must never treat as an unowned child.
+
+    Covers every row's members (head plus any already-recorded spawns/probes)
+    PLUS every wave/lane's own integration branch. The integration branch
+    matters just as much as the members and for a related reason: in a
+    stacked wave, most already-merged rows are true git-ancestors of the
+    integration branch's own tip — that is what "merged in" means — so
+    true_ancestors cannot filter this case out the way it filters cousins.
+    Left unexcluded, the integration branch would be scanned as an unowned
+    "child" and confidently proposed as a spawn of whichever row merged into
+    it most recently. Confirmed on the real board: 31 of ~39 rows in
+    light-table-wave-july are true ancestors of
+    integ/light-table-wave-july's own tip.
+    """
+    owned: set[str] = set()
+    for wave in all_waves(board):
+        integ = wave.get("integrationBranch")
+        if integ:
+            owned.add(integ)
+        for row in wave.get("rows", []) or []:
+            for member in row_members(row, wave):
+                if member.get("branch"):
+                    owned.add(member["branch"])
+    return owned
+
+
 def next_label_for_wave(wave: dict) -> str:
     """Next unused uppercase letter among a wave/lane's row labels."""
     used = {
@@ -869,6 +987,170 @@ def cmd_prune(args) -> int:
         root,
         mutate,
         "docs(wave-board): prune merged/dead worklines",
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
+def _merge_base(a: str, b: str, root: Path) -> str | None:
+    out = git(["merge-base", a, b], cwd=root, check=False).strip()
+    return out or None
+
+
+def _commit_time(sha: str, root: Path) -> int | None:
+    out = git(["show", "-s", "--format=%ct", sha], cwd=root, check=False).strip()
+    return int(out) if out.isdigit() else None
+
+
+def cmd_reconcile(args) -> int:
+    """Map every unowned local branch to its parent row. Read-only unless --adopt.
+
+    Even with --adopt this writes the board exactly ONCE (see `mutate` below),
+    never a write per branch — concurrent update-row clobbers silently and
+    exits 0, so a loop of individual writes would lose proposals under any
+    concurrent board activity.
+    """
+    root = repo_root()
+    board = read_board(root)
+
+    owned = owned_branches(board)
+    candidates: list[tuple[str, dict, dict]] = []  # (branch, row, wave)
+    for wave in all_waves(board):
+        for row in wave.get("rows", []) or []:
+            for member in row_members(row, wave):
+                if member.get("branch"):
+                    candidates.append((member["branch"], row, wave))
+
+    local = [
+        b.strip()
+        for b in git(
+            ["branch", "--format=%(refname:short)"], cwd=root
+        ).splitlines()
+        if b.strip() and b.strip() not in PROTECTED_BRANCHES
+    ]
+
+    # Memoized git plumbing. merge_base/commit_time are deterministic over a
+    # fixed commit graph mid-run, so caching changes no decision this command
+    # makes — only how many times git is asked to make it. This is not just a
+    # nicety: every (candidate, child) pair true_ancestors asks about is asked
+    # again below by pick_parent, and again by the outer loop to recover the
+    # winning base; `self_sha` re-resolves each of the ~40 board-row branches'
+    # own tips on every single child. The real repo carries several hundred
+    # local branches with no board row at all (agent-worktree scratch, old
+    # spikes), so without caching this does not finish in practical time.
+    _mb_cache: dict[tuple[str, str], str | None] = {}
+    _ct_cache: dict[str, int | None] = {}
+
+    def merge_base(a: str, b: str) -> str | None:
+        key = (a, b)
+        if key not in _mb_cache:
+            _mb_cache[key] = _merge_base(a, b, root)
+        return _mb_cache[key]
+
+    def commit_time(sha: str) -> int | None:
+        if sha not in _ct_cache:
+            _ct_cache[sha] = _commit_time(sha, root)
+        return _ct_cache[sha]
+
+    proposals = []
+    for child in local:
+        if child in owned:
+            continue
+        # Compare each wave's candidates against THAT wave's integration base
+        # -- would matter the moment two waves have different integration
+        # branches, so this stays scoped per-wave even though the live board
+        # currently has just the one wave with any rows.
+        best_parent = None
+        best_when = None
+        for wave in all_waves(board):
+            integ = wave.get("integrationBranch")
+            if not integ:
+                continue
+            all_candidates = [
+                m["branch"]
+                for row in (wave.get("rows") or [])
+                for m in row_members(row, wave)
+                if m.get("branch")
+            ]
+            if not all_candidates:
+                continue  # nothing to compare
+
+            # true_ancestors does ALL the discrimination: a candidate survives
+            # only when it is a PROVEN ancestor of `child` (its own resolved
+            # commit IS the merge-base), which is strictly stronger than
+            # pick_parent's own "differs from integ_base" proxy for the same
+            # idea. pick_parent is therefore called with integ_base=None here
+            # -- deliberately NOT the real merge_base(integ, child) -- so it
+            # only does its other job, picking the newest among survivors.
+            #
+            # This is not a redundant belt-and-suspenders choice: passing the
+            # real integ_base actively breaks real cases. Confirmed on the
+            # live board (feat/ortu-stream-baseline-attempt): its true,
+            # newest parent is row Q, but Q was also the LAST row merged into
+            # integ before this child was cut, so merge_base(integ, child)
+            # lands on exactly Q's own tip too -- indistinguishable, in the
+            # commit graph, from "shares nothing with Q beyond integ".
+            # pick_parent's own filter would exclude Q for that coincidence
+            # and hand the row to a more distant, genuinely-wrong ancestor
+            # (row K) instead. Once true_ancestors has already proven Q is a
+            # real ancestor, there is no case where also matching integ_base
+            # is a reason to throw it out -- if anything, being the most
+            # recently merged row is exactly why it should win.
+            wave_candidates = true_ancestors(
+                child, all_candidates,
+                merge_base=merge_base,
+                self_sha=lambda b: merge_base(b, b),
+            )
+            parent = pick_parent(
+                child,
+                wave_candidates,
+                merge_base=merge_base,
+                integ_base=None,
+                commit_time=commit_time,
+            )
+            if parent is None:
+                continue
+            base = merge_base(parent, child)
+            when = commit_time(base) if base else None
+            if best_when is None or (when or 0) > best_when:
+                best_parent, best_when = parent, (when or 0)
+
+        if best_parent is None:
+            continue
+        row, wave = next((r, w) for b, r, w in candidates if b == best_parent)
+        target = wave.get("integrationBranch")
+        merged = is_ancestor(child, f"origin/{target}", root=root) if target else None
+        proposals.append(
+            {
+                "branch": child,
+                "parent": best_parent,
+                "label": row.get("label"),
+                "state": "merged" if merged is True else "open",
+                "role": "spawn",
+            }
+        )
+
+    print(json.dumps({"proposals": proposals}, indent=2, ensure_ascii=False))
+
+    if not args.adopt:
+        return 0
+
+    # Adopt as ONE mutation. A write per branch would race: concurrent
+    # update-row clobbers silently and exits 0.
+    def mutate(b: dict) -> dict:
+        for p in proposals:
+            wave, row = find_row(b, label=p["label"])
+            if row is None:
+                continue
+            add_member(row, wave, branch=p["branch"], role=p["role"])
+            if p["state"] == "merged":
+                set_member(row, wave, branch=p["branch"], status="merged")
+        touch_meta(b)
+        return b
+
+    apply_write(
+        root, mutate,
+        f"docs(wave-board): adopt {len(proposals)} spawned branches",
         dry_run=args.dry_run,
     )
     return 0
@@ -1770,6 +2052,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("prune", help="drop merged/dead standing-lane rows")
     sp.set_defaults(func=cmd_prune)
+
+    sp = sub.add_parser("reconcile", help="map unowned branches to their parent row")
+    sp.add_argument(
+        "--adopt",
+        action="store_true",
+        help="apply the proposals (one board write). Without it, prints only.",
+    )
+    sp.set_defaults(func=cmd_reconcile)
 
     sp = sub.add_parser("sweep", help="classify every worktree for cleanup (read-only)")
     sp.add_argument(
