@@ -113,6 +113,16 @@ struct PillNode: Identifiable {
     var l2Chrome: PillL2Chrome = .captionStatus
     var badge: (() -> Int)? = nil
     var requiresConfirm: Bool = false
+    /// AK9 — the ARMED CONSEQUENCE HINT for a `requiresConfirm` action: plain-English copy naming what the
+    /// confirming tap will actually DO, floated in a capsule beside the open menu while the tile is armed
+    /// (see `PillArmedCueCapsule` + `FloatingToolPill.chromeArmedCueLayer`). This is the capability
+    /// `PillTool.confirmCue` carries for the tool-card `ActionTile`; the pill-chrome migration dropped it, so
+    /// actions that CRYPTO-SHRED (Retract) or destroy pixels (Apply brush, Shred all) were gated by nothing
+    /// but a three-second "Tap again" — a confirmation wildly out of proportion to the consequence.
+    ///
+    /// A CLOSURE, not a String, so live session truth (a count, a name) can be woven in at arm time — the
+    /// same pattern as `isOn` / `isEnabled` / `badge`. nil for every toggle, branch, and reversible action.
+    var confirmCueText: (() -> String)? = nil
     var visibility: PillVisibility? = nil
     var placement: PillPlacement? = nil
     var children: [PillNode] = []
@@ -127,7 +137,21 @@ struct PillNode: Identifiable {
     /// active filter). Rendered by `PillL2Row` when the branch is open and un-drilled; nil = no such control.
     var l2ClearAction: (() -> Void)? = nil
 
+    /// The live CONSEQUENCE HINT to show while this action is ARMED, or nil when it has none. Mirrors
+    /// `PillTool.confirmCue`: a DISABLED action never vends one, because it cannot arm either
+    /// (`ActionGate.tap` returns `.ignore` for it), so a hint would describe something that cannot happen.
+    /// Blank copy reads as NO hint rather than rendering an empty capsule.
+    var confirmCue: String? {
+        guard isEnabled() else { return nil }
+        guard let text = confirmCueText?() else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// L2 status line for captionStatus chrome. Empty for contrastOnly (cloud uses fill, not text).
+    /// An ARMED action reads "Tap again" here — the INSTRUCTION. The CONSEQUENCE is deliberately NOT here:
+    /// this line is `lineLimit(1)` inside a grid cell, so a sentence would truncate. It rides in the
+    /// floating `confirmCue` capsule instead.
     func statusLine(armed: Bool = false) -> String {
         if let statusExample { return statusExample }
         switch statusKind {

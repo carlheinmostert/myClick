@@ -526,6 +526,12 @@ struct FloatingToolPill: View {
             chromeL2HangLayer
                 .zIndex(1)
 
+            // AK9 — the armed action's consequence cue, hung on the L2 panel's outer edge. Declared AFTER the
+            // panel and at a higher zIndex so it paints above it; it is outside the panel's glass clip, which
+            // is the whole point (see `chromeArmedCueLayer`).
+            chromeArmedCueLayer
+                .zIndex(2)
+
             if let hint = barTransient, !isCollapsed {
                 Text(hint.text)
                     .font(.system(size: 12, weight: .medium))
@@ -719,6 +725,73 @@ struct FloatingToolPill: View {
         .floatingToolbarSwallowsTouches()
     }
 
+    /// Which way the open L2/L3 panel hangs off L1 (X26 froze the choice for the life of one open).
+    private var l2ExpandsNorth: Bool { l2ExpandSession?.direction == .north }
+
+    /// The open L2/L3 panel's HEIGHT — the measured value once it has laid out, the pure estimate until then.
+    /// Shared by the panel itself and by the armed-cue layer that floats beside it, so the two can never
+    /// disagree about where the panel's edges are. Zero when no branch is open.
+    private var l2HangHeight: CGFloat {
+        guard let l2 = chromeL2 else { return 0 }
+        if measuredL2PanelHeight > 0 { return measuredL2PanelHeight }
+        return PillFloat.estimateL2PanelHeight(
+            nodeCount: l2.nodes.count,
+            chrome: openBranchL2Chrome,
+            canGoBack: l2.canGoBack,
+            hasClear: openBranchClearAction != nil,
+            capsuleWidth: l1CapsuleWidth
+        )
+    }
+
+    /// Host-space Y of the open L2/L3 panel's TOP edge: south butts the panel top under L1's bottom, north
+    /// butts the panel bottom above L1's top so L1 never moves.
+    private var l2HangY: CGFloat {
+        l2ExpandsNorth ? barTopLeading.y - l2HangHeight : barTopLeading.y + chromeL1Height
+    }
+
+    /// Vertical band the armed-cue capsule is aligned inside, so it can be pinned to the panel's OUTER edge
+    /// without knowing how tall the wrapped copy turned out. Generous — a longer cue simply overhangs the
+    /// band rather than being cut off (nothing clips here).
+    private let armedCueBand: CGFloat = 140
+    /// Breathing room between the L2 panel's outer edge and the armed-cue capsule.
+    private let armedCueGap: CGFloat = 8
+
+    /// AK9 — THE ARMED CONSEQUENCE CUE. While a `requiresConfirm` L2 action is armed, its `confirmCue` floats
+    /// here: the plain-English sentence naming what the confirming tap actually does (Retract crypto-shreds
+    /// the wrapped key; Apply brush paints a person out; Shred all destroys every undecided shot). Before this
+    /// existed, the entire confirmation for a crypto-shred was a 3-second "Tap again" on the tile.
+    ///
+    /// A SIBLING LAYER, never an overlay inside the L2 panel. The shared glass chrome ends in
+    /// `.clipShape(shape)` (see `FloatingToolsGlassModifier`), so a capsule hung inside the panel would be
+    /// SILENTLY CUT OFF for any tile in the panel's first row — and Retract and Apply brush both land in row
+    /// one. A consequence warning that quietly truncates is worse than none, so it hangs outside the clip.
+    ///
+    /// It sits on the panel's OUTER edge — the side away from L1 — so it never covers the armed tile or the
+    /// countdown ring the user is watching. Declared after the panel in `chromeBarBody`'s ZStack, so it paints
+    /// above it. Inert to touch: the confirming tap belongs to the tile, and a capsule that swallowed it would
+    /// strand the user mid-gate.
+    @ViewBuilder
+    private var chromeArmedCueLayer: some View {
+        if let armedActionID, openBranchID != nil, !isCollapsed,
+           let armed = chromeL2?.nodes.first(where: { $0.id == armedActionID }),
+           let cue = armed.confirmCue {
+            let expandNorth = l2ExpandsNorth
+            PillArmedCueCapsule(text: cue)
+                .frame(width: l1CapsuleWidth,
+                       height: armedCueBand,
+                       alignment: expandNorth ? .bottom : .top)
+                .offset(
+                    x: barTopLeading.x,
+                    y: expandNorth
+                        ? l2HangY - armedCueBand - armedCueGap
+                        : l2HangY + l2HangHeight + armedCueGap
+                )
+                .allowsHitTesting(false)
+                .transition(.opacity)
+                .accessibilityIdentifier("toolbar.chrome.armedCue")
+        }
+    }
+
     /// L2/L3 branch panel as a FIRST-CLASS SIBLING LAYER in `chromeBarBody`'s ZStack — NOT an `.overlay`
     /// on the L1 container. The L1 container is `.offset` out of its own box and carries an L1-only
     /// `.floatingToolbarSwallowsTouches()` contentShape, so an overlay hung off it paints where SwiftUI
@@ -732,21 +805,10 @@ struct FloatingToolPill: View {
     @ViewBuilder
     private var chromeL2HangLayer: some View {
         if let l2 = chromeL2, openBranchID != nil, !isCollapsed {
-            let expandNorth = l2ExpandSession?.direction == .north
-            let hangHeight = measuredL2PanelHeight > 0
-                ? measuredL2PanelHeight
-                : PillFloat.estimateL2PanelHeight(
-                    nodeCount: l2.nodes.count,
-                    chrome: openBranchL2Chrome,
-                    canGoBack: l2.canGoBack,
-                    hasClear: openBranchClearAction != nil,
-                    capsuleWidth: l1CapsuleWidth
-                )
+            let expandNorth = l2ExpandsNorth
             // Host-space top-leading corner of the hang: L1's leading edge; south butts the panel top
             // under L1's bottom, north butts the panel bottom above L1's top so L1 never moves.
-            let hangY = expandNorth
-                ? barTopLeading.y - hangHeight
-                : barTopLeading.y + chromeL1Height
+            let hangY = l2HangY
             // X43 — square the edge that BUTTS L1 so the L1 row + this panel read as ONE rounded container
             // (a single clean four-corner outline), not two pills pinched together. South hang butts the
             // panel's TOP against L1 → square its top; north hang butts the panel's BOTTOM → square its bottom.
