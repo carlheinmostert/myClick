@@ -2040,6 +2040,11 @@
               "id": "OCD-T25",
               "text": "On a Click, the 'Cancel request' button under the photographer switch is clearly visible AND hugs its own label - it must not stretch the full width of the card like a main action. [OCD24]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T26",
+              "text": "Open a notification about an approval outcome. Its 'Refresh' button IS full width, because that screen is only a message plus that one control. Confirm that reads right rather than heavy. [OCD24]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2125,7 +2130,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "79041da0",
+      "tip": "d662c81c",
       "deviceBuild": null
     }
   ],
