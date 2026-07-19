@@ -81,10 +81,12 @@ struct ClicksListView: View {
 
     var body: some View {
         List {
-            // CO-GUARDIAN REQUESTS (#339) — the canonical guardian's accept inbox. Renders only when a
-            // second guardian has asked to co-guardian one of your children (zero requests adds no
-            // noise). Accepting shares the one existing record rather than letting a duplicate be made.
-            GuardianshipRequestsSection(onChanged: { Task { await reload() } })
+            // NOTE: the co-guardian accept inbox (#339, `GuardianshipRequestsSection`) used to mount HERE.
+            // It moved to the top of My Family (`RosterListView`) — this screen was replaced in production
+            // by `MyClicksHubView`, so the inbox was reachable only from the DEBUG browse rig and the
+            // accept half of the two-sided co-guardian consent flow had no route in the shipping app.
+            // Do not re-add it here: the inbox has exactly one mount, asserted by
+            // `CoGuardianInboxPlacementTests`.
 
             // ADD A CLICK — pinned to the TOP, the same height as a Click row (item 7). A plain row
             // label (the + glyph + "Add a Click"), NOT an oversized dashed card. It pushes the create flow.

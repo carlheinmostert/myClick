@@ -115,6 +115,28 @@ struct RosterListView: View {
 
     var body: some View {
         List {
+            // CO-GUARDIAN REQUESTS (#339) — the canonical guardian's accept inbox, inline at the TOP of
+            // My Family (the inline-queue doctrine in `PendingQueuesSection`: an approval queue renders
+            // above the list holding the records it decides about, and the count badges the call-site row
+            // — here the hub's My Family row, via `ActionableCountsModel.coGuardianRequests`). The records
+            // are the caller's own children, which is exactly what this list is. Renders only when a
+            // second guardian has actually asked (zero requests adds no noise). Accepting shares the one
+            // existing record rather than letting a duplicate be made.
+            //
+            // This is the ONLY mount. It previously hung off `ClicksListView` — the standalone
+            // manage-Clicks screen `MyClicksHubView` retired — so a request could be SENT with no way to
+            // accept it, breaking the two-sided consent flow end to end. `CoGuardianInboxPlacementTests`
+            // fails if it is ever orphaned again.
+            //
+            // `childName` resolves the child from THIS view's own people list: the caller guards them, so
+            // the row can name who the request is about instead of showing a bare id stub. Fail-closed to
+            // the stub inside the section when a person isn't placeable. `onChanged` runs the same
+            // `reload()` an enrolment does, which also fires `onChange()` — that is what refreshes the
+            // hub's owed counts (and so the family-row badge) after an accept or decline.
+            GuardianshipRequestsSection(
+                childName: { personID in people.first { $0.id == personID }?.name },
+                onChanged: { reload() })
+
             Section {
                 if people.isEmpty {
                     Text("No one enrolled yet").foregroundStyle(.secondary)
