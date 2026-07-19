@@ -51,10 +51,17 @@ interchangeable:
 
 | Disposition | What to run |
 | --- | --- |
-| it is finished and should land | he merges it — this skill never merges |
+| it is finished and should land | he merges it (this skill never merges), then record it: `branch-set --spawn <branch> --status merged` |
 | it is abandoned | `branch-set --spawn <branch> --status abandoned` |
 | it was only ever a spike | `branch-set --spawn <branch> --role probe` |
 | it is still live work | leave the row open; do not close the session |
+
+**Always record `--status merged` once a branch is confirmed merged, even if
+`close-check` already shows it clear.** GitHub commonly deletes the branch on
+merge, and once a branch is gone from both origin and this machine, git can
+never again prove it was merged — `--status merged` is the only thing that
+lets a later `close-check`/`prune` still see it as resolved instead of
+blocking forever (see step 3).
 
 Retire nothing while anything is blocked. The row is the only record that
 these branches belong to this workline, so pruning it strands them.
@@ -70,11 +77,18 @@ removed), prune it:
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) prune
 ```
 
-`prune` drops standing-lane rows whose branch is merged into its `mergeTarget`
-(or gone from origin) or whose `worktree` path is gone. If the branch is merged,
-this removes the row cleanly. By this point every member has already been
-merged or dispositioned in step 2, so there is no "not yet merged, mark it
-some other way" case left to handle here — that's exactly what the gate is for.
+`prune` drops a standing-lane row once every member reads as merged, abandoned,
+or a probe, or (with no unresolved member left) once its `worktree` path is
+gone. "Merged" here is proven one of two ways: **live**, git can still see the
+branch and its ancestry into `mergeTarget`; or **recorded**, the branch is
+gone from both origin and this machine (the normal outcome of merge-then-
+delete) AND its member carries `--status merged` from step 2. A branch that is
+simply gone, with no such record, is **not** treated as merged — it reads
+"unknown" and blocks, same as always. That is the one thing to get right here:
+a gone-and-unrecorded branch is not proof of anything, only a gone-and-recorded
+one is. By this point every member has already been merged or dispositioned in
+step 2, so there is no "not yet merged, mark it some other way" case left to
+handle here — that's exactly what the gate is for.
 
 ## 4. Offer to remove the worktree
 

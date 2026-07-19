@@ -527,7 +527,7 @@ def set_member(
 
 
 def member_state(
-    member: dict, *, merged: bool | None, fetch_ok: bool = True
+    member: dict, *, merged: bool | None, fetch_ok: bool = True, branch_gone: bool = False
 ) -> str:
     """Classify a member for gating. `merged` is git's verdict: True/False/None.
 
@@ -549,6 +549,37 @@ def member_state(
     And it is only consulted after the probe/abandoned precedence above, so a
     failed fetch can never turn a probe or an already-abandoned member into a
     blocker (Finding 1).
+
+    `branch_gone` (Finding I5) marks the one circumstance where a STORED
+    "merged" status IS trusted despite git having no verdict at all: the
+    branch no longer resolves anywhere `_member_states` looked — not
+    locally, not on origin. That is deliberately narrower than plain
+    "merged is None", which also covers unrelated failures (a bad or
+    unresolvable mergeTarget, or the no-live-git-info fallback
+    `unresolved_members` uses for a branch absent from `states`) — those
+    must still read "unknown" and block, exactly as before. Only the
+    specific, positively-proven absence of the branch itself unlocks the
+    stored status, and only when `merged` is None to begin with (a live
+    True/False verdict always wins first, above).
+
+    This exists because the ordinary, correct flow — merge the PR, delete
+    the branch, remove the worktree — makes it permanently impossible for
+    git to ever re-prove the merge: there is no ref left to test ancestry
+    against. Before this, that flow left the row blocked forever, with
+    `branch-set --status abandoned` as the only documented escape — which
+    would record a LIE about work that had actually landed, the same "no
+    silent fallbacks" ethos this file follows elsewhere, just violated from
+    the opposite direction. `branch-set --status merged` already existed as
+    a legal value (`MEMBER_STATUSES`) with a working CLI path
+    (`cmd_branch_set`); it was simply never trusted here.
+
+    Trusting it now, but ONLY once `branch_gone` is proven, does not reopen
+    the hole the blanket distrust (two paragraphs up) exists to close. That
+    hole is "a stale status masks a branch that is STILL THERE and STILL
+    UNMERGED" — a risk that can only exist while git can still check the
+    branch. This path is reached only once `_member_states` has confirmed
+    there is nothing left to check, so there is nothing left for a stale
+    status to hide.
     """
     if member.get("role") == "probe":
         return "probe"
@@ -559,6 +590,8 @@ def member_state(
     if merged is True:
         return "merged"
     if merged is None:
+        if branch_gone and member.get("status") == "merged":
+            return "merged"
         return "unknown"
     return "open"
 
@@ -2208,13 +2241,23 @@ def cmd_branch_set(args) -> int:
 
 
 def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
-    """Members annotated with git's live merge verdict."""
+    """Members annotated with git's live merge verdict.
+
+    `branch_gone` (Finding I5) is set when `branch` resolved NOWHERE —
+    neither on origin nor locally — as distinct from every other reason
+    `merged` can come back None (no `target` to check against; an
+    unresolvable target). It is the signal `member_state` needs to tell
+    "gone because it merged and was cleaned up" apart from "gone and
+    unaccounted for": see member_state's own docstring for why trusting a
+    stored "merged" status is safe ONLY in that specific circumstance.
+    """
     out = []
     for member in row_members(row, wave):
         branch = member.get("branch")
         target = member.get("mergeTarget")
         merged = None
         fetch_ok = True
+        branch_gone = False
         if branch and target:
             # git_ok, not the fail-loud `git`, so a fetch failure is a fact we
             # can act on instead of one that is silently swallowed. Both
@@ -2241,14 +2284,21 @@ def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
             if branch_ref is not None:
                 merged = is_ancestor(branch_ref, f"origin/{target}", root=root)
             else:
-                # Nowhere at all. Unknown, not merged — member_state maps this
-                # to "unknown", which blocks. Fail-closed: a branch we cannot
-                # find is not a branch we can prove was merged.
+                # Nowhere at all. Unknown-by-default — member_state maps
+                # this to "unknown" UNLESS the member's own stored status
+                # already says "merged" (Finding I5), in which case that
+                # positive record is trusted precisely BECAUSE there is no
+                # ref left for it to have gone stale against. Fail-closed
+                # otherwise: a branch we cannot find AND have no assertion
+                # about is not a branch we can prove was merged.
                 merged = None
+                branch_gone = True
         out.append(
             {
                 **member,
-                "state": member_state(member, merged=merged, fetch_ok=fetch_ok),
+                "state": member_state(
+                    member, merged=merged, fetch_ok=fetch_ok, branch_gone=branch_gone
+                ),
             }
         )
     return out

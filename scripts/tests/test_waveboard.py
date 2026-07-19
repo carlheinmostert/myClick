@@ -468,6 +468,66 @@ class MemberStateTest(unittest.TestCase):
             wb.member_state(m, merged=True, fetch_ok=False), "abandoned"
         )
 
+    # -- Finding I5: the ordinary flow (merge, delete the branch, remove
+    # the worktree) makes it permanently impossible for git to re-prove the
+    # merge. A stored "merged" status is trusted ONLY once the branch is
+    # positively confirmed gone -- never merely because merged is None for
+    # some other reason.
+
+    def test_a_branch_found_nowhere_with_no_stored_status_stays_unknown(self):
+        # The fail-closed default: gone AND no assertion about it at all
+        # must still block, exactly as before this finding.
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(
+            wb.member_state(m, merged=None, branch_gone=True), "unknown"
+        )
+
+    def test_a_branch_found_nowhere_with_a_stored_merged_status_resolves_merged(self):
+        # The happy path this finding unblocks: merge the PR, delete the
+        # branch, remove the worktree -- git can no longer check, but the
+        # explicit, honest disposition is trusted because there is nothing
+        # left for a stale status to hide behind.
+        m = {"branch": "feat/x", "role": "spawn", "status": "merged"}
+        self.assertEqual(
+            wb.member_state(m, merged=None, branch_gone=True), "merged"
+        )
+
+    def test_branch_gone_alone_does_not_manufacture_a_merged_verdict(self):
+        # branch_gone is not "assume merged" -- it only unlocks an EXISTING
+        # stored assertion. A gone branch with status still "open" (never
+        # dispositioned) must not silently read as merged.
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(
+            wb.member_state(m, merged=None, branch_gone=False), "unknown"
+        )
+
+    def test_a_stored_merged_status_is_not_trusted_while_the_branch_still_exists(self):
+        # branch_gone=False (the branch resolved -- normal live-git path)
+        # must go on deferring to git's own verdict, never the stored
+        # status, exactly as the pre-existing "stale status" guard requires.
+        # This is the risk the blanket distrust exists to prevent, and this
+        # finding must not reopen it.
+        m = {"branch": "feat/x", "role": "spawn", "status": "merged"}
+        self.assertEqual(
+            wb.member_state(m, merged=False, branch_gone=False), "open"
+        )
+
+    def test_a_live_positive_git_verdict_wins_over_branch_gone_entirely(self):
+        # merged=True together with branch_gone=True is not a combination
+        # _member_states actually produces, but member_state's own
+        # precedence must still be sane if it ever happened: a live True
+        # verdict is checked BEFORE the merged-is-None branch_gone clause,
+        # so it wins outright.
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(
+            wb.member_state(m, merged=True, branch_gone=True), "merged"
+        )
+
+    def test_branch_gone_defaults_to_false(self):
+        # Existing callers that never pass branch_gone must be unaffected.
+        m = {"branch": "feat/x", "role": "spawn", "status": "merged"}
+        self.assertEqual(wb.member_state(m, merged=None), "unknown")
+
 
 class UnresolvedMembersTest(unittest.TestCase):
     def setUp(self):
