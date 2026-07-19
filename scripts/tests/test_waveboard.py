@@ -1006,6 +1006,86 @@ class ResolveRefTest(unittest.TestCase):
         self.assertEqual(probed, ["feat/local"])
 
 
+class ResolveRefOrderTest(unittest.TestCase):
+    """Finding I7: resolve_ref is now the ONE ref-resolution helper for all
+    three call sites that used to hand-roll their own order (one of them,
+    cmd_status._descends' `parent`, unconditionally and with no fallback at
+    all — see resolve_ref's own docstring). `order` is the one axis callers
+    legitimately disagree on."""
+
+    def test_default_order_is_unchanged_bare_first(self):
+        ref = wb.resolve_ref("feat/x", exists=lambda r: True)
+        self.assertEqual(ref, "feat/x")
+
+    def test_origin_first_order_prefers_origin_when_both_resolve(self):
+        # _member_states' order: a merge verdict trusts the shared remote
+        # over a possibly-stale local ref when both exist.
+        ref = wb.resolve_ref("feat/x", exists=lambda r: True, order=("origin", "bare"))
+        self.assertEqual(ref, "origin/feat/x")
+
+    def test_origin_first_order_still_falls_back_to_bare(self):
+        ref = wb.resolve_ref(
+            "feat/x", exists=lambda r: r == "feat/x", order=("origin", "bare"),
+        )
+        self.assertEqual(ref, "feat/x")
+
+    def test_origin_first_order_resolving_nowhere_is_none(self):
+        ref = wb.resolve_ref("feat/gone", exists=lambda r: False, order=("origin", "bare"))
+        self.assertIsNone(ref)
+
+    def test_finding_i7_a_local_only_unpushed_row_member_now_resolves(self):
+        # The concrete failure this finding closes: cmd_status._descends
+        # resolved a row member branch (its `parent` argument) as
+        # f"origin/{parent}" UNCONDITIONALLY, no bare fallback at all. A
+        # spawn cut straight off an unpushed workline branch (the parent
+        # exists only as a local ref, shared across this repo's worktrees,
+        # never pushed) silently failed to resolve, and drift_verdict
+        # reported "drift: false" -- missing exactly the branch most at
+        # risk of being lost. `_descends` now resolves `parent` through
+        # resolve_ref's default (bare-then-origin) order, so the bare local
+        # ref is found instead of silently discarded.
+        ref = wb.resolve_ref(
+            "feat/unpushed-workline", exists=lambda r: r == "feat/unpushed-workline",
+        )
+        self.assertEqual(ref, "feat/unpushed-workline")
+
+
+class ResolveRefWithFetchTest(unittest.TestCase):
+    """cmd_status._descends' `child` side: resolve_ref plus ONE retry via a
+    fetch when neither form resolves — layered on top of resolve_ref rather
+    than a fourth hand-rolled order (Finding I7)."""
+
+    def test_an_already_resolvable_name_never_triggers_a_fetch(self):
+        fetched = []
+        ref = wb.resolve_ref_with_fetch(
+            "feat/x", exists=lambda r: r == "feat/x", fetch=fetched.append,
+        )
+        self.assertEqual(ref, "feat/x")
+        self.assertEqual(fetched, [])
+
+    def test_an_unresolved_name_is_retried_once_after_fetching(self):
+        # Simulates the real shape: before the fetch, neither form is known;
+        # this fake "fetches" by revealing origin/<name> afterward.
+        known = {"feat/x": False, "origin/feat/x": False}
+
+        def exists(ref):
+            return known.get(ref, False)
+
+        def fetch(name):
+            known[f"origin/{name}"] = True
+
+        ref = wb.resolve_ref_with_fetch("feat/x", exists=exists, fetch=fetch)
+        self.assertEqual(ref, "origin/feat/x")
+
+    def test_a_name_that_resolves_nowhere_even_after_fetching_is_none(self):
+        fetch_calls = []
+        ref = wb.resolve_ref_with_fetch(
+            "feat/gone", exists=lambda r: False, fetch=fetch_calls.append,
+        )
+        self.assertIsNone(ref)
+        self.assertEqual(fetch_calls, ["feat/gone"])  # the retry did happen
+
+
 class StaleProposalsTest(unittest.TestCase):
     """A proposal computed against the board reconcile read at the START of
     its multi-minute scan can go stale by the time --adopt actually writes:

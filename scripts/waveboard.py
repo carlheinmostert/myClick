@@ -800,44 +800,114 @@ def owned_branches(board: dict) -> set[str]:
     return owned
 
 
-def resolve_ref(name: str, *, exists) -> str | None:
+def resolve_ref(
+    name: str, *, exists, order: tuple[str, str] = ("bare", "origin")
+) -> str | None:
     """Resolve a board-recorded branch name to a ref git can actually use.
 
-    Many row-head branches on the live board exist in this repo ONLY as
-    `origin/<branch>` remote-tracking refs, never checked out locally — the
-    same shape `cmd_status`'s `_descends` closure already solves for its
-    `child` argument: "usually exist only on origin, never checked out
-    locally. Prefer whatever already resolves — bare, then an
-    already-fetched origin/<child> — before paying for a new fetch." This is
-    that same preference order, reused for `_merge_base`/`_commit_time`'s
-    CANDIDATE side, which unfixed just handed the bare name to git and let it
-    fail: `git merge-base feat/app-notifications-foundation
-    chore/decompose-344-p1` dies with "fatal: Not a valid object name", the
-    caller saw None, and `true_ancestors` silently dropped a genuine,
-    closer ancestor as if it were unrelated — a reviewer measured 31 of 103
-    live reconcile proposals wrong this way, always a real but more distant
-    ancestor standing in for the true one, never nonsense, which is why it
-    looked clean.
+    THE single ref-resolution helper in this file (Finding I7). Before this,
+    three call sites each hand-rolled their own bare-vs-origin preference,
+    one of them unconditionally (no fallback at all), and nobody had
+    written down that there even were three, let alone why they differed —
+    which is how the unconditional one shipped as a bug (see below).
 
-    Deliberately does NOT fetch as a third fallback the way `_descends`
-    does: `_descends` resolves at most one child per `cmd_status` call,
-    while `reconcile` compares hundreds of local branches against dozens of
+    `order` is the ONE axis those call sites legitimately disagree on —
+    which form to trust FIRST when both might exist:
+
+    - `("bare", "origin")` — the DEFAULT. "What does THIS repository's own
+      state say, falling back to the shared remote only when there is no
+      local answer." Correct whenever `name` might be a fresh, unpushed
+      branch that a stale or simply-absent origin ref must not shadow:
+      `_merge_base`/`_commit_time`'s CANDIDATE side (most board-row
+      branches on the live board exist ONLY as `origin/<branch>`, never
+      checked out locally, but an unpushed spawn must still resolve to its
+      real local tip), and `cmd_status._descends` — both its `child`
+      (usually the branch literally checked out right now) and, since this
+      finding, its `parent` too. `_descends` used to resolve `parent` as
+      `f"origin/{parent}"` UNCONDITIONALLY, no bare fallback at all: a row
+      member is usually pushed, so that looked fine — until a spawn was cut
+      straight off an unpushed workline branch, at which point `parent`
+      resolved nowhere, `is_ancestor` came back None, and `drift_verdict`
+      reported "drift: false" — silently missing exactly the branch most at
+      risk of being lost. `parent` is the same KIND of name as
+      `_merge_base`'s candidates (a row member branch), so it takes the
+      same default order.
+    - `("origin", "bare")` — the one deliberate exception, used by
+      `_member_states`. Its question is not "what does this ref currently
+      point at" but "has `branch` been MERGED, authoritatively" — and
+      origin is the shared ground truth for that question. A stale or
+      orphaned local ref (a rebased or abandoned copy sitting next to the
+      real, pushed branch) must not shadow a live origin verdict when both
+      happen to exist.
+
+    Before this fix, `resolve_ref` itself only ever implemented the first
+    order (reused by `_merge_base`/`_commit_time`'s candidate side, per its
+    own now-folded-in history below); `_member_states` inlined the second
+    order by hand; `_descends` inlined a third, broken one for `parent`.
+    All three now go through this one function.
+
+    Deliberately does NOT fetch as a fallback beyond `order`'s two forms:
+    reconcile compares hundreds of local branches against dozens of
     candidates, so a fetch-on-miss here would make an already ~4-5-minute
-    scan pay for a network round trip per unresolved name. `exists(ref)` is
-    injected (mirrors merge_base/self_sha/commit_time elsewhere in this
-    file) so this is testable without a repo. Returns None — not a guess —
-    when NEITHER form resolves; that is a genuinely different fact from
-    "shares no history" and callers must not conflate the two: a name that
-    resolves nowhere is unresolvable, not unrelated, and must be counted and
-    reported as such rather than silently dropped (see `cmd_reconcile`'s
-    `unresolved` tracking).
+    scan pay for a network round trip per unresolved name. A caller that CAN
+    afford that (cmd_status resolves at most a handful of names per
+    invocation) uses `resolve_ref_with_fetch` instead, layered on top of
+    this rather than a fourth hand-rolled order.
+
+    `exists(ref)` is injected (mirrors merge_base/self_sha/commit_time
+    elsewhere in this file) so this is testable without a repo. Returns
+    None — not a guess — when NEITHER form resolves; that is a genuinely
+    different fact from "shares no history" and callers must not conflate
+    the two: a name that resolves nowhere is unresolvable, not unrelated,
+    and must be counted and reported as such rather than silently dropped
+    (see `cmd_reconcile`'s `unresolved` tracking, and `_member_states`'
+    `branch_gone`, Finding I5).
+
+    (History: originally written only for `_merge_base`/`_commit_time`'s
+    candidate side, to fix a real-board defect where `git merge-base
+    feat/app-notifications-foundation chore/decompose-344-p1` died outright
+    — "fatal: Not a valid object name" — because that branch exists in this
+    repo ONLY as `origin/feat/app-notifications-foundation`, never checked
+    out locally. The caller read that failure as "no shared history" rather
+    than "could not check", silently misattributing the child to a more
+    distant ancestor that happened to resolve bare — measured at 31 of 103
+    live reconcile proposals wrong.)
     """
-    if exists(name):
-        return name
-    origin_name = f"origin/{name}"
-    if exists(origin_name):
-        return origin_name
+    first, second = (name, f"origin/{name}") if order[0] == "bare" else (f"origin/{name}", name)
+    if exists(first):
+        return first
+    if exists(second):
+        return second
     return None
+
+
+def resolve_ref_with_fetch(
+    name: str, *, exists, fetch, order: tuple[str, str] = ("bare", "origin")
+) -> str | None:
+    """`resolve_ref`, retried once via `fetch(name)` when neither form resolves.
+
+    The one addition `cmd_status._descends` needs beyond `resolve_ref`
+    itself: its `child` is usually the branch literally checked out right
+    now (resolves bare, no network needed), but defensively may need an
+    actual fetch attempt to pick up a same-name ref that only exists on
+    origin. This is layered ON TOP of `resolve_ref` rather than becoming a
+    fourth hand-rolled order — see `resolve_ref`'s own docstring (Finding
+    I7).
+
+    `fetch(name)` is expected to attempt `git fetch origin <name>` and
+    swallow its own failure — a name that does not exist on origin at all
+    is a miss here, not an error (mirrors `cmd_status`'s `_fetch_once`
+    contract). Reserved for callers that can afford a per-name network
+    round trip: `cmd_status` resolves at most a handful of names per
+    invocation, unlike `reconcile`'s hundreds-of-comparisons scan, which is
+    exactly why `resolve_ref` itself deliberately does not do this (see its
+    docstring).
+    """
+    ref = resolve_ref(name, exists=exists, order=order)
+    if ref is not None:
+        return ref
+    fetch(name)
+    return resolve_ref(name, exists=exists, order=order)
 
 
 def next_label_for_wave(wave: dict) -> str:
@@ -980,39 +1050,59 @@ def cmd_status(args) -> int:
             git(["fetch", "origin", ref], cwd=root, check=False)
             _fetched.add(ref)
 
+        def _exists(ref: str) -> bool:
+            return ref_exists(ref, root=root)
+
         def _descends(parent: str, child: str) -> bool:
+            # Both sides now go through the ONE shared resolver
+            # (Finding I7) instead of two independently hand-rolled orders.
+            #
+            # `parent` is a recorded row member's branch — the same KIND of
+            # name `_merge_base`'s candidate side resolves — so it takes
+            # resolve_ref's default bare-then-origin order: prefer whatever
+            # already resolves before paying for a new fetch, but a bare
+            # local ref must win when both exist (an unpushed workline a
+            # spawn was just cut from is exactly the case this whole check
+            # exists for). Pre-fix this was hardcoded to f"origin/{parent}"
+            # UNCONDITIONALLY, no bare fallback at all: harmless while every
+            # row member happened to be pushed, but a spawn cut straight off
+            # an unpushed workline branch made `parent` resolve nowhere,
+            # is_ancestor returned None, and drift_verdict silently reported
+            # "drift: false" — missing exactly the branch most at risk.
             _fetch_once(parent)
-            # `child` is usually the branch under test — local-only and never
-            # pushed, which is exactly the case this whole check exists for,
-            # so a bare local ref must resolve here without a fetch.
-            # drift_verdict also calls this to weigh two RECORDED rows'
-            # branches against each other (finding the nearest matching
-            # ancestor rather than the first one in board order — see its
-            # docstring), and those branches usually exist only on origin,
-            # never checked out locally. Prefer whatever already resolves —
-            # bare, then an already-fetched origin/<child> — before paying
-            # for a new fetch.
-            if ref_exists(child, root=root):
-                child_ref = child
-            elif ref_exists(f"origin/{child}", root=root):
-                child_ref = f"origin/{child}"
-            else:
-                _fetch_once(child)
-                child_ref = f"origin/{child}"
-            return is_ancestor(f"origin/{parent}", child_ref, root=root) is True
+            parent_ref = resolve_ref(parent, exists=_exists)
+
+            # `child` is usually the branch under test — local-only and
+            # never pushed, which is exactly the case this whole check
+            # exists for, so a bare local ref must resolve here without a
+            # fetch; drift_verdict also calls this to weigh two RECORDED
+            # rows' branches against each other (see its own docstring), and
+            # those usually exist only on origin. resolve_ref_with_fetch
+            # keeps the one-retry-after-fetch behaviour this closure always
+            # had for that case, without hand-rolling a third order.
+            child_ref = resolve_ref_with_fetch(child, exists=_exists, fetch=_fetch_once)
+
+            if parent_ref is None or child_ref is None:
+                return False
+            return is_ancestor(parent_ref, child_ref, root=root) is True
 
         def _commit_time_for(candidate: str) -> int | None:
             # Only reached when drift_verdict has two mutually-incomparable
             # matches to break a tie between (Task 7). Both branches were
             # already fetched above while proving they descend from
             # `branch`, so this hits the memoized set rather than the
-            # network in the common case.
+            # network in the common case. `candidate` is a row member
+            # branch, same kind of name as `_descends`' `parent` — same
+            # default bare-then-origin order, through the same resolver
+            # (Finding I7; pre-fix this was a third, independently
+            # hand-rolled origin-then-bare order that agreed with
+            # `_member_states`' order by coincidence, not because a
+            # tiebreak candidate and a merge verdict ask the same question).
             _fetch_once(candidate)
-            if ref_exists(f"origin/{candidate}", root=root):
-                return _commit_time(f"origin/{candidate}", root)
-            if ref_exists(candidate, root=root):
-                return _commit_time(candidate, root)
-            return None
+            ref = resolve_ref(candidate, exists=_exists)
+            if ref is None:
+                return None
+            return _commit_time(ref, root)
 
         verdict = drift_verdict(
             board, branch, descends_from=_descends, commit_time=_commit_time_for
@@ -2134,16 +2224,22 @@ def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
             branch_fetch_ok = git_ok(["fetch", "origin", branch], cwd=root)
             target_fetch_ok = git_ok(["fetch", "origin", target], cwd=root)
             fetch_ok = branch_fetch_ok and target_fetch_ok
-            if ref_exists(f"origin/{branch}", root=root):
-                merged = is_ancestor(
-                    f"origin/{branch}", f"origin/{target}", root=root
-                )
-            elif ref_exists(branch, root=root):
-                # Never pushed. Judge the LOCAL ref against the remote target
-                # rather than calling it merged: a spawn that exists only on
-                # this machine is the most losable branch there is, and the old
-                # head-only code read "no origin ref" as landed.
-                merged = is_ancestor(branch, f"origin/{target}", root=root)
+            # order=("origin","bare") — the one deliberate exception to
+            # resolve_ref's default (Finding I7; see its docstring). This
+            # asks "has `branch` been MERGED, authoritatively", and origin
+            # is the shared ground truth for that question: a stale or
+            # orphaned local ref must not shadow a live origin verdict when
+            # both happen to exist. Never pushed at all (only the bare form
+            # resolves)? Judge the LOCAL ref against the remote target
+            # rather than calling it merged: a spawn that exists only on
+            # this machine is the most losable branch there is, and the old
+            # head-only code read "no origin ref" as landed.
+            branch_ref = resolve_ref(
+                branch, exists=lambda r: ref_exists(r, root=root),
+                order=("origin", "bare"),
+            )
+            if branch_ref is not None:
+                merged = is_ancestor(branch_ref, f"origin/{target}", root=root)
             else:
                 # Nowhere at all. Unknown, not merged — member_state maps this
                 # to "unknown", which blocks. Fail-closed: a branch we cannot
