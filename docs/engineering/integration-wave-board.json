@@ -2145,6 +2145,11 @@
               "id": "OCD-T46",
               "text": "Sign out from the account page. The login gate comes STRAIGHT UP over everything - you are not left standing on a half-drawn account screen. [OCD35 slice 1]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T47",
+              "text": "Behind the gate is flat dark - no live blurred camera picture. [OCD35 slice 2]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2245,7 +2250,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c92238bb",
+      "tip": "0e7dc349",
       "deviceBuild": null
     }
   ],
