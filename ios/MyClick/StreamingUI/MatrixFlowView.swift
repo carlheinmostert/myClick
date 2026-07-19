@@ -17,6 +17,11 @@ import UIKit
 // pattern matches Stream X31: keep ONE TimelineView+Canvas identity and **pause the schedule** while
 // scrolling (detect via `onScrollGeometryChange` / contentOffset); never swap Canvas ↔ CachedImage on
 // scroll begin/end (that view-tree swap hitches the pan).
+//
+// Covered surfaces: scroll was long the ONLY pause signal, and a covered list is not a scrolling list —
+// so every streaming row kept its 20 Hz Canvas + `.drawingGroup()` offscreen pass running underneath a
+// pushed ClickDetailView. `\.surfaceIsCovered` (SurfaceCoverage.swift) is the second pause reason. It
+// gates render work only; the camera queue is untouched.
 
 /// Controls whether a Matrix surface owns animation work or renders one stable frame.
 ///
@@ -43,8 +48,12 @@ enum MatrixFlowMotion: Equatable {
 }
 
 struct MatrixFlowView: View {
-    /// Cap for self-owned hub/list clocks — enough to read as rain, cheap enough that a few visible
-    /// streaming rows don't fight the main thread when idle.
+    /// Cap for Matrix rain clocks — enough to read as rain, cheap enough that a few visible streaming
+    /// surfaces don't fight the main thread when idle.
+    ///
+    /// Named for its original hub/list self-clock use; it is now the app-wide rain cap, also applied to
+    /// the EXTERNAL clock in `UnifiedMatrixBackdrop` (PublishBandRack), which previously ran uncapped at
+    /// full display rate.
     static let scrollSurfaceAnimationInterval: TimeInterval = 1.0 / 20.0
 
     /// An external animation clock (e.g. Light Table's shared `TimelineView`). When `nil`, this view hosts
@@ -59,9 +68,27 @@ struct MatrixFlowView: View {
     var motion: MatrixFlowMotion = .animated
     /// When false, a self-owned TimelineView keeps its last frame (paused schedule — no tick work, no
     /// view-tree swap). Ignored when `motion` is `.frozen` or Reduce Motion is on.
+    ///
+    /// This is the SCROLL pause. It is ANDed with `\.surfaceIsCovered` (the COVERED pause) in
+    /// `clockRuns` — either reason alone stops the clock.
     var animates: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// True while this surface sits behind a pushed/presented screen (see `SurfaceCoverage.swift`). A
+    /// covered list is not a SCROLLING list, so `animates` alone never catches this case.
+    @Environment(\.surfaceIsCovered) private var surfaceIsCovered
+
+    /// Whether the SELF-OWNED clock ticks. Pure so it can be tested without SwiftUI hosting.
+    ///
+    /// Only governs the self-clock branch below. When a caller supplies an external `now`, that caller
+    /// owns its own pause — this cannot reach it (see `UnifiedMatrixBackdrop` in PublishBandRack).
+    static func clockRuns(animates: Bool, surfaceIsCovered: Bool) -> Bool {
+        animates && !surfaceIsCovered
+    }
+
+    private var clockRuns: Bool {
+        Self.clockRuns(animates: animates, surfaceIsCovered: surfaceIsCovered)
+    }
 
     var body: some View {
         Group {
@@ -79,8 +106,11 @@ struct MatrixFlowView: View {
                     .drawingGroup()
             } else {
                 // X12/X31: pause the schedule — do NOT branch to CachedImage when `animates` flips.
+                // Two independent pause reasons feed one schedule: the list is scrolling (`animates`),
+                // or the whole surface is covered by a pushed screen (`surfaceIsCovered`). Both merely
+                // pause; the Canvas identity stays mounted, so uncovering resumes motion by itself.
                 TimelineView(.animation(minimumInterval: Self.scrollSurfaceAnimationInterval,
-                                        paused: !animates)) { timeline in
+                                        paused: !clockRuns)) { timeline in
                     MatrixFlowCanvas(now: motion.resolvedTime(
                                         animationTime: timeline.date.timeIntervalSinceReferenceDate),
                                      seed: seed,

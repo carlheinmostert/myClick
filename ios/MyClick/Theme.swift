@@ -592,15 +592,24 @@ private struct FrostedBackdropFromStore: View {
     }
 }
 
-/// A PRIMARY action button with an explicit, STATIC accent fill — stable under frequent parent
-/// re-renders. The card screens repaint the live camera frame as their frosted backdrop on EVERY camera
-/// frame (`translucentCardList` -> `FrostedBackdropFromStore` observes `LiveFrameStore`), which re-renders
-/// the whole List, buttons included, at frame rate. The system `.borderedProminent` material re-animates
-/// its fill on each of those repaints, which reads as a continuous blue FLICKER — invisible while a button
-/// was white-on-white, but obvious once the fill is the blue action accent. A plain shape fill has nothing
-/// to re-animate, so it stays rock-steady. Blue = actions (house rule); white label + spinner. It DIMS
-/// (never flickers) when disabled, and dips slightly on press. Use this for the prominent action on any
-/// card screen instead of `.borderedProminent` + `.tint`.
+/// A PRIMARY action button with an explicit, STATIC accent fill — stable under parent re-renders.
+///
+/// HISTORY (the claim this comment used to make is no longer true). Card screens once repainted the live
+/// camera frame as their frosted backdrop on EVERY camera frame, re-rendering the whole List — buttons
+/// included — at frame rate. The system `.borderedProminent` material re-animates its fill on each such
+/// repaint, which read as a continuous blue FLICKER: invisible while the button was white-on-white,
+/// obvious once the fill became the blue action accent. That is what this style was written for.
+///
+/// BOTH halves of that mechanism have since been fixed, so do NOT cite it as a live per-frame cost:
+///   * `LiveFrameStore` throttles backdrop refreshes to 1 Hz (`backdropRefreshInterval`), so the frame is
+///     not per-camera-frame any more; and
+///   * the `@ObservedObject` lives in the leaf `FrostedBackdropFromStore.ObservedFrostedBackdrop`, so a
+///     store tick redraws that backdrop leaf, not the enclosing List and its buttons.
+///
+/// The style is still the right default: a plain shape fill has nothing to re-animate, so it stays
+/// rock-steady under whatever re-renders do still occur, at any rate. Blue = actions (house rule); white
+/// label + spinner. It DIMS (never flickers) when disabled, and dips slightly on press. Use this for the
+/// prominent action on any card screen instead of `.borderedProminent` + `.tint`.
 struct StableProminentButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 12
 
