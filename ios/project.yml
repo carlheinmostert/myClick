@@ -4,7 +4,29 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
-  minimumXcodeGenVersion: "2.0.0"
+  # 2.45.0 is the floor because of preGenCommand below. XcodeGen SILENTLY IGNORES
+  # unknown keys in this `options` block, so on an older toolchain preGenCommand would
+  # be skipped without a word and the CFBundleVersion drift it fixes would quietly come
+  # back. Fail loud instead — no silent fallbacks.
+  minimumXcodeGenVersion: "2.45.0"
+  # Stamp the build number BEFORE the project is generated.
+  #
+  # Xcode resolves xcconfig files while it builds the build description — which happens
+  # before ANY script phase runs. So the "Stamp build number from git commit count"
+  # preBuildScripts phase below can never move CFBundleVersion for the build it runs in:
+  # xcodebuild has already read whatever CURRENT_PROJECT_VERSION sat in
+  # MyClick/BuildNumber.xcconfig on disk. That is how a build could ship the stale
+  # committed bootstrap value in its bundle while the app drew the real commit count on
+  # screen — and in a fresh worktree the two were hundreds apart, not one.
+  #
+  # MyClick.xcodeproj is git-ignored, so `xcodegen generate` is the mandatory gateway to
+  # every build. Stamping here is therefore the one point guaranteed to run before
+  # xcodebuild reads the xcconfig, and it fixes CI transitively (the CI workflow
+  # regenerates with no prior stamp). The preBuildScripts phase stays: it keeps
+  # BuildInfo.swift current for incremental builds inside an already-generated project.
+  #
+  # Runs with CWD = this spec's directory (ios/); a non-zero exit aborts generation.
+  preGenCommand: scripts/generate-build-info.sh
 
 packages:
   RecognitionKit:
@@ -30,10 +52,14 @@ targets:
     platform: iOS
     sources:
       - path: MyClick
-        # BuildInfo.swift is tracked only as a bootstrap default and is overwritten by
-        # the pre-build script from the git commit count; it stays in the compile
-        # sources. Exclude the template and the xcconfig from the compile-sources phase
-        # so they aren't treated as Swift to compile.
+        # BuildInfo.swift is tracked (it must exist on a clean clone) and is overwritten
+        # with the git commit count by scripts/generate-build-info.sh — at generate time
+        # via preGenCommand above, and again by the pre-build phase below. Its committed
+        # contents are NOT a harmless "1": whatever count was current when it was last
+        # committed is frozen in, so a fresh worktree starts hundreds behind until the
+        # stamp runs. It stays in the compile sources. Exclude the template and the
+        # xcconfig from the compile-sources phase so they aren't treated as Swift to
+        # compile.
         excludes:
           - "BuildInfo.swift.template"
           - "BuildNumber.xcconfig"
@@ -91,8 +117,11 @@ targets:
         script: |
           "${SRCROOT}/scripts/ensure-lama-model.sh" || echo "warning: LaMa512 not restored — Remove People will refuse until the model is present (see ios/MyClick/Models/README.md)"
       - name: Generate dev app icon with build number badge
-        # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
-        # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
+        # Debug (.dev) home-screen icon shows the build number in the red banner
+        # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). The badge is read out of
+        # MyClick/BuildNumber.xcconfig on disk, so it always matches the on-screen
+        # readout — and, now that preGenCommand stamps that file before generation,
+        # CFBundleVersion agrees with both. Skips Release.
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-dev-icon-badge.sh"

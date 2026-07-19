@@ -2,17 +2,28 @@
 #
 # generate-build-info.sh — stamp the build number from the git commit count.
 #
-# Writes the same number into two places so they can never drift:
+# Writes the same number into two places, in one run, from one source:
 #   1. ios/MyClick/BuildInfo.swift  (the on-screen "build N" readout)  — from the
 #      committed BuildInfo.swift.template, replacing __BUILD_NUMBER__.
 #   2. ios/MyClick/BuildNumber.xcconfig  (CURRENT_PROJECT_VERSION / CFBundleVersion)
 #      — referenced by project.yml so the bundle version matches the on-screen number.
+# Writing both from one source is necessary but NOT sufficient for them to agree in the
+# built app: what makes that hold is WHEN this runs. See the note below.
 #
 # Runs in two situations:
-#   - as an XcodeGen pre-build script phase, before the compile-sources phase, so the
-#     generated Swift file is current for every build; and
-#   - standalone (invoked from the build/regenerate flow) before `xcodegen generate`,
-#     so the generated files exist when the project is (re)generated.
+#   - as XcodeGen's `preGenCommand` (ios/project.yml), i.e. on every `xcodegen generate`,
+#     before the project is written. THIS is the load-bearing one. Xcode resolves xcconfig
+#     files while building the build description — before any script phase runs — so
+#     CURRENT_PROJECT_VERSION / CFBundleVersion is fixed from whatever is on disk at
+#     generate time. Because MyClick.xcodeproj is git-ignored, `xcodegen generate` is the
+#     mandatory gateway to every build, so stamping here is what keeps the bundle version
+#     honest — locally and in CI, which regenerates with no prior stamp. (Fastlane also
+#     invokes this script explicitly before `xcodegen generate`; that path was already
+#     correct and is unchanged.)
+#   - as an XcodeGen pre-build script phase, before the compile-sources phase, so
+#     BuildInfo.swift stays current for incremental builds inside an already-generated
+#     project. Note this phase canNOT move CFBundleVersion for the build it runs in —
+#     xcodebuild read the xcconfig before the phase existed.
 #
 # No third-party tools. POSIX sh. Robust to:
 #   - a worktree (uses `git -C` against this script's own repo dir),
@@ -83,9 +94,15 @@ if [ ! -f "$SWIFT_OUT" ] || [ "$GENERATED_SWIFT" != "$(cat "$SWIFT_OUT")" ]; the
 fi
 
 # --- BuildNumber.xcconfig (CURRENT_PROJECT_VERSION / CFBundleVersion) -----------
-GENERATED_XCCONFIG="// GENERATED FILE — do not edit, do not commit.
-// Written by ios/scripts/generate-build-info.sh; keeps CFBundleVersion in lock-step
-// with the on-screen build number (both derive from the git commit count).
+GENERATED_XCCONFIG="// GENERATED FILE — do not edit by hand, do not commit the churn.
+// Written by ios/scripts/generate-build-info.sh. This file IS git-tracked (it must exist
+// on a clean clone so xcodegen can validate the configFiles path), but its value is
+// rewritten on every generate and build, so leave that change out of your commits.
+//
+// CFBundleVersion tracks the on-screen build number because the script runs as
+// XcodeGen's preGenCommand — the stamp lands before xcodebuild reads this file. A
+// pre-build script phase alone could not do that: Xcode resolves xcconfigs before any
+// script phase runs.
 CURRENT_PROJECT_VERSION = $BUILD_NUMBER"
 
 if [ ! -f "$XCCONFIG_OUT" ] || [ "$GENERATED_XCCONFIG" != "$(cat "$XCCONFIG_OUT")" ]; then
