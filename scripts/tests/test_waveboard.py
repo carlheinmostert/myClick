@@ -320,5 +320,56 @@ class MemberStateTest(unittest.TestCase):
         self.assertEqual(wb.member_state(m, merged=False), "open")
 
 
+class UnresolvedMembersTest(unittest.TestCase):
+    def setUp(self):
+        self.wave = {"id": "w", "integrationBranch": "integ/wave"}
+        self.row = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+                {"branch": "spike/x", "role": "probe",
+                 "mergeTarget": None, "status": "open"},
+            ],
+        }
+
+    def test_an_open_spawn_blocks_the_close(self):
+        states = {"feat/head": "merged", "feat/child": "open", "spike/x": "probe"}
+        blocked = wb.unresolved_members(self.row, self.wave, states)
+        self.assertEqual([m["branch"] for m in blocked], ["feat/child"])
+
+    def test_a_probe_never_blocks(self):
+        states = {"feat/head": "merged", "feat/child": "merged", "spike/x": "probe"}
+        self.assertEqual(wb.unresolved_members(self.row, self.wave, states), [])
+
+    def test_an_abandoned_member_never_blocks(self):
+        states = {"feat/head": "merged", "feat/child": "abandoned", "spike/x": "probe"}
+        self.assertEqual(wb.unresolved_members(self.row, self.wave, states), [])
+
+    def test_an_unknown_state_blocks(self):
+        # Fail-closed: a verdict we could not prove must not retire the row.
+        states = {"feat/head": "merged", "feat/child": "unknown", "spike/x": "probe"}
+        blocked = wb.unresolved_members(self.row, self.wave, states)
+        self.assertEqual([m["branch"] for m in blocked], ["feat/child"])
+
+    def test_a_missing_state_blocks(self):
+        blocked = wb.unresolved_members(self.row, self.wave, {})
+        self.assertEqual(
+            [m["branch"] for m in blocked], ["feat/head", "feat/child"]
+        )
+
+    def test_the_blocking_member_carries_its_state(self):
+        states = {"feat/head": "merged", "feat/child": "open", "spike/x": "probe"}
+        blocked = wb.unresolved_members(self.row, self.wave, states)
+        self.assertEqual(blocked[0]["state"], "open")
+
+    def test_a_fully_merged_row_is_clear(self):
+        states = {"feat/head": "merged", "feat/child": "merged", "spike/x": "probe"}
+        self.assertEqual(wb.unresolved_members(self.row, self.wave, states), [])
+
+
 if __name__ == "__main__":
     unittest.main()

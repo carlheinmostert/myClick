@@ -518,6 +518,37 @@ def member_state(member: dict, *, merged: bool | None) -> str:
     return "open"
 
 
+RESOLVED_STATES = ("merged", "abandoned", "probe")
+
+
+def unresolved_members(row: dict, wave: dict | None, states: dict) -> list[dict]:
+    """Members that block a close: not merged, not abandoned, not a probe.
+
+    Fail-closed. A member with no state, or one git could not resolve, blocks —
+    retiring a row on an unproven verdict is the exact failure this gate exists
+    to stop, because the row is the only pointer to its spawned branches.
+
+    `states` is keyed by branch and, on the live path, covers every member
+    (populated by `_member_states`, which visits the whole row). A branch
+    absent from `states` altogether falls back to `member_state` with an
+    unresolved git verdict (`merged=None`) rather than a bare "unknown"
+    literal — that still lets a probe or an already-abandoned member resolve
+    without git's word, because `member_state` checks role and stored
+    disposition before it ever looks at `merged`. A probe is a probe whether
+    or not we have proof; only "no verdict AND no structural exemption"
+    should block.
+    """
+    blocked = []
+    for member in row_members(row, wave):
+        state = states.get(member.get("branch"))
+        if state is None:
+            state = member_state(member, merged=None)
+        if state in RESOLVED_STATES:
+            continue
+        blocked.append({**member, "state": state})
+    return blocked
+
+
 def next_label_for_wave(wave: dict) -> str:
     """Next unused uppercase letter among a wave/lane's row labels."""
     used = {
@@ -642,7 +673,14 @@ def cmd_next_label(args) -> int:
 
 
 def _prune_lane_rows(board: dict, root: Path) -> bool:
-    """Drop standing-lane rows whose branch is merged or whose worktree is gone.
+    """Drop standing-lane rows whose members are all resolved.
+
+    A row is dropped once every member is merged, abandoned, or a probe — not
+    just the head. A row whose head merged cleanly while a spawn is still open
+    must survive: the row is the only record that the spawn belongs to this
+    workline, and pruning it orphans the spawn with nothing pointing at it. A
+    row with no members at all falls back to the worktree-gone check, same as
+    before this gate existed.
 
     Returns True if anything changed. Integration-wave rows are never touched.
     """
@@ -652,29 +690,29 @@ def _prune_lane_rows(board: dict, root: Path) -> bool:
             continue
         kept = []
         for row in wave.get("rows", []) or []:
-            branch = row.get("featureBranch")
-            merge_target = row.get("mergeTarget") or wave.get("integrationBranch")
             worktree = row.get("worktree")
-
             drop = False
             reason = ""
 
-            # Merged into its mergeTarget? (missing branch counts as "gone".)
-            if branch and merge_target:
-                git(["fetch", "origin", branch], cwd=root, check=False)
-                git(["fetch", "origin", merge_target], cwd=root, check=False)
-                if not ref_exists(f"origin/{branch}", root=root):
-                    drop, reason = True, "branch gone from origin"
-                else:
-                    anc = is_ancestor(
-                        f"origin/{branch}", f"origin/{merge_target}", root=root
-                    )
-                    if anc is True:
-                        drop, reason = True, f"merged into {merge_target}"
+            # Every member must be resolved, not just the head. A row whose head
+            # merged cleanly while a spawn is still open is exactly the case that
+            # loses work: prune removes the row, and the row is the only record
+            # that the spawn belongs to this workline.
+            annotated = _member_states(row, wave, root)
+            states = {m["branch"]: m["state"] for m in annotated if m.get("branch")}
+            blocked = unresolved_members(row, wave, states)
+            if not blocked and states:
+                drop = True
+                reason = "all members merged or dispositioned"
 
             # Worktree path no longer on disk?
             if not drop and worktree and not Path(worktree).exists():
-                drop, reason = True, "worktree gone"
+                if blocked:
+                    reason = (
+                        f"worktree gone but {len(blocked)} member(s) unresolved — kept"
+                    )
+                else:
+                    drop, reason = True, "worktree gone"
 
             if drop:
                 changed = True
@@ -1332,6 +1370,35 @@ def cmd_branches(args) -> int:
     return 0
 
 
+def cmd_close_check(args) -> int:
+    """Read-only close gate: exit 0 if every member is resolved, else 1.
+
+    Never calls apply_write and never pushes — this only answers the
+    question "can this row's workline close", it does not act on the answer.
+    """
+    root = repo_root()
+    board = read_board(root)
+    wave, row = find_row(board, branch=args.branch, label=args.label)
+    if row is None:
+        die(f"no row found for '{args.branch or args.label}'")
+    annotated = _member_states(row, wave, root)
+    states = {m["branch"]: m["state"] for m in annotated if m.get("branch")}
+    blocked = unresolved_members(row, wave, states)
+    print(
+        json.dumps(
+            {
+                "label": row.get("label"),
+                "clear": not blocked,
+                "blocked": blocked,
+                "members": annotated,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0 if not blocked else 1
+
+
 def cmd_handover_store(args) -> int:
     root = repo_root()
     src = Path(args.from_path)
@@ -1546,6 +1613,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--branch", default=None)
     sp.add_argument("--label", default=None)
     sp.set_defaults(func=cmd_branches)
+
+    sp = sub.add_parser(
+        "close-check", help="members blocking a close (exit 1 if any)"
+    )
+    sp.add_argument("--branch", default=None)
+    sp.add_argument("--label", default=None)
+    sp.set_defaults(func=cmd_close_check)
 
     sp = sub.add_parser("prune", help="drop merged/dead standing-lane rows")
     sp.set_defaults(func=cmd_prune)
