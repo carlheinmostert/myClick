@@ -1,11 +1,11 @@
--- 0083_membership_admitted_at_join_window.test.sql
+-- 0086_membership_admitted_at_join_window.test.sql
 --
 -- Transactional contract test for the Stream JOIN WINDOW (migration 0083): a member sees
 -- photos published at or after their admission, and no earlier ones.
 --
 -- Run against a throwaway/local database after migrations through 0083:
 --
---   psql "$LOCAL_DB_URL" -f supabase/tests/0083_membership_admitted_at_join_window.test.sql
+--   psql "$LOCAL_DB_URL" -f supabase/tests/0086_membership_admitted_at_join_window.test.sql
 --
 -- TWO DELIBERATE TEST-RIG CHOICES, both of which the test lies without:
 --

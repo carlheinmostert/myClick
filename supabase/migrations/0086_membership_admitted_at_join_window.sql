@@ -1,4 +1,4 @@
--- 0083_membership_admitted_at_join_window.sql
+-- 0086_membership_admitted_at_join_window.sql
 --
 -- THE JOIN WINDOW: a member sees Stream photos published at or after the moment they were
 -- admitted, and not one photo older. Founder's rule, stated plainly: "you only see pictures
