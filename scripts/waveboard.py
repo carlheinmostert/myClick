@@ -340,6 +340,93 @@ def row_members(row: dict, wave: dict | None = None) -> list[dict]:
     ]
 
 
+def _head_branch(members: list[dict], row: dict) -> str | None:
+    for m in members:
+        if m.get("role") == "head":
+            return m.get("branch")
+    return row.get("featureBranch")
+
+
+def add_member(
+    row: dict,
+    wave: dict | None = None,
+    *,
+    branch: str,
+    role: str = "spawn",
+    merge_target: str | None = None,
+    stack_id: str | None = None,
+) -> dict:
+    """Record a branch as a member of `row`. Idempotent on `branch`.
+
+    A spawn merges into its head by default and a probe merges nowhere. Both
+    patterns are already in the history — the af/* family merged straight to
+    integ while workline V merged into feat/general2 — so the default is only a
+    default and `merge_target` always wins.
+    """
+    if role not in MEMBER_ROLES:
+        die(f"bad role {role!r} — must be one of: {', '.join(MEMBER_ROLES)}")
+    members = [dict(m) for m in row_members(row, wave)]
+    head = _head_branch(members, row)
+    if role == "head" and head is not None and head != branch:
+        die(
+            f"row {row.get('label')} already has head {head!r}; a row has exactly "
+            f"one head. Add {branch!r} as a spawn, or move the head deliberately."
+        )
+
+    existing = next((m for m in members if m.get("branch") == branch), None)
+    if existing is not None:
+        existing["role"] = role
+        if merge_target is not None:
+            existing["mergeTarget"] = merge_target
+        if stack_id is not None:
+            existing["stackId"] = stack_id
+    else:
+        target = merge_target if merge_target is not None else (
+            None if role == "probe" else head
+        )
+        member = {
+            "branch": branch,
+            "role": role,
+            "mergeTarget": target,
+            "status": "open",
+        }
+        if stack_id is not None:
+            member["stackId"] = stack_id
+        members.append(member)
+
+    row["branches"] = members
+    return row
+
+
+def set_member(
+    row: dict,
+    wave: dict | None = None,
+    *,
+    branch: str,
+    role: str | None = None,
+    status: str | None = None,
+) -> dict:
+    """Change a member's role or status. At least one must be given."""
+    if role is None and status is None:
+        die("branch-set needs --role or --status")
+    if role is not None and role not in MEMBER_ROLES:
+        die(f"bad role {role!r} — must be one of: {', '.join(MEMBER_ROLES)}")
+    if status is not None and status not in MEMBER_STATUSES:
+        die(f"bad status {status!r} — must be one of: {', '.join(MEMBER_STATUSES)}")
+
+    members = [dict(m) for m in row_members(row, wave)]
+    target = next((m for m in members if m.get("branch") == branch), None)
+    if target is None:
+        known = ", ".join(m.get("branch") or "?" for m in members) or "(none)"
+        die(f"{branch!r} is not a member of row {row.get('label')}. Members: {known}")
+    if role is not None:
+        target["role"] = role
+    if status is not None:
+        target["status"] = status
+    row["branches"] = members
+    return row
+
+
 def next_label_for_wave(wave: dict) -> str:
     """Next unused uppercase letter among a wave/lane's row labels."""
     used = {
@@ -1050,6 +1137,59 @@ def cmd_update_row(args) -> int:
     return 0
 
 
+def cmd_branch_add(args) -> int:
+    root = repo_root()
+
+    def mutate(board: dict) -> dict:
+        wave, row = find_row(board, branch=args.branch, label=args.label)
+        if row is None:
+            die(f"no row found for '{args.branch or args.label}' — register it first")
+        add_member(
+            row,
+            wave,
+            branch=args.spawn,
+            role=args.role,
+            merge_target=args.merge_target,
+            stack_id=args.stack_id,
+        )
+        touch_meta(board)
+        return board
+
+    apply_write(
+        root, mutate,
+        f"docs(wave-board): record {args.spawn}",
+        dry_run=args.dry_run,
+    )
+    if not args.dry_run:
+        board = read_board(root)
+        _, row = find_row(board, branch=args.spawn)
+        print(json.dumps(row, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_branch_set(args) -> int:
+    root = repo_root()
+
+    def mutate(board: dict) -> dict:
+        wave, row = find_row(board, branch=args.spawn)
+        if row is None:
+            die(f"'{args.spawn}' is not a member of any row")
+        set_member(row, wave, branch=args.spawn, role=args.role, status=args.status)
+        touch_meta(board)
+        return board
+
+    apply_write(
+        root, mutate,
+        f"docs(wave-board): set {args.spawn}",
+        dry_run=args.dry_run,
+    )
+    if not args.dry_run:
+        board = read_board(root)
+        _, row = find_row(board, branch=args.spawn)
+        print(json.dumps(row, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_handover_store(args) -> int:
     root = repo_root()
     src = Path(args.from_path)
@@ -1244,6 +1384,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--worktree", default=None)
     sp.set_defaults(func=cmd_update_row)
+
+    sp = sub.add_parser("branch-add", help="record a spawned branch on a row")
+    sp.add_argument("--branch", default=None, help="any member branch of the target row")
+    sp.add_argument("--label", default=None, help="or address the row by label")
+    sp.add_argument("--spawn", required=True, help="the branch to record")
+    sp.add_argument("--role", default="spawn", choices=list(MEMBER_ROLES))
+    sp.add_argument("--merge-target", dest="merge_target", default=None)
+    sp.add_argument("--stack-id", dest="stack_id", default=None)
+    sp.set_defaults(func=cmd_branch_add)
+
+    sp = sub.add_parser("branch-set", help="change a member's role or status")
+    sp.add_argument("--spawn", required=True, help="the member branch to change")
+    sp.add_argument("--role", default=None, choices=list(MEMBER_ROLES))
+    sp.add_argument("--status", default=None, choices=list(MEMBER_STATUSES))
+    sp.set_defaults(func=cmd_branch_set)
 
     sp = sub.add_parser("prune", help="drop merged/dead standing-lane rows")
     sp.set_defaults(func=cmd_prune)

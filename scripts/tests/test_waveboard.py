@@ -106,5 +106,80 @@ class FindRowTest(unittest.TestCase):
         self.assertEqual(wave["id"], "w")
 
 
+class AddMemberTest(unittest.TestCase):
+    def setUp(self):
+        self.wave = {"id": "w", "integrationBranch": "integ/wave"}
+        self.row = {"label": "U", "featureBranch": "feat/head",
+                    "mergeTarget": "integ/wave"}
+
+    def test_a_spawn_defaults_to_merging_into_the_head(self):
+        wb.add_member(self.row, self.wave, branch="feat/child")
+        child = self.row["branches"][1]
+        self.assertEqual(child["branch"], "feat/child")
+        self.assertEqual(child["role"], "spawn")
+        self.assertEqual(child["mergeTarget"], "feat/head")
+        self.assertEqual(child["status"], "open")
+
+    def test_adding_a_member_materialises_the_implicit_head(self):
+        wb.add_member(self.row, self.wave, branch="feat/child")
+        self.assertEqual(self.row["branches"][0]["branch"], "feat/head")
+        self.assertEqual(self.row["branches"][0]["role"], "head")
+
+    def test_a_probe_has_no_merge_target(self):
+        wb.add_member(self.row, self.wave, branch="spike/x", role="probe")
+        self.assertIsNone(self.row["branches"][1]["mergeTarget"])
+
+    def test_an_explicit_merge_target_wins(self):
+        wb.add_member(self.row, self.wave, branch="feat/child",
+                      merge_target="integ/wave")
+        self.assertEqual(self.row["branches"][1]["mergeTarget"], "integ/wave")
+
+    def test_the_stack_id_is_recorded_when_given(self):
+        wb.add_member(self.row, self.wave, branch="feat/child", stack_id="U7")
+        self.assertEqual(self.row["branches"][1]["stackId"], "U7")
+
+    def test_re_adding_the_same_branch_updates_rather_than_duplicates(self):
+        wb.add_member(self.row, self.wave, branch="feat/child")
+        wb.add_member(self.row, self.wave, branch="feat/child", stack_id="U9")
+        self.assertEqual(len(self.row["branches"]), 2)
+        self.assertEqual(self.row["branches"][1]["stackId"], "U9")
+
+    def test_a_second_head_is_refused(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb.add_member(self.row, self.wave, branch="feat/other", role="head")
+
+    def test_an_unknown_role_is_refused(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb.add_member(self.row, self.wave, branch="feat/child", role="banana")
+
+
+class SetMemberTest(unittest.TestCase):
+    def setUp(self):
+        self.wave = {"id": "w", "integrationBranch": "integ/wave"}
+        self.row = {"label": "U", "featureBranch": "feat/head",
+                    "mergeTarget": "integ/wave"}
+        wb.add_member(self.row, self.wave, branch="feat/child")
+
+    def test_a_member_can_be_abandoned(self):
+        wb.set_member(self.row, self.wave, branch="feat/child", status="abandoned")
+        self.assertEqual(self.row["branches"][1]["status"], "abandoned")
+
+    def test_a_member_can_be_reclassified_as_a_probe(self):
+        wb.set_member(self.row, self.wave, branch="feat/child", role="probe")
+        self.assertEqual(self.row["branches"][1]["role"], "probe")
+
+    def test_an_unknown_branch_is_refused(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/nope", status="merged")
+
+    def test_an_unknown_status_is_refused(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/child", status="fine")
+
+    def test_setting_nothing_is_refused(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb.set_member(self.row, self.wave, branch="feat/child")
+
+
 if __name__ == "__main__":
     unittest.main()
