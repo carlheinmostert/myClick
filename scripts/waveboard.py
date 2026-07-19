@@ -278,11 +278,21 @@ def all_waves(board: dict) -> list[dict]:
 
 
 def find_row(board: dict, *, branch: str | None = None, label: str | None = None):
-    """Return (wave, row) for the first row matching branch or label, or (None, None)."""
+    """Return (wave, row) for the first row matching branch or label, or (None, None).
+
+    Branch matching covers EVERY member, not just `featureBranch`. A session that
+    moves onto a spawned branch would otherwise fall off its own row: every
+    `update-row --branch "$(git rev-parse --abbrev-ref HEAD)"` would die with
+    "no row found", the row would stop tracking reality, and merge and close
+    would both act on a stale branch name.
+    """
     for wave in all_waves(board):
         for row in wave.get("rows", []) or []:
-            if branch is not None and row.get("featureBranch") == branch:
-                return wave, row
+            if branch is not None:
+                if row.get("featureBranch") == branch:
+                    return wave, row
+                if any(m.get("branch") == branch for m in row_members(row, wave)):
+                    return wave, row
             if label is not None and row.get("label") == label:
                 return wave, row
     return None, None

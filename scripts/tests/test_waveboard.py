@@ -57,5 +57,54 @@ class RowMembersTest(unittest.TestCase):
         self.assertEqual(wb.row_members({"label": "S", "featureBranch": None}), [])
 
 
+def _board(rows):
+    return {
+        "meta": {},
+        "waves": [{"id": "w", "integrationBranch": "integ/wave", "rows": rows}],
+    }
+
+
+class FindRowTest(unittest.TestCase):
+    def setUp(self):
+        self.spawned = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+            ],
+        }
+        self.legacy = {"label": "A", "featureBranch": "feat/legacy"}
+        self.board = _board([self.spawned, self.legacy])
+
+    def test_a_spawned_branch_finds_its_row(self):
+        _, row = wb.find_row(self.board, branch="feat/child")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["label"], "U")
+
+    def test_the_head_still_finds_its_row(self):
+        _, row = wb.find_row(self.board, branch="feat/head")
+        self.assertEqual(row["label"], "U")
+
+    def test_a_legacy_row_is_still_found_by_its_feature_branch(self):
+        _, row = wb.find_row(self.board, branch="feat/legacy")
+        self.assertEqual(row["label"], "A")
+
+    def test_lookup_by_label_is_unchanged(self):
+        _, row = wb.find_row(self.board, label="A")
+        self.assertEqual(row["label"], "A")
+
+    def test_an_unknown_branch_finds_nothing(self):
+        wave, row = wb.find_row(self.board, branch="feat/nope")
+        self.assertIsNone(wave)
+        self.assertIsNone(row)
+
+    def test_the_wave_is_returned_alongside_the_row(self):
+        wave, _ = wb.find_row(self.board, branch="feat/child")
+        self.assertEqual(wave["id"], "w")
+
+
 if __name__ == "__main__":
     unittest.main()
