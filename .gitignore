@@ -71,6 +71,10 @@ secrets.json
 # Node (for any tooling scripts we add later)
 node_modules/
 
+# Python (scripts/ tooling, e.g. scripts/waveboard.py + its test suite)
+__pycache__/
+*.pyc
+
 # Claude Code workspace artefacts
 .claude/worktrees/
 

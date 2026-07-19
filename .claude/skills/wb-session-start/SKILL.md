@@ -1,15 +1,15 @@
 ---
 name: wb-session-start
-description: Waveboard session start — pick a worktree, choose the work type, cut a correctly-named branch off the right base, and register the session as a workline on the wave board. Use when Carl says "start a session", "wave board start", "new workline", "set up a branch for this", or at the top of any substantive piece of work that should be tracked on the board.
+description: Waveboard session start — create an isolated worktree, cut a new branch off the right base, move the session into that worktree, and register it as a workline on the wave board. Use when Carl says "start a session", "wave board start", "new workline", "set up a branch for this", or at the top of any substantive piece of work that should be tracked on the board.
 argument-hint: "[one-line description of the work]"
 ---
 
 # wb-session-start
 
-Set a session up as a tracked **workline** on the wave board: the right
-worktree, a correctly-named branch off the right base, and a registered row.
-The helper (`scripts/waveboard.py`) does every board mutation; this skill
-orchestrates.
+Set a session up as a tracked **workline** on the wave board: a **new isolated
+worktree**, a correctly-named **new branch** off the right base, and a
+registered row. The helper (`scripts/waveboard.py`) does every board mutation;
+this skill orchestrates.
 
 > **Why the commands below run the helper via `git show origin/main:`.**
 > `scripts/waveboard.py` lives on `main` only, but these skills run from any
@@ -19,44 +19,47 @@ orchestrates.
 > source, no per-branch copy to drift. The leading `git fetch origin main -q`
 > keeps it current. Every wb-\* skill uses this same idiom.
 
-Plain-English framing for Carl: "Let's give this session a home on the board —
-which worktree, what kind of work, what to call it — then I'll cut the branch
-and register it."
+Plain-English framing for Carl: "Let's give this session its own worktree and
+branch on the board — what kind of work, what to call it — then I'll cut a
+fresh worktree, cut the branch, move us there, and register it."
 
-## Step 0 — registration guard (every wb-\* skill runs this)
+## Hard rule — isolation
+
+**Every new session gets a new worktree and a new branch.** Never reuse the
+current worktree's existing branch for new work. Never `git switch` inside an
+already-checked-out worktree to "start" a session. That cross-contaminates
+unrelated dirty trees and mixes worklines.
+
+- Starting a session ≠ continuing a session. Continuation is
+  **wb-session-continue** (enter an existing handed-off worktree).
+- If the chat happens to be sitting in some other worktree when Carl asks to
+  start, treat that path as **context only** — do not cut the new branch there.
+
+## Workspace = workline (hard rule)
+
+**Before substantive work on a workline, the Cursor workspace root MUST be that
+row’s `worktree`.** After creating the new tree (step 3), **move into it** with
+the **EnterWorktree** tool and rename the chat to `<worktree-folder> -
+<branch>` **before** registration or any real work (step 4 — do not skip).
+Never leave the session window on the previous workline’s tree while working
+the new one. Extends Carl’s rename-after-checkout user rule to mid-session
+workline switches.
+
+## Step 0 — registration guard (informational only)
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
-- `baseMismatch: true` → **STOP.** The current branch was forked off the wrong
-  base. Tell Carl plainly and do not proceed.
-- `registered: true` → this session already has a workline; there is nothing to
-  start. Show the row and surface its `<label>-<branch>` handle; stop.
-- `registered: false` → continue with the flow below.
+- `baseMismatch: true` on the *current* tree → note it, but it does **not**
+  block starting a *new* isolated session elsewhere.
+- `registered: true` on the *current* tree → that means this chat is sitting
+  inside some other workline. **Do not stop.** Tell Carl plainly that the
+  current tree belongs to `<label>-<branch>`, and that the new session will get
+  its own worktree/branch so the two stay isolated. Then continue.
+- `registered: false` → continue.
 
-## 1. Pick the worktree
-
-Use the **AskUserQuestion** tool. Offer, in order:
-
-1. The **current worktree** (`$PWD`) — first and pre-selected.
-2. Up to **3 most-recently-active** session worktrees, by last commit date.
-   Exclude `agent-*` worktrees and anything stale.
-3. **Other** — let Carl paste a path.
-
-Discover candidates:
-
-```bash
-git worktree list --porcelain
-```
-
-For each non-`agent-*` worktree, read its last-commit time
-(`git -C <path> log -1 --format=%ct`) and rank freshest first.
-
-If Carl picks a worktree other than the current one, move the session with the
-**EnterWorktree** tool (pass the chosen path). All later steps run there.
-
-## 2. Pick the work type
+## 1. Pick the work type
 
 Use **AskUserQuestion**. The choice fixes the base branch and the branch prefix:
 
@@ -80,33 +83,51 @@ push it) — only after he confirms.
 
 Never assume the base. If anything is ambiguous, ask.
 
-## 3. Name the work
+## 2. Name the work
 
 Take the one-line description (from the skill argument or by asking). Slugify it
-to `<prefix>/<slug>` (lowercase, hyphens, no punctuation). **Show the full
-branch name and base to Carl before cutting** — a quick confirm, not a form.
+to `<prefix>/<slug>` (lowercase, hyphens, no punctuation). Propose a sibling
+worktree path under `/Users/chm/dev/` using the slug, e.g.
+`/Users/chm/dev/myclick-<slug>` (or `myClick-<slug>` only if matching an
+existing naming pattern Carl prefers).
 
-## 4. Cut the branch (fail loud)
+**Show Carl before cutting** — a quick confirm, not a form:
 
-Preconditions — **HALT and ask** rather than papering over:
+- full branch name
+- base
+- new worktree path
 
-- If the working tree is **dirty**, stop and ask. Never `reset`, never stash
-  silently, never auto-carry changes.
-- If the current throwaway branch already **has commits** that aren't on the
-  base, stop and ask — those commits would be orphaned.
+## 3. Create the isolated worktree + branch (fail loud)
 
-Then:
+Run from any repo checkout that can see the remotes (the current tree is fine
+as a *git* handle; the new work lands elsewhere):
 
 ```bash
 git fetch origin <base>
-git switch -c <prefix>/<slug> origin/<base>
+git worktree add -b <prefix>/<slug> <new-worktree-path> origin/<base>
 ```
 
-If the session was on a throwaway `claude/*` branch, delete it after switching
-(only once it is safely unreferenced).
+Preconditions — **HALT and ask** rather than papering over:
+
+- If `<new-worktree-path>` already exists, stop and ask for another path.
+- If `<prefix>/<slug>` already exists locally or on the remote, stop and ask
+  for another name.
+- Never `reset`, never stash, never touch the dirty state of the worktree the
+  chat happened to be sitting in.
+- Never create the new branch by switching inside an occupied worktree.
 
 Fail loud on any git error — do not continue to registration with a
-half-created branch.
+half-created worktree.
+
+## 4. Move the session into the new worktree
+
+Use the **EnterWorktree** tool with the new worktree path so this chat's
+workspace root becomes the isolated tree. All later steps run there.
+
+Then rename the chat to `<worktree-folder> - <prefix>/<slug>` (user rule).
+`git worktree add -b` in step 3 already set the branch — no separate
+branch-switch step is needed here, and `SetActiveBranch` is absent from
+some harnesses.
 
 ## 5. Register the workline
 
@@ -119,10 +140,25 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   --worktree "$PWD"
 ```
 
-`--target` is the wave id for an integration wave, or `staging` / `main` for a
-lane. `--merge-target` is normally the same as `--base` for lanes, or the wave's
-integration branch for a wave. The helper is idempotent and prints the assigned
-label and the `<label>-<branch>` handle.
+(`$PWD` must now be the new worktree.) `--target` is the wave id for an
+integration wave, or `staging` / `main` for a lane. `--merge-target` is
+normally the same as `--base` for lanes, or the wave's integration branch for
+a wave. The helper is idempotent and prints the assigned label and the
+`<label>-<branch>` handle.
+
+Registration records `<prefix>/<slug>` as the row's **head** member — the
+first entry in its branch set, not a separate thing from it. If the session
+later cuts another branch off this one (a graduated stack item built on its
+own branch, or a throwaway probe), that branch does **not** appear on the row
+automatically — record it as it is cut:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) branch-add \
+  --branch "<prefix>/<slug>" --spawn "<the new branch>" --role spawn
+```
+
+See **wb-session-stack** for the full pattern (`--role probe` for a spike that
+will never merge). An unrecorded spawn is invisible to merge and close.
 
 ## 6. Summarise
 
@@ -131,14 +167,19 @@ End with a table:
 | Worktree | Branch | Base | Merge target | Wave / lane | Workline | Board commit |
 | --- | --- | --- | --- | --- | --- | --- |
 
-Then surface the **session handle** — `<label>-<branch>` — and tell Carl to
-paste it as the session name. Say plainly that we can't rename the session
-programmatically, so this is a manual paste.
+Then surface the **session handle** — `<label>-<branch>` — and tell Carl the
+chat was renamed to `<worktree-folder> - <branch>` (and the handle, if he
+still wants to paste it elsewhere).
 
 ## Rules
 
+- **Always isolate.** New session ⇒ new worktree + new branch. Never reuse.
+- **Workspace = workline.** **EnterWorktree** + rename **before** register
+  or real work — never work the new line from the old window.
 - **Never guess the base.** App code → staging; docs → main; bench → main;
   integration wave → the chosen `integ/*`.
-- **Fail loud** on a dirty tree, orphan commits, or any git error — ask, never
+- **Fail loud** on path/branch collisions or any git error — ask, never
   auto-recover.
+- **Leave the previous worktree alone.** Do not clean, stash, commit, or
+  switch it as part of starting the new session.
 - The helper is the only thing that writes the board; never hand-edit the JSON.

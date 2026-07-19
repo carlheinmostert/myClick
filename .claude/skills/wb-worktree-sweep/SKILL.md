@@ -27,6 +27,18 @@ the removal. It NEVER deletes without an explicit pick from Carl.
   registered on the board. (Auto-stamped build files — `BuildInfo.swift`,
   `BuildNumber.xcconfig`, `PendingChanges.swift` — do not count as real dirt.)
 
+A worktree whose branch is an **unmerged member** of a live board row is always
+a keep, and the table must say so. Removing it strands the branch: the worktree
+path is a prune trigger, and pruning the row deletes the only record that the
+branch belongs to that workline.
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "<path>" --branch "<branch>"
+```
+
+`registered: true` — or `drift: true`, which means it is an unrecorded spawn —
+is a keep. Offer `branch-add` for the drift case rather than removal.
+
 ## 1. Run the sweep (read-only, removes nothing)
 
 From the session worktree:
