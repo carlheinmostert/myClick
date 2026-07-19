@@ -142,6 +142,50 @@ def ref_exists(ref: str, *, root: Path) -> bool:
     return git_ok(["rev-parse", "--verify", "--quiet", ref], cwd=root)
 
 
+def branch_confirmed_absent_on_remote(branch: str, *, root: Path) -> bool | None:
+    """POSITIVE proof, or its absence, that `branch` is gone from origin.
+
+    Exists to give `_member_states` a way to tell "checked and found
+    nothing" apart from "could not check" — the same conflation
+    `resolve_ref`'s docstring warns against, previously committed one
+    function away by `_member_states`' old `branch_gone` (a Critical
+    regression: a branch absent from local refs because the fetch behind
+    it FAILED — unreachable remote, offline, transient — is bit-identical
+    to a branch absent because it was genuinely merged and deleted; both
+    produce `merged=None`, `fetch_ok=False`). `git fetch <name>` cannot
+    distinguish the two: it exits non-zero either way. `git ls-remote
+    --exit-code` can, because it talks to the remote directly and reports
+    ITS OWN reachability in the exit code, not just the named ref's:
+
+    - exit 2  — the remote was reached and does not have this ref. This is
+      the ONLY case that returns True. `--heads` scopes the query to
+      branches so a same-named tag can't produce a false match.
+    - exit 0  — the remote was reached and still has it. Not gone.
+    - anything else (128 typically) — the remote could not be reached at
+      all (DNS, network, auth). Absence of evidence, not evidence of
+      absence: returns None, and callers must not treat that as "gone".
+
+    Verified against this repo's real origin: a genuinely absent branch on
+    a reachable remote exits 2; an unreachable remote (bad host, refused
+    connection) exits 128 in both failure modes tested. Only fired by
+    `_member_states` on the path that already found no local or cached-origin
+    ref at all, so this is one extra network call per unresolved member, not
+    per member.
+    """
+    proc = subprocess.run(
+        ["git", "ls-remote", "--exit-code", "--heads", "origin", branch],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 2:
+        return True
+    if proc.returncode == 0:
+        return False
+    return None
+
+
 # --- Board read (always from origin/main) -----------------------------------
 
 
@@ -544,23 +588,39 @@ def member_state(
     auth, transient), the stale ref still says "merged" — precisely the
     failure class this feature exists to prevent. So a failed fetch forfeits
     the right to a positive verdict and downgrades it to "unknown" (which
-    blocks), same as an unresolved ref. It never touches a negative or absent
-    verdict: False/None already block, so there is nothing to protect there.
-    And it is only consulted after the probe/abandoned precedence above, so a
-    failed fetch can never turn a probe or an already-abandoned member into a
-    blocker (Finding 1).
+    blocks), same as an unresolved ref. It never touches a negative verdict:
+    False already blocks on its own merits, nothing to protect there. A None
+    verdict mostly blocks too, with exactly one DELIBERATE exception —
+    `branch_gone` just below — and this flag does not need to guard that
+    exception: `fetch_ok` is the outcome of fetching `branch`/`target`
+    themselves, a DIFFERENT check from the one `branch_gone` actually rests
+    on (`branch_confirmed_absent_on_remote`'s own direct, positive-or-nothing
+    proof that origin was reachable and lacks the ref — see that function's
+    docstring). `branch_gone` is only ever True when that independent proof
+    succeeded, so it can never be granted on the strength of a failed
+    `branch`/`target` fetch — there is nothing left here for `fetch_ok` to
+    additionally forfeit. And it is only consulted after the probe/abandoned
+    precedence above, so a failed fetch can never turn a probe or an
+    already-abandoned member into a blocker (Finding 1).
 
-    `branch_gone` (Finding I5) marks the one circumstance where a STORED
-    "merged" status IS trusted despite git having no verdict at all: the
-    branch no longer resolves anywhere `_member_states` looked — not
-    locally, not on origin. That is deliberately narrower than plain
+    `branch_gone` (Finding I5, corrected by `branch_confirmed_absent_on_remote`
+    after a Critical fail-open review finding) marks the one circumstance
+    where a STORED "merged" status IS trusted despite git having no verdict
+    at all: `_member_states` positively confirmed, via a direct probe of a
+    REACHABLE origin, that the branch is not there — NOT merely that it
+    "resolved nowhere" in whatever was already fetched or cached locally,
+    which an unreachable remote produces just as easily as a genuine
+    merge-and-delete does (see `branch_confirmed_absent_on_remote`'s
+    docstring for why the weaker check fails open, and why `fetch_ok` above
+    cannot substitute for it either — both the legitimate and the attack
+    case leave `fetch_ok=False`). That is deliberately narrower than plain
     "merged is None", which also covers unrelated failures (a bad or
-    unresolvable mergeTarget, or the no-live-git-info fallback
-    `unresolved_members` uses for a branch absent from `states`) — those
-    must still read "unknown" and block, exactly as before. Only the
-    specific, positively-proven absence of the branch itself unlocks the
-    stored status, and only when `merged` is None to begin with (a live
-    True/False verdict always wins first, above).
+    unresolvable mergeTarget, an origin that could not be reached at all, or
+    the no-live-git-info fallback `unresolved_members` uses for a branch
+    absent from `states`) — those must still read "unknown" and block,
+    exactly as before. Only the specific, positively-proven absence of the
+    branch itself unlocks the stored status, and only when `merged` is None
+    to begin with (a live True/False verdict always wins first, above).
 
     This exists because the ordinary, correct flow — merge the PR, delete
     the branch, remove the worktree — makes it permanently impossible for
@@ -573,13 +633,15 @@ def member_state(
     a legal value (`MEMBER_STATUSES`) with a working CLI path
     (`cmd_branch_set`); it was simply never trusted here.
 
-    Trusting it now, but ONLY once `branch_gone` is proven, does not reopen
-    the hole the blanket distrust (two paragraphs up) exists to close. That
-    hole is "a stale status masks a branch that is STILL THERE and STILL
-    UNMERGED" — a risk that can only exist while git can still check the
-    branch. This path is reached only once `_member_states` has confirmed
-    there is nothing left to check, so there is nothing left for a stale
-    status to hide.
+    Trusting it now, but ONLY once `branch_gone` is proven — POSITIVELY,
+    against a remote that answered — does not reopen the hole the blanket
+    distrust (two paragraphs up) exists to close. That hole is "a stale
+    status masks a branch that is STILL THERE and STILL UNMERGED" — a risk
+    that can only exist while git can still check the branch, whether
+    locally or by successfully asking origin. This path is reached only
+    once origin itself has confirmed there is nothing left to check, so
+    there is nothing left for a stale status to hide. An origin that never
+    answers is not such a confirmation, no matter how long the silence.
     """
     if member.get("role") == "probe":
         return "probe"
@@ -2243,13 +2305,19 @@ def cmd_branch_set(args) -> int:
 def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
     """Members annotated with git's live merge verdict.
 
-    `branch_gone` (Finding I5) is set when `branch` resolved NOWHERE —
-    neither on origin nor locally — as distinct from every other reason
-    `merged` can come back None (no `target` to check against; an
-    unresolvable target). It is the signal `member_state` needs to tell
-    "gone because it merged and was cleaned up" apart from "gone and
-    unaccounted for": see member_state's own docstring for why trusting a
-    stored "merged" status is safe ONLY in that specific circumstance.
+    `branch_gone` (Finding I5, corrected after a Critical fail-open review
+    finding) is set only when `branch` resolved NOWHERE locally or
+    cached-from-origin AND `branch_confirmed_absent_on_remote` positively
+    proved it absent from a REACHABLE origin — as distinct from every other
+    reason `merged` can come back None (no `target` to check against, an
+    unresolvable target, or an origin that could not be reached at all). It
+    is the signal `member_state` needs to tell "gone because it merged and
+    was cleaned up" apart from both "gone and unaccounted for" AND "we
+    simply couldn't reach origin to check" — the latter must never be
+    treated as the former (see `branch_confirmed_absent_on_remote`'s
+    docstring for the exit-code contract this rests on, and member_state's
+    own docstring for why trusting a stored "merged" status is safe ONLY in
+    this specific, positively-proven circumstance).
     """
     out = []
     for member in row_members(row, wave):
@@ -2284,15 +2352,25 @@ def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
             if branch_ref is not None:
                 merged = is_ancestor(branch_ref, f"origin/{target}", root=root)
             else:
-                # Nowhere at all. Unknown-by-default — member_state maps
-                # this to "unknown" UNLESS the member's own stored status
-                # already says "merged" (Finding I5), in which case that
-                # positive record is trusted precisely BECAUSE there is no
-                # ref left for it to have gone stale against. Fail-closed
-                # otherwise: a branch we cannot find AND have no assertion
-                # about is not a branch we can prove was merged.
+                # Nowhere in what we already have locally or cached from
+                # origin. On its own this is ambiguous, not a verdict: a
+                # branch that was merged and deleted looks IDENTICAL here to
+                # a branch that is alive and unmerged on an origin we simply
+                # failed to reach (offline, DNS, auth) — both leave no local
+                # ref and no cached origin ref. Trusting a stored "merged"
+                # on this alone was a Critical fail-open regression: it let
+                # an unreachable remote silently clear a row that still
+                # owned a live, unmerged branch. So ask origin directly and
+                # require its OWN positive confirmation of absence —
+                # `branch_confirmed_absent_on_remote` returns True only when
+                # the remote was actually reached and does not have this
+                # ref (see its docstring for the exit-code contract) — before
+                # `branch_gone` may unlock the stored status below. An
+                # unreachable remote leaves branch_gone False, merged stays
+                # None, and member_state falls fail-closed to "unknown",
+                # same as an unresolved ref.
                 merged = None
-                branch_gone = True
+                branch_gone = branch_confirmed_absent_on_remote(branch, root=root) is True
         out.append(
             {
                 **member,

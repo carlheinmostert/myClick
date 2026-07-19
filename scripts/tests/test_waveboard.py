@@ -8,11 +8,11 @@ Most of what is tested here is a PURE function over plain dicts with git
 facts injected. Nothing in this file touches git, the network, or the real
 board. The one deliberate exception is MemberStatesTest/PruneLaneRowsTest
 (Finding I9): `_member_states` and `_prune_lane_rows` call the module's own
-git-plumbing functions (`ref_exists`, `is_ancestor`, `git_ok`) directly
-rather than taking them as injected parameters, so those two classes use
-`unittest.mock.patch.multiple` to swap in a fake git backend for the
-duration of each test — still never a real repo, real network, or the real
-board.
+git-plumbing functions (`ref_exists`, `is_ancestor`, `git_ok`,
+`branch_confirmed_absent_on_remote`) directly rather than taking them as
+injected parameters, so those two classes use `unittest.mock.patch.multiple`
+to swap in a fake git backend for the duration of each test — still never a
+real repo, real network, or the real board.
 """
 
 import copy
@@ -1455,16 +1455,28 @@ class ApplyRowUpdatesMergeTargetTest(unittest.TestCase):
 
 class _FakeGitState:
     """A tiny fake git backend keyed by branch name, swapped in over the
-    module's ref_exists/is_ancestor/git_ok via mock.patch.multiple (see
-    `_patched_git` below). Used by MemberStatesTest and PruneLaneRowsTest
-    (Finding I9) to test `_member_states`/`_prune_lane_rows` without a real
-    repo, real network, or the real board.
+    module's ref_exists/is_ancestor/git_ok/branch_confirmed_absent_on_remote
+    via mock.patch.multiple (see `_patched_git` below). Used by
+    MemberStatesTest and PruneLaneRowsTest (Finding I9) to test
+    `_member_states`/`_prune_lane_rows` without a real repo, real network,
+    or the real board.
 
     Each branch in `branches` maps to one of:
       - "merged": exists on origin, is_ancestor into any target is True.
       - "open":   exists on origin, is_ancestor into any target is False.
       - "gone":   exists nowhere -- neither origin nor a local checkout --
-                  and fetching it fails, same as a deleted remote branch.
+                  fetching it fails, AND a direct remote probe (the
+                  ls-remote-backed `branch_confirmed_absent_on_remote`)
+                  POSITIVELY confirms it absent from a reachable origin --
+                  same as a genuinely deleted, merged-and-cleaned-up branch.
+      - "unreachable": bit-identical to "gone" in every way ref_exists and
+                  git_ok can observe (resolves nowhere, fetch fails) -- the
+                  whole point being that those two signals alone cannot
+                  tell it apart from "gone" -- EXCEPT the direct remote
+                  probe, which reports None: the remote itself could not be
+                  reached, so absence is unproven (the Critical fail-open
+                  regression this state exists to pin: this must NOT
+                  resolve the same as "gone").
       - "local-only": exists ONLY as a bare local ref, never pushed; judged
                   against the remote target via that local ref.
     A name absent from `branches` (typically a mergeTarget like
@@ -1483,7 +1495,7 @@ class _FakeGitState:
         state = self.branches.get(self._name(ref))
         if state is None:
             return True
-        if state == "gone":
+        if state in ("gone", "unreachable"):
             return False
         if state == "local-only":
             return not ref.startswith("origin/")
@@ -1508,12 +1520,21 @@ class _FakeGitState:
             return state in ("merged", "open")
         return True
 
+    def branch_confirmed_absent_on_remote(self, branch, *, root=None):
+        state = self.branches.get(branch)
+        if state == "gone":
+            return True
+        if state == "unreachable":
+            return None
+        return False
+
 
 def _patched_git(branches, fetch_fail=()):
     fake = _FakeGitState(branches, fetch_fail=fetch_fail)
     return mock.patch.multiple(
         wb, ref_exists=fake.ref_exists, is_ancestor=fake.is_ancestor,
         git_ok=fake.git_ok,
+        branch_confirmed_absent_on_remote=fake.branch_confirmed_absent_on_remote,
     )
 
 
@@ -1601,6 +1622,13 @@ class MemberStatesTest(unittest.TestCase):
             ref_exists=lambda ref, root=None: False,
             is_ancestor=_is_ancestor_must_not_be_called,
             git_ok=lambda args, cwd=None: True,
+            # Confirmed-absent (True) here is irrelevant to this test's own
+            # assertion -- status is "open", not "merged", so branch_gone
+            # cannot change the outcome either way (member_state's
+            # branch_gone clause only fires for a stored "merged"). Supplied
+            # only so the added remote probe on the "nowhere" path has
+            # something to call instead of hitting the real network.
+            branch_confirmed_absent_on_remote=lambda branch, root=None: True,
         ):
             states = wb._member_states(row, self.wave, Path("/unused"))
         self.assertEqual(states[0]["state"], "unknown")
@@ -1618,6 +1646,26 @@ class MemberStatesTest(unittest.TestCase):
         with _patched_git({"feat/head": "gone"}):
             states = wb._member_states(row, self.wave, Path("/unused"))
         self.assertEqual(states[0]["state"], "merged")
+
+    def test_an_unreachable_remote_does_not_manufacture_a_merged_verdict(self):
+        # The Critical fail-open regression this fix closes: a branch that
+        # resolves nowhere LOOKS bit-identical whether it was genuinely
+        # merged-and-deleted or is alive and unmerged on an origin we
+        # simply could not reach -- ref_exists and git_ok alone cannot
+        # tell the two apart (both leave merged=None, fetch_ok=False). The
+        # attack: an unreachable remote plus a stale recorded "merged"
+        # status must NOT be trusted the way the genuine "gone" case is
+        # (see the sibling happy-path test right above) -- it must stay
+        # unknown and keep blocking the close gate, exactly like any other
+        # unproven verdict.
+        row = {
+            "label": "U", "featureBranch": "feat/head",
+            "branches": [{"branch": "feat/head", "role": "head",
+                          "mergeTarget": "integ/wave", "status": "merged"}],
+        }
+        with _patched_git({"feat/head": "unreachable"}):
+            states = wb._member_states(row, self.wave, Path("/unused"))
+        self.assertEqual(states[0]["state"], "unknown")
 
     def test_a_local_only_unpushed_branch_is_judged_against_the_remote_target(self):
         # Never pushed at all -- must be judged, not treated as merged nor
@@ -1776,6 +1824,11 @@ class PruneLaneRowsTest(unittest.TestCase):
                 AssertionError("is_ancestor must not be called when nothing resolved")
             ),
             git_ok=lambda args, cwd=None: True,
+            # See the sibling MemberStatesTest for why the return value
+            # here is inert: status is "open", so branch_gone cannot swing
+            # the verdict. Supplied so the added remote probe has a fake to
+            # call instead of the real network.
+            branch_confirmed_absent_on_remote=lambda branch, root=None: True,
         ):
             changed = wb._prune_lane_rows(board, Path("/unused"))
         self.assertFalse(changed)
@@ -1799,6 +1852,30 @@ class PruneLaneRowsTest(unittest.TestCase):
             changed = wb._prune_lane_rows(board, Path("/unused"))
         self.assertTrue(changed)
         self.assertEqual(wave["rows"], [])
+
+    def test_an_unreachable_remote_blocks_the_prune_despite_a_recorded_merged_status(self):
+        # The attack, wired all the way through to the actual row-deletion
+        # decision: same shape as the happy path directly above (a stored
+        # "merged" status, worktree already gone) but the branch is alive
+        # and unmerged on an origin this run could not reach, not
+        # genuinely deleted. Must NOT prune -- an unreachable remote is not
+        # proof of anything, and trusting it here is exactly how a live,
+        # unmerged branch gets silently orphaned (the harm this whole gate
+        # exists to prevent).
+        wave = {
+            "id": "staging", "kind": "lane", "integrationBranch": "staging",
+            "rows": [{
+                "label": "A", "featureBranch": "feat/a",
+                "worktree": self.gone_worktree,
+                "branches": [{"branch": "feat/a", "role": "head",
+                              "mergeTarget": "staging", "status": "merged"}],
+            }],
+        }
+        board = self._board(wave)
+        with _patched_git({"feat/a": "unreachable"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(len(wave["rows"]), 1)
 
     def test_a_row_with_no_members_and_a_gone_worktree_still_drops(self):
         # The pre-existing legacy fallback: row S on the live board carries
