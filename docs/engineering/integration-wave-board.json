@@ -2029,7 +2029,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
+          "notes": "ADR-0048 Stage 0 (#880) — stop a second device stealing the first's keys. ADR-0048 is on main + in the Library (Proposed; two founder threat-model calls open in its section 6). SCOPE: this branch STOPS THE DESTRUCTION only; it does NOT grant multi-device, which needs the PROTOCOL.md 6.2 device-key ledger + 6.2.2 per-device wraps (ADR-0048 Stages 1+2, indivisible — shipping per-device wraps WITHOUT the ledger would let a malicious relay insert itself as a decryption target). TWO halves, both needed: (a) migration 0085 flips the coalesce in create_account so the STORED key wins, makes publish_identity_key raise on a different key, and adds claim_identity_key(p_pubkey text, p_force bool) for a deliberate takeover — create-or-replace throughout, never drop, because 0032 exists solely to repair the ACL a 0018 drop+recreate reset to public; (b) THE ONE THAT ACTUALLY MATTERS: AccountProvisioner now compares the server's registered pubkey to the local identity key and returns .secondaryDevice, skipping the ADR-0019 Option B recovery pass. Without (b) the migration alone does NOT fix it — recovery re-wraps under the local key and distribute_group_key upserts on (group_key_version_id, account_id), so the second device would still overwrite the registered device's WRAP on every cold launch. That wrap overwrite, not the key slot, is the ping-pong. Fail-OPEN on an unreadable registered key: a network blip must never demote the true primary to secondary. 3 new tests assert distributeCount==0 for a secondary, normal recovery for the primary, and fail-open on a bad read. Migration NOT applied to any database. NOT merged, NOT on any device — Carl gated both.",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -2049,7 +2049,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6b3a7a7d",
+      "tip": "ac478b3a",
       "deviceBuild": null
     }
   ],
