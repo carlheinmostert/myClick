@@ -2020,6 +2020,11 @@
               "id": "OCD-T21",
               "text": "Settings > Passkeys. The 'Add a passkey' button is plainly a button - blue, obvious, findable without hunting. Before this it was near-black text on a near-black card. [OCD24]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T22",
+              "text": "Turn on airplane mode, open a Click, and let a section fail to load. The 'Try again' button under the error message is as easy to see as the message itself. Repeat on Members, Recognised people, and Places. [OCD24]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2105,7 +2110,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "51410853",
+      "tip": "c6954d21",
       "deviceBuild": null
     }
   ],
