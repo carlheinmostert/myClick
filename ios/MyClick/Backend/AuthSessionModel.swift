@@ -69,8 +69,12 @@ final class AuthSessionModel: ObservableObject {
     ///     "tap to retry" state rather than spin forever.
     ///   * `.signedOut`  — no saved session; show the active "Sign in" prompt.
     ///   * `.dismissed`  — provisioned/clickReady (or a mid-app sign-in from Settings); the gate
-    ///     is gone and the main scene is live. Once dismissed it STAYS dismissed for the app's
-    ///     lifetime, so a later sign-in from Settings never re-raises the app-level gate.
+    ///     is gone and the main scene is live. Dismissal is one-way for every SIGN-IN seam — a
+    ///     later sign-in from Settings never re-raises the app-level gate — but it is NOT
+    ///     permanent for the app's lifetime: **sign-out re-arms it** via `raiseGate()`. That is
+    ///     the whole point of the gate (the login-gate design): there is no signed-out state
+    ///     behind it to be stranded in. `beginLaunchGate()` keeps its `.dismissed` early return,
+    ///     so the one-way property still holds for the launch path it guards.
     ///
     /// `nil` until `beginLaunchGate()` runs, so the very first frame doesn't flash a gate before
     /// we know whether a saved session exists.
@@ -162,6 +166,26 @@ final class AuthSessionModel: ObservableObject {
     /// behaviour (this is purely additive). See docs/engineering/offline-mode-design.md.
     private let engageOfflineIfPossible: @MainActor () -> Bool
 
+    /// Offline-mode EXIT seam — the symmetric counterpart to `engageOfflineIfPossible`, called by
+    /// `raiseGate()` on sign-out.
+    ///
+    /// WHY SIGN-OUT MUST DISENGAGE. Offline mode means "we hold a saved session but the server is
+    /// unreachable, so run the camera on the last-known Click data". Sign-out destroys the first half
+    /// of that premise: there is no session, the gate is up, and `setSuspendedByAuthGate` has stopped
+    /// the camera — so there is nothing for offline mode to be running on. Leaving it engaged strands
+    /// the app in a contradictory state: the offline indicator on the My Clicks button and the
+    /// publish/stream `OfflineActionGate` stay armed behind a gate that has no user, and a "Try to
+    /// reconnect" tap runs `performReconnect` against a nil account.
+    ///
+    /// It also matters for the gate itself. `refreshAndProvision()` treats offline mode as a REASON TO
+    /// DISMISS (it sets `.dismissed` rather than raising the loud tap-to-retry card when a cache
+    /// exists), so an offline mode left engaged across a sign-out is a standing instruction to
+    /// un-raise the gate we just raised, the moment anything re-enters that path.
+    ///
+    /// Defaults to a no-op so a test / preview / DEBUG rig without a connectivity model is unaffected —
+    /// exactly as `engageOfflineIfPossible` does. See docs/engineering/offline-mode-design.md.
+    private let disengageOffline: @MainActor () -> Void
+
     /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the roster back-fill,
     /// item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit collaborators are
     /// injectable for tests. `backfill` has NO production default on purpose — see its property doc.
@@ -169,12 +193,14 @@ final class AuthSessionModel: ObservableObject {
          provisioner: AccountProvisioner = Backend.provisioner,
          backfill: RosterCloudBackfill? = nil,
          rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in },
-         engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false }) {
+         engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false },
+         disengageOffline: @escaping @MainActor () -> Void = {}) {
         self.auth = auth
         self.provisioner = provisioner
         self.backfill = backfill
         self.rehydrateRoster = rehydrateRoster
         self.engageOfflineIfPossible = engageOfflineIfPossible
+        self.disengageOffline = disengageOffline
     }
 
     /// Run the local-roster → family-Click reconciliation and PUBLISH its outcome (item 7).
@@ -283,6 +309,63 @@ final class AuthSessionModel: ObservableObject {
         restoreWatchdog?.cancel()
         restoreWatchdog = nil
         gate = .dismissed
+    }
+
+    /// RE-ARM the app-level gate on SIGN-OUT — the counterpart to `dismissGate()`.
+    ///
+    /// Before this existed the gate was one-way in the strict sense: `dismissGate()` was the only
+    /// writer of `.dismissed` and nothing ever wrote back. Sign-out called `signOut()` then
+    /// `refresh()`, and `refresh()` publishes `accountID` / `provisioning` / `rosterBackfill` but has
+    /// never touched `gate` — so a signed-out user stayed pushed inside the Settings navigation stack,
+    /// standing on `SignInView` with the nav title still reading "Account". That husk is the bug the
+    /// login-gate design deletes rather than patches: sign out and you are back at the gate, because
+    /// the gate is what the app IS until you are through it.
+    ///
+    /// Deliberately SELF-SUFFICIENT rather than assuming a call order. The production caller runs
+    /// `signOut()` → `refresh()` → `raiseGate()`, and that `refresh()` already clears the per-account
+    /// state on its `accountID == nil` branch — but this method resets it again anyway so that raising
+    /// the gate is correct from ANY caller, in any order, without a comment telling the next person
+    /// which call has to come first. Cheap (they are plain `@Published` writes that no-op when already
+    /// equal) and it removes an ordering trap.
+    ///
+    /// Three things it must do beyond flipping the state, each one a way the gate would otherwise come
+    /// straight back down or come up dirty:
+    ///
+    ///   1. **Cancel the restore watchdog.** A watchdog armed by a previous `.restoring` would still be
+    ///      asleep; `restoreTimedOut()` guards on `gate == .restoring` so it could not corrupt this
+    ///      state today, but leaving a live timer behind a freshly-raised gate is a trap for whoever
+    ///      next widens that guard.
+    ///   2. **Reset the per-account published state**, so the next account never inherits the previous
+    ///      one's provisioning line, back-fill verdict, or ADR-0048 secondary-device verdict.
+    ///   3. **Disengage offline mode** — see `disengageOffline` for why an offline mode surviving a
+    ///      sign-out is a standing instruction to undo this gate.
+    ///
+    /// It is also where a held Click invite is dropped (`PendingInviteStore.clear()`). Hooked HERE
+    /// rather than at the sign-out button because this is the one funnel every "the user is now out"
+    /// path has to pass through, so the invariant is structural instead of depending on whoever adds
+    /// the next sign-out call site remembering to clear it. See `PendingInviteStore.clear()` for why
+    /// leaving it behind is a cross-account leak rather than untidiness.
+    ///
+    /// Idempotent: raising an already-raised gate re-lands the same `.signedOut` state.
+    func raiseGate() {
+        restoreWatchdog?.cancel()
+        restoreWatchdog = nil
+
+        // A pending invite is a per-ACCOUNT bearer capability, not per-device state. It must not
+        // outlive the session that captured it.
+        PendingInviteStore.clear()
+
+        // Before the flip, not after: offline mode is the one piece of state here that can UNDO the
+        // gate, so dropping it first means there is no window in which the gate is up while offline
+        // mode still stands as an instruction to dismiss it.
+        disengageOffline()
+
+        provisioning = .idle
+        rosterBackfill = .idle
+        backfill?.reset()
+        isSecondaryDevice = false
+
+        gate = .signedOut
     }
 
     /// Retry a timed-out (or failed) cold-launch restore (#14 — "tap to retry"). Re-enters the

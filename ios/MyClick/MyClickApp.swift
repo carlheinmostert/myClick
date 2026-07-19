@@ -135,11 +135,22 @@ struct MyClickApp: App {
     @StateObject private var accountSwitcher = DevAccountSwitcher()
     #endif
 
-    /// A pending Click-invite token captured from a Click-invite link (Plan 3) — either the
-    /// `https://myclick.camera/join?code=…` universal link (via `onContinueUserActivity`) or the legacy
-    /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
+    /// A pending Click-invite token, promoted into the join SHEET. Setting it presents the sheet over
     /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
+    ///
+    /// No longer written directly by the two link handlers. Both now go through `captureInvite(...)`,
+    /// which persists to `PendingInviteStore` first and only sets this once the gate is DOWN —
+    /// `presentHeldInvite()` is the one place it is populated. A signed-out tapper must not get a sheet
+    /// stacked on the gate; they get the gate's invite variant instead.
     @State private var pendingJoin: JoinToken?
+    /// The held invite, mirrored into view state so the GATE can name the inviter while the user is
+    /// still signed out ("Kakak invited you"). Distinct from `pendingJoin`, which drives the join
+    /// SHEET and is only ever set once the gate is down — a signed-out tapper must meet the gate's
+    /// invite variant, not a sheet stacked on top of it asking them to sign in a second time.
+    ///
+    /// `PendingInviteStore` is the durable source of truth; this is the published copy SwiftUI can
+    /// observe. Set on capture, on launch, and whenever the gate raises or falls.
+    @State private var heldInvite: PendingInviteStore.PendingInvite?
     /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
     /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
     @State private var pendingApprovalRoute: ApprovalDeepLink?
@@ -219,7 +230,12 @@ struct MyClickApp: App {
                 guard !authority.store.all().isEmpty else { return false }
                 connectivityModel.engageOffline()
                 return true
-            })
+            },
+            // The symmetric EXIT: sign-out re-arms the gate (`raiseGate()`), and an offline mode left
+            // engaged across that would keep the offline indicator + publish/stream block armed behind
+            // a gate that has no user — and would stand as a live instruction to dismiss the gate again
+            // the next time anything re-enters `refreshAndProvision`. See `AuthSessionModel.disengageOffline`.
+            disengageOffline: { connectivityModel.disengageOfflineForSignOut() })
         _session = StateObject(wrappedValue: sessionModel)
 
         // The re-engage runner is set after both models exist so it can drive them. The MANUAL
@@ -231,6 +247,39 @@ struct MyClickApp: App {
             guard let sessionModel, let viewfinderModel else { return false }
             return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel)
         }
+    }
+
+    /// Take delivery of an invite link — from either the `myclick://join?code=…` custom scheme or the
+    /// `https://myclick.camera/join?code=…` universal link. Both routes land here so there is ONE
+    /// capture behaviour rather than two that can drift.
+    ///
+    /// Two things happen, in this order:
+    ///
+    ///   1. **Persist it** (`PendingInviteStore`), so it survives the app exit that the sign-in
+    ///      round-trip currently forces. This is the whole point: a signed-out newcomer taps an
+    ///      invite, gets sent to the gate, leaves for Mail to fetch their sign-in link, and comes
+    ///      back — and before this store existed, the invite was simply gone by then.
+    ///   2. **Route it**, on the gate. Behind the gate (signed out / restoring) we do NOT present the
+    ///      join sheet: `JoinView` would only render its own `.needsSignIn` state with a second Sign
+    ///      in control, stacking a sheet on the gate and asking the same question twice. Instead the
+    ///      gate itself carries the invite variant, and the sheet waits for `presentHeldInvite()`.
+    @MainActor
+    private func captureInvite(token: String, clickName: String?, inviterName: String?) {
+        PendingInviteStore.store(token: token, clickName: clickName, inviterName: inviterName)
+        heldInvite = PendingInviteStore.load()
+        guard !session.isGateUp else { return }
+        presentHeldInvite()
+    }
+
+    /// Promote the held invite into the join sheet. Called once the gate is down — either because the
+    /// user just came through it, or because the link was tapped by an already-signed-in user.
+    @MainActor
+    private func presentHeldInvite() {
+        guard let invite = PendingInviteStore.load() else { return }
+        heldInvite = invite
+        pendingJoin = JoinToken(value: invite.token,
+                                clickName: invite.clickName,
+                                inviterName: invite.inviterName)
     }
 
     /// The ONE reconnect routine shared by the manual tap-to-reconnect (Offline Mode K14 top-button /
@@ -285,14 +334,16 @@ struct MyClickApp: App {
     var body: some Scene {
         WindowGroup {
             rootView
-                // Root sign-in gate (#14). While auth restores a saved session (calm "Signing you
-                // in" progress) or the user is signed out (active "Sign in" prompt), overlay the
-                // gate OVER the live, fail-closed viewfinder — everyone in view stays blurred
-                // underneath because recognition hasn't loaded its roster yet. The gate dismisses
-                // itself the moment provisioning lands (`session.isGateUp` flips false), so the
-                // main scene is never blocked once we're in. A mid-app sign-in from Settings never
-                // re-raises it (the gate is already dismissed by then). The overlay observes the
-                // live-frame store so its frosted backdrop tracks the camera while it's up.
+                // Root sign-in gate (#14). While auth restores a saved session (calm "Signing you in"
+                // progress) or the user is signed out (the gate proper), this overlay covers the whole
+                // app. It is what makes "there is no way past it" structural rather than a promise in
+                // copy: a full-bleed overlay with no dismiss affordance, mounted above everything,
+                // while the camera underneath is stopped outright (`setSuspendedByAuthGate`, below).
+                //
+                // The gate dismisses itself the moment provisioning lands (`session.isGateUp` flips
+                // false), so the main scene is never blocked once we're in, and a mid-app sign-in from
+                // Settings never re-raises it. SIGN-OUT does re-raise it, via `raiseGate()` — the gate
+                // is one-way per sign-in seam, not one-way for the app's lifetime.
                 .overlay {
                     // A DEBUG-only rig / probe (the `-…Rig` / `-…Repro` / probe launch args) mounts a self-contained
                     // test surface as `rootView` and must NOT sit behind the sign-in gate (rigs render camera-less on
@@ -301,13 +352,15 @@ struct MyClickApp: App {
                     if session.isGateUp && !Self.debugRigActive {
                         // Pass the camera-measured true screen width (402pt on an iPhone 17, NOT the
                         // ~655pt inflated width this `.overlay` inherits from RingNavShell's composited
-                        // root). The gate's signed-out `Form` sits under a UIKit-backed NavigationStack
-                        // that IGNORES any `.frame` proposed from above it, so the clamp has to be
-                        // re-applied to the content BELOW the NavigationStack — the same loupe/camera
-                        // pattern that already re-measures the true glass inside its own child.
+                        // root) — still load-bearing, and still the thing that keeps the gate on the
+                        // real glass. What has changed is only where it gets applied: the gate no
+                        // longer mounts a UIKit-backed NavigationStack + `Form` (which inflate to their
+                        // host and swallow a `.frame` proposed from above), so `SignInGateContent`
+                        // clamps itself directly instead of the clamp having to be re-applied below a
+                        // NavigationStack. Removing the thread would still collapse or over-run it.
                         SignInGateOverlay(session: session,
-                                          liveFrameStore: viewfinder.liveFrameStore,
-                                          screenWidth: viewfinder.deviceScreenSize.width)
+                                          screenWidth: viewfinder.deviceScreenSize.width,
+                                          invite: heldInvite)
                             .transition(.opacity)
                     }
                 }
@@ -319,6 +372,23 @@ struct MyClickApp: App {
                 // and that is exactly the case a new user hits.
                 .onChange(of: session.isGateUp, initial: true) { _, gateUp in
                     viewfinder.setSuspendedByAuthGate(gateUp)
+                }
+                // Hand a held invite over to the join sheet the moment the gate comes down, and pick
+                // one up on a cold launch that starts already signed in. `initial: true` covers both:
+                // the launch evaluation runs before any gate transition exists to observe, which is
+                // exactly the path a user takes when they tapped an invite, quit the app during the
+                // sign-in round-trip, and relaunched.
+                //
+                // Raising the gate does the reverse — drop the sheet's copy, so a sign-out cannot
+                // leave a previous account's invite sitting in view state. The durable store is
+                // cleared by `AuthSessionModel.raiseGate()` on the same transition.
+                .onChange(of: session.isGateUp, initial: true) { _, gateUp in
+                    if gateUp {
+                        pendingJoin = nil
+                        heldInvite = PendingInviteStore.load()
+                    } else {
+                        presentHeldInvite()
+                    }
                 }
                 // Catch the magic-link callback. The OS hands us `myclick://login-callback`
                 // (see AuthService.callbackURL + the CFBundleURLTypes scheme in project.yml)
@@ -332,9 +402,9 @@ struct MyClickApp: App {
                     // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
                     // this early guard is added, so the magic-link callback still exchanges as before.
                     if let ctx = InviteLinks.context(from: url) {
-                        pendingJoin = JoinToken(value: ctx.token,
-                                                clickName: ctx.clickName,
-                                                inviterName: ctx.inviterName)
+                        captureInvite(token: ctx.token,
+                                      clickName: ctx.clickName,
+                                      inviterName: ctx.inviterName)
                         return
                     }
                     if let approvalRoute = ApprovalDeepLink.parse(url) {
@@ -416,9 +486,9 @@ struct MyClickApp: App {
                 // result and keep opening the link in the browser — reinstall the app to force a refetch.
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
-                    pendingJoin = JoinToken(value: ctx.token,
-                                            clickName: ctx.clickName,
-                                            inviterName: ctx.inviterName)
+                    captureInvite(token: ctx.token,
+                                  clickName: ctx.clickName,
+                                  inviterName: ctx.inviterName)
                 }
                 // Restore the persisted auth session AND bootstrap the crypto (identity + vault
                 // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
@@ -615,7 +685,17 @@ struct MyClickApp: App {
                 // the camera without disturbing the viewfinder's own NavigationStack. The signed-in
                 // gate is derived live from the shared session, and the session is injected so the
                 // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
-                .sheet(item: $pendingJoin) { join in
+                // Closing the join sheet CONSUMES the held invite. By this point the store has done
+                // its job — the invite survived the gate and the sign-in round-trip and was put in
+                // front of the user — so keeping it would mean re-presenting a join sheet the user
+                // has already read and closed, on every launch, until it aged out. Clearing on
+                // DISMISS rather than on presentation is deliberate: it keeps the invite alive if the
+                // app is killed while the sheet is still open, which is the one remaining way the
+                // "your invite is held until you're done" promise could still be broken.
+                .sheet(item: $pendingJoin, onDismiss: {
+                    PendingInviteStore.clear()
+                    heldInvite = nil
+                }) { join in
                     JoinView(model: JoinViewModel(
                         token: join.value,
                         // Link-carried, server-blind names so the preview can say "join <Click>,
@@ -912,24 +992,24 @@ struct MyClickApp: App {
             .injectDevAccountSwitcher(devAccountSwitcher)
     }
 
-    /// The root sign-in gate overlay (#14). A thin wrapper that OBSERVES the shared `LiveFrameStore`
-    /// so the gate's frosted viewfinder backdrop repaints as live frames arrive, then renders
-    /// `SignInGateView` for the current `AuthSessionModel.gate`. Kept as its own view (rather than
-    /// inlining in the `.overlay`) so the `@ObservedObject` on the frame store actually drives
-    /// redraws while the gate is up. The live-frame store is injected on the gate's own
-    /// signed-out `SignInView` too, so its card backdrops frost the real feed like every other
-    /// card screen.
+    /// The root sign-in gate overlay (#14). A thin wrapper that renders `SignInGateView` for the
+    /// current `AuthSessionModel.gate`.
+    ///
+    /// It used to also observe the shared `LiveFrameStore` and inject it downward, because the gate's
+    /// backdrop was a frosted live viewfinder that had to repaint as frames arrived. The gate's ground
+    /// is now a flat near-black, and the camera is stopped outright while the gate is up, so there is
+    /// no frame to observe and nothing downstream that wants one — the observation is gone rather than
+    /// left in place driving redraws for a picture nobody draws.
     private struct SignInGateOverlay: View {
         @ObservedObject var session: AuthSessionModel
-        @ObservedObject var liveFrameStore: LiveFrameStore
-        /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`), threaded down
-        /// so the signed-out form can re-clamp itself BELOW its NavigationStack (see the `.overlay`
-        /// comment above and `SignInGateView`).
+        /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`), threaded down so
+        /// the gate content can clamp itself to the real glass (see the `.overlay` comment above).
         var screenWidth: CGFloat
+        /// The held invite, so an invited newcomer meets the gate's invite variant.
+        var invite: PendingInviteStore.PendingInvite?
 
         var body: some View {
-            SignInGateView(session: session, liveFrame: liveFrameStore.frame, screenWidth: screenWidth)
-                .liveFrameStore(liveFrameStore)
+            SignInGateView(session: session, screenWidth: screenWidth, invite: invite)
                 .environmentObject(session)
         }
     }

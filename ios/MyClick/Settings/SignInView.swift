@@ -22,17 +22,30 @@ import SwiftUI
 /// glance, and sign-out. This view binds to the shared `AuthSessionModel`, so it flips between
 /// signed-out and signed-in automatically.
 ///
-/// Deliberately minimal: no onboarding, no email-format validation beyond non-empty. The camera
-/// flow is never gated behind this — it's a reachable entry point in Settings, nothing more.
+/// Deliberately minimal: no onboarding, no email-format validation beyond non-empty.
+///
+/// **The camera flow IS gated now.** This used to end "the camera flow is never gated behind this —
+/// it's a reachable entry point in Settings, nothing more", and that stopped being true when the
+/// login gate became a gate: `SignInGateView` covers the whole app while signed out, and Settings
+/// (and therefore this screen) sits behind it. So in practice this is the SIGNED-IN account screen.
+///
+/// Its signed-out branch below is no longer the app's front door — `SignInGateContent` is — and is
+/// now reachable only through `JoinView`'s `.needsSignIn` state, which the gate itself makes
+/// unreachable for real users (a signed-out user never gets a join sheet presented; the gate shows
+/// the invite variant instead). It is kept rather than deleted because that is a live compile-time
+/// call site, and removing it belongs with the work that removes the seam, not here.
 struct SignInView: View {
     @ObservedObject var session: AuthSessionModel
 
-    /// The camera-measured true glass width, threaded from the root sign-in gate so the `Form` can
-    /// clamp itself to the real screen width even though the whole gate is mounted inside a
-    /// composited, over-wide `.overlay` (see `SignInGateView.screenWidth`). A `Form` is UIKit-backed
-    /// and inflates to its host container, so the clamp is applied to the `Form` itself here — the
-    /// only placement that actually constrains the content. 0 (the default, e.g. the Settings screen
-    /// where this view is used unconstrained) means "no clamp".
+    /// The camera-measured true glass width, so the UIKit-backed `Form` can clamp itself to the real
+    /// screen width when it is mounted inside a composited, over-wide container. A `Form` inflates to
+    /// its host container, so the clamp is applied to the `Form` itself here — the only placement that
+    /// actually constrains the content. 0 (the default, and what every current call site passes) means
+    /// "no clamp".
+    ///
+    /// The root gate used to be the one caller that passed a real value; it no longer mounts this view
+    /// at all. The parameter stays because the constraint it solves is a property of `Form`-in-a-
+    /// composited-container, not of the gate — any future caller in that position needs it.
     var screenWidth: CGFloat = 0
 
     /// The email the user is signing in with. Email keyboard, no autocapitalisation.
@@ -487,8 +500,20 @@ struct SignInView: View {
         }
     }
 
-    /// Clear the local session and refresh the published state so the view returns to the
-    /// signed-out form. Errors surface in the signed-in section's status line.
+    /// Clear the local session, refresh the published state, and RE-ARM the app-level gate so the
+    /// user lands back at the gate rather than on the husk of this screen.
+    ///
+    /// That last step is the login-gate fix. Sign-out used to stop at `refresh()`, which publishes
+    /// `accountID` but has never touched `gate` — so the gate stayed `.dismissed`, this view simply
+    /// swapped its signed-in section for its signed-out one in place, and the user was left standing
+    /// inside the Settings navigation stack under a nav title still reading "Account". `raiseGate()`
+    /// is the counterpart to `dismissGate()`; it also disengages offline mode and clears the
+    /// per-account published state, so nothing bleeds into the next account.
+    ///
+    /// Ordered after `refresh()` deliberately — the session must genuinely be gone before the gate
+    /// goes up — though `raiseGate()` is written to be correct from any call order.
+    /// Errors surface in the signed-in section's status line, and the gate is NOT raised on a failed
+    /// sign-out: a session that is still live must not be hidden behind a gate that implies it isn't.
     private func signOut() async {
         isWorking = true
         accountStatus = nil
@@ -496,6 +521,7 @@ struct SignInView: View {
         do {
             try await Backend.auth.signOut()
             await session.refresh()
+            session.raiseGate()
         } catch {
             accountStatus = StatusLine(
                 text: AuthDiagnostics.userFacingMessage(for: error, context: .signOut),
@@ -505,45 +531,59 @@ struct SignInView: View {
     }
 }
 
-/// The ROOT-LEVEL sign-in gate (#14) the app overlays over the live, fail-closed viewfinder while
-/// auth restores or while the user is signed out. Distinct from `SignInView`, which is the
-/// reachable Settings screen — this is the app-wide branch on `AuthSessionModel.gate`:
+/// The ROOT-LEVEL sign-in gate (#14) — what the app IS until the user is through it. Distinct from
+/// `SignInView`, which is the reachable Settings account screen that now sits BEHIND this. The
+/// app-wide branch on `AuthSessionModel.gate`:
 ///
 ///   * `.restoring`  — a saved session is being restored on cold launch: a calm "Signing you in"
-///     PROGRESS card with an activity indicator and NO button (read-only). The viewfinder stays
-///     live underneath with everyone blurred, so the privacy posture holds while we wait.
+///     PROGRESS card with an activity indicator and NO button (read-only).
 ///   * `.timedOut`   — the restore took too long (or failed loud): a "Sign-in timed out — tap to
 ///     retry" card with a single Retry action, never a perpetual spinner.
-///   * `.signedOut`  — no saved session: the full `SignInView` signed-out form (passkey + magic
-///     link), reusing that screen's existing state rendering rather than a parallel one. Its
-///     own `isWorking`/`canSubmit` already make the "Sign in" tap idempotent (a tap while a
-///     request is in flight is disabled, so a double-tap can't fire twice).
+///   * `.signedOut`  — no saved session: `SignInGateContent`, the dominating gate surface (see that
+///     type for the reframe, and for the invited-newcomer variant). Its own `isWorking` / `canSubmit`
+///     keep the "Sign in" tap idempotent, so a double-tap can't fire two requests.
 ///   * `.dismissed` / `nil` — nothing (the app shows the main scene). The app root only mounts
 ///     this gate while `session.isGateUp`, so these cases never actually render here.
 ///
-/// Copy is plain founder voice. No new accent — the progress/retry chrome is white-on-dark over
-/// the frosted live frame, matching the card screens.
+/// The ground is a FLAT near-black, not the frosted live viewfinder this used to draw — see the body.
+/// The camera is stopped outright while the gate is up (`ViewfinderModel.isSuspendedByAuthGate`), so
+/// there is no live frame to frost and nothing to keep fail-closed here: there is no feed at all.
+///
+/// Copy is plain founder voice, white-on-dark throughout. No new accent.
 struct SignInGateView: View {
     @ObservedObject var session: AuthSessionModel
 
-    /// The live (already-obscured) camera frame, frosted as the gate's backdrop so the gate reads
-    /// as resting on the camera — exactly as the Light Table and card screens do. Optional: a rig
-    /// or preview without a live store falls back to the component's own black backdrop.
-    var liveFrame: CGImage?
-
     /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`). This `.overlay`-
-    /// mounted gate inherits RingNavShell's composited, ~1.6x-inflated width, and the signed-out
-    /// `Form` lives under a UIKit-backed NavigationStack that IGNORES any `.frame` proposed from
-    /// above it — so the true width has to be threaded down and re-applied to the content BELOW the
-    /// NavigationStack (the loupe/camera pattern). 0 until the first root layout; treated as
-    /// unconstrained until measured.
+    /// mounted gate inherits RingNavShell's composited, ~1.6x-inflated width, so its content has to be
+    /// clamped to the real glass or it over-runs it. 0 until the first root layout; treated as
+    /// unconstrained until measured. Threaded on to `SignInGateContent`, which applies it — the clamp
+    /// no longer has to dodge a UIKit-backed `NavigationStack`, because the gate no longer mounts one.
     var screenWidth: CGFloat = 0
+
+    /// The invite this user arrived on, if any — threaded from the app root's durable
+    /// `PendingInviteStore` mirror. Non-nil switches `SignInGateContent` to its invited-newcomer
+    /// variant, so someone who tapped an invite link while signed out is told who invited them and
+    /// what a Click is, rather than meeting a bare sign-in prompt with no explanation of why they are
+    /// here. Only the signed-out state uses it; the restoring / timed-out cards are unaffected.
+    var invite: PendingInviteStore.PendingInvite?
 
     var body: some View {
         ZStack {
-            // The frosted live viewfinder underneath: everyone is blurred (recognition hasn't
-            // loaded its roster yet), so fail-closed holds while the gate is up.
-            FrostedViewfinderBackdrop(frame: liveFrame, treatment: .viewfinder)
+            // FLAT NEAR-BLACK, deliberately — not the live frosted viewfinder this used to draw
+            // (`FrostedViewfinderBackdrop(frame: liveFrame, treatment: .viewfinder)`, a 34pt blur with a
+            // 0.45 darken over the live feed). Carl's decision in the login-gate design: the gate is a
+            // THRESHOLD, not a card screen, and should not pretend to be one. So this is a REMOVAL.
+            //
+            // Nothing is lost on the privacy side. The frosted feed was only ever the already-obscured
+            // display frame, and since the camera is stopped outright while the gate is up
+            // (`ViewfinderModel.isSuspendedByAuthGate`) there is no live feed to show here anyway — the
+            // old call was resolving to a frozen last frame or to plain black depending on timing. A
+            // fixed colour makes the ground deterministic instead of a function of camera teardown order.
+            //
+            // `CardSurfacePalette.page` is the app's existing near-black page ground, so the gate sits on
+            // the same value every card list does rather than introducing a bespoke one.
+            CardSurfacePalette.page
+                .ignoresSafeArea()
 
             switch session.gate {
             case .restoring:
@@ -551,14 +591,14 @@ struct SignInGateView: View {
             case .timedOut:
                 timedOutCard
             case .signedOut:
-                // Reuse the existing signed-out form — same passkey + magic-link rendering, same
-                // idempotent in-flight handling — embedded in its own NavigationStack so its
-                // `Form` chrome (title, cards) renders standalone over the frost. `screenWidth` is
-                // threaded through so `SignInView` can re-clamp its own `Form` to the true glass
-                // width from INSIDE the NavigationStack (a frame proposed from above it is ignored).
-                NavigationStack {
-                    SignInView(session: session, screenWidth: screenWidth)
-                }
+                // The GATE proper — dedicated content that dominates the screen (`SignInGateContent`),
+                // not the Settings account form in a NavigationStack, which is what this used to mount
+                // and what left a user standing on a half-drawn "Account" page after signing out.
+                // `screenWidth` is still threaded through and still load-bearing: this overlay inherits
+                // RingNavShell's composited ~1.6x width and has to be clamped to the real glass. It now
+                // clamps directly, because there is no UIKit-backed NavigationStack in the chain to
+                // swallow the proposal.
+                SignInGateContent(session: session, screenWidth: screenWidth, invite: invite)
             case .dismissed, .none:
                 // The app root unmounts the gate once dismissed; nothing to draw.
                 EmptyView()
@@ -577,7 +617,10 @@ struct SignInGateView: View {
             Text("Signing you in")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("Picking up where you left off. Everyone in view stays blurred until we know who's in your Clicks.")
+            // Was: "Everyone in view stays blurred until we know who's in your Clicks." That stopped
+            // being true when the camera started being stopped outright behind the gate — there is no
+            // view, so nobody is in it — and the flat near-black ground makes the absence visible.
+            Text("Picking up where you left off. The camera opens once we know who's in your Clicks.")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
