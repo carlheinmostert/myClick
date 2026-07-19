@@ -1,0 +1,20 @@
+{
+  "composition_note" : "",
+  "faces" : [
+
+  ],
+  "hash" : "7dd745d430c3d515483b80e8df4d45a1f0e7973d4f8e5cc7d971e5d46d149e20",
+  "inpaint" : {
+    "lama" : {
+      "updated_at" : "2026-07-05T17:10:14Z",
+      "verdict" : "usable"
+    },
+    "migan" : {
+      "updated_at" : "2026-07-05T17:10:15Z",
+      "verdict" : "bad"
+    }
+  },
+  "photo" : "IMG_2139.HEIC",
+  "test_case" : 12,
+  "updated_at" : "2026-07-05T17:10:15Z"
+}

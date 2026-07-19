@@ -1,0 +1,16 @@
+{
+  "composition_note" : "",
+  "faces" : [
+
+  ],
+  "hash" : "ace25cdde6cf4abb16b4c045300a7277b62f1d86700f8c8be405813baa7bd8b3",
+  "inpaint" : {
+    "lama" : {
+      "updated_at" : "2026-07-05T17:09:35Z",
+      "verdict" : "usable"
+    }
+  },
+  "photo" : "IMG_2103.HEIC",
+  "test_case" : 10,
+  "updated_at" : "2026-07-05T17:09:35Z"
+}

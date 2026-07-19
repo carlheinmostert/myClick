@@ -1,0 +1,22 @@
+{
+  "composition_note" : "",
+  "faces" : [
+
+  ],
+  "hash" : "620ef58cbb1361d90bd76e8d34fc67671cd4db4e703a7472fb92891f6be832a0",
+  "inpaint" : {
+    "lama" : {
+      "note" : "considering the mask",
+      "updated_at" : "2026-07-05T17:08:12Z",
+      "verdict" : "good"
+    },
+    "migan" : {
+      "note" : "not as good",
+      "updated_at" : "2026-07-05T17:08:17Z",
+      "verdict" : "usable"
+    }
+  },
+  "photo" : "IMG_1844.HEIC",
+  "test_case" : 5,
+  "updated_at" : "2026-07-05T17:08:17Z"
+}

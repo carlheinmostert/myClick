@@ -1,0 +1,21 @@
+{
+  "composition_note" : "",
+  "faces" : [
+
+  ],
+  "hash" : "a916d9a71a8f531e7ff3e3336e0537610dd05ab588200bbc49df862aeb3de62e",
+  "inpaint" : {
+    "lama" : {
+      "updated_at" : "2026-07-05T19:14:10Z",
+      "verdict" : "good"
+    },
+    "migan" : {
+      "note" : "weird artifacts at join",
+      "updated_at" : "2026-07-05T17:08:47Z",
+      "verdict" : "bad"
+    }
+  },
+  "photo" : "IMG_1764.JPG",
+  "test_case" : 2,
+  "updated_at" : "2026-07-05T19:14:10Z"
+}
