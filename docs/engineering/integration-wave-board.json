@@ -2090,6 +2090,11 @@
               "id": "OCD-T35",
               "text": "Take a Live Photo of someone moving across the frame. In the loupe, scrub until their face has clearly moved away from where it sits in the still. Tap the box on their face. The picture STOPS, the menu opens, and it names the person you tapped - not a neighbour. [OCD31]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T36",
+              "text": "In that same clip, tap a face that only walks in AFTER the still was taken. The box highlights so you know the tap registered, and NO menu opens. Tap again and the highlight clears. [OCD31]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2190,7 +2195,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "40aefe05",
+      "tip": "e91e2457",
       "deviceBuild": null
     }
   ],
