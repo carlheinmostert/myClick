@@ -36,9 +36,18 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
-Exit 0 means every member is merged, abandoned or a probe — continue to the
-prune. **Exit 1 means HALT.** Show Carl the blocked members and ask for a
-disposition on each:
+**Only exit 0 means clear — proceed to the prune. Any other exit code means
+HALT.** Do not treat "not 1" as "clear"; the two non-clear outcomes are not
+interchangeable:
+
+- **Exit 1 — blocked.** At least one member is unresolved. Show Carl the
+  blocked members and ask for a disposition on each (table below).
+- **Exit 2 (or anything else) — script error, not a verdict.** A mistyped
+  `--branch`/`--label`, an unreadable board, or a git/network failure. This is
+  not "probably fine" — show Carl the error verbatim and stop. Fix the
+  underlying problem (re-run, check the branch name, check connectivity) and
+  re-run `close-check` before doing anything else. Never prune on the strength
+  of a non-zero exit you have not identified as exit 1.
 
 | Disposition | What to run |
 | --- | --- |

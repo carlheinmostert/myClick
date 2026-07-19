@@ -94,8 +94,13 @@ merged while a spawned branch is still open:
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) close-check --label "<row label>"
 ```
 
-Exit 1 means that row is not ready to retire, whatever its head says. Route it
-through **wb-session-close**, which knows how to take a disposition.
+**Only exit 0 means the row is ready to retire.** Exit 1 means it is blocked —
+some member is unresolved, whatever the row's head says — route it through
+**wb-session-close**, which knows how to take a disposition. Exit 2 (or
+anything else) is a script error, not a verdict: a bad label, an unreadable
+board, a git/network failure. Surface it and stop; never read "not 1" as
+"ready to retire" — that reading retires the row on an unproven answer and
+orphans every branch it owns.
 
 Once the wave's feature branches are merged, retire their rows on the [wave board](../../../docs/engineering/integration-wave-board.md) **through the helper — never by hand-editing the JSON.** For each merged feature branch, either run **wb-session-close** for that workline, or prune directly:
 ```bash

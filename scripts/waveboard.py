@@ -2075,12 +2075,25 @@ def cmd_branches(args) -> int:
 
 
 def cmd_close_check(args) -> int:
-    """Read-only close gate: exit 0 if every member is resolved, else 1.
+    """Read-only close gate.
+
+    Exit 0 = clear: every member is merged, abandoned, or a probe. Proceed.
+    Exit 1 = blocked: at least one member is unresolved. HALT.
+    Any OTHER exit code — 2, raised by `die()` below (bad flags, board
+    unreadable, git/network failure) via `main()`'s WaveboardError handler,
+    or an uncaught crash — is a SCRIPT ERROR, not a verdict, and must never
+    be read as "not 1, so proceed": that reading retires the row on an
+    unproven answer and orphans every spawn it owns, exactly the harm this
+    gate exists to prevent (Finding C2). Both consuming skills
+    (wb-session-close, myclick-ci) are written to treat anything non-zero as
+    HALT and to surface a non-{0,1} exit as an error to fix, never as a pass.
 
     Never calls apply_write and never pushes — this only answers the
     question "can this row's workline close", it does not act on the answer.
     """
     root = repo_root()
+    if not args.branch and not args.label:
+        die("close-check needs --branch or --label")
     board = read_board(root)
     wave, row = find_row(board, branch=args.branch, label=args.label)
     if row is None:
