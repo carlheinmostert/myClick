@@ -420,5 +420,78 @@ class UnresolvedMembersTest(unittest.TestCase):
         self.assertEqual(wb.unresolved_members(self.row, self.wave, states), [])
 
 
+class DriftVerdictTest(unittest.TestCase):
+    def setUp(self):
+        self.board = _board([
+            {"label": "U", "featureBranch": "feat/head",
+             "branches": [
+                 {"branch": "feat/head", "role": "head",
+                  "mergeTarget": "integ/wave", "status": "open"},
+             ]},
+        ])
+
+    def test_a_recorded_branch_is_not_drift(self):
+        v = wb.drift_verdict(
+            self.board, "feat/head", descends_from=lambda a, b: True
+        )
+        self.assertFalse(v["drift"])
+
+    def test_an_unrecorded_descendant_is_drift(self):
+        v = wb.drift_verdict(
+            self.board, "feat/child",
+            descends_from=lambda parent, child: parent == "feat/head",
+        )
+        self.assertTrue(v["drift"])
+        self.assertEqual(v["parent"], "feat/head")
+        self.assertEqual(v["label"], "U")
+
+    def test_an_unrelated_branch_is_not_drift(self):
+        v = wb.drift_verdict(
+            self.board, "chore/unrelated", descends_from=lambda a, b: False
+        )
+        self.assertFalse(v["drift"])
+        self.assertIsNone(v["parent"])
+
+    def test_the_nearest_matching_ancestor_wins_not_the_first_in_board_order(self):
+        # A stacked integration wave means an EARLIER row's branch is often
+        # ALSO a git-ancestor of a much later spawn, purely by transitivity:
+        # row A merges into the wave before row U is even cut, so A's tip
+        # sits in U's history too, and therefore in every later spawn's
+        # history. On the live board, feat/light-table-layout-ratios (row A)
+        # really is an ancestor of feat/live-photo-output (row U) this way.
+        # Reporting the first match in board order names the oldest, most
+        # distant ancestor instead of the workline the branch actually spawned
+        # from — exactly the failure the live-repo check on
+        # feat/lt-live-photo-timer surfaced (it named row A, not row U). The
+        # nearer candidate — proven to itself descend from the other match —
+        # must win, regardless of which one is scanned first.
+        board = _board([
+            {"label": "A", "featureBranch": "feat/early",
+             "branches": [
+                 {"branch": "feat/early", "role": "head",
+                  "mergeTarget": "integ/wave", "status": "open"},
+             ]},
+            {"label": "U", "featureBranch": "feat/head",
+             "branches": [
+                 {"branch": "feat/head", "role": "head",
+                  "mergeTarget": "integ/wave", "status": "open"},
+             ]},
+        ])
+        # feat/early merged first, so it is an ancestor of everything;
+        # feat/head is the nearer ancestor of the spawn.
+        chain = {
+            ("feat/early", "feat/head"): True,
+            ("feat/early", "feat/child"): True,
+            ("feat/head", "feat/child"): True,
+        }
+        v = wb.drift_verdict(
+            board, "feat/child",
+            descends_from=lambda parent, child: chain.get((parent, child), False),
+        )
+        self.assertTrue(v["drift"])
+        self.assertEqual(v["parent"], "feat/head")
+        self.assertEqual(v["label"], "U")
+
+
 if __name__ == "__main__":
     unittest.main()

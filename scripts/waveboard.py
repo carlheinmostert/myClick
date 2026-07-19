@@ -594,6 +594,55 @@ def unresolved_members(row: dict, wave: dict | None, states: dict) -> list[dict]
     return blocked
 
 
+# --- Drift detection ---------------------------------------------------------
+#
+# A row's members only grow by an explicit branch-add — but real work doesn't
+# wait for that. A branch can be spawned off a row's head, and stood on, long
+# before anyone records it. `drift_verdict` is the alarm: it answers whether
+# an UNRECORDED branch descends from some row's member, so `status` can catch
+# the spawn at the moment you are standing on it, instead of at close time
+# when the row is about to be retired and the branch orphaned.
+
+
+def drift_verdict(board: dict, branch: str, *, descends_from) -> dict:
+    """Is `branch` an UNRECORDED branch that descends from some row's member?
+
+    This is the alarm that catches a spawn at the moment you are standing on it,
+    rather than at close time when the row is about to be retired.
+    `descends_from(parent, child)` is injected so the logic is testable without
+    a repo.
+
+    More than one row's member can be a genuine git-ancestor of the same
+    unrecorded branch. In a stacked integration wave an earlier row's branch
+    merges into the wave before a later row is even cut, so the earlier
+    branch's tip sits in the later branch's history too — and, by
+    transitivity, in every subsequent spawn's history. On the live board row
+    A's branch is a real ancestor of row U's branch this way. Reporting the
+    FIRST match found in board order would therefore name the oldest, most
+    distant ancestor rather than the workline the spawn actually branched
+    from. So every match is weighed against the current best candidate, and a
+    new match only displaces it once PROVEN (via descends_from) to be a
+    descendant of it — the winner is always the most specific ancestor found,
+    never an accident of array order.
+    """
+    _, row = find_row(board, branch=branch)
+    if row is not None:
+        return {"drift": False, "parent": None, "label": row.get("label")}
+    best_label = None
+    best_parent = None
+    for wave in all_waves(board):
+        for candidate in wave.get("rows", []) or []:
+            for member in row_members(candidate, wave):
+                parent = member.get("branch")
+                if not parent or not descends_from(parent, branch):
+                    continue
+                if best_parent is None or descends_from(best_parent, parent):
+                    best_label, best_parent = candidate.get("label"), parent
+    if best_parent is None:
+        return {"drift": False, "parent": None, "label": None}
+    return {"drift": True, "parent": best_parent, "label": best_label}
+
+
 def next_label_for_wave(wave: dict) -> str:
     """Next unused uppercase letter among a wave/lane's row labels."""
     used = {
@@ -674,7 +723,7 @@ def cmd_status(args) -> int:
     root = repo_root()
     board = read_board(root)
     branch = args.branch
-    _, row = find_row(board, branch=branch)
+    wave, row = find_row(board, branch=branch)
 
     result = {
         "registered": row is not None,
@@ -684,9 +733,12 @@ def cmd_status(args) -> int:
         "mergeTarget": None,
         "rowStatus": None,
         "baseMismatch": False,
+        "member": None,
+        "memberRole": None,
+        "drift": False,
+        "driftParent": None,
     }
     if row is not None:
-        wave, _ = find_row(board, branch=branch)
         result["workline"] = row.get("label")
         result["target"] = wave.get("id") if wave else None
         result["base"] = row.get("base")
@@ -699,6 +751,44 @@ def cmd_status(args) -> int:
             anc = is_ancestor(f"origin/{base}", branch, root=root)
             # baseMismatch only when we can prove base is NOT an ancestor.
             result["baseMismatch"] = anc is False
+
+        # Which member you're standing on — the row's head, or a recorded spawn/probe.
+        member = next(
+            (m for m in row_members(row, wave) if m.get("branch") == branch), None
+        )
+        if member is not None:
+            result["member"] = member.get("branch")
+            result["memberRole"] = member.get("role")
+    else:
+        # Not on the board at all — is this a spawn nobody recorded? Catch it
+        # at the moment you're standing on it, instead of at close time when
+        # the row is about to be retired and the branch orphaned.
+        def _descends(parent: str, child: str) -> bool:
+            git(["fetch", "origin", parent], cwd=root, check=False)
+            # `child` is usually the branch under test — local-only and never
+            # pushed, which is exactly the case this whole check exists for,
+            # so a bare local ref must resolve here without a fetch.
+            # drift_verdict also calls this to weigh two RECORDED rows'
+            # branches against each other (finding the nearest matching
+            # ancestor rather than the first one in board order — see its
+            # docstring), and those branches usually exist only on origin,
+            # never checked out locally. Prefer whatever already resolves —
+            # bare, then an already-fetched origin/<child> — before paying
+            # for a new fetch.
+            if ref_exists(child, root=root):
+                child_ref = child
+            elif ref_exists(f"origin/{child}", root=root):
+                child_ref = f"origin/{child}"
+            else:
+                git(["fetch", "origin", child], cwd=root, check=False)
+                child_ref = f"origin/{child}"
+            return is_ancestor(f"origin/{parent}", child_ref, root=root) is True
+
+        verdict = drift_verdict(board, branch, descends_from=_descends)
+        result["drift"] = verdict["drift"]
+        result["driftParent"] = verdict["parent"]
+        if verdict["drift"]:
+            result["workline"] = verdict["label"]
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
