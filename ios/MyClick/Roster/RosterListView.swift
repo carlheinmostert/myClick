@@ -65,10 +65,11 @@ struct RosterListView: View {
     @EnvironmentObject private var session: AuthSessionModel
 
     // The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
-    // stack. A swipe-delete now routes through THIS (not `store.delete` directly) so the delete (1) purges
+    // stack. A CONFIRMED removal routes through THIS (not `store.delete` directly) so the delete (1) purges
     // the SERVER too (migration 0056) — without it the #473 heal resurrected the person on next launch —
     // and (2) refreshes the published `people` immediately (#504). The `store` handed in is the authority's
     // OWN store, so the local removal is byte-identical; the authority just adds the server purge + tombstone.
+    // The swipe itself never reaches this — it only arms the inline confirm banner (X45).
     @EnvironmentObject private var roster: RosterAuthority
 
     // The Slice-2 backend dual-write: when a person is enrolled, ALSO write their embeddings to the
@@ -96,6 +97,11 @@ struct RosterListView: View {
     // visually removed when the person was not actually persisted as deleted.
     @State private var deleteFailure: String?
 
+    // X45 — a swipe-ARMED removal awaiting its deliberate second confirm. The swipe no longer purges
+    // anything; it only sets this, which reveals the inline confirm banner at the top of the list.
+    // Cleared by the confirm, by Cancel, and by the banner's window expiring. nil = nothing armed.
+    @State private var pendingRemoval: RosterRemoval.Pending?
+
     // NOTE (item 7): the Slice-4 one-time "Add to my Click" import was DECOMMISSIONED. Enrolment already
     // auto-opts each enrolled person into the family Click (the enrolment dual-write), and a sign-in
     // back-fill (`AuthSessionModel.refreshAndProvision` → `backfillLocalRosterIntoFamilyClick`) idempotently
@@ -115,6 +121,52 @@ struct RosterListView: View {
 
     var body: some View {
         List {
+            // Two things sit above the people list, and the order between them is deliberate: the removal
+            // banner is TRANSIENT (it exists only while a swipe is armed and answers a gesture the user
+            // just made), so it takes the topmost slot where the consequence is unmissable. The co-guardian
+            // queue is AMBIENT — it keeps the top of the persistent content, which is what the inline-queue
+            // doctrine asks for, and simply shifts down for the few seconds an arm is live.
+
+            // X45 — REMOVING A PERSON confirms INLINE (no modal popup): the swipe on a row is the ARM,
+            // this in-place banner is the deliberate second confirm. Same shape as the last-place delete
+            // in PlacesSubpageView — one arm gesture, one banner, honest consequence copy, a countdown
+            // that auto-cancels. Nothing is purged until the confirm here is tapped.
+            if let pending = pendingRemoval {
+                Section {
+                    InlineConfirmBanner(
+                        message: RosterRemoval.confirmMessage,
+                        confirmTitle: RosterRemoval.confirmTitle(for: pending),
+                        confirmSystemImage: "trash",
+                        cancelTitle: RosterRemoval.cancelTitle,
+                        accessibilityID: "remove-person",
+                        onConfirm: {
+                            pendingRemoval = nil
+                            // Route through the authority so the delete ALSO purges the server
+                            // (migration 0056) and refreshes the published people — not just the local
+                            // store. Fail loud, never `try?`: `purge` hands back the user-facing line for
+                            // a delete that didn't land (a disk-write or sidecar-shred error in the store,
+                            // OR a failed server purge) and nil when it did, so the alert below shows only
+                            // on a real failure. `reload()` re-reads the store's truth on BOTH outcomes,
+                            // so the row disappears exactly when the person actually did.
+                            Task {
+                                deleteFailure = await RosterRemoval.purge(pending.id) {
+                                    try await roster.delete($0)
+                                }
+                                reload()
+                            }
+                        },
+                        onCancel: { pendingRemoval = nil })
+                        // Key the banner on WHO is armed. The banner owns its countdown in a `.task`,
+                        // which restarts only when the view's identity changes — so without this, swiping
+                        // a second person while the first is still armed would re-label the banner but let
+                        // it keep the FIRST arm's remaining window (and expire on the first one's clock).
+                        // Fail-safe either way (expiry disarms, it never fires), but each arm deserves its
+                        // own full window.
+                        .id(pending.id)
+                }
+                .cardSurface()
+            }
+
             // CO-GUARDIAN REQUESTS (#339) — the canonical guardian's accept inbox, inline at the TOP of
             // My Family (the inline-queue doctrine in `PendingQueuesSection`: an approval queue renders
             // above the list holding the records it decides about, and the count badges the call-site row
@@ -205,35 +257,30 @@ struct RosterListView: View {
                             }
                         }
                     }
-                }
-                .onDelete { offsets in
-                    // Fail loud, never `try?`: a swiped delete that can't be persisted (a disk-write or
-                    // sidecar-shred error in the store, OR a failed server purge) must NOT be swallowed —
-                    // surfacing the alert + a `reload()` (which re-reads the store's truth) keeps the list
-                    // honest. The IDs are snapshotted from `offsets` against the CURRENT `people` BEFORE the
-                    // async Task, so the later array mutation can never invalidate an index. On the first
-                    // failure the loop stops, the alert shows, and `reload()` restores any not-yet-deleted row.
-                    // A SERVER-SOURCED row (#473) has no LOCAL record to swipe-delete — skip it (removing a
-                    // synced/rebuilt person is a re-enrol/manage action, not a swipe of a device row that
-                    // isn't there). This covers BOTH the synced/empty rows AND the rows whose captures were
-                    // rebuilt from the server (rendered as normal rows but still nothing local to delete).
-                    let idsToDelete = offsets
-                        .map { people[$0].id }
-                        .filter { !serverSourcedIDs.contains($0) }
-                    // Route through the authority so each delete ALSO purges the server (migration 0056) and
-                    // refreshes the published people — not just the local store. Async, so it runs in a Task;
-                    // a failure (local shred OR server purge) surfaces the existing alert and re-reads truth.
-                    // The tombstone is recorded inside `delete` BEFORE the server call, so a purge failure
-                    // still keeps the person out of the #473 heal (no resurrection on relaunch).
-                    Task {
-                        do {
-                            for id in idsToDelete {
-                                try await roster.delete(id)
-                            }
-                        } catch {
-                            deleteFailure = "We couldn't remove them. Please try again."
+                    // X45 — THE SWIPE ARMS, IT DOES NOT DELETE. Removing a person purges them everywhere
+                    // (local record + sidecar shred + the server's wraps, embeddings, opt-ins,
+                    // guardianships and stream-blob subjects, migration 0056) and it is forward-only —
+                    // far too irreversible to fire off one swipe with no warning, which is exactly what
+                    // this lane used to do. It now only SNAPSHOTS who was swiped into `pendingRemoval`,
+                    // revealing the inline confirm banner at the top of the list; the purge itself lives
+                    // there, behind the deliberate second tap. The swipe affordance STAYS alongside the
+                    // explicit "Remove from roster" button on the person screen — both gated, neither
+                    // replaced (house rule: keep swipe as a secondary).
+                    //
+                    // A per-row `.swipeActions` lane, matching the Places list — NOT the old `.onDelete`.
+                    // That matters now that the swipe only arms: `.onDelete` animates the row OUT and
+                    // leaves the data source to remove it, so a row that is merely ARMED would visibly
+                    // vanish and read as "deleted" — the precise lie this gate exists to prevent. A
+                    // `.swipeActions` button closes the lane and leaves the row in place, which is the
+                    // honest rendering of "armed, not gone". A SERVER-SOURCED row (#473) has no local
+                    // record to delete, so `requestRemoval` arms nothing (nil) — the correct no-op.
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            pendingRemoval = RosterRemoval.requestRemoval(
+                                person, serverSourcedIDs: serverSourcedIDs)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
                         }
-                        reload()
                     }
                 }
             } header: {
@@ -399,8 +446,8 @@ struct RosterListView: View {
         }
         // Fail-loud for a roster DELETE that didn't persist (same alert machinery as the save path):
         // we say plainly the person was NOT removed, so the user never believes a delete landed when
-        // it didn't. `reload()` (run in the .onDelete catch) has already re-synced the list to the
-        // store's truth, so the row reflects reality behind this alert.
+        // it didn't. `reload()` (run right after the confirm banner's purge, on both outcomes) has
+        // already re-synced the list to the store's truth, so the row reflects reality behind this alert.
         .alert("Couldn't remove this person",
                isPresented: Binding(get: { deleteFailure != nil },
                                     set: { if !$0 { deleteFailure = nil } })) {
