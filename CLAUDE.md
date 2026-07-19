@@ -133,6 +133,7 @@ Inherited from homefit.studio unless explicitly overridden:
 - **Pull main after direct-to-main commits** so the files appear in Carl's working tree.
 - **Numbered test lists after device installs**, scoped to what changed.
 - **Ask before any device install or installable-artifact build.** Carl wants simulator/bench verification first. Never push to Carl's iPhone without explicit per-session permission.
+- **Waiting on a long build or test run — never poll with a foreground `sleep` loop.** The Bash tool blocks foreground `sleep`, so an `until ... sleep ... done` written inline gets shredded into meaningless one-off permission prompts (`Bash(break)`, `Bash([ -f "$L" ])`) that interrupt Carl and pollute `.claude/settings.local.json`. For a *single* "tell me when it's finished" wait, use Bash with `run_in_background` and an `until` loop — one completion notification, no prompt. Reserve the Monitor tool for *repeating* events (one notification per ERROR line, per CI step). Never accept "always allow" on a command containing a per-session scratchpad path: the rule embeds a session UUID and can never match again.
 
 myClick-specific:
 
