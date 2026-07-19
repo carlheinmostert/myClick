@@ -1737,20 +1737,82 @@ def cmd_sweep(args) -> int:
     return 0
 
 
+def _apply_register_update(
+    row: dict,
+    wave: dict | None,
+    *,
+    branch: str,
+    base: str | None,
+    merge_target: str | None,
+    worktree: str | None,
+) -> None:
+    """Apply register's idempotent update to `row` — but ONLY when `branch`
+    is the row's HEAD. Mutates `row` in place; fails loud otherwise.
+
+    `find_row` matches ANY member — head, spawn, or probe — which is exactly
+    right for a session standing on a spawned branch to still find its own
+    row (see `find_row`'s docstring). But register's idempotent path predates
+    that broadening: it was written when a branch match could only ever mean
+    "this is the row's head" (the original design doc even says "register
+    needs no change... row_members synthesises the head on read"). Once
+    `find_row` started matching spawns and probes too, registering a branch
+    that is already recorded as a NON-head member of some row silently
+    overwrote THAT row's head-level base/mergeTarget/worktree with the
+    values meant for the branch being registered, and reported the PARENT
+    row's label back as this session's own (Finding C3) — corrupting the
+    parent row and mislabelling the session in one step. `reconcile --adopt`
+    can record on the order of a hundred spawns in a single run, so a branch
+    landing here already-recorded-as-a-spawn is not a hairline case.
+
+    Fail loud instead of guessing: a non-head match means this branch is
+    already tracked, just not as its own workline. Do not silently create a
+    second row either — die() prevents that by construction, since the
+    caller never falls through to the "not present, create a fresh row"
+    path below.
+    """
+    members = row_members(row, wave)
+    head = _head_branch(members, row)
+    if head != branch:
+        member = next((m for m in members if m.get("branch") == branch), None)
+        role = member.get("role") if member else "member"
+        die(
+            f"'{branch}' is already recorded as a {role} of row "
+            f"{row.get('label')!r} (head: {head!r}). register only ever "
+            f"idempotently updates a row's HEAD branch — doing that here "
+            f"would silently overwrite row {row.get('label')!r}'s "
+            f"base/mergeTarget/worktree with values meant for {branch!r}, "
+            f"and report this session as {row.get('label')!r} instead of "
+            f"its actual workline. If {branch!r} needs tracking as its own "
+            f"row, that is a deliberate board edit; to manage it as a "
+            f"member of row {row.get('label')!r} instead, use "
+            f"branch-add/branch-set."
+        )
+    if base:
+        row["base"] = base
+    if merge_target:
+        row["mergeTarget"] = merge_target
+    if worktree:
+        row["worktree"] = worktree
+
+
 def cmd_register(args) -> int:
     root = repo_root()
     branch = args.branch
 
     def mutate(board: dict) -> dict:
-        # Idempotent: if a row for this branch already exists anywhere, update it.
+        # Idempotent: if a row for this branch already exists anywhere,
+        # update it — but ONLY via its head; see _apply_register_update
+        # (Finding C3).
         wave, row = find_row(board, branch=branch)
         if row is not None:
-            if args.base:
-                row["base"] = args.base
-            if args.merge_target:
-                row["mergeTarget"] = args.merge_target
-            if args.worktree:
-                row["worktree"] = args.worktree
+            _apply_register_update(
+                row,
+                wave,
+                branch=branch,
+                base=args.base,
+                merge_target=args.merge_target,
+                worktree=args.worktree,
+            )
             touch_meta(board)
             mutate.result_label = row.get("label")  # type: ignore[attr-defined]
             return board

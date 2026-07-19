@@ -197,6 +197,105 @@ class AddMemberTest(unittest.TestCase):
         self.assertEqual(row["branches"][0]["mergeTarget"], "staging")
 
 
+class ApplyRegisterUpdateTest(unittest.TestCase):
+    """Finding C3: find_row matches ANY member, but register's idempotent
+    path predates that broadening -- it must only take the "update in place"
+    branch when the matched branch is the row's HEAD. Matching a spawn or
+    probe must fail loud instead of silently overwriting the parent row's
+    head-level fields and reporting its label back as this session's own."""
+
+    def setUp(self):
+        self.wave = {"id": "w", "integrationBranch": "integ/wave"}
+        self.row = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "base": "integ/wave",
+            "mergeTarget": "integ/wave",
+            "worktree": "/old/path",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+                {"branch": "spike/x", "role": "probe",
+                 "mergeTarget": None, "status": "open"},
+            ],
+        }
+
+    def test_registering_the_head_again_is_idempotent(self):
+        wb._apply_register_update(
+            self.row, self.wave, branch="feat/head",
+            base="staging", merge_target="integ/new", worktree="/new/path",
+        )
+        self.assertEqual(self.row["base"], "staging")
+        self.assertEqual(self.row["mergeTarget"], "integ/new")
+        self.assertEqual(self.row["worktree"], "/new/path")
+
+    def test_registering_a_spawn_branch_is_refused(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb._apply_register_update(
+                self.row, self.wave, branch="feat/child",
+                base="staging", merge_target=None, worktree=None,
+            )
+
+    def test_registering_a_probe_branch_is_refused_too(self):
+        with self.assertRaises(wb.WaveboardError):
+            wb._apply_register_update(
+                self.row, self.wave, branch="spike/x",
+                base=None, merge_target=None, worktree="/somewhere",
+            )
+
+    def test_the_refusal_names_the_parent_row_and_its_head(self):
+        with self.assertRaises(wb.WaveboardError) as cm:
+            wb._apply_register_update(
+                self.row, self.wave, branch="feat/child",
+                base=None, merge_target=None, worktree=None,
+            )
+        message = str(cm.exception)
+        self.assertIn("U", message)
+        self.assertIn("feat/head", message)
+        self.assertIn("feat/child", message)
+
+    def test_a_refused_registration_does_not_mutate_the_row(self):
+        snapshot = copy.deepcopy(self.row)
+        with self.assertRaises(wb.WaveboardError):
+            wb._apply_register_update(
+                self.row, self.wave, branch="feat/child",
+                base="staging", merge_target="integ/new", worktree="/new/path",
+            )
+        self.assertEqual(self.row, snapshot)
+
+    def test_a_legacy_rows_implicit_head_is_still_idempotent(self):
+        # No materialised branches[] at all -- row_members synthesises the
+        # implicit head from featureBranch, and that head equals the branch
+        # being re-registered, so this is the normal, unaffected path.
+        row = {"label": "A", "featureBranch": "feat/legacy",
+               "base": "staging", "mergeTarget": "staging"}
+        wb._apply_register_update(
+            row, self.wave, branch="feat/legacy",
+            base=None, merge_target="integ/new", worktree="/wt",
+        )
+        self.assertEqual(row["mergeTarget"], "integ/new")
+        self.assertEqual(row["worktree"], "/wt")
+
+    def test_a_headless_row_matched_by_a_probe_is_also_refused(self):
+        # Row S on the live board really does carry featureBranch: null. A
+        # probe match on a headless row has no head to equal, so this must
+        # refuse just as surely as a non-head match on a headed row.
+        row = {
+            "label": "S", "featureBranch": None,
+            "branches": [
+                {"branch": "spike/x", "role": "probe",
+                 "mergeTarget": None, "status": "open"},
+            ],
+        }
+        with self.assertRaises(wb.WaveboardError):
+            wb._apply_register_update(
+                row, self.wave, branch="spike/x",
+                base=None, merge_target=None, worktree=None,
+            )
+
+
 class SetMemberTest(unittest.TestCase):
     def setUp(self):
         self.wave = {"id": "w", "integrationBranch": "integ/wave"}
