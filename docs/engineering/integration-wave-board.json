@@ -2016,6 +2016,21 @@
           "onDeviceBuild": "Not merged",
           "build": "1942",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
+        },
+        {
+          "label": "AL",
+          "featureBranch": "fix/multi-device-no-silent-key-clobber",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-adr0048-stage0",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -2034,7 +2049,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d5c8876e",
+      "tip": "6b3a7a7d",
       "deviceBuild": null
     }
   ],
