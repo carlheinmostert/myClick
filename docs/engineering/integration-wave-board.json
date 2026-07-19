@@ -1913,7 +1913,7 @@
           "featureBranch": "fix/video-face-marker-tracking",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Handover",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff",
           "tests": [
             {
@@ -2050,7 +2050,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e25b11a5",
+      "tip": "5beee90a",
       "deviceBuild": null
     }
   ],
