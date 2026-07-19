@@ -290,6 +290,22 @@ class SetMemberTest(unittest.TestCase):
         wb.set_member(self.row, self.wave, branch="feat/child", role="spawn")
         self.assertEqual(self.row["branches"][1]["mergeTarget"], "feat/head")
 
+    def test_promoting_a_spawn_to_head_on_a_headless_row_sets_merge_target_to_the_integration_branch(self):
+        # A head merges into its wave's integration branch, not into whatever
+        # the spawn used to merge into. Without this, promoting a spawn to
+        # head on a genuinely headless row would leave a stale mergeTarget
+        # pointing at a sibling branch (Finding 3).
+        row = {
+            "label": "S",
+            "featureBranch": None,
+            "branches": [
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/some-sibling", "status": "open"},
+            ],
+        }
+        wb.set_member(row, self.wave, branch="feat/child", role="head")
+        self.assertEqual(row["branches"][0]["mergeTarget"], "integ/wave")
+
 
 class MemberStateTest(unittest.TestCase):
     def test_a_probe_is_a_probe_whatever_git_says(self):
@@ -318,6 +334,39 @@ class MemberStateTest(unittest.TestCase):
     def test_an_open_member_is_open(self):
         m = {"branch": "feat/x", "role": "spawn", "status": "open"}
         self.assertEqual(wb.member_state(m, merged=False), "open")
+
+    def test_a_failed_fetch_never_reports_merged_even_if_the_cached_ref_says_so(self):
+        # The cached origin/<branch> ref can go stale: if the branch was later
+        # force-pushed or rewritten so it is no longer merged, and this run's
+        # fetch FAILED (offline, auth, transient), trusting the stale ref
+        # would report "merged" on a branch that is not — precisely the
+        # failure class the close gate exists to prevent (Finding 1).
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=True, fetch_ok=False), "unknown")
+
+    def test_a_successful_fetch_still_trusts_a_positive_verdict(self):
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=True, fetch_ok=True), "merged")
+
+    def test_a_failed_fetch_does_not_touch_a_negative_verdict(self):
+        # False already blocks the close gate on its own merits — only a
+        # positive verdict needs protecting from a stale cached ref.
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=False, fetch_ok=False), "open")
+
+    def test_a_probe_resolves_as_probe_even_when_a_fetch_failed(self):
+        # Role precedence is checked before fetch_ok is ever consulted, so a
+        # failed fetch can never turn a probe into a blocker.
+        m = {"branch": "spike/x", "role": "probe", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=True, fetch_ok=False), "probe")
+
+    def test_an_abandoned_member_resolves_as_abandoned_even_when_a_fetch_failed(self):
+        # Same precedence guarantee as probe, for the other structural
+        # exemption the close gate carves out (Finding 1's nuance).
+        m = {"branch": "feat/x", "role": "spawn", "status": "abandoned"}
+        self.assertEqual(
+            wb.member_state(m, merged=True, fetch_ok=False), "abandoned"
+        )
 
 
 class UnresolvedMembersTest(unittest.TestCase):

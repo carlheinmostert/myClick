@@ -442,14 +442,24 @@ def set_member(
     head handoff can never be expressed as a single branch-set call in either
     order: demoting the old head first is refused (headless), promoting the
     new one first is refused (a second head). branch-set therefore does not
-    support reassigning the head at all — re-register the row instead.
+    support reassigning the head at all. That is not a gap `register` covers
+    either: it either creates a brand-new row (losing the original row's
+    tests, notes, stack, worktree and PR history) or, with a forced
+    `--label`, appends a duplicate-labelled row — there is currently no CLI
+    path that reassigns an existing row's head while preserving row identity.
+    Changing a row's head today means a deliberate, by-hand edit to the board
+    through this helper's existing commands, not a re-register.
 
     A role change also keeps mergeTarget honest: moving to probe clears it (a
     probe merges nowhere), and moving off probe back to spawn restores the
     head as the target — via the same _require_head fallback add_member uses,
     so a headless row fails loud here too instead of leaving a stale or
-    silently-wrong target. mergeTarget is left untouched whenever the role
-    does not actually change, and always when only `status` is being set.
+    silently-wrong target. Promoting to head (only reachable on a headless
+    row — see above) points mergeTarget at the wave's integrationBranch
+    instead of leaving behind whatever the member merged into before it was
+    promoted, and leaves it untouched if no wave or integrationBranch is
+    available. mergeTarget is left untouched whenever the role does not
+    actually change, and always when only `status` is being set.
     """
     if role is None and status is None:
         die("branch-set needs --role or --status")
@@ -471,14 +481,20 @@ def set_member(
             die(
                 f"row {row.get('label')} already has head {current_head!r}; a "
                 f"row has exactly one head. branch-set does not support head "
-                f"reassignment — re-register the row if the head must change."
+                f"reassignment. Re-registering is not a substitute — it "
+                f"creates a new row or duplicates the label rather than "
+                f"reassigning this row's head; changing a row's head today "
+                f"needs a deliberate, by-hand board edit."
             )
         if role != "head" and current_head == branch:
             die(
                 f"{branch!r} is the only head of row {row.get('label')}; moving "
                 f"it to {role!r} would leave the row with no head. A row has "
                 f"exactly one head — branch-set does not support head "
-                f"reassignment."
+                f"reassignment. Re-registering is not a substitute — it "
+                f"creates a new row or duplicates the label rather than "
+                f"reassigning this row's head; changing a row's head today "
+                f"needs a deliberate, by-hand board edit."
             )
         if role != old_role:
             if role == "probe":
@@ -490,6 +506,18 @@ def set_member(
                          "a head first, or re-add this branch via branch-add "
                          "with an explicit target.",
                 )
+            elif role == "head":
+                # Only reachable on a genuinely headless row — the guard
+                # above refuses this whenever a different head already
+                # stands. A head merges into its wave's integration branch,
+                # not into whatever this member merged into as a spawn, so a
+                # stale sibling-branch target must not survive the promotion
+                # (Finding 3). Fall back to leaving the existing value alone
+                # when no wave or no integrationBranch is available — writing
+                # None over a real target would be worse than doing nothing.
+                new_target = (wave or {}).get("integrationBranch")
+                if new_target:
+                    target["mergeTarget"] = new_target
         target["role"] = role
 
     if status is not None:
@@ -498,7 +526,9 @@ def set_member(
     return row
 
 
-def member_state(member: dict, *, merged: bool | None) -> str:
+def member_state(
+    member: dict, *, merged: bool | None, fetch_ok: bool = True
+) -> str:
     """Classify a member for gating. `merged` is git's verdict: True/False/None.
 
     Precedence matters. A probe is a probe regardless of git — that is the point
@@ -506,11 +536,26 @@ def member_state(member: dict, *, merged: bool | None) -> str:
     stored status. Everything else defers to git, including a stored "merged"
     that git does not confirm: a stale status must never let an unmerged branch
     slip through the close gate.
+
+    `fetch_ok` reports whether the live fetch(es) behind `merged` actually
+    succeeded (see `_member_states`). A cached `origin/<branch>` ref can go
+    stale: if the branch is later force-pushed or rewritten so it is no
+    longer merged, and the fetch that would have caught that FAILS (offline,
+    auth, transient), the stale ref still says "merged" — precisely the
+    failure class this feature exists to prevent. So a failed fetch forfeits
+    the right to a positive verdict and downgrades it to "unknown" (which
+    blocks), same as an unresolved ref. It never touches a negative or absent
+    verdict: False/None already block, so there is nothing to protect there.
+    And it is only consulted after the probe/abandoned precedence above, so a
+    failed fetch can never turn a probe or an already-abandoned member into a
+    blocker (Finding 1).
     """
     if member.get("role") == "probe":
         return "probe"
     if member.get("status") == "abandoned":
         return "abandoned"
+    if merged is True and not fetch_ok:
+        return "unknown"
     if merged is True:
         return "merged"
     if merged is None:
@@ -1328,9 +1373,16 @@ def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
         branch = member.get("branch")
         target = member.get("mergeTarget")
         merged = None
+        fetch_ok = True
         if branch and target:
-            git(["fetch", "origin", branch], cwd=root, check=False)
-            git(["fetch", "origin", target], cwd=root, check=False)
+            # git_ok, not the fail-loud `git`, so a fetch failure is a fact we
+            # can act on instead of one that is silently swallowed. Both
+            # fetches feed the SAME verdict below, so either one failing
+            # taints it — a stale cached ref on either side can produce a
+            # false "merged" (Finding 1).
+            branch_fetch_ok = git_ok(["fetch", "origin", branch], cwd=root)
+            target_fetch_ok = git_ok(["fetch", "origin", target], cwd=root)
+            fetch_ok = branch_fetch_ok and target_fetch_ok
             if ref_exists(f"origin/{branch}", root=root):
                 merged = is_ancestor(
                     f"origin/{branch}", f"origin/{target}", root=root
@@ -1346,7 +1398,12 @@ def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
                 # to "unknown", which blocks. Fail-closed: a branch we cannot
                 # find is not a branch we can prove was merged.
                 merged = None
-        out.append({**member, "state": member_state(member, merged=merged)})
+        out.append(
+            {
+                **member,
+                "state": member_state(member, merged=merged, fetch_ok=fetch_ok),
+            }
+        )
     return out
 
 
