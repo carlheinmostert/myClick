@@ -196,7 +196,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "d2c87bb1",
+      "tip": "405bd6f6",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2310,7 +2310,7 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
           "featureBranch": "feat/phone-a-to-b-testing",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-phone-a-to-b-testing",
           "tests": [
             {
@@ -2343,8 +2343,8 @@ BOOKKEEPING DRIFT: 33 items sit in \"graduated\" (= gate cleared, being built). 
             "count": 9,
             "building": 0
           },
-          "notes": "2026-07-19 DEVICE-PROVEN: the runaway is FIXED. Build 1942 on phone B (12 mini). Carl PASS on: (1) cold launch signed out survives 60s+ (was dying ~25s), (2) email field accepts typing with no scrambling, (3) magic-link sign-in COMPLETES - phone B is signed in for the first time since 4 Jul. AK12/AK13/AK14 root cause confirmed as the unbounded async self-recursion in NotifKeyCacheRefresher.coalescedWarm (commit b24c666e, pushed, unmerged). coalescedRefresh carried the identical defect, also fixed. NEW ISSUE UNMASKED (test 4, NOT a regression from the fix): phone B shows orphanedClickBanner 'One of your Clicks can't be opened on this device' (ViewfinderModel.swift:1503, ADR-0019 Option D, #495) and Stream renders no photos. RULED OUT as collateral: performWarmCacheForStreamClicks only writes the NSE App-Group NotifCache, never the main key store or vault recovery - the path Carl's fix touched cannot starve group keys. Working hypothesis: phone B is a brand-new device identity holding no group-key wraps, and second-device key provisioning has likely NEVER run in the field because the launch crash made a second signed-in device impossible until today. Investigation open on the provisioning/vault-recovery path (GroupKeyDurabilityService, ADR-0019 Option B vs D, whether new-device differs from key-loss). Migration 0083 prefix collision parked as #879.",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ/light-table-wave-july at d2c87bb1 on 2026-07-19. Carries the AK12/AK13/AK14 launch blocker fix (coalescedWarm unbounded self-recursion; coalescedRefresh had the identical defect; warmCacheForStreamClicks short-circuits when signed out) - device-proven by Carl on build 1942: phone B survives 60s+, the email field accepts typing, and magic-link sign-in COMPLETES for the first time since 4 July. Also carries the 0083 prefix collision fix, renumbering the join window to 0086. Stack: AK1, AK12, AK13, AK14 all verified; AK2/AK4/AK7/AK8/AK9/AK11 cleared the 95 gate and are ready to build; AK6 parked on the device-key ledger (#889); AK15 is the ledger itself, gated at 72 pending three founder answers.",
+          "onDeviceBuild": "Unknown",
           "build": "1942",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
         },
@@ -2406,7 +2406,7 @@ OWED: nothing merged; no test asserts the meter actually writes a row (filed #88
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "96f1360d",
+      "tip": "8dd6fe06",
       "deviceBuild": null
     }
   ],
