@@ -2005,6 +2005,11 @@
               "id": "OCD-T18",
               "text": "If you already are a photographer AND had asked again, cancelling that request leaves you still a photographer. Your existing role must survive. [OCD20 regression]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T19",
+              "text": "Two phones. As the member, ask to be a photographer. As the admin, open the Click and see the request. Have the member cancel it. Now tap Approve. The member must NOT show as Photographer afterwards - before this fix the app wrongly said they were. [OCD23]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2090,7 +2095,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4cb5f88e",
+      "tip": "3efd387a",
       "deviceBuild": null
     }
   ],
