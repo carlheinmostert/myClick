@@ -330,6 +330,33 @@ final class ApiClient {
             params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
     }
 
+    /// The MEMBER withdraws their OWN photographer grant (migration 0083 / ADR-0025 §6). Self-scoped and
+    /// member-gated server-side — deliberately NOT admin-gated: no admin approves it and no admin can
+    /// block it, because a consent its subject cannot withdraw is not a consent (POPIA s.11(2)(b) /
+    /// GDPR Art. 7(3)). Flips `can_capture = false` and resets `capture_request_state = none` (not
+    /// `declined` — the member wasn't turned down, and `none` is what lets `request_capture` work again).
+    /// Idempotent no-op when the caller isn't currently a photographer. Notifies nobody. Does NOT remove
+    /// the member from the Click, and triggers NO group-key rotation (they stay a member and keep the key).
+    ///
+    /// Reuses `RequestCaptureParams` — the wire shape is identical (`p_click_id` alone), because both are
+    /// self-scoped: the subject is `auth.uid()` server-side, never a parameter.
+    func relinquishCapture(clickID: UUID) async throws {
+        try await callVoid("relinquish_capture", params: RequestCaptureParams(clickID: clickID))
+    }
+
+    /// An ADMIN grants the photographer role to their OWN membership in ONE atomic call (migration 0083 /
+    /// ADR-0025 §6). Admin-gated server-side and it RAISES for a non-admin — a client bug must fail loud,
+    /// not no-op silently. Deliberately not `requestCapture` + `approveCapture` back to back: that is two
+    /// round-trips and not atomic, and a failure between them strands the admin in `requested`, where they
+    /// would see THEMSELVES in their own "Wants to be a photographer" queue.
+    ///
+    /// Stamps `capture_request_state = self_granted`, never `approved`, so an audit trail can tell an
+    /// admin granting themselves from a member who asked and an admin who said yes. Self-scoped — it
+    /// cannot reach another account; granting to someone else still needs their request + `approveCapture`.
+    func selfGrantCapture(clickID: UUID) async throws {
+        try await callVoid("self_grant_capture", params: RequestCaptureParams(clickID: clickID))
+    }
+
     /// List the members with an OUTSTANDING photographer request for the admin's approve/decline queue.
     /// Admin-gated *inside the query* — a non-admin caller gets an empty result (the queue is invisible
     /// to non-admins), not an error. Each row carries the member name as BASE64 CIPHERTEXT (sealed under

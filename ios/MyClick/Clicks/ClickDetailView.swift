@@ -6,9 +6,14 @@ import RecognitionKit
 /// the house rule); a trimmed read-only About (the type badge only); and then every sub-collection as a
 /// uniform call-site row that drills into its own subscreen:
 ///
-///   * **Recognised people** (`ClickRecognisedPeopleRow`) — a two-toggle card per child the viewer guards
-///     (switch 1 = recognise / opt-in, immediate; switch 2 = appear in the streamed photos). For an
-///     admin, an "Others recognised here" section curates (removes) the people the admin doesn't guard.
+///   * **Photography** (`ClickDetailPhotographySection`) — the viewer's OWN photographer role for this
+///     Click, as a three-state toggle (on / awaiting an admin / off). Not a drill-in: it is one switch
+///     about you, and it used to be a button two taps down inside the Members subscreen.
+///   * **Your people** and **Shared with you** (`ClickRecognisedPeopleRows`) — the recognised roster, as
+///     TWO rows off one shared model: the people the viewer switched on here (each drilling into a
+///     two-switch sub-page — switch 1 = recognise / opt-in, immediate; switch 2 = appear in the streamed
+///     photos), and the people OTHER guardians switched on, view-only (an admin's rows carry the remove
+///     lever). They were one "Recognised people" row that re-split itself on the far side of the tap.
 ///   * **Members** (`ClickMembersRow`) — Add = "Create an Invite" (the old standalone Invite folded in).
 ///     For an admin, accounts WAITING to be let in appear at the top of its subscreen (Approve / Reject),
 ///     and the waiting count is the row's attention badge — the old "Pending members" queue folded in.
@@ -213,9 +218,10 @@ struct ClickDetailView: View {
             // or harmful for the family Click and the list already filters it out; this guard is the
             // belt-and-braces for any path that still lands here (e.g. a deep link).
             if !isFamily {
-                // STREAMING — Click-wide posture (admin) + the viewer's own receive scope and push prefs.
-                // Promoted right after About so streaming is one mental model, not buried at the bottom.
-                streamingSection
+                // PHOTOGRAPHY + STREAMING — both read the viewer's OWN membership row, so they share ONE
+                // model (see `ClickDetailMemberPrefsSections`). Photography sits above Streaming: whether
+                // you take photos here at all is the larger question, and streaming is a posture on it.
+                memberPrefsSections
 
                 // WHO — recognised people (the opted-in PERSONS) and members (the ACCOUNTS) read as two
                 // distinct collections so the nouns are never conflated (#4 + #6). Shown to any active
@@ -224,7 +230,7 @@ struct ClickDetailView: View {
                 // top of the relevant subscreen (Approve / Reject), and the waiting count is the row's
                 // attention badge — so the admin still sees, at a glance, that something needs them.
                 if isActiveMember {
-                    ClickRecognisedPeopleRow(
+                    ClickRecognisedPeopleRows(
                         clickID: clickID, clickName: committedName, category: category,
                         accountID: session.accountID,
                         enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
@@ -390,11 +396,14 @@ struct ClickDetailView: View {
         }
     }
 
-    /// The Streaming section (migration 0052 + 0065): Click-wide posture (stream toggle + retention,
-    /// admin-editable) and — for an active member — the viewer's own receive scope + push prefs moved
-    /// up from the Members subscreen. Section order: About → Streaming → Recognised → Members → Places.
-    @ViewBuilder private var streamingSection: some View {
-        ClickDetailStreamingSection(
+    /// The two sections that read the viewer's OWN membership row — **Photography** then **Streaming**
+    /// (migrations 0052 / 0065 / 0083). Both are hosted by one child view that owns the single
+    /// `ClickMembersModel` they share, because the model needs `session.accountID` at construction and an
+    /// `@EnvironmentObject` is not readable from `ClickDetailView.init`. That child is the ONE
+    /// construction site; both sections observe the same instance, so there is one load and one truth.
+    /// Section order: About → Photography → Streaming → Recognised → Members → Places.
+    @ViewBuilder private var memberPrefsSections: some View {
+        ClickDetailMemberPrefsSections(
             clickID: clickID,
             category: category,
             isAdmin: isAdmin,
@@ -539,11 +548,23 @@ struct ClickDetailView: View {
     }
 }
 
-// MARK: - Streaming section (Click posture + personal prefs)
+// MARK: - Photography + Streaming (the two sections that read the viewer's own membership)
 
-/// The Streaming card on Click detail: admin Click settings (stream toggle, retention) plus the
-/// viewer's own receive scope and push prefs (moved up from the Members subscreen).
-private struct ClickDetailStreamingSection: View {
+/// Host for the two Click-detail sections that read the **viewer's own membership row** — Photography
+/// and Streaming. It exists for one reason: to own the **single** `ClickMembersModel` both need.
+///
+/// Before this, `ClickDetailStreamingSection` owned that model privately, which made it unreachable from
+/// any sibling. Photography is a sibling and reads the same two fields (`canCapture`,
+/// `captureRequestState`) the model already loads, so a second model would mean a second fetch of the
+/// same rows and two states that can disagree. The model is constructed **here**, once, and handed to
+/// both sections as an `@ObservedObject`.
+///
+/// It lives here rather than on `ClickDetailView` because the model needs `session.accountID` at
+/// construction time and `@EnvironmentObject` is not readable from that view's `init`; this child takes
+/// the account id as a plain parameter instead.
+///
+/// No extra fetch: `prefsModel.viewerMember` already yields everything Photography renders.
+private struct ClickDetailMemberPrefsSections: View {
     let clickID: UUID
     let category: ClickCategory
     let isAdmin: Bool
@@ -557,6 +578,7 @@ private struct ClickDetailStreamingSection: View {
     let onSetStreaming: (Bool) -> Void
     let onSetTtlDays: (Int) -> Void
 
+    /// THE one construction site (see the type doc).
     @StateObject private var prefsModel: ClickMembersModel
 
     init(clickID: UUID,
@@ -588,6 +610,285 @@ private struct ClickDetailStreamingSection: View {
     }
 
     var body: some View {
+        // PHOTOGRAPHY first — whether you take photos under this Click at all is the larger question;
+        // streaming is a posture on the photos that result. Gated on an ACTIVE member with a session:
+        // the role is written under the viewer's own identity, so it is meaningless without one, and a
+        // pending / removed membership has no role to hold.
+        // The `Group` is load-bearing, not cosmetic: it gives BOTH sections one place to hang the shared
+        // model's single `load()`. Attached to the last section instead, the task would belong to that
+        // section alone.
+        Group {
+            if isActiveMember, viewerAccountID != nil {
+                ClickDetailPhotographySection(model: prefsModel)
+            }
+            ClickDetailStreamingSection(
+                clickID: clickID,
+                category: category,
+                isAdmin: isAdmin,
+                isActiveMember: isActiveMember,
+                viewerAccountID: viewerAccountID,
+                prefsModel: prefsModel,
+                streamingEnabled: $streamingEnabled,
+                committedStreamingEnabled: committedStreamingEnabled,
+                streamTtlDays: $streamTtlDays,
+                committedStreamTtlDays: committedStreamTtlDays,
+                confirmEnableStreaming: $confirmEnableStreaming,
+                onSetStreaming: onSetStreaming,
+                onSetTtlDays: onSetTtlDays)
+        }
+        // ONE load for the shared model, owned by the view that owns the model. Both sections read
+        // `viewerMember` off the same instance, so a second `.task` would be a second fetch of the same
+        // rows and a chance for the two to disagree mid-flight.
+        .task { if isActiveMember, viewerAccountID != nil { await prefsModel.load() } }
+    }
+}
+
+// MARK: - Photography section (the viewer's own photographer role)
+
+/// **Photography** — the viewer's own photographer role for this Click, as a three-state toggle
+/// (ADR-0025 / migration 0083). It replaces the "Request to be a photographer" button that used to sit
+/// inside the Members subscreen, two taps down: being a photographer is a fact about *you*, not about the
+/// member list, so it belongs on the Click root beside your other personal dials.
+///
+/// **The three states, and the total derivation.**
+///
+/// | State | Toggle | Enabled | Line underneath |
+/// |---|---|---|---|
+/// | on | on | yes | the permanent email disclosure |
+/// | awaiting | **off** | **no** | "Waiting for an admin" |
+/// | off, declined | off | yes | "An admin declined — you can ask again" |
+/// | off, otherwise | off | yes | — |
+///
+/// Awaiting renders **off**, not on. Rendering it on would claim a grant that does not exist, and this
+/// surface must read fail-closed: the toggle shows what you *may do*, never what you have *asked* to do.
+///
+/// The derivation is deliberately **total** — `off` is `!canCapture && state != .requested`, NOT an
+/// enumeration of `{none, declined}`. `!canCapture && state == .approved` is reachable in real data:
+/// `remove_member` clears `can_capture` without resetting `capture_request_state`, so a removed-then-
+/// rejoined member carries `approved` with no grant. Enumerating would leave that member unmapped and
+/// render nothing at all — a member who silently cannot find the control. Same for `.selfGranted`.
+///
+/// **What each edge does.** Off → on shows the mandatory email disclosure first (never a silent opt-in),
+/// then: an **admin** self-grants in one atomic call and is a photographer immediately (no waiting state
+/// — the two-party rule protects a member from an admin, and here they are one principal); anyone else
+/// files a request an admin must approve. On → off relinquishes, self-scoped — no admin approves it and
+/// none can block it, because a consent its subject cannot withdraw is not a consent. If the viewer is
+/// the Click's **only** photographer they are warned first, always, that nobody will be able to take
+/// photos under it — a warning, never a block.
+///
+/// Not `private` so `PhotographyRig` can mount the REAL section over four seeded memberships and show all
+/// four states in one camera-less shot.
+struct ClickDetailPhotographySection: View {
+    @ObservedObject var model: ClickMembersModel
+
+    /// Arms the mandatory email-stamping disclosure on the off → on edge. Confirming performs the write;
+    /// cancelling does nothing (the toggle never moved — the setter defers the flip to the confirm).
+    @State private var confirmBecomePhotographer = false
+    /// Arms the last-photographer warning on the on → off edge. Only raised when `viewerIsOnlyPhotographer`.
+    @State private var confirmLastPhotographer = false
+
+    var body: some View {
+        Section {
+            if let member = model.viewerMember {
+                photographerRow(member)
+            } else {
+                switch model.state {
+                case .loading:
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading…").font(.caption).foregroundStyle(.secondary)
+                    }
+                case .failed:
+                    // FAIL LOUD (house rule — no silent fallbacks). There is no honest "off" to show
+                    // here: rendering an off toggle after a failed load would state, in the one place
+                    // that answers it, that the viewer is not a photographer — when we do not know. That
+                    // misreports a biometric permission, so we say what happened and offer a retry.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Couldn't load whether you're a photographer here. Nothing has changed — this is only what we can show you.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Try again") { Task { await model.load() } }
+                            .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("photography-load-failed")
+                case .loaded:
+                    // Loaded, but the viewer isn't in the list — no membership row, so no role to show.
+                    EmptyView()
+                }
+            }
+        } header: {
+            Text("Photography")
+                .onFrostedBackdrop(.header)
+        } footer: {
+            Text(footer)
+                .onFrostedBackdrop()
+        }
+        .cardSurface()
+        // THE MANDATORY EMAIL DISCLOSURE, on the way IN (ADR-0025). Shown before any write, so the opt-in
+        // is never silent: the viewer is told plainly that their account email is written into every photo
+        // they take. It is a non-destructive consent gate, so it stays a dialog.
+        .confirmationDialog("Your email goes on your photos",
+                            isPresented: $confirmBecomePhotographer, titleVisibility: .visible) {
+            Button(model.viewerIsAdmin ? "Take photos here" : "Ask to be a photographer") {
+                Task {
+                    // An admin has no one to ask — one atomic self-grant, no waiting state.
+                    if model.viewerIsAdmin { await model.selfGrantCapture() }
+                    else { await model.requestCapture() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("When you're a photographer here, your account email is written into every photo you take — a quiet record of who took it. The people in your photos are never named; only you are. You can stop being a photographer whenever you like.")
+        }
+        // THE LAST-PHOTOGRAPHER WARNING (ADR-0025 §6.4), on the way OUT. Raised only when the viewer is
+        // the Click's only photographer. A WARNING, never a block: blocking would make the exit
+        // conditional on someone else's presence, which is exactly what the withdrawal rule forbids.
+        .confirmationDialog("You're the only photographer here",
+                            isPresented: $confirmLastPhotographer, titleVisibility: .visible) {
+            Button("Stop being a photographer", role: .destructive) {
+                Task { await model.relinquish() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("If you stop, no one will be able to take photos under this Click until an admin makes someone a photographer. Photos already taken stay where they are.")
+        }
+        // A failed role write fails loud; the model has already reverted the optimistic flip.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { model.requestFailure != nil },
+                                    set: { if !$0 { model.requestFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.requestFailure ?? "")
+        }
+    }
+
+    /// The toggle and its caption. The control is a plain `Toggle` over a derived `Binding<Bool>` with a
+    /// guarded setter — the pattern this screen already uses twice (`notificationsRow`'s setter that
+    /// no-ops when gated, and `streamingBinding`'s setter that intercepts the off → on edge to raise a
+    /// confirmation). No custom `ToggleStyle`: there is none anywhere in this app, and a bespoke one here
+    /// would be the first.
+    @ViewBuilder private func photographerRow(_ member: ClickMembersModel.Member) -> some View {
+        let photographyState = ClickMembersModel.photographyState(
+            canCapture: member.canCapture, requestState: member.captureRequestState)
+        let isAwaiting = photographyState == .awaiting
+        let binding = Binding<Bool>(
+            get: { photographyState == .on },
+            set: { newValue in
+                // Awaiting is not an edge the viewer can drive — the control is disabled, and this guard
+                // is the belt to that brace.
+                guard !isAwaiting else { return }
+                guard newValue != (photographyState == .on) else { return }
+                if newValue {
+                    // Off → on: disclose first, write on confirm. The toggle does NOT move here; it
+                    // follows the model once the write lands, so a cancelled dialog leaves it honest.
+                    confirmBecomePhotographer = true
+                } else if model.viewerIsOnlyPhotographer {
+                    // On → off, and nobody else can shoot: warn first, write on confirm.
+                    confirmLastPhotographer = true
+                } else {
+                    Task { await model.relinquish() }
+                }
+            }
+        )
+        LabeledContent {
+            Toggle("I take photos here", isOn: binding)
+                .labelsHidden()
+                .disabled(isAwaiting || model.changingPhotographerRole)
+        } label: {
+            Text("I take photos here")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        if let caption = caption(for: member) {
+            HStack(spacing: 6) {
+                if model.changingPhotographerRole { ProgressView() }
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The line underneath the toggle, driven by the model's TOTAL derivation (see
+    /// `ClickMembersModel.photographyState`) so an `approved`-with-no-grant row (a removed-then-rejoined
+    /// member) and a `self_granted` row both land somewhere real rather than rendering nothing.
+    private func caption(for member: ClickMembersModel.Member) -> String? {
+        switch ClickMembersModel.photographyState(canCapture: member.canCapture,
+                                                  requestState: member.captureRequestState) {
+        case .on:
+            // The disclosure, permanently, for as long as the role is held — not only at the moment of
+            // consent. A disclosure you can read only once is one you cannot check later.
+            return "Your account email is written into every photo you take here."
+        case .awaiting:
+            return "Waiting for an admin."
+        case .off:
+            // A decline is SURFACED at last. It previously rendered identically to "never asked", so a
+            // member could not tell "no one has looked at this" from "someone looked, and said no".
+            return member.captureRequestState == .declined
+                ? "An admin declined — you can ask again."
+                : nil
+        }
+    }
+
+    private var footer: String {
+        guard let member = model.viewerMember else {
+            return "Photographers take photos under this Click — their camera recognises this Click's people and obscures everyone else."
+        }
+        switch ClickMembersModel.photographyState(canCapture: member.canCapture,
+                                                  requestState: member.captureRequestState) {
+        case .on:
+            return "Your camera recognises this Click's people and obscures everyone else. You can stop being a photographer whenever you like — it takes effect straight away, and photos already taken stay where they are."
+        case .awaiting:
+            return "An admin decides who takes photos under this Click. Yours is waiting for one of them."
+        case .off:
+            // An admin has no one to ask, so the copy must not promise them a queue that never runs.
+            return model.viewerIsAdmin
+                ? "Switch this on to take photos under this Click — your camera will recognise this Click's people and obscure everyone else. As an admin here, you don't need anyone's approval."
+                : "Switch this on to take photos under this Click — your camera will recognise this Click's people and obscure everyone else. An admin approves who can."
+        }
+    }
+}
+
+// MARK: - Streaming section (Click posture + personal prefs)
+
+/// The Streaming card on Click detail — **ONE card**, not three. The Click-wide posture an admin sets
+/// (stream on/off + retention) reads at the top; the viewer's OWN dials on that posture — **Receive** and
+/// **Notify me** — sit underneath it as QUIET rows (subdued labels, the control trailing).
+///
+/// The previous round shipped these as three sibling cards, each with its own header. Three peer cards say
+/// three peer decisions, and they aren't: the Click's streaming posture is the loud one, and receive /
+/// notify are personal preferences ON it. Folding them in says that with layout instead of copy.
+///
+/// Two things the fold has to get right:
+///
+///   * **The notify disable is row-scoped, never card-scoped.** "Notify me" is meaningless while Receive is
+///     off, so it greys out — but a Section-level `.disabled` would now also reach the stream toggle and the
+///     retention stepper above it, which Receive has no business gating. The notify rows carry their own
+///     `Group { }.disabled(...)`.
+///   * **A failed prefs load fails loud.** `ClickMembersModel.viewerMember` is `nil` until `.loaded`, so a
+///     `.failed` read would otherwise silently drop both rows and the card would look like the viewer
+///     simply has no settings. `viewerPrefsRows` shows an honest retry row instead (no silent fallbacks).
+///
+/// The membership model is **handed in**, not owned here: it is shared with the Photography section above
+/// (which reads the same viewer row) and constructed once by `ClickDetailMemberPrefsSections`. This
+/// section also owns the single `load()` for it — see `.task` below.
+private struct ClickDetailStreamingSection: View {
+    let clickID: UUID
+    let category: ClickCategory
+    let isAdmin: Bool
+    let isActiveMember: Bool
+    let viewerAccountID: UUID?
+    /// The viewer's membership, shared with the Photography section (one instance, one load, one truth).
+    @ObservedObject var prefsModel: ClickMembersModel
+    @Binding var streamingEnabled: Bool
+    let committedStreamingEnabled: Bool
+    @Binding var streamTtlDays: Int
+    let committedStreamTtlDays: Int
+    @Binding var confirmEnableStreaming: Bool
+    let onSetStreaming: (Bool) -> Void
+    let onSetTtlDays: (Int) -> Void
+
+    var body: some View {
         let streamingBinding = Binding<Bool>(
             get: { streamingEnabled },
             set: { newValue in
@@ -603,8 +904,9 @@ private struct ClickDetailStreamingSection: View {
         )
 
         Group {
-            // BOX 1 — Retention (existing box, structurally unchanged: the stream toggle stays paired with
-            // retention here, since turning streaming off/on is the Click-wide posture retention governs).
+            // THE ONE STREAMING CARD. Click-wide posture first (the stream toggle stays paired with
+            // retention — turning streaming off/on is exactly the posture retention governs), then the
+            // viewer's own Receive / Notify me as quiet rows in the same card.
             Section {
                 Toggle("Stream this Click", isOn: streamingBinding)
                     .disabled(!isAdmin)
@@ -627,6 +929,12 @@ private struct ClickDetailStreamingSection: View {
                             .monospacedDigit()
                     }
                 }
+
+                // The viewer's own dials on that posture. Gated on an ACTIVE member with a session — both
+                // write under the viewer's identity, so neither is meaningful without one.
+                if isActiveMember, viewerAccountID != nil {
+                    viewerPrefsRows
+                }
             } header: {
                 Text("Streaming")
                     .onFrostedBackdrop(.header)
@@ -635,45 +943,10 @@ private struct ClickDetailStreamingSection: View {
                     .onFrostedBackdrop()
             }
             .cardSurface()
-
-            if isActiveMember, viewerAccountID != nil, let member = prefsModel.viewerMember {
-                // BOX 4 — Receive, its own standalone box, now shown BEFORE Notifications (K11 #1): you
-                // can't receive notifications for a Click you aren't receiving, so the setting that gates
-                // the other reads first. Heading is a normal section header (K11 #2 — no longer the
-                // oversized title font from the prior round) and carries no value on the right (K11 #3 —
-                // the segmented control below already shows the selection; the redundant label is gone).
-                Section {
-                    receiveRow(member)
-                } header: {
-                    Text("Receive")
-                        .onFrostedBackdrop(.header)
-                }
-                .cardSurface()
-
-                // BOX 3 — Notifications, its own standalone grey box, a peer of Retention. Heading dropped
-                // from "Click notifications" to just "Notifications" per the restructure. K11 #4: disabled
-                // (non-interactive, greyed) whenever Receive is off — `notificationsRow` already computes
-                // `pushDisabled` from `member.receiveScope == .off` and applies `.disabled(...)` to both the
-                // toggle and (via this section-level disable) the row as a whole.
-                Section {
-                    notificationsRow(member)
-                } header: {
-                    Text("Notifications")
-                        .onFrostedBackdrop(.header)
-                }
-                .cardSurface()
-                .disabled(member.receiveScope == .off)
-            } else if isActiveMember, viewerAccountID != nil, case .loading = prefsModel.state {
-                Section {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .cardSurface()
-            }
         }
-        .task { if isActiveMember, viewerAccountID != nil { await prefsModel.load() } }
+        // The model's single `load()` lives on the owning parent (`ClickDetailMemberPrefsSections`), not
+        // here — it is shared with the Photography section above, and two `.task`s on one model would be
+        // two fetches of the same rows.
         .alert("Couldn't change that",
                isPresented: Binding(get: { prefsModel.scopeFailure != nil },
                                     set: { if !$0 { prefsModel.scopeFailure = nil } })) {
@@ -690,6 +963,50 @@ private struct ClickDetailStreamingSection: View {
         }
     }
 
+    /// The viewer's OWN prefs inside the Streaming card: **Receive**, then **Notify me**. Receive reads
+    /// first because it gates the other (K11 #1 — you can't be notified about a Click you aren't
+    /// receiving), and the notify rows carry their own `Group { }.disabled(...)` so that gate stops at
+    /// them instead of reaching the posture controls above.
+    ///
+    /// When there's no `viewerMember` yet the row says WHY, per state: still loading, or a load that
+    /// FAILED (fail-loud with a retry — a silently missing control would misread as "you have no
+    /// settings"). A `.loaded` read that simply doesn't contain the viewer shows nothing; there is no
+    /// personal membership row to render.
+    @ViewBuilder private var viewerPrefsRows: some View {
+        if let member = prefsModel.viewerMember {
+            receiveRow(member)
+            // ROW-scoped, not Section-scoped: the stream toggle and retention stepper share this card now
+            // and must stay live when Receive is off.
+            Group {
+                notificationsRow(member)
+            }
+            .disabled(member.receiveScope == .off)
+        } else {
+            switch prefsModel.state {
+            case .loading:
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
+                }
+            case .failed:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Couldn't load your receive settings. The Click's own streaming is unaffected.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Try again") { Task { await prefsModel.load() } }
+                        .font(.subheadline)
+                }
+                .accessibilityIdentifier("viewer-prefs-failed")
+            case .loaded:
+                EmptyView()
+            }
+        }
+    }
+
+    /// RECEIVE — the viewer's delivery scope, as a quiet row: a subdued label with the segmented control
+    /// TRAILING. `.labelsHidden()` drops the Picker's own label (the row's label is `LabeledContent`'s) and
+    /// `.fixedSize` holds the control at its intrinsic width, so it sits at the trailing edge instead of
+    /// stretching the full row — a full-width control would read as a headline decision, which this isn't.
     @ViewBuilder private func receiveRow(_ member: ClickMembersModel.Member) -> some View {
         let allowsEverything = (category != .school) || isAdmin || member.canCapture
         let showsEverything = allowsEverything || member.receiveScope == .all
@@ -697,18 +1014,29 @@ private struct ClickDetailStreamingSection: View {
             get: { member.receiveScope },
             set: { newScope in Task { await prefsModel.setReceiveScope(newScope) } }
         )
-        Picker("Receive", selection: scopeBinding) {
-            Text("Off").tag(ReceiveScope.off)
-            Text("My family").tag(ReceiveScope.mine)
-            if showsEverything {
-                Text("Everything").tag(ReceiveScope.all)
+        LabeledContent {
+            Picker("Receive", selection: scopeBinding) {
+                Text("Off").tag(ReceiveScope.off)
+                Text("My family").tag(ReceiveScope.mine)
+                if showsEverything {
+                    Text("Everything").tag(ReceiveScope.all)
+                }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(prefsModel.changingScope)
+        } label: {
+            Text("Receive")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .disabled(prefsModel.changingScope)
     }
 
+    /// NOTIFY ME — the viewer's push poke, as the matching quiet row. Relabelled from "Notifications": in a
+    /// card the viewer's other row is "Receive", so the personal verb reads truer than the feature noun.
+    /// The toggle keeps its own `pushDisabled` gate (streaming off, or receive off) on top of the
+    /// row-scoped disable its caller applies.
     @ViewBuilder private func notificationsRow(_ member: ClickMembersModel.Member) -> some View {
         let pushDisabled = !streamingEnabled || member.receiveScope == .off
         let notificationsBinding = Binding<Bool>(
@@ -718,8 +1046,15 @@ private struct ClickDetailStreamingSection: View {
                 Task { await prefsModel.setStreamNotificationsEnabled(newValue) }
             }
         )
-        Toggle("Notifications", isOn: notificationsBinding)
-            .disabled(prefsModel.changingNotifications || pushDisabled)
+        LabeledContent {
+            Toggle("Notify me", isOn: notificationsBinding)
+                .labelsHidden()
+                .disabled(prefsModel.changingNotifications || pushDisabled)
+        } label: {
+            Text("Notify me")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
         if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
             Text(helper)
                 .font(.caption)
@@ -727,11 +1062,21 @@ private struct ClickDetailStreamingSection: View {
         }
     }
 
+    /// True when the viewer's own Receive / Notify me rows are ACTUALLY on screen. Gates the footer's
+    /// Receive sentence — a non-member (or a viewer whose prefs are still loading, or failed) would
+    /// otherwise read a footer describing controls they cannot see.
+    private var showsViewerPrefs: Bool {
+        isActiveMember && viewerAccountID != nil && prefsModel.viewerMember != nil
+    }
+
+    /// The one card's footer: the Click-wide streaming posture, plus — only when those rows render — a
+    /// sentence for the viewer's own two dials.
     private var streamingFooter: String {
-        if isActiveMember {
-            return "End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days."
-        }
-        return "When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days."
+        let posture = isActiveMember
+            ? "End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days."
+            : "When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days."
+        guard showsViewerPrefs else { return posture }
+        return posture + " Receive is yours alone — it sets whose photos from this Click reach your phone, and Notify me tells you when they land."
     }
 
     private func pushDisabledHelperText(receiveScope: ReceiveScope) -> String? {

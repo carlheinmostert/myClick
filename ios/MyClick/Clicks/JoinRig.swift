@@ -3,9 +3,9 @@ import SwiftUI
 import RecognitionKit
 
 /// THE JOIN VISUAL RIG. Mounts the REAL `JoinView` on the camera-less Simulator with its
-/// `JoinViewModel` seeded by a fake `InvitesApi` returning a sample `PeekInviteRow` and
-/// `isSignedIn: { true }` — so the invite **preview** and (after tapping Join) the **joined**
-/// confirmation render without a backend.
+/// `JoinViewModel` seeded by a fake `InvitesApi` (by default a sample `PeekInviteRow`; see the
+/// outcome flags below for the expired / failing peeks) and `isSignedIn: { true }` — so the invite
+/// **preview** and (after tapping Join) the **joined** confirmation render without a backend.
 ///
 /// Why a rig: the app points at PRODUCTION, but `peek_invite` / `join_click` (migration 0016)
 /// are only on the Supabase *staging* branch, so the live peek/join can't run on the sim. This
@@ -13,6 +13,20 @@ import RecognitionKit
 /// `-JoinRig`; DEBUG-only, never in a release build; changes nothing on a normal launch.
 ///
 /// Mirrors `ClicksBrowseRig`.
+///
+/// **The rig renders the PRODUCTION appearance, deliberately.** It used to force `.tint(.white)`,
+/// which no production ancestor applies — a root white tint was removed app-wide precisely because it
+/// poisoned every pushed / sheet-presented card screen (see `MyClickApp`). Combined with the
+/// Simulator's default LIGHT appearance, that made the rig's proof shot the one configuration in
+/// which this screen looked fine, and a real readability failure shipped behind it. Anything the rig
+/// adds that production does not is a place a bug can hide, so it now adds nothing.
+///
+/// Pass `-JoinRigExpired` or `-JoinRigError` to drive the two states that carry the secondary Close
+/// button; the default renders the invite preview. Each drives the REAL state machine through the seam
+/// `JoinViewModel` already gates on (a nil peek = expired, a throwing peek = error), so the rig never
+/// pokes at view state directly. Bare flags, like every other rig here — a `-key value` pair read
+/// through `UserDefaults` does NOT work alongside these, because the argument domain pairs the bare
+/// `-JoinRig` flag with whatever token follows it and swallows the key.
 struct JoinRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-JoinRig")
@@ -29,23 +43,49 @@ struct JoinRig: View {
         JoinView(model: JoinViewModel(token: "rig-token",
                                       clickName: "Greenfield 3B",
                                       inviterName: "Cat",
-                                      api: FakeJoinApi(),
+                                      api: FakeJoinApi(outcome: .fromLaunchArguments),
                                       isSignedIn: { true }))
             .environmentObject(session)
-            .tint(.white)
     }
 }
 
 /// A deterministic fake returning one school-Click preview and a successful join, mirroring the
-/// shape `peek_invite` / `join_click` emit.
+/// shape `peek_invite` / `join_click` emit. `outcome` selects which of the three peek results the
+/// real state machine then resolves into `.preview` / `.invalid` / `.error`.
 private final class FakeJoinApi: InvitesApi, @unchecked Sendable {
+    enum Outcome {
+        case preview
+        /// `peek_invite` resolving to nil — expired, revoked, used up, or not found.
+        case expired
+        /// A failing peek (no connection, RPC error). Fail-loud: the view shows the error state.
+        case error
+
+        /// Reads the bare `-JoinRigExpired` / `-JoinRigError` flags, defaulting to the invite preview.
+        static var fromLaunchArguments: Outcome {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-JoinRigExpired") { return .expired }
+            if args.contains("-JoinRigError")   { return .error }
+            return .preview
+        }
+    }
+
+    struct PeekFailed: Error {}
+
+    private let outcome: Outcome
+    init(outcome: Outcome) { self.outcome = outcome }
+
     func peekInvite(token: String) async throws -> PeekInviteRow? {
-        // The Click name is E2EE at rest (migration 0023) and the previewer is not a member, so the
-        // preview NEVER shows the real name — only the DERIVED non-PII id-stub placeholder (migration
-        // 0024 closes the legacy-plaintext leak). The join screen frames the invite by KIND, so the
-        // placeholder isn't shown directly anyway.
-        PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
-                      clickCategory: .school, memberCount: 12)
+        switch outcome {
+        case .expired: return nil
+        case .error:   throw PeekFailed()
+        case .preview:
+            // The Click name is E2EE at rest (migration 0023) and the previewer is not a member, so the
+            // preview NEVER shows the real name — only the DERIVED non-PII id-stub placeholder (migration
+            // 0024 closes the legacy-plaintext leak). The join screen frames the invite by KIND, so the
+            // placeholder isn't shown directly anyway.
+            return PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
+                                 clickCategory: .school, memberCount: 12)
+        }
     }
     func joinClick(inviteToken: String) async throws -> UUID { UUID() }
     func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {}
@@ -130,13 +170,18 @@ private final class FakeOkDistributor: GroupKeyDistributing, @unchecked Sendable
     func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {}
 }
 
-/// THE "WHO'S IN" VISUAL RIG. Mounts the REAL `ClickMembersSection` + `ClickRecognisedPeopleSection`
+/// THE "WHO'S IN" VISUAL RIG. Mounts the REAL `ClickMembersSubscreen` + `ClickSharedWithYouSubscreen`
 /// (the two distinct member-list surfaces, Clicks UX wave-2 #4/#6) for an admin viewer, seeded by
-/// fakes so the "Members" list (with rights tags + the admin toggle) and the separate "Recognised
-/// people" list render camera-less — without the live `list_click_members` / `list_click_recognised_
+/// fakes so the "Members" list (with rights tags + the admin toggle) and the separate recognised-people
+/// list render camera-less — without the live `list_click_members` / `list_click_recognised_
 /// people` (migrations 0027/0028 live on the Supabase staging branch; production lacks them). The two
 /// sections being side by side is the point: it proves members (accounts) and recognised people
-/// (opted-in persons) read as DISTINCT lists. Gated by `-WhoIsInRig`; DEBUG-only.
+/// (opted-in persons) read as DISTINCT lists.
+///
+/// The recognised half is the "Shared with you" screen because this rig injects no guard set — the
+/// default `fetch_my_persons` seam has no backend here, so `guardedPersonIDs` lands empty and BOTH seeded
+/// people (Mila, Theo) are other guardians' children. That is the screen with names on it; "Your people"
+/// would render its empty state and prove nothing. Gated by `-WhoIsInRig`; DEBUG-only.
 struct WhoIsInRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-WhoIsInRig")
@@ -163,10 +208,10 @@ struct WhoIsInRig: View {
                             // on-device group-key decrypt. The third member has no ciphertext → fail-closed.
                             row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
                         }))
-                ClickRecognisedPeopleSubscreen(
+                ClickSharedWithYouSubscreen(
                     clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
                     accountID: Self.selfID,
-                    enrolledChildren: { [] }, isActiveMember: true, isAdmin: true,
+                    isActiveMember: true, isAdmin: true,
                     model: ClickRecognisedPeopleModel(
                         clickID: Self.clickID,
                         api: FakeWhoIsInApi(selfID: Self.selfID),
@@ -202,6 +247,8 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
     func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {}
+    func relinquishCapture(clickID: UUID) async throws {}
+    func selfGrantCapture(clickID: UUID) async throws {}
     func approveCapture(clickID: UUID, accountID: UUID) async throws {}
     func declineCapture(clickID: UUID, accountID: UUID) async throws {}
     func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
@@ -222,14 +269,116 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
 }
 
-/// THE DEPENDENTS-LIST VISUAL RIG. Mounts the REAL `ClickRecognisedPeopleSubscreen` (the restructured
-/// compact dependents LIST) for an ADMIN viewer who BOTH guards a dependent of their own AND has another
-/// guardian's dependent recognised here — so the proof shot shows the ONE mixed list (own + others), the
-/// "yours" marker (only present because the list is mixed), the read-only state pills (Recognised /
-/// Streamed / Hidden), and the "Enrol someone new" link rendered as a live in-app button (a no-op route is
-/// installed so the affordance shows without leaving the rig). Tapping a row pushes the real
-/// `ClickDependentDetailView` sub-page (the two switches + guidance copy). Gated by `-DependentsListRig`;
-/// DEBUG-only, never in a release build.
+/// THE PHOTOGRAPHY THREE-STATE VISUAL RIG. Mounts the REAL `ClickDetailPhotographySection` four times over
+/// four seeded memberships, so the camera-less sim shows every state of the photographer toggle in one shot
+/// and the disabled-vs-enabled reading can be judged side by side rather than described.
+///
+/// The four, in the order they render:
+///   1. **on** — `canCapture` true. Toggle on, enabled, permanent email-disclosure line.
+///   2. **awaiting** — asked, no grant. Toggle **off** and DISABLED, "Waiting for an admin."
+///   3. **off, declined** — an admin turned them down. Toggle off, enabled, and the decline is SAID.
+///   4. **off, never asked** — the plain starting state. Toggle off, enabled, no line.
+///
+/// The named risk this rig exists to judge: a disabled toggle greys out, and grey conventionally reads
+/// "not available to you" rather than "we are waiting on someone else" — so in state 2 the caption carries
+/// all the semantic weight. Gated by `-PhotographyRig`.
+struct PhotographyRig: View {
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-PhotographyRig")
+    }
+
+    private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
+
+    /// One seeded case: the label the shot is read by, and the two fields the derivation consumes.
+    private struct Case: Identifiable {
+        let id = UUID()
+        let label: String
+        let canCapture: Bool
+        let requestState: CaptureRequestState
+    }
+
+    private static let cases: [Case] = [
+        Case(label: "1 — on", canCapture: true, requestState: .approved),
+        Case(label: "2 — awaiting", canCapture: false, requestState: .requested),
+        Case(label: "3 — off, declined", canCapture: false, requestState: .declined),
+        Case(label: "4 — off, never asked", canCapture: false, requestState: .none)
+    ]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(Self.cases) { seed in
+                    Section {
+                        Text(seed.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    ClickDetailPhotographySection(model: Self.model(for: seed))
+                }
+            }
+            .translucentCardList()
+            .navigationTitle("Photography states")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .environmentObject(AuthSessionModel())
+    }
+
+    /// A model already `.loaded` with one member — the viewer — in the seeded state. Loading is driven
+    /// here rather than by a `.task` so the shot never catches a spinner.
+    private static func model(for seed: Case) -> ClickMembersModel {
+        let m = ClickMembersModel(
+            clickID: UUID(),
+            selfAccountID: selfID,
+            viewerIsAdmin: false,
+            api: FakePhotographyApi(selfID: selfID,
+                                    canCapture: seed.canCapture,
+                                    requestState: seed.requestState),
+            decryptName: { _ in "Carl" })
+        Task { await m.load() }
+        return m
+    }
+}
+
+/// A deterministic fake for the photography rig: exactly one member — the viewer — in whichever
+/// `(canCapture, captureRequestState)` pair the case seeds. Every write is a no-op; the rig is for reading
+/// the four states, not for driving transitions.
+private final class FakePhotographyApi: ClickMembersApi, @unchecked Sendable {
+    let selfID: UUID
+    let canCapture: Bool
+    let requestState: CaptureRequestState
+    init(selfID: UUID, canCapture: Bool, requestState: CaptureRequestState) {
+        self.selfID = selfID
+        self.canCapture = canCapture
+        self.requestState = requestState
+    }
+
+    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
+        [ClickMemberRow(accountID: selfID, isAdmin: false, canCapture: canCapture,
+                        memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(),
+                        memberNameVersion: 1,
+                        captureRequestState: requestState)]
+    }
+    func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {}
+    func removeMember(clickID: UUID, accountID: UUID) async throws {}
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
+    func requestCapture(clickID: UUID) async throws {}
+    func relinquishCapture(clickID: UUID) async throws {}
+    func selfGrantCapture(clickID: UUID) async throws {}
+    func approveCapture(clickID: UUID, accountID: UUID) async throws {}
+    func declineCapture(clickID: UUID, accountID: UUID) async throws {}
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
+    func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] { [] }
+}
+
+/// THE DEPENDENTS-LIST VISUAL RIG. Mounts the REAL `ClickYourPeopleSubscreen` (the compact dependents
+/// LIST) for an ADMIN viewer who BOTH guards a dependent of their own AND has another guardian's dependent
+/// recognised here — so the proof shot shows the viewer's own row (Mila) with its read-only state pills
+/// (Recognised / Streamed / Hidden) and the summary line counting the WHOLE clear set (Mila + the other
+/// guardian's Theo, who now lists on the separate "Shared with you" screen), plus the "Enrol someone new"
+/// link rendered as a live in-app button (a real route is installed so the affordance shows without
+/// leaving the rig). Tapping a row pushes the real `ClickDependentDetailView` sub-page (the two switches +
+/// guidance copy). Gated by `-DependentsListRig`; DEBUG-only, never in a release build.
 struct DependentsListRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-DependentsListRig")
@@ -242,7 +391,7 @@ struct DependentsListRig: View {
     private static let ownPerson = EnrolledPerson(id: ownID, name: "Mila", captures: [])
 
     /// The seeded model — held by the rig so its `load()` can be kicked on appear (the production
-    /// `ClickRecognisedPeopleRow` does this via its own `.task`; the rig mounts the subscreen directly).
+    /// `ClickRecognisedPeopleRows` does this via its own `.task`; the rig mounts the subscreen directly).
     @StateObject private var model = ClickRecognisedPeopleModel(
         clickID: clickID,
         api: FakeWhoIsInApi(selfID: selfID),
@@ -259,7 +408,7 @@ struct DependentsListRig: View {
     private enum RigRoute: Hashable {
         /// A stand-in for the hub's `ClickDetailView` push — the intermediate parent screen.
         case clickDetail
-        /// The real Recognised-people subscreen host — pushed ON TOP of `clickDetail`, so the "Enrol
+        /// The real Your-people subscreen host — pushed ON TOP of `clickDetail`, so the "Enrol
         /// someone new" link fires TWO levels below the root (the exact depth BUG 1 silently no-op'd from).
         case recognised
         /// The family / enrol destination the link must reliably land on.
@@ -271,13 +420,13 @@ struct DependentsListRig: View {
     @State private var path: [RigRoute] = []
 
     var body: some View {
-        // A path-based stack mirroring the hub, pre-pushed to the DEEP position (the Recognised-people
+        // A path-based stack mirroring the hub, pre-pushed to the DEEP position (the Your-people
         // subscreen sits two levels in) so the "Enrol someone new" link fires from depth — the exact place
         // BUG 1's single-item route silently no-op'd. The fix replaces the whole path with `[.family]`.
         NavigationStack(path: $path) {
-            // Root — one tap drives the rig down to the deep Recognised-people position (root → clickDetail
+            // Root — one tap drives the rig down to the deep Your-people position (root → clickDetail
             // → recognised), so a human or a UI driver reaches the failing depth immediately.
-            Button("Open Recognised people (deep)") { path = [.clickDetail, .recognised] }
+            Button("Open Your people (deep)") { path = [.clickDetail, .recognised] }
                 .accessibilityIdentifier("rig-open-deep")
                 .navigationDestination(for: RigRoute.self) { route in
                     switch route {
@@ -287,10 +436,10 @@ struct DependentsListRig: View {
                         Text("Click detail (stand-in)")
                             .accessibilityIdentifier("rig-clickdetail")
                     case .recognised:
-                        ClickRecognisedPeopleSubscreen(
+                        ClickYourPeopleSubscreen(
                             clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
                             accountID: Self.selfID,
-                            enrolledChildren: { [Self.ownPerson] }, isActiveMember: true, isAdmin: true,
+                            enrolledChildren: { [Self.ownPerson] }, isActiveMember: true,
                             model: model)
                     case .family:
                         // The family / enrol landing — a recognisable marker the verification asserts on.

@@ -13,8 +13,14 @@ import SwiftUI
 ///     active members. An admin viewer sees each other member's "Make / Remove admin" toggle inline.
 ///
 /// Each row shows the member's decrypted name (E2EE at rest, migration 0027 — fail-closed to a neutral
-/// "Member <id-stub>"); compact monochrome rights tags (Admin / Capturer). Monochrome (blue = the invite
-/// action; never colour for state); both orientations.
+/// "Member <id-stub>"); compact monochrome rights tags (Admin / Photographer). Monochrome (blue = the
+/// invite action; never colour for state); both orientations.
+///
+/// **The VIEWER's own photographer role is not here.** It moved out to the Photography section on Click
+/// detail (`ClickDetailPhotographySection`), as a three-state toggle beside their other personal dials —
+/// being a photographer is a fact about you, not about the member list, and in here it was two taps down.
+/// What stays is everything about OTHER members: the admin's approve/decline queue, and the "Photographer"
+/// rights tag.
 
 // MARK: - Call-site row
 
@@ -131,10 +137,6 @@ struct ClickMembersSubscreen: View {
     // X45 — the invite REVOKE arm-then-confirms inline (no modal dialog), so its old `confirmRevoke` flag
     // is gone; `runRevoke()` is called directly from the inline confirm row.
     @State private var isCreatingInvite = false
-    /// Drives the mandatory photographer-role disclosure (ADR-0025). The "Request to be a photographer" button
-    /// opens it rather than requesting silently, so the viewer is told — before they opt in — that their account
-    /// email is stamped into every photo they take. Confirming sends the request; cancelling does nothing.
-    @State private var showPhotographerDisclosure = false
 
     init(clickID: UUID, category: ClickCategory, viewerIsAdmin: Bool, clickName: String,
          inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
@@ -318,15 +320,6 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.changeFailure ?? "")
         }
-        // A failed "request to be a photographer" fails loud; the viewer's own row reverts (the model did
-        // that already) and we say so.
-        .alert("Couldn't do that",
-               isPresented: Binding(get: { model.requestFailure != nil },
-                                    set: { if !$0 { model.requestFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.requestFailure ?? "")
-        }
         // A failed approve/decline of a photographer request fails loud; the request stays in the queue so
         // the admin can retry.
         .alert("Couldn't do that",
@@ -337,20 +330,11 @@ struct ClickMembersSubscreen: View {
             Text(model.decisionFailure ?? "")
         }
         // X45 — REVOKE INVITE confirms INLINE now (the arm-then-confirm row above), so there is no modal
-        // confirmation dialog. The photographer-email disclosure below is a NON-destructive consent gate
-        // (it discloses, then sends a request), so it deliberately stays a dialog.
-        // PHOTOGRAPHER EMAIL DISCLOSURE (ADR-0025) — the mandatory, non-silent opt-in. Shown when the viewer taps
-        // "Request to be a photographer", BEFORE the request is sent: they're told plainly that their account
-        // email is written into every photo they take. Confirming sends the request; cancelling does nothing.
-        .confirmationDialog("Your email goes on your photos",
-                            isPresented: $showPhotographerDisclosure, titleVisibility: .visible) {
-            Button("Request to be a photographer") {
-                Task { await model.requestCapture() }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("When you're a photographer here, your account email is written into every photo you take — a quiet record of who took it. The people in your photos are never named; only you are. You can stop being a photographer whenever you like.")
-        }
+        // confirmation dialog here.
+        //
+        // The PHOTOGRAPHER EMAIL DISCLOSURE moved out with the affordance it gated — it now lives on
+        // `ClickDetailPhotographySection`, where the viewer's own role does, and it appears BOTH ways
+        // there: as this same consent gate on the way in, and as a permanent line while the role is held.
         // A failed create / revoke fails loud, on its own alert so the message is exact.
         .alert("Couldn't do that",
                isPresented: Binding(get: { inviteFailure != nil },
@@ -399,12 +383,12 @@ struct ClickMembersSubscreen: View {
                 .disabled(model.changing != nil)
             }
 
-            // PHOTOGRAPHER ROLE — request-and-approve (ADR-0025). On the viewer's OWN row, when they're not
-            // already a photographer: ask to become one (an admin then approves it in the queue above). A
-            // request never grants the role itself — so once asked, the row shows a plain "waiting" note.
-            if member.isSelf && !member.canCapture {
-                captureRequestAffordance(member)
-            }
+            // The viewer's OWN photographer role is NOT here any more. It moved out to the **Photography**
+            // section on Click detail (`ClickDetailPhotographySection`), as a three-state toggle beside
+            // the viewer's other personal dials — being a photographer is a fact about you, not about the
+            // member list, and it was two taps down in here. The admin's approve/decline QUEUE and the
+            // "Photographer" rights tag stay: those are facts about OTHER members, which is what this
+            // surface is for.
 
             // RECEIVE SCOPE — read-only on another member's row for an admin viewer only.
             // The viewer's own receive scope + notifications live under Streaming on Click detail.
@@ -419,65 +403,36 @@ struct ClickMembersSubscreen: View {
         .padding(.vertical, 2)
     }
 
-    /// The viewer's OWN photographer-role affordance (ADR-0025). When they haven't asked yet, a plain text
-    /// button to request it; once asked, a quiet "waiting for an admin" note (a request never grants the
-    /// role — only an admin's approval does). A declined request shows the button again so they can re-ask.
-    /// Plain "photographer" language; the blue action accent for the request button.
-    @ViewBuilder private func captureRequestAffordance(_ member: ClickMembersModel.Member) -> some View {
-        switch member.captureRequestState {
-        case .requested:
-            HStack(spacing: 6) {
-                if model.requestingRole { ProgressView() }
-                Text("Asked to be a photographer — waiting for an admin")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.top, 2)
-        case .none, .declined, .approved:
-            // `.approved` shouldn't reach here (an approved member has canCapture = true, so the affordance
-            // is hidden), but if it ever does we still offer the button rather than render nothing.
-            // The button opens the mandatory email-stamping disclosure (ADR-0025) rather than requesting
-            // silently — the request only fires after the viewer confirms in that dialog.
-            Button("Request to be a photographer") {
-                showPhotographerDisclosure = true
-            }
-            .font(.callout)
-            .buttonStyle(.borderless)
-            .disabled(model.requestingRole)
-            .padding(.top, 2)
-        }
-    }
-
     /// One member asking to be a photographer, in the admin's approve/decline queue (ADR-0025): their name
     /// (decrypted on-device, fail-closed to the id-stub), and **Decline** / **Approve**. While a decision
     /// is in flight every request row's buttons disable (one at a time). Plain text buttons — Approve in
-    /// the blue action accent, Decline in destructive red — matching the pending-member row.
+    /// the ordinary white row text, Decline in destructive red — matching the other two pending queues.
+    ///
+    /// Wears the shared `PendingApprovalRowLayout`: the actions sit on the SAME row as the name and
+    /// vertically centred against it, re-flowing beneath it (and finally to one action per line) only where
+    /// the name would collapse to a bare ellipsis or the labels would hyphen-break. This is the TIGHTEST of
+    /// the three queues — "Decline"/"Approve" is a wider pair than the other two's "Reject"/"Approve" — so
+    /// it hands off to the stacked shapes a step earlier than they do.
     @ViewBuilder private func captureRequestRow(_ request: ClickMembersModel.CaptureRequest) -> some View {
         let isDecidingThis = model.decidingRequest == request.accountID
         let busy = model.decidingRequest != nil
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.displayName).font(.body).foregroundStyle(.primary)
-                Text("Wants to take photos here").font(.caption).foregroundStyle(.secondary)
+        PendingApprovalRowLayout(
+            title: request.displayName,
+            subtitle: "Wants to take photos here",
+            isBusy: isDecidingThis
+        ) {
+            Button("Decline", role: .destructive) {
+                Task { await model.declineRequest(request.accountID) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 24) {
-                Spacer()
-                if isDecidingThis {
-                    ProgressView()
-                } else {
-                    Button("Decline", role: .destructive) {
-                        Task { await model.declineRequest(request.accountID) }
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    Button("Approve") {
-                        Task { await model.approveRequest(request.accountID) }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
-                    .disabled(busy)
-                }
+            .buttonStyle(.borderless)
+            .disabled(busy)
+        } approve: {
+            Button("Approve") {
+                Task { await model.approveRequest(request.accountID) }
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .disabled(busy)
         }
         .padding(.vertical, 2)
     }
