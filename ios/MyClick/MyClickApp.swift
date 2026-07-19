@@ -401,10 +401,19 @@ struct MyClickApp: App {
                 // rather than the id-stub — exactly as the native deep-link does. Fail-soft: a non-join
                 // or malformed web URL parses to nil and is ignored (never crashes, never shows garbage).
                 //
-                // NOTE: end-to-end delivery still requires the `applinks:myclick.camera` associated-
-                // domains entitlement + the hosted apple-app-site-association — those live with the web
-                // infra on the one-link-invite branch. Until they land, iOS opens the link in Safari and
-                // this handler never fires; once they do, this is the app-side seam that names the Click.
+                // Both halves of the universal-link association are IN PLACE, so this handler is the
+                // live delivery path:
+                //   - App side: `applinks:myclick.camera` under `com.apple.developer.associated-domains`
+                //     in `ios/project.yml` (next to `webcredentials:myclick.camera`).
+                //   - Web side: the apple-app-site-association served at
+                //     https://myclick.camera/.well-known/apple-app-site-association — source in
+                //     `web/.well-known/apple-app-site-association`, with `web/vercel.json` forcing the
+                //     required `Content-Type: application/json`. Its `applinks` details name BOTH the
+                //     prod (`camera.myclick.ios`) and Debug (`camera.myclick.ios.dev`) app ids and match
+                //     the `/join` path carrying a `code` query param.
+                // Testing caveat: iOS resolves the association at install time and caches it in `swcd`.
+                // A device that had a build installed BEFORE the AASA went live can hold a stale negative
+                // result and keep opening the link in the browser — reinstall the app to force a refetch.
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
                     pendingJoin = JoinToken(value: ctx.token,
