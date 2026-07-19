@@ -98,11 +98,37 @@ enum TimelineSpineGeometry {
 
     /// Map a scroll fraction (0 = newest/top, 1 = oldest/bottom) onto an index in a `count`-length feed
     /// (§2.1 / §2.5). Clamped to `0 ..< count`. An empty feed returns nil.
+    ///
+    /// The fraction is spread over `count - 1` STEPS, not `count` items: 0 lands on the first item and 1 on the
+    /// LAST. `fraction(forIndex:count:)` is the exact inverse and must stay tied to this — see its note on the
+    /// second, `total`-denominated convention that shares this same `CGFloat`.
     static func index(forFraction frac: CGFloat, count: Int) -> Int? {
         guard count > 0 else { return nil }
         let clamped = max(0, min(1, frac))
         let idx = Int((CGFloat(count - 1) * clamped).rounded())
         return max(0, min(count - 1, idx))
+    }
+
+    /// The exact INVERSE of `index(forFraction:count:)` — the fraction that maps back onto `idx`. Divides by
+    /// `count - 1` (the number of STEPS), NOT by `count`, because that is the spread `index(forFraction:)` uses;
+    /// a `count` denominator round-trips one item short at the bottom of the feed. `count <= 1` (nothing to
+    /// travel over) ⇒ 0. `idx` is clamped into `0 ..< count`.
+    ///
+    /// WHY THIS EXISTS AS A NAMED FUNCTION rather than an inline division: tap-to-jump's whole correctness is
+    /// that its answer survives the trip back through `index(forFraction:)` at the far end of the wire
+    /// (`StreamGridView.Coordinator.scrollGrid`). An inline `k / (n - 1)` at the tap site and the `n - 1` inside
+    /// `index(forFraction:)` are one silent edit away from disagreeing, and the disagreement is invisible until
+    /// someone taps the oldest mark. One named inverse, round-trip-tested.
+    ///
+    /// NOTE THE OTHER CONVENTION on this same `CGFloat`. The FEED publishes `viewportTopFraction` =
+    /// `firstVisibleIndex / total` — a `total` denominator, one step off this one at the extremes. This inverse
+    /// deliberately matches `index(forFraction:)`, the function that actually consumes a JUMP, because a jump's
+    /// fraction is a transient COMMAND and never stored state: what settles on the bridge afterwards is the
+    /// honest post-jump `viewportTopFraction` the grid re-publishes for itself.
+    static func fraction(forIndex idx: Int, count: Int) -> CGFloat {
+        guard count > 1 else { return 0 }
+        let clamped = max(0, min(count - 1, idx))
+        return CGFloat(clamped) / CGFloat(count - 1)
     }
 
     /// The DRAG-VS-AUTO-TRACK guard (§2.5). The feed-driven thumb update (FEED → THUMB) is allowed ONLY when
@@ -404,16 +430,74 @@ enum TimelineSpineGeometry {
     }
 
     // MARK: - Tap-to-jump (Item 6 — tap a cold spot on the EXPANDED spine to scroll the feed there)
+    //
+    // OCD-T12 — A TAP TARGETS THE MARK YOU TOUCHED. The founder's rule, and his reasoning: touching a thing
+    // should go to that thing.
+    //
+    // THE AXIS BUG THIS REPLACES. The tap used to answer a PROPORTIONAL HEIGHT fraction — `(y - topInset) /
+    // usable`, how far down the TRACK the finger landed. Every consumer of that number treats it as an INDEX
+    // fraction: `scrollGrid` feeds it straight to `index(forFraction:count:)` over the flat photo count, and the
+    // feed publishes the same variable as `firstVisibleIndex / total`. The two axes are the SAME number only
+    // when every mark is the same height AND covers the same number of photos. They are not: at the feed level
+    // marks carry their photo's own true-aspect row height (AF48 — a portrait mark is honestly taller than a
+    // landscape one), and zoomed out an unmeasured block falls back to an estimate while its neighbours use
+    // measured heights. So the further the mix from uniform, the further the feed landed from the finger. The
+    // fix is not a better proportional mapping — it is to stop asking a proportional question at all.
 
-    /// Map a TAP's y within the spine to a scroll fraction (0 = top/Now, 1 = bottom/oldest), over the SAME
-    /// scrollable track the thumb travels (`trackHeight - 2*topInset`, matching `markLayout`'s usable band).
-    /// Clamped to `[0, 1]`. A non-positive track yields 0 (top). Used by the expanded spine's track-tap to jump
-    /// the feed via the existing `scrollFeed(to:)` path, so it works at every zoom (feed photo anchors AND
-    /// zoomed-out cluster-head anchors).
-    static func fractionForTap(y: CGFloat, trackHeight: CGFloat, topInset: CGFloat) -> CGFloat {
-        let usable = trackHeight - 2 * topInset
-        guard usable > 0 else { return 0 }
-        return max(0, min(1, (y - topInset) / usable))
+    /// The MARK a tap LANDS ON: the index into `layout` whose rect contains `y`. The whole of "the mark you
+    /// touched" (OCD-T12).
+    ///
+    /// THERE IS NO "BETWEEN TWO MARKS" CASE, by construction. `markLayout` TILES the band
+    /// `[topInset, topInset + usable]` contiguously — each mark's rect begins exactly where the previous one
+    /// ended — so every y inside the band is inside exactly one mark. (The 1pt gap the renderer carves off each
+    /// mark's BOTTOM for visual separation is a DRAWING inset applied to `layout[i].height`, not a hole in the
+    /// layout; that pixel belongs to the mark above it, which is the mark the finger was aiming at.)
+    ///
+    /// The only y values outside the band are the two `topInset` strips, and both CLAMP to the nearest mark:
+    /// above the first ⇒ mark 0 (Now/newest), below the last ⇒ the last mark (oldest). That is exactly what the
+    /// old proportional mapping did at the track's two ends, so the extremes are unchanged.
+    ///
+    /// An empty layout has no mark to land on ⇒ nil. A DEGENERATE layout (zero-height marks — an unmeasured
+    /// track) has no bands to discriminate between ⇒ 0, matching the old mapping's non-positive-track answer.
+    static func markIndexForTap(y: CGFloat, layout: [MarkRect]) -> Int? {
+        guard let first = layout.first, let last = layout.last else { return nil }
+        guard last.y + last.height > first.y else { return 0 }
+        for (i, rect) in layout.enumerated() where y < rect.y + rect.height { return i }
+        return layout.count - 1
+    }
+
+    /// The FIRST photo a mark covers on the FLAT photo axis — the running sum of the member counts BEFORE it.
+    /// That photo is the jump's anchor, so "go to the mark" means "put the mark's first photo at the viewport
+    /// top" (the `.top` anchor every scroll path here uses). `max(1, …)` per member count mirrors THE WALK
+    /// (`markAt`), so a degenerate zero-count mark still occupies one photo slot in both and the two can never
+    /// disagree about where a mark starts. `limit` bounds the walk to the marks actually laid out.
+    static func firstPhotoIndex(ofMark mark: Int, memberCounts: [Int], limit: Int) -> Int {
+        let n = min(max(0, limit), memberCounts.count)
+        return memberCounts.prefix(max(0, min(mark, n))).reduce(0) { $0 + max(1, $1) }
+    }
+
+    /// Map a TAP's y within the spine onto the scroll fraction that jumps the feed to THE MARK THE FINGER
+    /// TOUCHED (OCD-T12) — find the mark under `y` on the marks' own weighted-height layout, then answer the
+    /// INDEX fraction of that mark's first photo, which is the axis every consumer of this value actually reads.
+    ///
+    /// NOTE WHAT IS NOT A PARAMETER: `trackHeight` and `topInset`. They were the old proportional mapping's
+    /// entire input; here they are already baked into `layout` (which `markLayout` built from those same two
+    /// values), so passing them again could only ever introduce a disagreement between the marks the user sees
+    /// and the band the tap is measured against. The layout IS the track now.
+    ///
+    /// The returned fraction is in `index(forFraction:count:)`'s convention (see `fraction(forIndex:count:)`),
+    /// because that is the function at the far end of the wire: the expanded spine's track-tap hands this to
+    /// `onTrackJump` → `gridRequestScroll(toFraction:)` → `scrollGrid`, which maps it back onto a flat item
+    /// index. `memberCounts` sums to that SAME flat photo count at every zoom — the marks partition
+    /// `model.visible` and the grid's one continuous section IS `model.visible` — so the round trip is exact.
+    /// No marks ⇒ 0 (nothing to jump to; the consumer no-ops on an empty feed anyway).
+    static func fractionForTap(y: CGFloat, layout: [MarkRect], memberCounts: [Int]) -> CGFloat {
+        let n = min(layout.count, memberCounts.count)
+        guard n > 0, let mark = markIndexForTap(y: y, layout: layout) else { return 0 }
+        // `min(mark, n - 1)` matters only if `layout` outruns `memberCounts` (it never does — both come off
+        // `spineMarks`); a tap in that phantom tail resolves to the last COUNTED mark rather than off the end.
+        let first = firstPhotoIndex(ofMark: min(mark, n - 1), memberCounts: memberCounts, limit: n)
+        return fraction(forIndex: first, count: totalPhotos(memberCounts: memberCounts, limit: n))
     }
 
     /// Whether a tap at `y` falls on the grabbable THUMB HANDLE rather than a cold spot on the track. The handle
@@ -601,9 +685,11 @@ struct TimelineSpine: View {
     var sliverWidth: CGFloat = 5
 
     /// TAP-TO-JUMP (Item 6) — called when the user taps a COLD SPOT on the EXPANDED spine's track (anywhere that
-    /// is NOT the grabbable thumb handle). The argument is the tapped scroll fraction (0 = top/Now, 1 =
-    /// bottom/oldest); the Stream view animates the feed to it via the existing `scrollFeed(to:)` path so it
-    /// works at every zoom. `nil` ⇒ no track-tap attached (e.g. when collapsed, the Stream view passes nil).
+    /// is NOT the grabbable thumb handle). The argument is the scroll fraction of THE MARK THE FINGER TOUCHED
+    /// (OCD-T12), on `index(forFraction:count:)`'s axis (0 = top/Now, 1 = bottom/oldest) — NOT the proportional
+    /// height of the tap down the track, which is a different axis wherever mark heights vary. The Stream view
+    /// scrolls the feed to it (`gridRequestScroll` → `scrollGrid`, or the eager `scrollFeed(to:)`), so it works
+    /// at every zoom. `nil` ⇒ no track-tap attached (e.g. when collapsed, the Stream view passes nil).
     var onTrackJump: ((CGFloat) -> Void)? = nil
 
     // MARK: - AF14 mark-scrim knobs (EXPANDED spine only — the collapsed sliver is untouched)
@@ -757,17 +843,23 @@ struct TimelineSpine: View {
                 expandedGutterFill
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
                     // TAP-TO-JUMP TRACK (Item 6) — a single tap on the spine BACKGROUND (the track) jumps the
-                    // feed to that vertical fraction, but ONLY when the tap misses the thumb handle. The handle
-                    // carries its own DragGesture (scrub) + double-tap (dev reset); this background tap is a
-                    // SEPARATE, lower layer in the ZStack, so the handle (drawn above) naturally wins a tap on
-                    // itself, and the explicit `tapHitsHandle` guard is a second backstop against the slop band.
+                    // feed to THE MARK UNDER THE FINGER (OCD-T12: touching a thing goes to that thing), but ONLY
+                    // when the tap misses the thumb handle. The handle carries its own DragGesture (scrub) +
+                    // double-tap (dev reset); this background tap is a SEPARATE, lower layer in the ZStack, so
+                    // the handle (drawn above) naturally wins a tap on itself, and the explicit `tapHitsHandle`
+                    // guard is a second backstop against the slop band.
+                    //
+                    // `fractionForTap` reads the SAME hoisted `layout` + `memberCounts` the marks are drawn from,
+                    // so the mark the finger lands on is by definition the mark the eye picked — there is no
+                    // second oracle to drift (the AF70 rule, applied to the tap). It needs no `H`/`topInset`:
+                    // both are already baked into `layout`.
                     .contentShape(Rectangle())
                     .onTapGesture { location in
                         guard let onTrackJump else { return }
                         guard !TimelineSpineGeometry.tapHitsHandle(
                             y: location.y, handleTop: handleTop, handleHeight: handleH) else { return }
-                        let frac = TimelineSpineGeometry.fractionForTap(y: location.y, trackHeight: H, topInset: 8)
-                        onTrackJump(frac)
+                        onTrackJump(TimelineSpineGeometry.fractionForTap(
+                            y: location.y, layout: layout, memberCounts: memberCounts))
                     }
 
                 // AF14 — a THIN scrim behind the MARKS COLUMN only (never a full-width grey band). Now the gutter
