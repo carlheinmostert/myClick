@@ -2045,6 +2045,11 @@
               "id": "OCD-T26",
               "text": "Open a notification about an approval outcome. Its 'Refresh' button IS full width, because that screen is only a message plus that one control. Confirm that reads right rather than heavy. [OCD24]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T27",
+              "text": "REGRESSION. The sign-in screen's buttons and the opt-in-a-child screen's buttons look exactly as they did before - nothing that already looked correct changed. [OCD24 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2130,7 +2135,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d662c81c",
+      "tip": "2285f522",
       "deviceBuild": null
     }
   ],
