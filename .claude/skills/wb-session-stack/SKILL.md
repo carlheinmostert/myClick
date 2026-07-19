@@ -221,6 +221,24 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   the background rather than blocking on it.
 - The table shown to Carl is a **render of the board**, not a fresh composition.
 
+### The build's branch, if it gets its own
+
+When a graduated item is built on its own branch rather than on the workline's
+branch, record it against the row **as the branch is cut**, not later:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) branch-add \
+  --branch "$(git rev-parse --abbrev-ref HEAD)" --spawn "<the new branch>" \
+  --role spawn --stack-id "<the item id>"
+```
+
+Use `--role probe` for a throwaway: a spike, a bench run, a debug branch that
+will never merge. A probe never blocks a close, which is what keeps the close
+gate credible rather than noise to route around.
+
+An unrecorded spawn is invisible to merge and close. Ten of the eleven
+`feat/lt-*` branches were lost this way.
+
 ### 3. Below 95% — DO NOT BUILD
 
 **Even if Carl said "build it".** A build instruction does not clear the gate;

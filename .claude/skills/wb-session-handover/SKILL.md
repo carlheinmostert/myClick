@@ -60,9 +60,19 @@ worktree.
 
 ## 1. Produce the handoff doc
 
+First, pull this workline's branch set so it can be folded into the doc:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) branches \
+  --branch "$(git rev-parse --abbrev-ref HEAD)"
+```
+
 Invoke the existing **`handoff`** skill, passing Carl's "what's next" note (the
-skill argument) so the doc is tailored to what the next session will focus on.
-The `handoff` skill writes the doc to an `mktemp` path — **capture that path**.
+skill argument) so the doc is tailored to what the next session will focus on
+— and include the `branches` output above (every member branch, its role, and
+its live merge state) in the doc, so the next session **inherits the branch
+set rather than rediscovering it**. The `handoff` skill writes the doc to an
+`mktemp` path — **capture that path**.
 
 ## 2. Store it against the workline
 

@@ -962,5 +962,67 @@ class StaleProposalsTest(unittest.TestCase):
         )
 
 
+class BoardBranchMapTest(unittest.TestCase):
+    """cmd_sweep's ownership map must cover every member, not just the head —
+    the same shape of gap Task 3 found in find_row (matching only
+    `featureBranch` misses every spawned/probe branch), this time in the
+    worktree sweep: before this fix, a worktree standing on a spawned or
+    probe branch read as unrecorded and could be swept as
+    merged/stale/orphan instead of kept. `owned_branches` (Task 8) already
+    walks `row_members()` for the same reason; this map now matches it."""
+
+    def test_a_legacy_rows_head_is_mapped(self):
+        board = _board(
+            [{"label": "A", "featureBranch": "feat/a", "mergeTarget": "integ/wave"}]
+        )
+        self.assertEqual(wb.board_branch_map(board)["feat/a"], "integ/wave")
+
+    def test_a_spawned_members_branch_is_mapped_too(self):
+        row = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/child", "role": "spawn",
+                 "mergeTarget": "feat/head", "status": "open"},
+            ],
+        }
+        branch_map = wb.board_branch_map(_board([row]))
+        self.assertIn("feat/head", branch_map)
+        self.assertIn("feat/child", branch_map)
+        self.assertEqual(branch_map["feat/child"], "feat/head")
+
+    def test_a_probes_branch_is_mapped_even_with_no_merge_target_of_its_own(self):
+        # `cmd_sweep` only ever checks MEMBERSHIP (`branch in board_branches`),
+        # never the value — so a probe's fallback-to-trunk value is harmless.
+        # The key being present is the one thing that actually matters: it is
+        # what used to be missing and let a probe's worktree slip past the
+        # "live workline on board" keep guard.
+        row = {
+            "label": "U",
+            "featureBranch": "feat/head",
+            "branches": [
+                {"branch": "feat/head", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+                {"branch": "feat/spike", "role": "probe",
+                 "mergeTarget": None, "status": "open"},
+            ],
+        }
+        branch_map = wb.board_branch_map(_board([row]))
+        self.assertIn("feat/spike", branch_map)
+
+    def test_the_waves_own_integration_branch_is_not_included(self):
+        # Deliberately narrower than owned_branches: this map never held the
+        # trunk itself, only row members — cmd_sweep's PROTECTED_BRANCHES
+        # check and its other guards already handle the trunk separately.
+        board = _board([{"label": "A", "featureBranch": "feat/a"}])
+        self.assertNotIn("integ/wave", wb.board_branch_map(board))
+
+    def test_a_row_with_no_branch_contributes_nothing(self):
+        board = _board([{"label": "S", "featureBranch": None}])
+        self.assertEqual(wb.board_branch_map(board), {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1570,6 +1570,38 @@ def _merged_verdict(sha: str, branch: str | None, merged_prs: dict, root: Path):
     return False, "", None
 
 
+def board_branch_map(board: dict) -> dict[str, str | None]:
+    """Every row member's branch -> its effective merge target.
+
+    `cmd_sweep` uses this to tell whether a worktree's branch still belongs to
+    a live board row. It must walk `row_members()`, not just read
+    `featureBranch` — a graduated stack item built on its own branch, or a
+    probe, is recorded as a spawn/probe member and never touches
+    `featureBranch` at all (see `add_member`). Reading only the head (this
+    map's shape before Task 10) is blind to those: a worktree standing on a
+    spawned, unmerged, fully-pushed branch would miss the "live workline on
+    board" keep guard in `cmd_sweep` and fall straight through to being
+    classified merged/stale/orphan like any unrecorded branch — offering to
+    delete a worktree that is holding live, unmerged work, exactly the harm
+    the whole spawned-branch feature exists to prevent.
+
+    A pure function of the board dict — no git, so it is testable without a
+    repo, the same shape as `owned_branches`. Deliberately narrower than
+    `owned_branches`, though: this only maps row members, never a wave's own
+    `integrationBranch` — that was never part of what `board_branches` meant
+    here, and `cmd_sweep` already handles the trunk itself separately (via
+    `PROTECTED_BRANCHES` and its other guards).
+    """
+    branches: dict[str, str | None] = {}
+    for wave in all_waves(board):
+        for row in wave.get("rows", []) or []:
+            for member in row_members(row, wave):
+                b = member.get("branch")
+                if b:
+                    branches[b] = member.get("mergeTarget") or wave.get("integrationBranch")
+    return branches
+
+
 def cmd_sweep(args) -> int:
     root = repo_root()
     stale_days = args.stale_days
@@ -1578,12 +1610,7 @@ def cmd_sweep(args) -> int:
     # One fetch feeds every ancestry check; board + merged-PR set read once.
     git(["fetch", "origin", "main", "staging"], cwd=root, check=False)
     board = read_board(root, fetch=False)
-    board_branches: dict = {}
-    for wave in all_waves(board):
-        for row in wave.get("rows", []) or []:
-            b = row.get("featureBranch")
-            if b:
-                board_branches[b] = row.get("mergeTarget") or wave.get("integrationBranch")
+    board_branches = board_branch_map(board)
     merged_prs, gh_available = merged_pr_map(root)
 
     # Local remote-tracking refs, so we never fetch 90 branches one by one.

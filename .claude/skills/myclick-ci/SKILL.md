@@ -87,6 +87,16 @@ git push origin :refs/tags/deploy-staging-<old>   # delete remote; also git tag 
 ```
 
 ### Close the wave on the board
+Before retiring any row, check every branch it owns — a row's head can be
+merged while a spawned branch is still open:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) close-check --label "<row label>"
+```
+
+Exit 1 means that row is not ready to retire, whatever its head says. Route it
+through **wb-session-close**, which knows how to take a disposition.
+
 Once the wave's feature branches are merged, retire their rows on the [wave board](../../../docs/engineering/integration-wave-board.md) **through the helper — never by hand-editing the JSON.** For each merged feature branch, either run **wb-session-close** for that workline, or prune directly:
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) prune   # drops standing-lane rows whose branch is merged or worktree is gone

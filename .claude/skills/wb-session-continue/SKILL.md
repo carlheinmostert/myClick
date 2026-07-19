@@ -54,7 +54,27 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   **wb-session-start**'s registration flow, then continue.
 - `registered: true` → proceed.
 
-## 4. Load the handover into context
+## 4. Show the branch set
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) branches --branch "$(git rev-parse --abbrev-ref HEAD)"
+```
+
+Render the `members[]` as a table, so this session inherits the branch set
+instead of rediscovering it — every branch this workline owns, its role, and
+its live merge state:
+
+| branch | role | state |
+| --- | --- | --- |
+| feat/head-branch | head | open |
+| feat/lt-child | spawn | merged |
+
+If the Step 3 `status` call reported `drift: true`, say so plainly before any
+other work: it means this worktree is standing on an **unrecorded** branch
+that descends from this row. Offer `branch-add` (see **wb-session-stack**) to
+record it before continuing.
+
+## 5. Load the handover into context
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) handover-get --branch "$(git rev-parse --abbrev-ref HEAD)"
@@ -63,13 +83,13 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 Read the file at the printed `handover` path fully into context. That doc is the
 brief for the rest of the work.
 
-## 5. Flip the row back to In progress
+## 6. Flip the row back to In progress
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" --status "In progress"
 ```
 
-## 6. Resume
+## 7. Resume
 
 Surface the `<label>-<branch>` handle for Carl to paste as this session's name,
 then pick up the work described in the handover doc.

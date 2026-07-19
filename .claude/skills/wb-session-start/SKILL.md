@@ -146,6 +146,20 @@ normally the same as `--base` for lanes, or the wave's integration branch for
 a wave. The helper is idempotent and prints the assigned label and the
 `<label>-<branch>` handle.
 
+Registration records `<prefix>/<slug>` as the row's **head** member — the
+first entry in its branch set, not a separate thing from it. If the session
+later cuts another branch off this one (a graduated stack item built on its
+own branch, or a throwaway probe), that branch does **not** appear on the row
+automatically — record it as it is cut:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) branch-add \
+  --branch "<prefix>/<slug>" --spawn "<the new branch>" --role spawn
+```
+
+See **wb-session-stack** for the full pattern (`--role probe` for a spike that
+will never merge). An unrecorded spawn is invisible to merge and close.
+
 ## 6. Summarise
 
 End with a table:
