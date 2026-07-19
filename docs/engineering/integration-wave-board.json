@@ -2120,6 +2120,11 @@
               "id": "OCD-T41",
               "text": "Tap the small strip of empty track ABOVE all the marks - the feed goes to the newest photo. Tap below all of them - it goes to the oldest. Neither does nothing. [OCD18]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T42",
+              "text": "At your normal zoom, tapping the spine still lands where you expect - this already worked and must not have changed. [OCD18 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2220,7 +2225,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2b15c148",
+      "tip": "aa729652",
       "deviceBuild": null
     }
   ],
