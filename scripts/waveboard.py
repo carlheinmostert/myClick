@@ -604,13 +604,15 @@ def unresolved_members(row: dict, wave: dict | None, states: dict) -> list[dict]
 # when the row is about to be retired and the branch orphaned.
 
 
-def drift_verdict(board: dict, branch: str, *, descends_from) -> dict:
+def drift_verdict(board: dict, branch: str, *, descends_from, commit_time) -> dict:
     """Is `branch` an UNRECORDED branch that descends from some row's member?
 
     This is the alarm that catches a spawn at the moment you are standing on it,
     rather than at close time when the row is about to be retired.
     `descends_from(parent, child)` is injected so the logic is testable without
-    a repo.
+    a repo. `commit_time(branch)` returns an int (or None if unresolvable) and
+    feeds the tiebreak below — injected the same way pick_parent takes its own
+    `commit_time`.
 
     More than one row's member can be a genuine git-ancestor of the same
     unrecorded branch. In a stacked integration wave an earlier row's branch
@@ -621,9 +623,21 @@ def drift_verdict(board: dict, branch: str, *, descends_from) -> dict:
     FIRST match found in board order would therefore name the oldest, most
     distant ancestor rather than the workline the spawn actually branched
     from. So every match is weighed against the current best candidate, and a
-    new match only displaces it once PROVEN (via descends_from) to be a
-    descendant of it — the winner is always the most specific ancestor found,
-    never an accident of array order.
+    new match displaces it once PROVEN (via descends_from) to be a descendant
+    of it — the winner is the most specific ancestor found.
+
+    That proof does not always exist. Two matches can both be proven ancestors
+    of `branch` while being mutually incomparable WITH EACH OTHER — neither a
+    descendant of the other, the shape a merge commit produces (`branch` merges
+    two independent lines in; both are real ancestors, neither is downstream of
+    the other). `descends_from` cannot order that pair, and previously the scan
+    just kept whichever one it met first: board order [X, Y] named X, order
+    [Y, X] named Y — an accident of array order, not the "never" the old
+    docstring here claimed (Task 7). The tiebreak is `commit_time`, exactly
+    pick_parent's own newest-wins rule: the candidate with the newer tip
+    commit wins; a further tie (equal or unresolvable times) falls back to the
+    lexicographically greater branch name, so the result never depends on
+    iteration order.
     """
     _, row = find_row(board, branch=branch)
     if row is not None:
@@ -636,8 +650,33 @@ def drift_verdict(board: dict, branch: str, *, descends_from) -> dict:
                 parent = member.get("branch")
                 if not parent or not descends_from(parent, branch):
                     continue
-                if best_parent is None or descends_from(best_parent, parent):
+                if best_parent is None or parent == best_parent:
                     best_label, best_parent = candidate.get("label"), parent
+                elif descends_from(best_parent, parent):
+                    # parent is a PROVEN descendant of the current winner —
+                    # strictly more specific, always displaces it.
+                    best_label, best_parent = candidate.get("label"), parent
+                elif descends_from(parent, best_parent):
+                    # the current winner is already the proven descendant —
+                    # keep it, no tiebreak needed.
+                    continue
+                else:
+                    # Mutually incomparable: neither side is provably nearer,
+                    # so fall back to the same deterministic tiebreak
+                    # pick_parent uses instead of "whichever was scanned
+                    # first" — newest commit time, then branch name.
+                    challenger_time = commit_time(parent)
+                    incumbent_time = commit_time(best_parent)
+                    challenger_key = (
+                        challenger_time if challenger_time is not None else -1,
+                        parent,
+                    )
+                    incumbent_key = (
+                        incumbent_time if incumbent_time is not None else -1,
+                        best_parent,
+                    )
+                    if challenger_key > incumbent_key:
+                        best_label, best_parent = candidate.get("label"), parent
     if best_parent is None:
         return {"drift": False, "parent": None, "label": None}
     return {"drift": True, "parent": best_parent, "label": best_label}
@@ -881,8 +920,28 @@ def cmd_status(args) -> int:
         # Not on the board at all — is this a spawn nobody recorded? Catch it
         # at the moment you're standing on it, instead of at close time when
         # the row is about to be retired and the branch orphaned.
+        #
+        # Memoized per invocation. drift_verdict's nearest-ancestor logic
+        # calls `_descends` once per member as a match check, then AGAIN,
+        # pairwise, whenever two matches have to be weighed against each
+        # other — and its commit-time tiebreak (Task 7) calls `_commit_time_for`
+        # on that same small set of branches. Fetching on every call (the old
+        # behaviour) measured 50 fetches across 39 distinct targets on the
+        # real board — one branch fetched 7 times — and has timed out in
+        # practice. `_fetched` tracks what THIS invocation has already
+        # fetched so each distinct branch is asked for at most once; it is
+        # scoped to this one call, never a persistent cache (mirrors the
+        # merge_base/commit_time memoization cmd_reconcile already does).
+        _fetched: set[str] = set()
+
+        def _fetch_once(ref: str) -> None:
+            if ref in _fetched:
+                return
+            git(["fetch", "origin", ref], cwd=root, check=False)
+            _fetched.add(ref)
+
         def _descends(parent: str, child: str) -> bool:
-            git(["fetch", "origin", parent], cwd=root, check=False)
+            _fetch_once(parent)
             # `child` is usually the branch under test — local-only and never
             # pushed, which is exactly the case this whole check exists for,
             # so a bare local ref must resolve here without a fetch.
@@ -898,11 +957,26 @@ def cmd_status(args) -> int:
             elif ref_exists(f"origin/{child}", root=root):
                 child_ref = f"origin/{child}"
             else:
-                git(["fetch", "origin", child], cwd=root, check=False)
+                _fetch_once(child)
                 child_ref = f"origin/{child}"
             return is_ancestor(f"origin/{parent}", child_ref, root=root) is True
 
-        verdict = drift_verdict(board, branch, descends_from=_descends)
+        def _commit_time_for(candidate: str) -> int | None:
+            # Only reached when drift_verdict has two mutually-incomparable
+            # matches to break a tie between (Task 7). Both branches were
+            # already fetched above while proving they descend from
+            # `branch`, so this hits the memoized set rather than the
+            # network in the common case.
+            _fetch_once(candidate)
+            if ref_exists(f"origin/{candidate}", root=root):
+                return _commit_time(f"origin/{candidate}", root)
+            if ref_exists(candidate, root=root):
+                return _commit_time(candidate, root)
+            return None
+
+        verdict = drift_verdict(
+            board, branch, descends_from=_descends, commit_time=_commit_time_for
+        )
         result["drift"] = verdict["drift"]
         result["driftParent"] = verdict["parent"]
         if verdict["drift"]:

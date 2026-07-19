@@ -431,23 +431,30 @@ class DriftVerdictTest(unittest.TestCase):
         ])
 
     def test_a_recorded_branch_is_not_drift(self):
+        # commit_time is required but never consulted on this path — a
+        # recorded branch returns before the scan that would call it.
         v = wb.drift_verdict(
-            self.board, "feat/head", descends_from=lambda a, b: True
+            self.board, "feat/head",
+            descends_from=lambda a, b: True, commit_time=lambda b: 0,
         )
         self.assertFalse(v["drift"])
 
     def test_an_unrecorded_descendant_is_drift(self):
+        # Exactly one match — no tiebreak, so commit_time is never called.
         v = wb.drift_verdict(
             self.board, "feat/child",
             descends_from=lambda parent, child: parent == "feat/head",
+            commit_time=lambda b: 0,
         )
         self.assertTrue(v["drift"])
         self.assertEqual(v["parent"], "feat/head")
         self.assertEqual(v["label"], "U")
 
     def test_an_unrelated_branch_is_not_drift(self):
+        # No matches at all — commit_time is never called.
         v = wb.drift_verdict(
-            self.board, "chore/unrelated", descends_from=lambda a, b: False
+            self.board, "chore/unrelated",
+            descends_from=lambda a, b: False, commit_time=lambda b: 0,
         )
         self.assertFalse(v["drift"])
         self.assertIsNone(v["parent"])
@@ -484,13 +491,113 @@ class DriftVerdictTest(unittest.TestCase):
             ("feat/early", "feat/child"): True,
             ("feat/head", "feat/child"): True,
         }
+        # feat/early -> feat/head is a proven descends_from match, so the
+        # scan resolves this one on ancestry alone; commit_time is never
+        # reached.
         v = wb.drift_verdict(
             board, "feat/child",
             descends_from=lambda parent, child: chain.get((parent, child), False),
+            commit_time=lambda b: 0,
         )
         self.assertTrue(v["drift"])
         self.assertEqual(v["parent"], "feat/head")
         self.assertEqual(v["label"], "U")
+
+    def test_mutually_incomparable_matches_break_ties_by_commit_time_not_order(self):
+        # Two ancestors of the same unrecorded branch that are NOT ancestors
+        # of each other — the shape a merge commit produces (`branch` merges
+        # both independent lines in, so both are real ancestors, but neither
+        # is downstream of the other). descends_from cannot order this pair.
+        #
+        # Pre-fix, the scan kept whichever candidate it met first: board
+        # order [X, Y] named feat/x, order [Y, X] named feat/y — the exact
+        # array-order accident the old docstring claimed could "never"
+        # happen (Task 7's finding, reproduced here). This test fails
+        # against that code (v1 != v2 below). The fix breaks the tie by
+        # commit_time — the same newest-wins rule pick_parent already uses —
+        # so both orderings must converge on the SAME, newer-tipped branch.
+        row_x = {
+            "label": "X", "featureBranch": "feat/x",
+            "branches": [
+                {"branch": "feat/x", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+            ],
+        }
+        row_y = {
+            "label": "Y", "featureBranch": "feat/y",
+            "branches": [
+                {"branch": "feat/y", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+            ],
+        }
+        chain = {
+            ("feat/x", "feat/spawn"): True,
+            ("feat/y", "feat/spawn"): True,
+            # Neither is an ancestor of the other -- mutually incomparable.
+            ("feat/x", "feat/y"): False,
+            ("feat/y", "feat/x"): False,
+        }
+        times = {"feat/x": 100, "feat/y": 200}  # feat/y has the newer tip
+
+        def descends_from(parent, child):
+            return chain.get((parent, child), False)
+
+        def commit_time(b):
+            return times[b]
+
+        v_xy = wb.drift_verdict(
+            _board([row_x, row_y]), "feat/spawn",
+            descends_from=descends_from, commit_time=commit_time,
+        )
+        v_yx = wb.drift_verdict(
+            _board([row_y, row_x]), "feat/spawn",
+            descends_from=descends_from, commit_time=commit_time,
+        )
+        self.assertEqual(v_xy["parent"], v_yx["parent"])
+        self.assertEqual(v_xy["parent"], "feat/y")
+        self.assertEqual(v_xy["label"], "Y")
+        self.assertEqual(v_yx["parent"], "feat/y")
+        self.assertEqual(v_yx["label"], "Y")
+
+    def test_mutually_incomparable_tie_falls_back_to_branch_name_when_times_tie(self):
+        # Equal (or equally unresolvable) commit times must still resolve
+        # deterministically -- otherwise the tiebreak itself would be an
+        # order accident. The lexicographically greater name wins, and that
+        # must hold regardless of scan order.
+        row_x = {
+            "label": "X", "featureBranch": "feat/x",
+            "branches": [
+                {"branch": "feat/x", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+            ],
+        }
+        row_y = {
+            "label": "Y", "featureBranch": "feat/y",
+            "branches": [
+                {"branch": "feat/y", "role": "head",
+                 "mergeTarget": "integ/wave", "status": "open"},
+            ],
+        }
+        chain = {
+            ("feat/x", "feat/spawn"): True,
+            ("feat/y", "feat/spawn"): True,
+            ("feat/x", "feat/y"): False,
+            ("feat/y", "feat/x"): False,
+        }
+
+        def descends_from(parent, child):
+            return chain.get((parent, child), False)
+
+        v_xy = wb.drift_verdict(
+            _board([row_x, row_y]), "feat/spawn",
+            descends_from=descends_from, commit_time=lambda b: 100,
+        )
+        v_yx = wb.drift_verdict(
+            _board([row_y, row_x]), "feat/spawn",
+            descends_from=descends_from, commit_time=lambda b: 100,
+        )
+        self.assertEqual(v_xy["parent"], v_yx["parent"])
+        self.assertEqual(v_xy["parent"], "feat/y")  # "feat/y" > "feat/x"
 
 
 class PickParentTest(unittest.TestCase):
