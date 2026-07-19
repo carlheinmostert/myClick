@@ -42,10 +42,14 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
     /// The family-1 `create_account` double — satisfies `ensureProvisioned`'s account-row step.
     private final class FakeAccountApi: AccountProvisioningApi {
         let returnedAccountID = UUID()
+        /// ADR-0048 Stage 0. `nil` = nothing registered, so these recovery tests continue to run
+        /// as the PRIMARY device and the Option B pass they assert on still executes.
+        var registeredPubkeyBase64: String?
         @discardableResult
         func createAccount(authRef: String, identityPubkeyBase64: String?) async throws -> UUID {
             returnedAccountID
         }
+        func fetchAccountPubkey(accountID: UUID) async throws -> String? { registeredPubkeyBase64 }
     }
 
     /// Satisfies the `AccountProvisioner.init` signature only — `ensureProvisioned` never creates a
@@ -184,20 +188,26 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
     }
 
     /// Build the provisioner over a FRESH-identity core (same vault account), with `clicksRead` wired.
+    /// `registeredPubkeyBase64` is the ADR-0048 Stage 0 seam: what the server reports as the
+    /// account's registered identity key. Defaults to `nil` (nothing registered → this device is
+    /// the primary), which is the shape every recovery test below assumes.
     private func makeProvisioner(
         api: StatefulKeyDistributionApi,
         clicksRead: ClicksReadApi?,
         vaultAccount: String,
-        idSuffix: String
-    ) -> (provisioner: AccountProvisioner, idStore: IdentityKeyStore, vaultStore: VaultKeyStore, port: CountingStoragePort) {
+        idSuffix: String,
+        registeredPubkeyBase64: String? = nil
+    ) -> (provisioner: AccountProvisioner, idStore: IdentityKeyStore, vaultStore: VaultKeyStore, port: CountingStoragePort, accountApi: FakeAccountApi) {
         let made = makeCore(identityAccount: "apr.id.\(idSuffix)", vaultAccount: vaultAccount, api: api)
+        let accountApi = FakeAccountApi()
+        accountApi.registeredPubkeyBase64 = registeredPubkeyBase64
         let provisioner = AccountProvisioner(
             crypto: made.core,
-            api: FakeAccountApi(),
+            api: accountApi,
             clickApi: FakeClickApi(),
             homeClick: FakeHomeClick(),
             clicksRead: clicksRead)
-        return (provisioner, made.idStore, made.vaultStore, made.port)
+        return (provisioner, made.idStore, made.vaultStore, made.port, accountApi)
     }
 
     // MARK: - 1. Happy path — orphaned admin Click recovers from the vault (THE acceptance scenario)
@@ -594,6 +604,141 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             .decryptRoster(clickID: clickID, identity: identity)
         XCTAssertFalse(after.groupKeyUnavailable, "after the idempotent re-sign-in the roster still decrypts")
         XCTAssertEqual(after.roster[staged.childID]?.count, 1, "the recovered child remains recognisable")
+    }
+
+    // MARK: - 10. ADR-0048 Stage 0 (#880) — a SECOND device must not clobber the registered one
+
+    /// THE regression test for #880. Sign in on a device whose identity key is NOT the one the server
+    /// has registered — the second-phone shape — against an orphaned, escrowed, admin Click: exactly
+    /// the setup that makes the Option B recovery pass fire in test 1.
+    ///
+    /// Before Stage 0 this device would happily recover and re-wrap the group key under ITS key, and
+    /// because `distribute_group_key` upserts on `(group_key_version_id, account_id)` that overwrite
+    /// destroys the wrap the registered device depends on. Repeat on both phones' cold launches and
+    /// you get the ping-pong. The fix is not "register more carefully" — it is refusing to write
+    /// shared key state from a device that is not the registered one.
+    func test_secondaryDevice_skipsRecovery_neverOverwritesTheRegisteredDevicesWrap() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let vaultAccount = "apr.vault.\(UUID().uuidString)"
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+
+        // Same setup as the happy path: an escrowed admin Click, orphaned to a fresh identity.
+        _ = try await stageEscrowedAdminClick(
+            accountID: accountID, clickID: clickID, vaultAccount: vaultAccount, api: api)
+
+        let clicksRead = FakeClicksReadApi()
+        clicksRead.rows = [FakeClicksReadApi.adminRow(clickID: clickID)]
+
+        // The server's registered key belongs to SOME OTHER device. A 65-byte X9.63 point is what a
+        // real P-256 public key is; the value only has to differ from this device's.
+        let otherDeviceKey = Data([0x04] + (0..<64).map { UInt8($0) })
+        let made = makeProvisioner(
+            api: api, clicksRead: clicksRead, vaultAccount: vaultAccount, idSuffix: UUID().uuidString,
+            registeredPubkeyBase64: otherDeviceKey.base64EncodedString())
+        defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
+        made.port.reset()
+
+        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
+
+        // Sign-in still SUCCEEDS — this is not an auth failure, and must not be presented as one.
+        XCTAssertEqual(outcome, .secondaryDevice, "a second device provisions, but reports itself as secondary")
+
+        // The whole point: shared key state is untouched.
+        XCTAssertEqual(made.port.distributeCount(clickID: clickID), 0,
+                       "#880: a secondary device must NEVER re-wrap — that overwrite is what orphans the registered device")
+        XCTAssertEqual(made.port.vaultFetchCount(clickID: clickID), 0,
+                       "the recovery pass is skipped wholesale, not merely prevented from writing")
+        XCTAssertEqual(clicksRead.callCount, 0,
+                       "list_my_clicks is never consulted — the pass returns before it starts")
+    }
+
+    /// The primary device is unaffected: when the registered key IS this device's, everything behaves
+    /// exactly as before Stage 0. Guards against the check accidentally disabling recovery for the
+    /// device that actually owns the account — the failure mode that would matter most.
+    func test_registeredKeyMatchesThisDevice_recoversNormally() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let vaultAccount = "apr.vault.\(UUID().uuidString)"
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        _ = try await stageEscrowedAdminClick(
+            accountID: accountID, clickID: clickID, vaultAccount: vaultAccount, api: api)
+
+        let clicksRead = FakeClicksReadApi()
+        clicksRead.rows = [FakeClicksReadApi.adminRow(clickID: clickID)]
+        let made = makeProvisioner(api: api, clicksRead: clicksRead, vaultAccount: vaultAccount, idSuffix: UUID().uuidString)
+        defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
+        // Declare THIS device's own key as the registered one — the primary-device shape. The core
+        // bootstraps this same store, so the key it publishes is the key loaded here.
+        let myKey = try made.idStore.loadOrCreate().publicKey.x963Representation
+        made.accountApi.registeredPubkeyBase64 = myKey.base64EncodedString()
+        made.port.reset()
+
+        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "a@example.com")
+        XCTAssertEqual(outcome, .provisioned, "the registered device provisions normally")
+        XCTAssertEqual(made.port.distributeCount(clickID: clickID), 1,
+                       "the registered device still recovers + re-wraps its orphaned Click")
+    }
+
+    /// Fail-OPEN on a read failure. A network blip must not demote the legitimate primary device to
+    /// secondary — that would skip its recovery pass and leave it unable to open its own Clicks. The
+    /// asymmetry is deliberate: guessing wrong this way costs one redundant re-wrap, guessing wrong
+    /// the other way breaks the device that owns the account.
+    func test_registeredKeyReadFails_failsOpen_stillProvisionsAndRecovers() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let vaultAccount = "apr.vault.\(UUID().uuidString)"
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        _ = try await stageEscrowedAdminClick(
+            accountID: accountID, clickID: clickID, vaultAccount: vaultAccount, api: api)
+
+        let clicksRead = FakeClicksReadApi()
+        clicksRead.rows = [FakeClicksReadApi.adminRow(clickID: clickID)]
+        // A malformed base64 body is the same class of failure as a throw: unreadable → fail open.
+        let made = makeProvisioner(
+            api: api, clicksRead: clicksRead, vaultAccount: vaultAccount, idSuffix: UUID().uuidString,
+            registeredPubkeyBase64: "!!!not-base64!!!")
+        defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
+        made.port.reset()
+
+        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "a@example.com")
+        XCTAssertEqual(outcome, .provisioned, "an unreadable registered key must not strand the primary device")
+        XCTAssertEqual(made.port.distributeCount(clickID: clickID), 1, "recovery still runs on the fail-open path")
+    }
+
+    /// `.secondaryDevice` must be a STABLE report, not a once-only one.
+    ///
+    /// The in-launch fast-path originally stored bare membership in a `Set`, so the first call
+    /// returned `.secondaryDevice` and every later call in the same launch returned `.provisioned`
+    /// — any UI keyed off the secondary state would show "normal" the moment it re-asked. The
+    /// safety invariant never depended on it (recovery is skipped either way, asserted below), but
+    /// a state that changes when you look at it twice is not a state.
+    func test_secondaryDevice_isReportedConsistently_onRepeatCallsInTheSameLaunch() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let vaultAccount = "apr.vault.\(UUID().uuidString)"
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        _ = try await stageEscrowedAdminClick(
+            accountID: accountID, clickID: clickID, vaultAccount: vaultAccount, api: api)
+
+        let clicksRead = FakeClicksReadApi()
+        clicksRead.rows = [FakeClicksReadApi.adminRow(clickID: clickID)]
+        let otherDeviceKey = Data([0x04] + (0..<64).map { UInt8($0) })
+        let made = makeProvisioner(
+            api: api, clicksRead: clicksRead, vaultAccount: vaultAccount, idSuffix: UUID().uuidString,
+            registeredPubkeyBase64: otherDeviceKey.base64EncodedString())
+        defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
+        made.port.reset()
+
+        let first  = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
+        let second = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
+        let third  = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
+
+        XCTAssertEqual(first, .secondaryDevice)
+        XCTAssertEqual(second, .secondaryDevice, "the in-launch fast-path must replay the recorded outcome, not default to .provisioned")
+        XCTAssertEqual(third, .secondaryDevice)
+        XCTAssertEqual(made.port.distributeCount(clickID: clickID), 0,
+                       "and across all three calls the registered device's wrap is still never touched")
     }
 }
 

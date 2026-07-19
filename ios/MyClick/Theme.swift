@@ -308,7 +308,8 @@ final class LiveFrameStore: ObservableObject {
     static let backdropRefreshInterval: TimeInterval = 1.0
 
     /// The throttled obscured display frame card backdrops read. `nil` before the first publish (simulator,
-    /// cold launch) — `FrostedViewfinderBackdrop` falls back to plain black + sheen.
+    /// cold launch) — `FrostedViewfinderBackdrop` falls back to its light `noFrameSurface` grey, so the
+    /// `onFrostedBackdrop` copy below stays legible until the camera has something to show.
     @Published private(set) var frame: CGImage?
 
     /// The latest frame the camera handed in — may be ahead of `frame` until the next allowed publish.
@@ -367,7 +368,7 @@ final class LiveFrameStore: ObservableObject {
 
 private struct LiveFrameStoreKey: EnvironmentKey {
     /// No store by default — a card screen mounted in a visual rig / SwiftUI preview that didn't inject one
-    /// simply renders the black + sheen fallback rather than trapping on a missing `@EnvironmentObject`.
+    /// simply renders the no-frame frosted-grey fallback rather than trapping on a missing `@EnvironmentObject`.
     static let defaultValue: LiveFrameStore? = nil
 }
 
@@ -427,7 +428,9 @@ extension View {
     ///      sits full-bleed behind the whole list — the see-through Light Table aesthetic, kept on purpose.
     ///      It reads `LiveFrameStore.frame`, capped at **1 Hz** app-wide (`LiveFrameStore.backdropRefreshInterval`)
     ///      so card screens do not full-screen-blur at camera frame rate. When there is no frame (cold launch,
-    ///      simulator) it is the component's own black + sheen fallback.
+    ///      simulator) it is the component's own light `noFrameSurface` grey — the section headers and footer
+    ///      paragraphs below are dark grey, so a black fallback would render them unreadable — cross-fading
+    ///      to the camera picture once the first frame lands.
     ///   3. Every section is backed by `CardPlate` — a SOLID dark-grey panel with a 1px light rim — applied
     ///      per-`Section` via `cardSurface()`. The panel is the legibility fix: content reads white-on-grey
     ///      on a solid box, while the transparent backdrop still shows in the gaps between panels. (Carl's
@@ -452,15 +455,15 @@ extension View {
 /// Backs `translucentCardList(frame:)`. A `ViewModifier` (not a plain chained extension) so it can read the
 /// shared `LiveFrameStore` from the environment when no explicit frame was passed — a `View` extension
 /// method can't hold an `@EnvironmentObject`. The store is OPTIONAL (`@EnvironmentObject?`-style via a
-/// defaulted reader) so a screen mounted in a rig/preview with no store injected still renders (black +
-/// sheen fallback) rather than trapping on a missing environment object.
+/// defaulted reader) so a screen mounted in a rig/preview with no store injected still renders (the
+/// no-frame frosted-grey fallback) rather than trapping on a missing environment object.
 private struct TranslucentCardListModifier: ViewModifier {
     /// A frame handed in directly by a screen that holds the `ViewfinderModel` (`model.livePreview.displayImage`).
     /// Takes precedence over the environment store.
     let explicitFrame: CGImage?
 
     /// The injected shared frame store, OPTIONAL (custom environment key, default nil) so a screen mounted
-    /// in a rig/preview with no store injected still renders (black + sheen fallback) rather than trapping.
+    /// in a rig/preview with no store injected still renders (the no-frame frosted grey) rather than trapping.
     @Environment(\.liveFrameStore) private var liveFrames: LiveFrameStore?
 
     func body(content: Content) -> some View {
@@ -566,7 +569,7 @@ private struct CardPlate: View {
 /// frame source. An explicit frame (handed in by a screen that holds the `ViewfinderModel`) wins; otherwise
 /// it OBSERVES the shared `LiveFrameStore` so the backdrop tracks the live camera. Split into its own view
 /// so the `@ObservedObject` only exists when a store is actually present — a `nil` store (rig/preview) takes
-/// the no-observation branch and falls back to black + sheen, never trapping.
+/// the no-observation branch and falls back to the no-frame frosted grey, never trapping.
 private struct FrostedBackdropFromStore: View {
     let explicitFrame: CGImage?
     let store: LiveFrameStore?
@@ -577,7 +580,7 @@ private struct FrostedBackdropFromStore: View {
         } else if let store {
             ObservedFrostedBackdrop(store: store)
         } else {
-            // No explicit frame and no store (rig / preview): the component's own black + sheen fallback.
+            // No explicit frame and no store (rig / preview): the component's own no-frame grey fallback.
             FrostedViewfinderBackdrop(frame: nil)
         }
     }

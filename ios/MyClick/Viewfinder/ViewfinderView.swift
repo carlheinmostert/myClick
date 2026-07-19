@@ -990,8 +990,16 @@ struct ViewfinderView: View {
         // and INDEPENDENT of the fail-closed `nudge` (recognition can be `.ready` from other Clicks AND
         // still carry an orphaned one). Same capsule styling; offset ONE MORE line down so it never
         // overlaps the #457 banner or the transient banner. `.allowsHitTesting(false)`; hidden in review.
+        // ADR-0048 Stage 0 (#880): on a device that is NOT the account's registered one, every Click
+        // looks orphaned — so this banner fires at full count and, unamended, tells the user to
+        // re-join or have an admin re-admit them. That remedy is for SEQUENTIAL key loss and cannot
+        // work here: the registered device's next cold launch re-wraps and undoes it. The
+        // secondary-device copy supersedes it (precedence rule lives in `rosterBanner`, not here).
         .overlay(alignment: .top) {
-            if !model.showReview, let message = model.orphanedClickBanner {
+            if !model.showReview,
+               let message = ViewfinderModel.rosterBanner(
+                   orphanedClickBanner: model.orphanedClickBanner,
+                   isSecondaryDevice: session.isSecondaryDevice) {
                 Text(message)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)

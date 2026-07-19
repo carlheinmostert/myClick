@@ -1506,6 +1506,40 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
+    /// FAIL-LOUD (ADR-0048 Stage 0, #880): the banner for a device that is signed in but is NOT the
+    /// one holding the account's identity key. It REPLACES `orphanedClickBanner` whenever
+    /// `AuthSessionModel.isSecondaryDevice` is set — see `rosterBanner(orphanedClickCount:isSecondaryDevice:)`.
+    ///
+    /// Why it must replace rather than accompany it: on a secondary device EVERY Click looks
+    /// orphaned, so the Option D banner fires at full count and tells the user to re-join or ask an
+    /// admin to re-admit them. That is the remedy for SEQUENTIAL key loss and it cannot work here —
+    /// the registered device's next cold launch re-wraps the group key and undoes it. Sending
+    /// someone round a loop that is guaranteed not to terminate is worse than saying nothing.
+    ///
+    /// So this copy does three things the old line could not: it names the real cause (another
+    /// device holds the keys), it gives the remedy that actually works today (use that device), and
+    /// it is honest that the fix is not built yet rather than implying user error. Founder voice —
+    /// plain, unalarmed, no apology, no blame. A pure mapping so it is unit-testable.
+    static func secondaryDeviceBanner() -> String {
+        "Your Clicks are set up on another device, so they can't be opened here yet. "
+        + "Use that device for now — myClick can't share keys between your devices at the moment."
+    }
+
+    /// Which roster banner to show: the already-computed orphan line, or the secondary-device line
+    /// that supersedes it. Pure, so the precedence rule is unit-testable rather than buried in a
+    /// view body.
+    ///
+    /// Two rules, both deliberate:
+    ///   * **Secondary wins.** Same symptom, but the only cause and remedy that are true here.
+    ///   * **Silence still wins over both.** A `nil` orphan line means nothing is actually broken
+    ///     on screen, and a secondary device with no Clicks yet (a fresh account) must not be
+    ///     handed an alarming explanation for a problem it does not have. We explain the symptom
+    ///     when the symptom exists, never pre-emptively.
+    static func rosterBanner(orphanedClickBanner orphaned: String?, isSecondaryDevice: Bool) -> String? {
+        guard orphaned != nil else { return nil }
+        return isSecondaryDevice ? secondaryDeviceBanner() : orphaned
+    }
+
     // MARK: - Soft-gate nudge (Slice 4) — honest CARD for durable states, thin banner for the transient one
 
     /// What the soft-gate surface should show for a fail-closed roster outcome — the PURE mapping the
