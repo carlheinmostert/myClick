@@ -2015,6 +2015,11 @@
               "id": "OCD-T20",
               "text": "Turn on airplane mode and tap Cancel request. You get an honest failure message and the waiting line comes back. It must never quietly look like it worked. [OCD20]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T21",
+              "text": "Settings > Passkeys. The 'Add a passkey' button is plainly a button - blue, obvious, findable without hunting. Before this it was near-black text on a near-black card. [OCD24]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2100,7 +2105,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "967b0d7a",
+      "tip": "51410853",
       "deviceBuild": null
     }
   ],
