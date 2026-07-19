@@ -124,10 +124,10 @@ half-created worktree.
 Use the **EnterWorktree** tool with the new worktree path so this chat's
 workspace root becomes the isolated tree. All later steps run there.
 
-Then:
-
-- `SetActiveBranch` to `<prefix>/<slug>`
-- rename the chat to `<worktree-folder> - <prefix>/<slug>` (user rule)
+Then rename the chat to `<worktree-folder> - <prefix>/<slug>` (user rule).
+`git worktree add -b` in step 3 already set the branch — no separate
+branch-switch step is needed here, and `SetActiveBranch` is absent from
+some harnesses.
 
 ## 5. Register the workline
 

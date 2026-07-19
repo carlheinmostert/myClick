@@ -61,7 +61,15 @@ class RowMembersTest(unittest.TestCase):
              "mergeTarget": "feat/head", "status": "open"},
         ]
         row = {"label": "A", "featureBranch": "feat/head", "branches": members}
-        self.assertEqual(wb.row_members(row), members)
+        # row_members(row) returns row["branches"] itself (no copy) when
+        # branches[] is already stored -- so `members` here IS that same
+        # list object. Comparing against `members` directly would compare
+        # the returned object to itself: trivially equal by identity even
+        # if row_members mutated it in place along the way. Snapshot an
+        # INDEPENDENT deep copy before the call so this actually checks
+        # content, not identity.
+        expected = copy.deepcopy(members)
+        self.assertEqual(wb.row_members(row), expected)
 
     def test_a_row_with_no_branch_at_all_has_no_members(self):
         # Row S on the live board really does carry featureBranch: null.
@@ -559,9 +567,18 @@ class UnresolvedMembersTest(unittest.TestCase):
         blocked = wb.unresolved_members(self.row, self.wave, states)
         self.assertEqual([m["branch"] for m in blocked], ["feat/child"])
 
-    def test_a_probe_never_blocks(self):
-        states = {"feat/head": "merged", "feat/child": "merged", "spike/x": "probe"}
-        self.assertEqual(wb.unresolved_members(self.row, self.wave, states), [])
+    def test_a_probe_never_blocks_regardless_of_the_rest_of_the_row(self):
+        # Byte-identical to test_a_fully_merged_row_is_clear until this fix
+        # (both used the all-resolved fixture and asserted an empty
+        # blocked list, so neither actually isolated what its own name
+        # claimed). Here NEITHER other member is resolved, so the row as a
+        # whole is very much blocked -- proving the probe's own exclusion
+        # holds independently, not merely as a side effect of an
+        # otherwise-clean row.
+        states = {"feat/head": "open", "feat/child": "unknown", "spike/x": "probe"}
+        blocked = wb.unresolved_members(self.row, self.wave, states)
+        self.assertNotIn("spike/x", [m["branch"] for m in blocked])
+        self.assertEqual(len(blocked), 2)  # feat/head and feat/child block; spike/x does not
 
     def test_an_abandoned_member_never_blocks(self):
         states = {"feat/head": "merged", "feat/child": "abandoned", "spike/x": "probe"}
@@ -679,34 +696,44 @@ class DriftVerdictTest(unittest.TestCase):
         # is downstream of the other). descends_from cannot order this pair.
         #
         # Pre-fix, the scan kept whichever candidate it met first: board
-        # order [X, Y] named feat/x, order [Y, X] named feat/y — the exact
+        # order [P, Q] named feat/a, order [Q, P] named feat/z — the exact
         # array-order accident the old docstring claimed could "never"
         # happen (Task 7's finding, reproduced here). This test fails
-        # against that code (v1 != v2 below). The fix breaks the tie by
+        # against that code (v_pq != v_qp below). The fix breaks the tie by
         # commit_time — the same newest-wins rule pick_parent already uses —
         # so both orderings must converge on the SAME, newer-tipped branch.
-        row_x = {
-            "label": "X", "featureBranch": "feat/x",
+        #
+        # feat/a is deliberately the LEXICOGRAPHICALLY SMALLER name but the
+        # NEWER tip: greatest-name and newest-time must disagree, or this
+        # test cannot tell "picks the newer commit" apart from "picks the
+        # greater name" — a wrong implementation using the name-tiebreak
+        # rule alone (the sibling test's rule, for when times genuinely
+        # tie) would silently pass here too if the two rules happened to
+        # agree, which is exactly what this test must rule out.
+        row_p = {
+            "label": "P", "featureBranch": "feat/a",
             "branches": [
-                {"branch": "feat/x", "role": "head",
+                {"branch": "feat/a", "role": "head",
                  "mergeTarget": "integ/wave", "status": "open"},
             ],
         }
-        row_y = {
-            "label": "Y", "featureBranch": "feat/y",
+        row_q = {
+            "label": "Q", "featureBranch": "feat/z",
             "branches": [
-                {"branch": "feat/y", "role": "head",
+                {"branch": "feat/z", "role": "head",
                  "mergeTarget": "integ/wave", "status": "open"},
             ],
         }
         chain = {
-            ("feat/x", "feat/spawn"): True,
-            ("feat/y", "feat/spawn"): True,
+            ("feat/a", "feat/spawn"): True,
+            ("feat/z", "feat/spawn"): True,
             # Neither is an ancestor of the other -- mutually incomparable.
-            ("feat/x", "feat/y"): False,
-            ("feat/y", "feat/x"): False,
+            ("feat/a", "feat/z"): False,
+            ("feat/z", "feat/a"): False,
         }
-        times = {"feat/x": 100, "feat/y": 200}  # feat/y has the newer tip
+        # feat/a has the newer tip despite the lexicographically smaller
+        # name -- see the comment above for why that disagreement matters.
+        times = {"feat/a": 200, "feat/z": 100}
 
         def descends_from(parent, child):
             return chain.get((parent, child), False)
@@ -714,19 +741,19 @@ class DriftVerdictTest(unittest.TestCase):
         def commit_time(b):
             return times[b]
 
-        v_xy = wb.drift_verdict(
-            _board([row_x, row_y]), "feat/spawn",
+        v_pq = wb.drift_verdict(
+            _board([row_p, row_q]), "feat/spawn",
             descends_from=descends_from, commit_time=commit_time,
         )
-        v_yx = wb.drift_verdict(
-            _board([row_y, row_x]), "feat/spawn",
+        v_qp = wb.drift_verdict(
+            _board([row_q, row_p]), "feat/spawn",
             descends_from=descends_from, commit_time=commit_time,
         )
-        self.assertEqual(v_xy["parent"], v_yx["parent"])
-        self.assertEqual(v_xy["parent"], "feat/y")
-        self.assertEqual(v_xy["label"], "Y")
-        self.assertEqual(v_yx["parent"], "feat/y")
-        self.assertEqual(v_yx["label"], "Y")
+        self.assertEqual(v_pq["parent"], v_qp["parent"])
+        self.assertEqual(v_pq["parent"], "feat/a")
+        self.assertEqual(v_pq["label"], "P")
+        self.assertEqual(v_qp["parent"], "feat/a")
+        self.assertEqual(v_qp["label"], "P")
 
     def test_mutually_incomparable_tie_falls_back_to_branch_name_when_times_tie(self):
         # Equal (or equally unresolvable) commit times must still resolve
