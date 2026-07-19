@@ -214,7 +214,16 @@ struct PillL2Tile: View {
         .disabled(!node.isEnabled() && node.kind == .action)
         .opacity(node.isEnabled() || node.kind != .action ? 1 : 0.4)
         .accessibilityIdentifier("toolbar.l2.\(node.id)")
-        .accessibilityLabel("\(node.label), \(node.statusLine(armed: armed))")
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    /// AK9 — an ARMED action speaks its CONSEQUENCE, not just "Tap again". VoiceOver users get exactly what
+    /// the floating `PillArmedCueCapsule` shows sighted users; the capsule itself is a11y-hidden so the cue is
+    /// announced once, from the control it belongs to.
+    private var accessibilityLabel: String {
+        let base = "\(node.label), \(node.statusLine(armed: armed))"
+        guard armed, let cue = node.confirmCue else { return base }
+        return "\(base). \(cue)"
     }
 
     /// Face custom glyphs fill ~75% of the L2 disc; swatches fill 100%; other glyphs keep 0.60.
@@ -231,6 +240,36 @@ struct PillL2Tile: View {
         case .effectSwatch, .stickerGlyph: return true
         default: return false
         }
+    }
+}
+
+/// AK9 — THE ARMED CONSEQUENCE CAPSULE. While a `requiresConfirm` L2 action is armed, this floats its
+/// `PillNode.confirmCue` — plain-English copy naming what the confirming tap will actually DO (Retract
+/// crypto-shreds the wrapped key; Apply brush paints a person out; Shred all destroys every undecided shot).
+///
+/// It is a FLOATING capsule, mirroring the tool-card `ActionTile`'s hint (fixed 150pt text column +
+/// `fixedSize` so a full sentence WRAPS instead of truncating). The tile's own status line cannot carry this:
+/// it is `lineLimit(1)` inside a grid cell. Horizontal padding matches the pill's existing transient-hint
+/// capsule (`FloatingToolPill.barTransient`) so a multi-line block's first and last lines stay clear of the
+/// capsule's rounded ends — at 10pt the corners of a five-line cue would spill off the black backing.
+///
+/// Inert and a11y-hidden: it is pure signage, and the armed tile's own accessibility label already speaks the
+/// same cue (`PillL2Tile.accessibilityLabel`), so exposing it twice would just repeat it to VoiceOver.
+struct PillArmedCueCapsule: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 150)
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(.black.opacity(0.9), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

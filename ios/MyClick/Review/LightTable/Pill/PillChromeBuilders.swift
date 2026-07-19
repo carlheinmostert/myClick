@@ -259,11 +259,18 @@ enum PillChromeBuilders {
                     label: "Apply brush",
                     glyph: .sfSymbol(on: "checkmark.circle.fill", off: nil),
                     statusKind: .action,
-                    // Erasing a person is irreversible, so Apply brush is gated behind the SAME two-tap
+                    // Erasing a person is destructive, so Apply brush is gated behind the SAME two-tap
                     // arm-confirm as the Stream Download/Retract actions: first tap arms (the L2 tile's ring
                     // races a ~3s window, status reads "Tap again"), a second tap within the window fires the
                     // erase. There is NO modal confirm card (Carl: never a modal confirm) — the ring IS the gate.
                     requiresConfirm: true,
+                    // AK9 — the armed capsule names the consequence AND its honest limit. The erase IS
+                    // reversible here: it lands on the photo's edit stack as an `EditOp.removal`, so the Undo
+                    // control takes it back (ADR-0035). What Undo cannot reach is a copy already developed to
+                    // Photos — that copy left the pocket and is gone from our hands. Say both, plainly.
+                    confirmCueText: {
+                        "This paints them out of the photo. Undo puts them back here, but not in a copy you already developed."
+                    },
                     activate: i.applyRemoveBrush
                 )
             )
@@ -355,6 +362,15 @@ enum PillChromeBuilders {
                     glyph: .custom(.shredAll),
                     statusKind: .action,
                     requiresConfirm: true,
+                    // AK9 — Shred all cuts the UNDECIDED negatives only (the drying line is sacred), and an
+                    // undecided negative lives nowhere but this device's encrypted pocket. So the stakes are
+                    // on-device data loss, not a leak: say that the shots have no other copy, and name the
+                    // real limit — the bulk shred holds a short undo window before it commits for good.
+                    // Deliberately count-free: the copy stays grammatical whether one shot is on the table or
+                    // forty (the tile's own "all" already scopes it).
+                    confirmCueText: {
+                        "Nothing here is saved anywhere else. Undo has a few seconds to catch it, then it's gone for good."
+                    },
                     isEnabled: i.shredEnabled,
                     activate: i.onShred
                 ),
@@ -583,6 +599,16 @@ enum PillChromeBuilders {
                     glyph: .sfSymbol(on: "arrow.uturn.up", off: nil),
                     statusKind: .action,
                     requiresConfirm: true,
+                    // AK9 — Retract CRYPTO-SHREDS the publication: the relay drops the blob and its wrapped
+                    // key, and every cached copy on this device is shredded too (`StreamViewModel.retract`).
+                    // Nobody can decrypt that photo again — not the receivers, not the publisher. A three-
+                    // second "Tap again" was never proportional to that, so the armed capsule says it outright,
+                    // including the limit we already state in Help ("A publisher cannot retract a copy after a
+                    // receiver exports it") — revocation is forward-only, and the copy must not pretend
+                    // otherwise. Founder-set wording; change it only with the same care.
+                    confirmCueText: {
+                        "It's destroyed for everyone, including you. It can't reach a copy someone already saved."
+                    },
                     isEnabled: i.canRetract,
                     activate: i.onRetract
                 ),
