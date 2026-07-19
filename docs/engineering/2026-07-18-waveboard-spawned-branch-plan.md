@@ -1739,9 +1739,13 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
-Exit 0 means every member is merged, abandoned or a probe — continue to the
-prune. **Exit 1 means HALT.** Show Carl the blocked members and ask for a
-disposition on each:
+**ONLY exit 0 means clear** — every member merged, abandoned or a probe. Continue
+to the prune on 0 and on nothing else. **Exit 1 means HALT**: show Carl the
+blocked members and ask for a disposition on each. **Any other exit code (2 is
+the helper's error code) is a script error, not a verdict** — surface it and
+stop. Do not read "not 1" as permission to proceed: a mistyped label, an
+unreadable board or a network failure all exit 2, and treating that as clear
+retires the row and orphans every spawn it owns.
 
 | Disposition | What to run |
 | --- | --- |
@@ -1794,8 +1798,10 @@ merged while a spawned branch is still open:
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) close-check --label "<row label>"
 ```
 
-Exit 1 means that row is not ready to retire, whatever its head says. Route it
-through **wb-session-close**, which knows how to take a disposition.
+Only exit 0 clears a row for retirement. Exit 1 means it is not ready, whatever
+its head says — route it through **wb-session-close**, which knows how to take a
+disposition. Any other exit code is a script error rather than a verdict: surface
+it and stop, never treat it as clear.
 ````
 
 - [ ] **Step 7: `wb-worktree-sweep` — never sweep away a live member**
