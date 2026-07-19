@@ -2095,6 +2095,11 @@
               "id": "OCD-T36",
               "text": "In that same clip, tap a face that only walks in AFTER the still was taken. The box highlights so you know the tap registered, and NO menu opens. Tap again and the highlight clears. [OCD31]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T37",
+              "text": "THE ONE THAT MATTERS MOST. Turn Blur mode ON, then tap face markers repeatedly while scrubbing. No blur smudge is ever painted where you tapped. Before this fix a missed tap silently placed one. [OCD31]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2195,7 +2200,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e91e2457",
+      "tip": "fbb748f0",
       "deviceBuild": null
     }
   ],
