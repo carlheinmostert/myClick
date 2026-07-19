@@ -37,6 +37,21 @@ final class AuthSessionModel: ObservableObject {
     /// sign-out so it can never bleed across accounts.
     @Published private(set) var provisioning: ProvisioningState = .idle
 
+    /// True when the server's single identity-key slot holds ANOTHER device's key — this device is
+    /// a secondary (ADR-0048 Stage 0, #880). Reset on sign-out so it cannot bleed across accounts.
+    ///
+    /// Published because it changes what the user must be TOLD. Every Click looks orphaned on a
+    /// secondary device, which otherwise trips the ADR-0019 Option D banner — and that banner's
+    /// advice ("re-join, or have an admin re-admit you") is the SEQUENTIAL remedy. Following it on
+    /// a second device accomplishes nothing: the registered device's next cold launch re-wraps and
+    /// undoes it. Sending a user round that loop is worse than saying nothing, so the copy has to
+    /// branch on this. See `ViewfinderModel.secondaryDeviceBanner`.
+    ///
+    /// A separate flag rather than a new `ProvisioningState` case, deliberately: this is orthogonal
+    /// to whether provisioning succeeded (it did), and adding a case would force every exhaustive
+    /// switch over that enum to handle a state that is not about progress.
+    @Published private(set) var isSecondaryDevice = false
+
     /// The outcome of the local-roster → family-Click reconciliation (item 7), published so the
     /// account screen can show it. This used to be discarded outright (`_ = await importer.run(...)`),
     /// which is why the founder's family never reaching the cloud was invisible for so long: a roster
@@ -209,6 +224,10 @@ final class AuthSessionModel: ObservableObject {
             // rather than inheriting a previous account's "already migrated" verdict.
             rosterBackfill = .idle
             backfill?.reset()
+            // ADR-0048 Stage 0: the secondary verdict belongs to the account that was signed in, not
+            // to this device. Leaving it set would tell the NEXT account it was secondary before its
+            // own provisioning had run.
+            isSecondaryDevice = false
         }
     }
 
@@ -335,7 +354,11 @@ final class AuthSessionModel: ObservableObject {
 
         provisioning = .provisioning
         do {
-            _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            // ADR-0048 Stage 0 (#880). Not an error — sign-in succeeded; the device simply is not the
+            // one holding the account's identity-key slot, so it deliberately skipped the recovery
+            // pass rather than overwrite the registered device's wraps.
+            isSecondaryDevice = (outcome == .secondaryDevice)
             // Issue #609: seed a stored display name from the email local-part when unset, so member-name
             // reconcile has a real name to fan out (the inline "You" default was never persisted).
             await ProfileNameModel.ensureDefaultDisplayName(accountID: accountID, email: authRef)

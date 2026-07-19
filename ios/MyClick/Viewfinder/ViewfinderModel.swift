@@ -723,7 +723,44 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return KeychainStoreKeyProvider()
     }
 
+    /// AUTH-GATE SUSPENSION. True while the root sign-in gate covers the camera. Written ONLY by
+    /// `MyClickApp`'s `session.isGateUp` observer, which is the single source of truth for the gate.
+    ///
+    /// WHY THIS EXISTS. Pausing preview PUBLISHING is not enough: `pausePreviewPublishing()` deliberately
+    /// leaves AVFoundation running, so capture and the whole recognition pipeline keep working and only the
+    /// display feed stops. Device-proven on an iPhone 12 mini (our MINIMUM supported device): with the gate
+    /// up the app still climbed to the 2 GB per-process cap and was jetsam-killed (`per-process-limit`)
+    /// within seconds, so a new user could not type an email address, let alone sign in. Silencing it needs
+    /// the Light Table's full pattern — `pausePreviewPublishing()` THEN `stop()` — which `stop()` already
+    /// does, and which also releases GPS. Recognition cannot work signed out anyway (no roster, no group
+    /// key), so every frame decoded behind this gate is work whose result is discarded.
+    ///
+    /// WHY A FLAG AND NOT JUST A `stop()` CALL. The camera is started from `ViewfinderView.onAppear` and
+    /// from scene-activation, and the viewfinder mounts UNDERNEATH the gate overlay — so a gate-driven
+    /// `stop()` races a view-driven `start()` with no guaranteed ordering. The guard in `start()` makes the
+    /// suspension authoritative no matter who calls what, or when.
+    ///
+    /// FAIL-SAFE DIRECTION. Only ever set true while the gate is genuinely up; the gate dismissing drives it
+    /// back to false and restarts the camera. Nothing else writes it.
+    private(set) var isSuspendedByAuthGate = false
+
+    /// Suspend or resume the camera for the sign-in gate. Idempotent: a repeat call in the same direction
+    /// does nothing, so it never restarts a running camera nor re-stops a stopped one.
+    func setSuspendedByAuthGate(_ suspended: Bool) {
+        guard isSuspendedByAuthGate != suspended else { return }
+        isSuspendedByAuthGate = suspended
+        if suspended {
+            stop()      // pauses publishing, tears down AVFoundation, stops GPS
+        } else {
+            start()     // the guard below now passes, so this is an ordinary camera open
+        }
+    }
+
     func start() {
+        // Refuse to open the camera while the sign-in gate covers it (see `isSuspendedByAuthGate`). This is
+        // the authoritative half of the suspension: `onAppear` and scene-activation both call `start()`
+        // without knowing about the gate, and one of them WILL fire after the gate raises.
+        guard !isSuspendedByAuthGate else { return }
         // Re-source the recognition threshold on each camera open. In production this is the calibrated
         // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
         // the live Settings > Developer slider override, so changing the slider and re-opening the camera
@@ -1467,6 +1504,40 @@ final class ViewfinderModel: NSObject, ObservableObject {
         default:
             return "\(count) of your Clicks can't be opened on this device — their people won't be recognised here until they're re-keyed (re-join, or have an admin re-admit you)."
         }
+    }
+
+    /// FAIL-LOUD (ADR-0048 Stage 0, #880): the banner for a device that is signed in but is NOT the
+    /// one holding the account's identity key. It REPLACES `orphanedClickBanner` whenever
+    /// `AuthSessionModel.isSecondaryDevice` is set — see `rosterBanner(orphanedClickCount:isSecondaryDevice:)`.
+    ///
+    /// Why it must replace rather than accompany it: on a secondary device EVERY Click looks
+    /// orphaned, so the Option D banner fires at full count and tells the user to re-join or ask an
+    /// admin to re-admit them. That is the remedy for SEQUENTIAL key loss and it cannot work here —
+    /// the registered device's next cold launch re-wraps the group key and undoes it. Sending
+    /// someone round a loop that is guaranteed not to terminate is worse than saying nothing.
+    ///
+    /// So this copy does three things the old line could not: it names the real cause (another
+    /// device holds the keys), it gives the remedy that actually works today (use that device), and
+    /// it is honest that the fix is not built yet rather than implying user error. Founder voice —
+    /// plain, unalarmed, no apology, no blame. A pure mapping so it is unit-testable.
+    static func secondaryDeviceBanner() -> String {
+        "Your Clicks are set up on another device, so they can't be opened here yet. "
+        + "Use that device for now — myClick can't share keys between your devices at the moment."
+    }
+
+    /// Which roster banner to show: the already-computed orphan line, or the secondary-device line
+    /// that supersedes it. Pure, so the precedence rule is unit-testable rather than buried in a
+    /// view body.
+    ///
+    /// Two rules, both deliberate:
+    ///   * **Secondary wins.** Same symptom, but the only cause and remedy that are true here.
+    ///   * **Silence still wins over both.** A `nil` orphan line means nothing is actually broken
+    ///     on screen, and a secondary device with no Clicks yet (a fresh account) must not be
+    ///     handed an alarming explanation for a problem it does not have. We explain the symptom
+    ///     when the symptom exists, never pre-emptively.
+    static func rosterBanner(orphanedClickBanner orphaned: String?, isSecondaryDevice: Bool) -> String? {
+        guard orphaned != nil else { return nil }
+        return isSecondaryDevice ? secondaryDeviceBanner() : orphaned
     }
 
     // MARK: - Soft-gate nudge (Slice 4) — honest CARD for durable states, thin banner for the transient one
