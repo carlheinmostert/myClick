@@ -427,6 +427,26 @@ def set_member(
     return row
 
 
+def member_state(member: dict, *, merged: bool | None) -> str:
+    """Classify a member for gating. `merged` is git's verdict: True/False/None.
+
+    Precedence matters. A probe is a probe regardless of git — that is the point
+    of the role. `abandoned` is intent git cannot know, so it is read from the
+    stored status. Everything else defers to git, including a stored "merged"
+    that git does not confirm: a stale status must never let an unmerged branch
+    slip through the close gate.
+    """
+    if member.get("role") == "probe":
+        return "probe"
+    if member.get("status") == "abandoned":
+        return "abandoned"
+    if merged is True:
+        return "merged"
+    if merged is None:
+        return "unknown"
+    return "open"
+
+
 def next_label_for_wave(wave: dict) -> str:
     """Next unused uppercase letter among a wave/lane's row labels."""
     used = {
@@ -1190,6 +1210,55 @@ def cmd_branch_set(args) -> int:
     return 0
 
 
+def _member_states(row: dict, wave: dict | None, root: Path) -> list[dict]:
+    """Members annotated with git's live merge verdict."""
+    out = []
+    for member in row_members(row, wave):
+        branch = member.get("branch")
+        target = member.get("mergeTarget")
+        merged = None
+        if branch and target:
+            git(["fetch", "origin", branch], cwd=root, check=False)
+            git(["fetch", "origin", target], cwd=root, check=False)
+            if ref_exists(f"origin/{branch}", root=root):
+                merged = is_ancestor(
+                    f"origin/{branch}", f"origin/{target}", root=root
+                )
+            elif ref_exists(branch, root=root):
+                # Never pushed. Judge the LOCAL ref against the remote target
+                # rather than calling it merged: a spawn that exists only on
+                # this machine is the most losable branch there is, and the old
+                # head-only code read "no origin ref" as landed.
+                merged = is_ancestor(branch, f"origin/{target}", root=root)
+            else:
+                # Nowhere at all. Unknown, not merged — member_state maps this
+                # to "unknown", which blocks. Fail-closed: a branch we cannot
+                # find is not a branch we can prove was merged.
+                merged = None
+        out.append({**member, "state": member_state(member, merged=merged)})
+    return out
+
+
+def cmd_branches(args) -> int:
+    root = repo_root()
+    board = read_board(root)
+    wave, row = find_row(board, branch=args.branch, label=args.label)
+    if row is None:
+        die(f"no row found for '{args.branch or args.label}'")
+    print(
+        json.dumps(
+            {
+                "label": row.get("label"),
+                "wave": wave.get("id") if wave else None,
+                "members": _member_states(row, wave, root),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_handover_store(args) -> int:
     root = repo_root()
     src = Path(args.from_path)
@@ -1399,6 +1468,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--role", default=None, choices=list(MEMBER_ROLES))
     sp.add_argument("--status", default=None, choices=list(MEMBER_STATUSES))
     sp.set_defaults(func=cmd_branch_set)
+
+    sp = sub.add_parser("branches", help="list a row's members with live merge state")
+    sp.add_argument("--branch", default=None)
+    sp.add_argument("--label", default=None)
+    sp.set_defaults(func=cmd_branches)
 
     sp = sub.add_parser("prune", help="drop merged/dead standing-lane rows")
     sp.set_defaults(func=cmd_prune)

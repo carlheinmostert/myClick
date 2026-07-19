@@ -181,5 +181,34 @@ class SetMemberTest(unittest.TestCase):
             wb.set_member(self.row, self.wave, branch="feat/child")
 
 
+class MemberStateTest(unittest.TestCase):
+    def test_a_probe_is_a_probe_whatever_git_says(self):
+        m = {"branch": "spike/x", "role": "probe", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=False), "probe")
+
+    def test_an_abandoned_member_reads_abandoned(self):
+        m = {"branch": "feat/x", "role": "spawn", "status": "abandoned"}
+        self.assertEqual(wb.member_state(m, merged=False), "abandoned")
+
+    def test_git_wins_over_a_stale_stored_status(self):
+        # Stored "open", but git says it is merged. Git is authoritative.
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=True), "merged")
+
+    def test_a_stored_merged_is_not_trusted_over_git(self):
+        m = {"branch": "feat/x", "role": "spawn", "status": "merged"}
+        self.assertEqual(wb.member_state(m, merged=False), "open")
+
+    def test_an_unknown_ref_is_unknown_not_open(self):
+        # is_ancestor returns None for a ref git cannot resolve. Treating that
+        # as False would silently claim an unmerged verdict we never proved.
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=None), "unknown")
+
+    def test_an_open_member_is_open(self):
+        m = {"branch": "feat/x", "role": "spawn", "status": "open"}
+        self.assertEqual(wb.member_state(m, merged=False), "open")
+
+
 if __name__ == "__main__":
     unittest.main()
