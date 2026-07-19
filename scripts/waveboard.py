@@ -299,6 +299,37 @@ def is_lane(wave: dict) -> bool:
     return wave.get("kind") == "lane"
 
 
+# --- Branch members ---------------------------------------------------------
+#
+# A row owns a SET of branches, not one: when a stacked item graduates it is
+# often built on its own branch off the workline's branch. `featureBranch` stays
+# the head (every existing reader depends on it); `branches[]` is additive.
+
+MEMBER_ROLES = ("head", "spawn", "probe")
+MEMBER_STATUSES = ("open", "merged", "abandoned")
+
+
+def row_members(row: dict, wave: dict | None = None) -> list[dict]:
+    """The row's branch members, synthesising a legacy row's implicit head.
+
+    A row written before `branches[]` existed has exactly one branch —
+    `featureBranch` — and that is its head. Synthesising it on read (rather than
+    migrating the 39 live rows) is what keeps the schema change additive: a row
+    is only rewritten once it actually gains a member.
+    """
+    stored = row.get("branches")
+    if stored:
+        return stored
+    head = row.get("featureBranch")
+    if not head:
+        # Row S carries featureBranch: null. A row with no branch has no members.
+        return []
+    target = row.get("mergeTarget") or (wave or {}).get("integrationBranch")
+    return [
+        {"branch": head, "role": "head", "mergeTarget": target, "status": "open"}
+    ]
+
+
 def next_label_for_wave(wave: dict) -> str:
     """Next unused uppercase letter among a wave/lane's row labels."""
     used = {
