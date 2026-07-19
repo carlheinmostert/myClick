@@ -1913,7 +1913,7 @@
           "featureBranch": "fix/video-face-marker-tracking",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff",
           "tests": [
             {
@@ -1972,7 +1972,8 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_video-face-marker-tracking.md"
         },
         {
           "label": "AK",
@@ -2049,7 +2050,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ac478b3a",
+      "tip": "cc16cd42",
       "deviceBuild": null
     }
   ],
