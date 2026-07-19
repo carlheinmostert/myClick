@@ -131,19 +131,107 @@ done* — a promise the code path can actually keep.
 - Reaching any part of the app without an account
 - An invite that dies during sign-up
 
+## Implementation reality
+
+Established by code recon against the wave on 2026-07-19. Every claim below carries file evidence in
+the recon; the summary is what changes the shape of the work.
+
+### The good news: passkeys are done
+
+Passkey authentication is **fully built and merged**. Eight edge functions
+(`passkey-register-begin/finish`, `passkey-login-begin/finish`, `passkey-list`, `passkey-delete`,
+`passkey-recovery-status/cancel`), two migrations (`0037_webauthn_credentials`,
+`0038_webauthn_recovery`), a 513-line `PasskeyService`, WebAuthn verification via
+`@simplewebauthn/server`, a 5-minute challenge TTL and a 6-hour recovery cooldown. The RP id is
+`myclick.camera` and is marked never-to-change.
+
+So the returning-user experience is not blocked on building passkeys. It is blocked on **when they are
+offered**: today the only way to get one is a manual "Set up a passkey" button in Settings. Nothing
+offers it after sign-in and nothing re-asks. Passkey sign-in also requires typing your email first —
+there is no discoverable-credential path — so "the prompt fires on launch" is new work.
+
+### It is a magic link today, not a code
+
+`AuthService` calls `signInWithOTP(email:redirectTo:)` with a `myclick://login-callback` redirect, and
+completion runs through `session(from: url)`. There is no code-entry UI anywhere in the app.
+
+Usefully, `signInWithOTP` is the *same* Supabase call for both modes — GoTrue decides code-versus-link
+by which token the **email template** uses. So the change is three parts: an email-template edit in the
+Supabase dashboard, a new in-app code-entry screen, and swapping the exchange to
+`verifyOTP(email:token:type:)`. The SDK overload is already in production use on the passkey rail.
+
+There is also **no rate limiting, no resend cooldown and no attempt counter** on the email rail today.
+A code flow needs all three, built from scratch.
+
+### Carl's sign-out complaint, confirmed exactly
+
+The gate is one-way. `dismissGate()` sets `.dismissed`, `beginLaunchGate()` hard-returns if already
+dismissed, and the documented intent is that once dismissed it stays dismissed for the app's lifetime.
+Sign-out calls `signOut()` then `refresh()` — **neither touches the gate**.
+
+So you stay pushed inside the Settings navigation stack, on `SignInView`, whose body simply swaps its
+signed-in section for its signed-out one in place. The navigation title still reads "Account". That is
+precisely the husk. The fix needs a `raiseGate()` path, re-arming what is currently deliberately
+one-way.
+
+### Behind the gate is a live camera today
+
+`SignInGateView` renders `FrostedViewfinderBackdrop(treatment: .viewfinder)` — a live blurred camera
+frame at 34pt blur with a 0.45 darken. The decision for flat near-black is therefore a deliberate
+*removal* of the current treatment, not a description of it. Straight swap.
+
+Related: the camera runs live behind the gate today, fail-closed with everyone blurred. A commit that
+stops it exists but is not merged into this wave.
+
+### Two traps for whoever builds it
+
+**Do not clean up the magic-link machinery.** `passkey-login-finish` mints its session by calling
+service-role `generateLink({type:'magiclink'})` and reading the hashed token — *no email is sent*. It
+is a server-side token mint that the passkey rail depends on. Switching the user-facing email to a
+code does not disturb it, but a tidy-up that removes "the magic link stuff" would break passkey
+sign-in entirely.
+
+**ADR-0017 keeps email as the permanent recovery rail** and is explicit that passkeys are "not a
+rip-and-replace", accepting email as "the real security floor". This design replaces the link with a
+code but is silent on whether the code is also the recovery rail. It should say so. Note the ADR and
+its executable spec are **not in this wave** — they live on commit `fea68ec7` and descendants.
+
 ## Open items
 
-**Implementation reality is not yet established.** The design is settled; what exists in code is not.
-Two questions decide whether this is a screen redesign or a substantial piece of engineering:
+One item needs Carl. The rest is scoped work.
 
-1. **Does the Supabase setup email a code or a magic link today?** The design assumes a code. If it is
-   a link, that is a different call and a different email template — backend work, not a screen.
-2. **Do passkeys exist and are they merged?** The returning-user experience is the whole point of the
-   redesign, and it depends on passkey auth being real. If that work is unmerged or unfinished, this
-   is two pieces of work.
+### Escalation: "lands already in the Click" conflicts with the membership model
 
-Also unestablished: whether an invite currently survives sign-in at all, or is simply dropped. If
-nothing holds it today, that is the engineering hiding inside the nicest part of the design.
+The design says an invited newcomer completes sign-up and lands **inside** the Click. The code says
+they land in a **pending membership awaiting admin admission** — migration 0017, and PROTOCOL.md §6.2.
+The app's own copy is deliberate about it: *"You've asked to join. An admin will let you in — you're
+not in yet."*
+
+This is not a UI detail. A pending member holds no group key, which is why the Click's name cannot
+even be displayed to them. Landing someone *inside* means either an admin pre-approves at invite time,
+or the invite token itself confers membership — a protocol change touching the E2EE membership model,
+not a screen change.
+
+The question worth putting to Carl: **an invite link is issued by an admin — does issuing it count as
+admission?** The pending model exists to guard open join requests; a targeted, admin-issued link is
+arguably a different act. That is a product and protocol call, not a mechanic, and it should be made
+deliberately rather than absorbed into a login redesign.
+
+Until it is settled, the invited-newcomer flow terminates at "you've asked to join" rather than at
+"you're in".
+
+### Scoped work, no decisions outstanding
+
+- Email template switched to a code; in-app code-entry screen; exchange swapped to `verifyOTP`
+- Rate limiting, resend cooldown and attempt handling on the email rail — none exist today
+- A `raiseGate()` path so sign-out re-arms the gate
+- Passkey offered automatically after first sign-in, with a persisted "skipped" flag and a re-ask
+- Discoverable-credential passkey sign-in, so a returning user is not asked to type an email first
+- Gate backdrop swapped from the live blurred camera to flat near-black
+- A durable pending-invite store. Today the token lives only in SwiftUI state on the App struct; the
+  link flow forces an app exit, and the callback URL does not carry the invite. A code flow fixes this
+  by never leaving the app, but the store should exist regardless
+- Copy replacements: two user-facing strings still say "link"
 
 ## Companion files
 

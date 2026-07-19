@@ -225,7 +225,7 @@
         {
           "file": "docs/design/login-gate/login-gate.md",
           "title": "The login gate",
-          "desc": "Sign-in reframed as a full-screen gate in front of the app rather than a drill-down inside it. Newcomer, returning and invited flows; verification-as-login; why a code and not a magic link; the settled decisions and the copy rationale."
+          "desc": "Sign-in reframed as a full-screen gate in front of the app rather than a drill-down inside it. Newcomer, returning and invited flows; verification-as-login; why a code and not a magic link; the settled decisions with their reasoning; and what the code recon found - passkeys already merged, the email rail still a magic link, and one escalation where 'lands already in the Click' collides with the pending-membership model."
         },
         {
           "file": "docs/design/login-gate/login-gate-mockup.html",
