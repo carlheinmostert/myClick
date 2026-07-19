@@ -5,7 +5,7 @@
 1. [What is here](#1-what-is-here)
 2. [apple-app-site-association (passkeys + applinks)](#2-apple-app-site-association-passkeys--applinks)
 3. [Hosting requirements](#3-hosting-requirements)
-4. [The TEAMID a human must fill in](#4-the-teamid-filled)
+4. [The TEAMID (filled)](#4-the-teamid-filled)
 5. [join/ — the universal-link invite landing page](#5-join--the-universal-link-invite-landing-page)
 6. [help/ — product Help shell + content pack](#6-help--product-help-shell--content-pack)
 
@@ -79,7 +79,9 @@ issued passkey is invalidated (spec §4).
 
 `<TEAMID>` is the Apple Developer **Team ID** — the same value as `DEVELOPMENT_TEAM` in
 `ios/project.yml`. **Filled 2026-06-27: `J9R837QRR6`** in both `webcredentials` entries. No
-further action needed on the file contents; the remaining work is hosting (§3) + DNS.
+further action needed: the file is filled, deployed, and live. A request to
+`https://myclick.camera/.well-known/apple-app-site-association` returns HTTP 200 with
+`Content-Type: application/json` and no redirect, satisfying §3 (verified 2026-07-19).
 
 Cross-check: the entitlement side is `webcredentials:myclick.camera` +
 `applinks:myclick.camera` in `ios/project.yml` (`com.apple.developer.associated-domains`). The
