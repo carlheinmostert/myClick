@@ -518,6 +518,70 @@ private struct RefreshFailedBanner: View {
     }
 }
 
+/// WHERE A CLICK SITS in the My Clicks hub right now — the verdict behind the Everywhere / place /
+/// Checking / Unavailable sections. Pure and testable (like `HubScrollDecorationPolicy`), because the
+/// grouping is the whole point of the hub and it used to over-claim: a Click with no placement yet was
+/// reported as being at the wrong PLACE, which sent a debugging session hunting a geofence problem that
+/// did not exist.
+enum HubAvailability: Equatable {
+    /// Unrestricted scope — applies anywhere, no place to be at.
+    case everywhere
+    /// Placed and the device is inside this premises now; the label is the pin the row shows.
+    case atPlace(String)
+    /// We do not KNOW yet — the placements have not arrived (cold hub open, mid-refresh). Neutral, not a
+    /// verdict: the row still renders, quietly, and re-groups the moment placements land. Never claim a
+    /// cause here; not knowing where a Click applies is not the same as being somewhere else.
+    case checking
+    /// Dormant, with the honest reason (the user's mute, no location fix, no held key, or wrong place).
+    case unavailable(String)
+}
+
+/// The classification itself, split from the view so it can be tested without a `List`.
+enum HubAvailabilityPolicy {
+    static let mutedReason = "Turned off for this session"
+    static let locationUnavailableReason = "We can't check your places right now"
+    static let orphanedReason = "Re-join to recognise people here"
+    /// The quiet caption a row wears while its placement is still resolving.
+    static let checkingCaption = "Checking where this one applies"
+    /// Stand-in for a premises whose own label is blank, so the dormant copy still reads as a sentence:
+    /// "Not at this Click's place".
+    ///
+    /// CAREFUL: `.checking` above must NEVER be folded back into this string. A blank-labelled premises
+    /// legitimately produces "Not at this Click's place" — that IS the true statement for a Click whose
+    /// place has no name. Sharing one constant between the two would resurrect the original defect, where
+    /// "we haven't checked yet" was rendered as "you are not at the place."
+    static let unnamedPlace = "this Click's place"
+
+    /// Classify one Click. `placement` is nil when the camera has not published placements yet;
+    /// `isRecognising` is the live contributing set (a Click actively feeding recognition is, by
+    /// definition, applicable right now — so it can be grouped before its placement lands).
+    static func classify(placement: BackendRosterProvider.ClickPlacement?,
+                         isMuted: Bool,
+                         isRecognising: Bool) -> HubAvailability {
+        // Mute always wins: it is the user's own choice this session, and it is true regardless of place.
+        if isMuted { return .unavailable(mutedReason) }
+        guard let placement else {
+            // No placement yet. The ONLY thing we may infer is the live contributing set; anything else is
+            // a guess, and a guess here reads to the user as a diagnosis.
+            return isRecognising ? .everywhere : .checking
+        }
+        if placement.isUnrestricted { return .everywhere }
+        if placement.isHere, let label = placement.premisesLabel { return .atPlace(label) }
+        switch placement.reason {
+        case .locationUnavailable:
+            return .unavailable(locationUnavailableReason)
+        case .orphaned:
+            return .unavailable(orphanedReason)
+        case .outOfPremises, .recognisingHere, .mutedHere, .hereNoRoster:
+            // Genuinely elsewhere — name the place when we have one. The here-reasons only reach this
+            // branch when the premises carries no usable label (the `atPlace` guard above needs one), and
+            // the same honest dormant copy is the right fallback for them. Exhaustive on purpose: a new
+            // reason must be classified deliberately, not silently blamed on the place.
+            return .unavailable("Not at \(placement.premisesLabel ?? unnamedPlace)")
+        }
+    }
+}
+
 /// THE HUB ROW LIST (HIGH-1 + MED-1) — the actual `List` of Click rows, split out of `MyClicksHubView` so a
 /// tick on the parent's `@ObservedObject model` that moved no row data can't rebuild it (the Light Table
 /// `objectWillChange` relay is the live source of those; the per-camera-frame traffic moved off the model
@@ -584,8 +648,8 @@ private struct HubRowList: View, Equatable {
     private var familyRow: MyClickRow? { clicks.clicks.first { $0.category == .family } }
     private var waitingToJoinClicks: [MyClickRow] { clicks.pendingClicks }
 
-    /// Classify every active non-family Click into Everywhere, a place section, or Unavailable. Placement is
-    /// the authority; mute always wins → Unavailable with a session caption.
+    /// Classify every active non-family Click into Everywhere, a place section, Checking, or Unavailable.
+    /// Placement is the authority; mute always wins → Unavailable with a session caption.
     private var everywhereClicks: [MyClickRow] {
         clicks.activeClicks.filter { classify($0) == .everywhere }
     }
@@ -600,6 +664,13 @@ private struct HubRowList: View, Equatable {
         return byLabel.keys.sorted().map { PlaceSection(label: $0, clicks: byLabel[$0]!) }
     }
 
+    /// Rows whose placement has not arrived yet — shown QUIETLY in their own section, never hidden and
+    /// never blamed on a place. They re-group into Everywhere / their place / Unavailable as soon as the
+    /// camera publishes placements.
+    private var checkingClicks: [MyClickRow] {
+        clicks.activeClicks.filter { classify($0) == .checking }
+    }
+
     private var unavailableEntries: [UnavailableEntry] {
         clicks.activeClicks.compactMap { row in
             if case .unavailable(let reason) = classify(row) {
@@ -609,34 +680,12 @@ private struct HubRowList: View, Equatable {
         }
     }
 
-    private enum Availability: Equatable {
-        case everywhere
-        case atPlace(String)
-        case unavailable(String)
-    }
-
-    private func classify(_ row: MyClickRow) -> Availability {
-        if mutedClickIDs.contains(row.clickID) {
-            return .unavailable("Turned off for this session")
-        }
-        if let placement = placements[row.clickID] {
-            if placement.isUnrestricted { return .everywhere }
-            if placement.isHere, let label = placement.premisesLabel {
-                return .atPlace(label)
-            }
-            let placeName = placement.premisesLabel ?? "this Click's place"
-            switch placement.reason {
-            case .locationUnavailable:
-                return .unavailable("We can't check your places right now")
-            case .orphaned:
-                return .unavailable("Re-join to recognise people here")
-            default:
-                return .unavailable("Not at \(placeName)")
-            }
-        }
-        // Placements not loaded yet — fall back to the live contributing set so the hub never blanks.
-        if recognisingIDs.contains(row.clickID) { return .everywhere }
-        return .unavailable("Not at this Click's place")
+    /// The grouping verdict for one row. The rule itself lives in `HubAvailabilityPolicy` (pure, tested);
+    /// this only supplies the three live inputs.
+    private func classify(_ row: MyClickRow) -> HubAvailability {
+        HubAvailabilityPolicy.classify(placement: placements[row.clickID],
+                                       isMuted: mutedClickIDs.contains(row.clickID),
+                                       isRecognising: recognisingIDs.contains(row.clickID))
     }
 
     private func isUnrestrictedScope(_ row: MyClickRow) -> Bool {
@@ -672,9 +721,12 @@ private struct HubRowList: View, Equatable {
 
             Section {
                 ForEach(everywhereClicks) { row in
-                    clickRow(row, unavailableReason: nil)
+                    clickRow(row, statusCaption: nil)
                 }
-                if everywhereClicks.isEmpty {
+                // Held back while anything is still Checking: "no Clicks recognise people everywhere" is a
+                // VERDICT, and we have not finished resolving the rows that could contradict it. It appears
+                // as soon as the placements land and the section is genuinely, knowably empty.
+                if everywhereClicks.isEmpty, checkingClicks.isEmpty {
                     Text(Self.everywhereEmptyCopy)
                         .font(.footnote)
                         .onFrostedBackdrop()
@@ -707,7 +759,7 @@ private struct HubRowList: View, Equatable {
             ForEach(placeSections) { section in
                 Section {
                     ForEach(section.clicks) { row in
-                        clickRow(row, unavailableReason: nil)
+                        clickRow(row, statusCaption: nil)
                     }
                 } header: {
                     Text(section.label)
@@ -716,10 +768,26 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
 
+            // The LOADING MOMENT: placements have not arrived for these rows yet. They stay visible and
+            // quiet under their own header — never hidden (the hub must not blink rows out mid-refresh),
+            // and never filed under Unavailable, which would state a cause we have not established. They
+            // move into Everywhere / their place / Unavailable the moment placements land.
+            if !checkingClicks.isEmpty {
+                Section {
+                    ForEach(checkingClicks) { row in
+                        clickRow(row, statusCaption: HubAvailabilityPolicy.checkingCaption)
+                    }
+                } header: {
+                    Text("Checking")
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+            }
+
             if !unavailableEntries.isEmpty {
                 Section {
                     ForEach(unavailableEntries) { entry in
-                        clickRow(entry.row, unavailableReason: entry.reason)
+                        clickRow(entry.row, statusCaption: entry.reason)
                     }
                 } header: {
                     Text("Unavailable")
@@ -752,8 +820,12 @@ private struct HubRowList: View, Equatable {
 
     // MARK: - Rows
 
+    /// One Click row. `statusCaption` REPLACES the usual scope caption when the row is not simply
+    /// available — the Unavailable reason, or the neutral "still checking" line. Nil renders the normal
+    /// recognised-count + scope caption. (Was `unavailableReason`; the Checking section passes a caption
+    /// that is explicitly NOT an unavailability.)
     @ViewBuilder private func clickRow(_ row: MyClickRow,
-                                       unavailableReason: String?) -> some View {
+                                       statusCaption: String?) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
                                   showMatrixRain: HubScrollDecorationPolicy.showsMatrixRain(
                                     streamingEnabled: row.streamingEnabled,
@@ -780,8 +852,8 @@ private struct HubRowList: View, Equatable {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.tertiary)
                             }
-                            if let reason = unavailableReason {
-                                Text(reason)
+                            if let statusCaption {
+                                Text(statusCaption)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {

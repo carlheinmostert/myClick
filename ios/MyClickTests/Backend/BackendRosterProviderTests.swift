@@ -811,6 +811,83 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.outcome, .noCaptureClick)
     }
 
+    /// A NON-PHOTOGRAPHER still gets hub placements. The premises read used to sit BELOW the
+    /// `.noCaptureClick` early return, so this account's snapshot carried an empty placement list and the
+    /// My Clicks hub had nothing to group on — it rendered every Click as dormant, blaming the location
+    /// even for Clicks with no premises at all. `resolvePlacements` is specified over every ACTIVE
+    /// non-family Click, "NOT just capturable ones"; this is that contract.
+    func test_noCaptureClick_stillCarriesPlacementsForTheHub() async {
+        let unrestricted = UUID(), placed = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(unrestricted, canCapture: false, state: .active),
+                                          clickRow(placed, canCapture: false, state: .active)]),
+            premises: FakePremises([permanentPremises(placed)]),
+            location: FakeLocation(coordinate: nil),   // no fix: nothing armed location for this account
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick, "still fail-closed: nothing to capture under")
+        XCTAssertEqual(snapshot.roster, [], "still fail-closed: no roster without a capture right")
+        XCTAssertEqual(snapshot.clickPlacements.count, 2, "the hub needs a placement for every active Click")
+
+        let byID = Dictionary(uniqueKeysWithValues: snapshot.clickPlacements.map { ($0.clickID, $0) })
+        // Zero premises ⇒ unrestricted ⇒ the hub groups it under Everywhere. This is the row the old code
+        // could only show as "Not at this Click's place" — for a Click that HAS no place.
+        XCTAssertEqual(byID[unrestricted]?.isUnrestricted, true)
+        XCTAssertEqual(byID[unrestricted]?.isHere, true)
+        // A placed Click with no fix is honestly location-unavailable, NOT "you are somewhere else".
+        XCTAssertEqual(byID[placed]?.isUnrestricted, false)
+        XCTAssertEqual(byID[placed]?.reason, .locationUnavailable)
+        XCTAssertEqual(byID[placed]?.premisesLabel, "place", "the row still names where it would light up")
+    }
+
+    /// The same non-photographer, standing inside the Click's premises with a fix available: the hub can
+    /// group the row under its PLACE, not under Unavailable.
+    func test_noCaptureClick_insidePremises_placementIsHereWithItsLabel() async {
+        let placed = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(placed, canCapture: false, state: .active)]),
+            premises: FakePremises([permanentPremises(placed)]),
+            location: FakeLocation(coordinate: GeoCoordinate(longitude: 5, latitude: 5)), // inside the square
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick)
+        XCTAssertEqual(snapshot.clickPlacements.first?.isHere, true)
+        XCTAssertEqual(snapshot.clickPlacements.first?.premisesLabel, "place")
+    }
+
+    /// Location is armed for RECOGNITION only: an account with no capture right anywhere is never prompted
+    /// just to label a hub row. Guards against "fix the grouping" quietly turning into a location prompt.
+    func test_noCaptureClick_doesNotArmLocation() async {
+        let placed = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(placed, canCapture: false, state: .active)]),
+            premises: FakePremises([permanentPremises(placed)]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick)
+        XCTAssertFalse(snapshot.locationNeeded,
+                       "no entitled Click is premises-gated, so location must not be requested")
+    }
+
     /// An applicable Click that decrypts to NOBODY ⇒ `.emptyRoster`.
     func test_outcome_emptyRoster() async {
         let snapshot = await provider(decrypt: .success([:])).currentRoster()

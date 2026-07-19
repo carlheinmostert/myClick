@@ -321,7 +321,8 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
 /// ## The computation (spec §3)
 ///
 /// 1. Signed in? No account id -> `.empty(.signedOut)`.
-/// 2. List my Clicks; keep `canCapture == true && state == .active`. Empty -> `.empty(.noCaptureClick)`.
+/// 2. List my Clicks; keep `canCapture == true && state == .active`. Empty -> `.noCaptureClick` — but
+///    NOT before step 3's premises read, so the snapshot still carries hub placements (see step 3b).
 /// 3. Resolve premises per Click, partition into APPLICABLE vs out-of-scope:
 ///      * no premises  -> always applicable (the unrestricted, warned, always-on case);
 ///      * has premises -> applicable iff the device location is inside an active polygon (§5);
@@ -661,9 +662,11 @@ struct BackendRosterProvider {
             return .empty(.decryptFailed)
         }
         let entitled = myClicks.filter { $0.canCapture && $0.state == .active }
-        guard !entitled.isEmpty else {
-            return .empty(.noCaptureClick)
-        }
+        // The "no Click I can capture under" early return does NOT live here. It sits at (3b) below —
+        // AFTER the premises read + the placements closure — so a NON-PHOTOGRAPHER's snapshot still
+        // carries hub placements. `resolvePlacements` was always specified over every ACTIVE non-family
+        // Click, "NOT just capturable ones"; returning here skipped the premises read entirely and left
+        // the My Clicks hub with an empty placement map, which it could only render as a dormant row.
 
         // #480 (corrected, build 892): hide ONLY the FAMILY Click from the Publish bands — NOT every
         // single-member Click. Carl's real ask was "don't show My Family"; the earlier member_count<=1 rule
@@ -705,6 +708,13 @@ struct BackendRosterProvider {
         // tells the camera whether to ask for location at all (spec §5.2). On a read FAILURE we cannot
         // know, so we conservatively report location IS needed (the safe-direction default): the camera
         // keeps location armed so the next pass can re-scope, and the user isn't silently left without it.
+        //
+        // Deliberately keyed on ENTITLED, not on every active Click: location is armed for RECOGNITION,
+        // and an account with no capture right anywhere has no recognition to scope, so it is never
+        // prompted for location just to prettify a hub grouping (§5.2 — the all-unrestricted user is
+        // never prompted either). The cost is honest and visible: with no fix, that account's PLACED
+        // Clicks resolve `.locationUnavailable` ("we can't check your places right now") rather than
+        // naming a place. Its UNRESTRICTED Clicks need no fix and resolve correctly either way.
         let locationNeeded = premisesReadFailed
             || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
 
@@ -730,6 +740,18 @@ struct BackendRosterProvider {
                 mutedClickIDs: mutedClickIDs,
                 contributingClickIDs: contributing,
                 orphanedClickIDs: orphaned)
+        }
+
+        // (3b) No Click I can CAPTURE under ⇒ nothing to recognise ⇒ fail-closed empty roster. Placed here,
+        //      BELOW the premises read, so the snapshot still carries this account's hub placements: a
+        //      non-photographer (a parent who joined a class Click authenticated-only, with no capture
+        //      right anywhere) still has Clicks in the hub and still deserves to see WHERE each one
+        //      applies. Nothing decrypted, so there is no contributing/orphaned signal to refine with.
+        //      `streamingClickIDs`/`streamingClickRefs` stay EMPTY deliberately: those drive the Light
+        //      Table's publish bands, which only exist behind a capture right this account does not have.
+        guard !entitled.isEmpty else {
+            return RosterSnapshot(roster: [], outcome: .noCaptureClick, locationNeeded: locationNeeded,
+                                  clickPlacements: placements([], []))
         }
 
         let resolved = Self.resolveScope(
