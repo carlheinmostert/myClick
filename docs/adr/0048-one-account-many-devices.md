@@ -1,6 +1,6 @@
 # ADR 0048 — One account, many devices: converge on the device-key ledger the protocol already specifies
 
-*Status: **Proposed** (2026-07-19; drafted autonomously at Carl's instruction, awaiting founder decision on §3 and §6). **Extends [ADR-0019](0019-identity-key-durability-reinstall-signout.md)** to a case that ADR none of its four options considered: two devices signed into one account **at the same time**. ADR-0019 reasoned exclusively about *sequential* loss — a device is lost, reinstalled, or replaced, and a successor arrives after it. Its Option B escrow and Option D banner are both correct and stay in force; neither is weakened here. Nothing in this ADR relaxes the Enclave-bound identity posture of [ADR-0013](0013-roster-key-wrapping-secure-enclave-self-ecdh.md) or PROTOCOL.md §3.1 — Option A of ADR-0019 (escrow the identity key) remains rejected and is **not** revived. Refs #880; relates to #495 (the sequential variant), #501, #502.*
+*Status: **Accepted** (2026-07-19; founder decision, Carl). Both §6 questions are now answered — the **own-device route is built first** (§6.1) and the **single-device-no-admin floor is accepted for v1** (§6.2) — and §7's account of that floor has been **corrected**, because the draft overstated it. Carl also decided **not to build the Stage 0 takeover control** (§3). **Extends [ADR-0019](0019-identity-key-durability-reinstall-signout.md)** to a case that ADR none of its four options considered: two devices signed into one account **at the same time**. ADR-0019 reasoned exclusively about *sequential* loss — a device is lost, reinstalled, or replaced, and a successor arrives after it. Its Option B escrow and Option D banner are both correct and stay in force; neither is weakened here. Nothing in this ADR relaxes the Enclave-bound identity posture of [ADR-0013](0013-roster-key-wrapping-secure-enclave-self-ecdh.md) or PROTOCOL.md §3.1 — Option A of ADR-0019 (escrow the identity key) remains rejected and is **not** revived. Refs #880; relates to #495 (the sequential variant), #501, #502.*
 
 ## Table of contents
 
@@ -9,7 +9,7 @@
 3. [The decision](#3-the-decision)
 4. [Why not the cheap fix](#4-why-not-the-cheap-fix)
 5. [Staging](#5-staging)
-6. [The open founder call](#6-the-open-founder-call)
+6. [The founder calls, now decided](#6-the-founder-calls-now-decided)
 7. [Honest limits](#7-honest-limits)
 8. [Consequences and what is owed](#8-consequences-and-what-is-owed)
 9. [Relates to](#9-relates-to)
@@ -63,7 +63,9 @@ Concretely, three commitments:
 
 3. **A new device is authorised by a ceremony, never by the server's say-so.** Admission of a device follows §6.2: an out-of-band `S_invite`, a `device_key_proof`, a human-verified fingerprint, and an atomic pin into the Click device-key ledger. Per the spec, a server-returned key alone never authorises a device — which means the relay cannot insert a decryption target on its own.
 
-**Interim, until (1)–(3) land: stop the destruction, and be honest about it.** A device that finds the account already registered to a *different* device key must not silently overwrite it. It fails loud — "this account is already active on another device" — and the user gets a deliberate, explicit takeover action rather than a silent one. The interim deliberately does **not** grant multi-device; it converts silent mutual destruction into an honest refusal with a visible escape hatch. That is a strictly smaller claim than the capability, and it is the part that is safe to ship first.
+**Interim, until (1)–(3) land: stop the destruction, and be honest about it.** A device that finds the account already registered to a *different* device key must not silently overwrite it, and must not touch shared key state — no re-wrap, no recovery pass. It says so plainly in the viewfinder instead. The interim deliberately does **not** grant multi-device; it converts silent mutual destruction into an honest refusal. That is a strictly smaller claim than the capability, and it is the part that is safe to ship first.
+
+**No takeover control ships with Stage 0** (founder decision, 2026-07-19). The draft proposed pairing the refusal with a deliberate takeover action, and `claim_identity_key(p_pubkey, p_force)` exists in migration 0085 for it — but nothing calls it, on purpose. Such a control lets one phone destroy another phone's access: precisely the destruction Stage 0 exists to prevent, merely made explicit. Attaching a destructive escape hatch to a temporary holding measure invites someone to use it and lose access they did not expect to lose, and the measure is meant to be short-lived anyway. The RPC stays as unexposed plumbing; if it is still uncalled when Stages 1+2 land, it should be dropped rather than inherited.
 
 ## 4. Why not the cheap fix
 
@@ -87,18 +89,36 @@ So: per-device wraps and the ledger land **together**, or neither lands.
 
 Stage 0 is a bug fix. Stages 1–4 are a feature, and 1+2 are indivisible per §4.
 
-## 6. The open founder call
+## 6. The founder calls, now decided
 
-Two questions are genuinely Carl's, and this ADR does not answer them:
+Both were genuinely Carl's. Both are answered.
 
-**Who may authorise a new device?** §6.2 allows either "an already-pinned device or a current admin." For a family Click the natural answer is the account's own other device — you approve your new phone from your old one, which needs no third party and is the flow users expect from Apple. For a school Click, requiring the school admin to approve every staff device is a real administrative load but also exactly the control a school is buying. These may want different answers, and "same answer everywhere" is itself a defensible choice.
+### 6.1 Who may authorise a new device — **the account's own already-pinned device, first**
 
-**What happens to a member with no second device and no reachable admin?** The honest answer today is that they cannot add a device, which is a hard floor for a parent whose only phone was lost. ADR-0019 Option B already covers the *admin* case via vault escrow. The non-admin, single-device, lost-phone case remains genuinely unrecoverable, and this ADR does not fix it. Whether that floor is acceptable at launch, or whether it needs a fourth recovery route, is a threat-model call of the same kind ADR-0019 §3 flagged and left to the founder.
+PROTOCOL.md §6.2 permits either "an already-pinned device **or** a current admin", so this was never either/or in the long run; the question was which to build first.
+
+**Decision: build the own-device route first.** It covers the overwhelmingly common case — a user replacing or adding their own phone — with no third party, no waiting on someone else's availability, and no administrative load. It is also the flow users already understand from Apple's own device-trust prompts.
+
+The admin route is **not rejected**, it is sequenced second. It is what makes §6.2's lost-only-phone case recoverable, and it is what a school will eventually want as policy. A later decision, not owed now: whether a school Click may *require* the admin route even when the member has another eligible device. Not needed for v1.
+
+### 6.2 The single-device member who loses their phone — **floor accepted for v1**
+
+**The draft of this ADR overstated this gap, and the correction matters more than the decision.** It described a member with no second device and no reachable admin as having no recourse, framed as a broad hard floor. Reading it against what is actually built and what §6.1 sequences, the covered set is much larger:
+
+| Situation | Covered? | By what |
+| --- | --- | --- |
+| Admin of the Click, phone lost | **Yes** | ADR-0019 Option B vault escrow — already built |
+| Member, phone lost, admin reachable | **Yes** | the admin route (§6.1, sequenced second) |
+| Member, phone lost, admin gone or unreachable | **No** | genuinely uncovered |
+
+So the real floor is one narrow case: a **non-admin whose admin has vanished**. Every candidate fix for it means escrowing more key material, which widens exactly the iCloud-compromise blast radius ADR-0019 §2 was written to contain — and ADR-0019 already rejected escrowing the identity key (its Option A) for that reason.
+
+**Decision: accept that floor for v1, and say so plainly in user-facing copy rather than leaving people to discover it.** Revisit only if it shows up in real support load.
 
 ## 7. Honest limits
 
 - **Forward-looking only.** Devices already orphaned by a clobber do not self-heal. Group keys already lost with a device key remain lost, exactly as ADR-0019 §4 recorded.
-- **Stage 0 picks a winner arbitrarily.** Whichever device holds the slot when Stage 0 lands keeps it; the other must take over explicitly. On an account that has already ping-ponged, that is a coin toss decided by which device launched last.
+- **Stage 0 picks a winner arbitrarily, and there is no way to change it.** Whichever device holds the slot when Stage 0 lands keeps it. With the takeover control deliberately unshipped (§3), the losing device cannot claim the account back — it is told what is wrong and must wait for Stages 1+2. On an account that has already ping-ponged, which device wins is a coin toss decided by which launched last. This is accepted: an unusable second device is strictly better than two devices destroying each other, and Stage 0 is meant to be short-lived.
 - **The ceremony is friction, deliberately.** Adding a device will require an approval step. That is the cost of the relay not being a trust root, and it should be presented to users as a safety property rather than apologised for.
 - **This does not make an account portable to a device the user does not physically hold.** Nothing here weakens the endpoint concession: a device that legitimately holds a key can still exfiltrate what it holds.
 
