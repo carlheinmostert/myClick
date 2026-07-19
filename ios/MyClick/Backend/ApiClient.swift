@@ -344,6 +344,26 @@ final class ApiClient {
         try await callVoid("relinquish_capture", params: RequestCaptureParams(clickID: clickID))
     }
 
+    /// The MEMBER withdraws their OWN outstanding photographer request, before any admin has acted
+    /// (migration 0084 / ADR-0025 §6.5). Self-scoped and member-gated server-side — deliberately NOT
+    /// admin-gated, for the same reason as `relinquishCapture`: no admin approves it and no admin can
+    /// block it. Resets `capture_request_state = none` (not `declined` — `declined` is an ADMIN's
+    /// decision, and stamping it here would attribute the act to an admin who never made one).
+    ///
+    /// Leaves `can_capture` UNTOUCHED, unlike `relinquishCapture`. A membership can hold a genuine grant
+    /// AND an outstanding request at once — `request_capture` does not require `can_capture = false` — so
+    /// clearing it here would silently strip a grandfathered photographer's real grant. Giving up a grant
+    /// in force is `relinquishCapture`'s act, not this one.
+    ///
+    /// Idempotent no-op when there's no outstanding request. Notifies nobody: nothing is dispatched about
+    /// a request while it waits, and the admin's queue is a live read, so it simply stops appearing.
+    ///
+    /// Reuses `RequestCaptureParams` — the wire shape is identical (`p_click_id` alone), because both are
+    /// self-scoped: the subject is `auth.uid()` server-side, never a parameter.
+    func cancelCaptureRequest(clickID: UUID) async throws {
+        try await callVoid("cancel_capture_request", params: RequestCaptureParams(clickID: clickID))
+    }
+
     /// An ADMIN grants the photographer role to their OWN membership in ONE atomic call (migration 0083 /
     /// ADR-0025 §6). Admin-gated server-side and it RAISES for a non-admin — a client bug must fail loud,
     /// not no-op silently. Deliberately not `requestCapture` + `approveCapture` back to back: that is two

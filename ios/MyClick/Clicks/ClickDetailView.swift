@@ -652,12 +652,18 @@ private struct ClickDetailMemberPrefsSections: View {
 ///
 /// **The three states, and the total derivation.**
 ///
-/// | State | Toggle | Enabled | Line underneath |
-/// |---|---|---|---|
-/// | on | on | yes | the permanent email disclosure |
-/// | awaiting | **off** | **no** | "Waiting for an admin" |
-/// | off, declined | off | yes | "An admin declined — you can ask again" |
-/// | off, otherwise | off | yes | — |
+/// | State | Toggle | Enabled | Extra row | Line underneath |
+/// |---|---|---|---|---|
+/// | on | on | yes | — | the permanent email disclosure |
+/// | awaiting | **off** | **no** | **"Cancel request"** | "Waiting for an admin" |
+/// | off, declined | off | yes | — | "An admin declined — you can ask again" |
+/// | off, otherwise | off | yes | — | — |
+///
+/// `awaiting` is the one state whose toggle is disabled, so it is the one state that needs an affordance
+/// of its own: **"Cancel request"** (ADR-0025 §6.5), between the toggle and the caption. Without it a
+/// member who changed their mind while waiting had no way out at all — only to wait for a grant they had
+/// already decided against and then relinquish it. It takes no confirmation dialog: cancelling your own
+/// unanswered request is non-destructive and reversible in one tap.
 ///
 /// Awaiting renders **off**, not on. Rendering it on would claim a grant that does not exist, and this
 /// surface must read fail-closed: the toggle shows what you *may do*, never what you have *asked* to do.
@@ -798,6 +804,27 @@ struct ClickDetailPhotographySection: View {
             Text("I take photos here")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+        }
+        // THE WAY BACK OUT OF A WAITING REQUEST (ADR-0025 §6.5). `awaiting` is the one state whose toggle
+        // is disabled, so without this the member who changed their mind had no affordance at all — their
+        // only route out was to wait for a grant they had already decided against and then relinquish it.
+        // NO confirmation dialog: cancelling your own unanswered request is non-destructive and reversible
+        // in one tap, and friction on the exit from a consent is exactly what §6.1 forbids.
+        if isAwaiting {
+            Button("Cancel request") {
+                Task { await model.cancelCaptureRequest() }
+            }
+            .font(.subheadline)
+            // Restore the ACTION tint. `translucentCardList()` pins the whole List's tint to
+            // `CardSurfacePalette.panel` (white 0.16) so the NAV BAR's chrome reads as panel-grey; a plain
+            // Button in the list BODY inherits that same tint and renders near-black on a near-black card,
+            // effectively invisible. `.buttonStyle(.borderless)` + the app accent puts this back where an
+            // action belongs. (The two `Button("Try again")` error-path rows on this screen inherit the
+            // same suppressed tint — pre-existing, and left alone here.)
+            .buttonStyle(.borderless)
+            .tint(Color.accentColor)
+            .disabled(model.changingPhotographerRole)
+            .accessibilityIdentifier("photography-cancel-request")
         }
         if let caption = caption(for: member) {
             HStack(spacing: 6) {
