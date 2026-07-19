@@ -1970,6 +1970,11 @@
               "id": "OCD-T11",
               "text": "Open the Stream and expand the timeline spine. Tap a spot on the track. The feed jumps there AND the thumb moves to where you tapped - before this fix the feed jumped but the thumb stayed put. [OCD14]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T12",
+              "text": "Drag the spine thumb with your finger. It still tracks smoothly - no stutter, no snapping back. [OCD14 regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2055,7 +2060,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bf4432bc",
+      "tip": "cf2fd70e",
       "deviceBuild": null
     }
   ],
