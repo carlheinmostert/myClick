@@ -12,6 +12,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var approveRoleResult: Result<Void, Error> = .success(())
     var declineRoleResult: Result<Void, Error> = .success(())
     var relinquishResult: Result<Void, Error> = .success(())
+    var cancelRequestResult: Result<Void, Error> = .success(())
     var selfGrantResult: Result<Void, Error> = .success(())
     var captureRequests: Result<[CaptureRequestRow], Error> = .success([])
     private(set) var setAdminCalls: [(accountID: UUID, isAdmin: Bool)] = []
@@ -21,6 +22,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     private(set) var approvedRole: [UUID] = []
     private(set) var declinedRole: [UUID] = []
     private(set) var relinquished: [UUID] = []
+    private(set) var cancelledRequests: [UUID] = []
     private(set) var selfGranted: [UUID] = []
     /// Monotonic op log so a test can assert the flip → rotate ORDERING across the two seams.
     private(set) var ops: [String] = []
@@ -48,6 +50,9 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
     func relinquishCapture(clickID: UUID) async throws {
         relinquished.append(clickID); try relinquishResult.get()
+    }
+    func cancelCaptureRequest(clickID: UUID) async throws {
+        cancelledRequests.append(clickID); try cancelRequestResult.get()
     }
     func selfGrantCapture(clickID: UUID) async throws {
         selfGranted.append(clickID); try selfGrantResult.get()
@@ -101,6 +106,17 @@ final class ClickMembersModelTests: XCTestCase {
         ClickMemberRow(accountID: id, isAdmin: isAdmin, canCapture: canCapture,
                        memberNameCiphertextBase64: name.map { Data($0.utf8).base64EncodedString() },
                        memberNameVersion: name == nil ? nil : 1)
+    }
+
+    /// A member row with an OUTSTANDING photographer request. `canCapture` is a parameter because the
+    /// grant and the request are orthogonal: `request_capture` does not require `can_capture == false`,
+    /// so `(canCapture: true, .requested)` is reachable in real data (a grandfathered photographer who
+    /// tapped the request affordance) and is exactly the case cancelling must not damage.
+    private func requestedRow(id: UUID, canCapture: Bool = false) -> ClickMemberRow {
+        ClickMemberRow(accountID: id, isAdmin: false, canCapture: canCapture,
+                       memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(),
+                       memberNameVersion: 1,
+                       captureRequestState: .requested)
     }
 
     /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
@@ -452,6 +468,116 @@ final class ClickMembersModelTests: XCTestCase {
         await m.relinquish()
 
         XCTAssertTrue(api.relinquished.isEmpty)
+    }
+
+    // MARK: - Cancel a waiting request (the member takes their own asking back)
+
+    /// A member with an outstanding request takes it back: the state returns to `none`, NOT `declined`
+    /// — nobody turned them down, and `none` is what lets them ask again (ADR-0025 §6.5).
+    func test_cancelCaptureRequest_clearsTheWaitingStateToNone() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([requestedRow(id: selfID)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.cancelCaptureRequest()
+
+        XCTAssertEqual(api.cancelledRequests.count, 1, "the self-scoped RPC was called exactly once")
+        // Spelled with the EXPLICIT type: against an `Optional<CaptureRequestState>` a bare `.none`
+        // resolves to `Optional.none` (i.e. nil), not to the enum case.
+        XCTAssertEqual(m.viewerMember?.captureRequestState, CaptureRequestState.none,
+                       "back to none, not declined — nobody turned them down")
+        XCTAssertNil(m.requestFailure)
+    }
+
+    /// THE REASON THIS IS A SEPARATE RPC FROM `relinquish`. A membership can hold a genuine grant AND a
+    /// later outstanding request at once — `request_capture` gates only on the request state and does NOT
+    /// require `can_capture == false`, so a grandfathered photographer who taps the request affordance
+    /// lands exactly here. Cancelling must clear the REQUEST and leave the GRANT alone; clearing both
+    /// would silently strip a capability the member still holds and still consents to.
+    func test_cancelCaptureRequest_doesNotTouchAnExistingGrant() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([requestedRow(id: selfID, canCapture: true)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.cancelCaptureRequest()
+
+        XCTAssertEqual(m.viewerMember?.canCapture, true,
+                       "the grant they already hold survives — giving THAT up is relinquish, not cancel")
+        XCTAssertEqual(m.viewerMember?.captureRequestState, CaptureRequestState.none,
+                       "only the request is withdrawn")
+    }
+
+    /// FAIL LOUD: a failed write reverts the state and says so. Leaving the row reading "not waiting"
+    /// would tell the viewer their request was gone when an admin can still see and approve it.
+    func test_cancelCaptureRequest_failure_revertsAndSurfaces() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([requestedRow(id: selfID)])
+        api.cancelRequestResult = .failure(URLError(.notConnectedToInternet))
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.cancelCaptureRequest()
+
+        XCTAssertEqual(m.viewerMember?.captureRequestState, .requested,
+                       "still waiting — the write didn't land")
+        XCTAssertNotNil(m.requestFailure, "no silent fallback")
+    }
+
+    /// Idempotent: nothing outstanding means nothing to withdraw, and we don't call out.
+    func test_cancelCaptureRequest_withNoOutstandingRequest_doesNotCallApi() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([row("Carl", id: selfID, canCapture: false)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.cancelCaptureRequest()
+
+        XCTAssertTrue(api.cancelledRequests.isEmpty)
+    }
+
+    /// A member needs NO admin rights to take back their own asking — same rule as relinquishing.
+    func test_cancelCaptureRequest_worksForANonAdminViewer() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([requestedRow(id: selfID)])
+        let m = model(selfID: selfID, viewerIsAdmin: false, api: api)
+        await m.load()
+
+        await m.cancelCaptureRequest()
+
+        XCTAssertEqual(api.cancelledRequests.count, 1, "no admin gate stands between a member and the exit")
+    }
+
+    /// THE APPROVE SCREEN MUST NOT CLAIM A GRANT THE SERVER DIDN'T MAKE. `approve_capture` grants only on
+    /// an OUTSTANDING request, so against one the member has since cancelled it matches zero rows, grants
+    /// nothing — and returns void WITHOUT erroring. The old unconditional optimistic flip therefore marked
+    /// the member a granted Photographer on the admin's screen, misreporting a biometric-processing
+    /// capability until the next load. Approving now re-reads the authoritative rows.
+    func test_approveRequest_againstACancelledRequest_doesNotClaimAGrant() async {
+        let api = FakeMembersApi()
+        let adminID = UUID()
+        let requesterID = UUID()
+        // The server's truth AFTER the member cancelled: no grant, no outstanding request.
+        api.members = .success([row("Admin", id: adminID, isAdmin: true),
+                                row("Mo", id: requesterID, canCapture: false)])
+        let m = model(selfID: adminID, viewerIsAdmin: true, api: api)
+        await m.load()
+
+        await m.approveRequest(requesterID)
+
+        XCTAssertEqual(api.approvedRole, [requesterID], "we still call approve — we just don't trust it blind")
+        guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
+        let requester = members.first { $0.accountID == requesterID }
+        XCTAssertEqual(requester?.canCapture, false,
+                       "the server granted nothing, so the screen must not show a Photographer")
+        XCTAssertEqual(requester?.captureRequestState, CaptureRequestState.none,
+                       "and it must not stamp `approved` over the member's own cancellation")
     }
 
     // MARK: - Self-grant (an admin grants the role to themselves, in one act)
