@@ -8,6 +8,7 @@ Everything tested here is a PURE function over plain dicts with git facts
 injected. Nothing in this file touches git, the network, or the real board.
 """
 
+import copy
 import importlib.util
 import unittest
 from pathlib import Path
@@ -55,6 +56,28 @@ class RowMembersTest(unittest.TestCase):
     def test_a_row_with_no_branch_at_all_has_no_members(self):
         # Row S on the live board really does carry featureBranch: null.
         self.assertEqual(wb.row_members({"label": "S", "featureBranch": None}), [])
+
+    def test_reading_members_never_mutates_the_row(self):
+        # row_members synthesises the implicit head for a legacy row (one
+        # written before branches[] existed) without writing it back onto
+        # `row`. That purity is what keeps the schema change additive over
+        # the 39 rows already on the live board: if this function ever
+        # started stamping a "branches" key onto what it reads, every one
+        # of those rows would be silently rewritten the next time something
+        # merely looked at it. A shallow copy would not catch a mutation of
+        # a nested dict/list (both copies would share the same nested
+        # objects), so snapshot with copy.deepcopy and compare afterwards.
+        row = {
+            "label": "A",
+            "featureBranch": "feat/thing",
+            "mergeTarget": "integ/wave",
+            "notes": "",
+            "tests": [{"id": "A1", "text": "some test", "status": "Pass"}],
+            "prs": [572],
+        }
+        snapshot = copy.deepcopy(row)
+        wb.row_members(row)
+        self.assertEqual(row, snapshot)
 
 
 def _board(rows):
