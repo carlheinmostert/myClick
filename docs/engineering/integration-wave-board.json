@@ -2021,7 +2021,7 @@
             "count": 29,
             "building": 0
           },
-          "notes": "Four branches merged to integ 947ba909 (cancel-capture-request, spine-tap-thumb-repaint, no-frame-backdrop, video-face-marker-tracking-v2). Zero conflicts across all 24 orders. Took the wave's side on the three generated build files. Migration 0084 NOT applied to any DB - blocks device test of Cancel only, not the merge. Blocked on 0083 number collision: 0083_membership_admitted_at_join_window is applied to staging but lives only on feat/phone-a-to-b-testing; 0083_self_capture_control is on the wave but unapplied. Docs debt filed as #882 (11 fictional ADR-0025 citations, 2 in the PG catalog) and #883 (9 stale comments).",
+          "notes": "Four branches merged to integ 947ba909 (cancel-capture-request, spine-tap-thumb-repaint, no-frame-backdrop, video-face-marker-tracking-v2). Zero conflicts across all 24 orders. Took the wave's side on the three generated build files. VERIFIED on 947ba909: compile clean incl. test targets (167s); suite 2969 tests / 1 skipped / 2 failures, both the known baseline pair by name (FloatingToolPillHitTests.test_expandedLightTablePill_glassPaddingHitDoesNotReachPlateProbe, StreamViewModelCacheTests.test_videoPayload_materializesProtectedPlayableMovie_notPosterImage). NO new failures. Both new test files ran (ClickMembersModelTests 36 cases, StreamGridJumpPublishTimingTests 3). Migration 0084 NOT applied to any DB - blocks device test of Cancel only, not the merge. BLOCKED on 0083 number collision: 0083_membership_admitted_at_join_window applied to staging but lives only on feat/phone-a-to-b-testing; 0083_self_capture_control on the wave but unapplied. Docs debt: #882 (11 fictional ADR-0025 citations, 2 in the PG catalog), #883 (9 stale comments).",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_video-face-marker-tracking.md"
         },
@@ -2100,7 +2100,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4e47bda6",
+      "tip": "0cbca924",
       "deviceBuild": null
     }
   ],
