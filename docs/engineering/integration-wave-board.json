@@ -2030,6 +2030,11 @@
               "id": "OCD-T23",
               "text": "THE KEY ONE. Do the same 'Try again' check twice - once in a bright room, once in a dark one, with the camera seeing very different scenes. The button must look equally readable BOTH times. The old bug was that its legibility rode on whatever the camera was pointed at. [OCD24]",
               "status": "Pending"
+            },
+            {
+              "id": "OCD-T24",
+              "text": "Cold launch on a fresh install, before the camera picture appears. Any buttons on screen are still clearly readable. [OCD24]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2115,7 +2120,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9bbca45e",
+      "tip": "e3bbb45b",
       "deviceBuild": null
     }
   ],
