@@ -850,5 +850,61 @@ class OwnedBranchesTest(unittest.TestCase):
         self.assertIn("feat/b", owned)
 
 
+class ResolveRefTest(unittest.TestCase):
+    """`_merge_base`/`_commit_time` used to hand board-recorded branch names
+    straight to git: `git merge-base feat/app-notifications-foundation
+    chore/decompose-344-p1` dies outright ("fatal: Not a valid object name")
+    because that branch exists in this repo ONLY as
+    `origin/feat/app-notifications-foundation` — never checked out locally,
+    the shape most row-head branches on the live board are in. The caller
+    read that failure as "no shared history" rather than "could not check",
+    silently misattributing the child to a more distant ancestor that
+    happened to resolve bare — measured at 31 of 103 live reconcile
+    proposals wrong. resolve_ref is the fix, pulled out as a pure function
+    precisely so it is testable without a repo: the pre-existing reconcile
+    tests all use injected fakes and never exercised the real,
+    git-backed _merge_base/_commit_time, which is why this shipped
+    unnoticed."""
+
+    def test_a_bare_name_that_resolves_is_returned_unchanged(self):
+        ref = wb.resolve_ref("feat/local", exists=lambda r: r == "feat/local")
+        self.assertEqual(ref, "feat/local")
+
+    def test_falls_back_to_origin_prefixed_when_bare_does_not_resolve(self):
+        # The real-board shape: feat/app-notifications-foundation is never
+        # checked out locally, only origin/feat/app-notifications-foundation
+        # exists.
+        ref = wb.resolve_ref(
+            "feat/app-notifications-foundation",
+            exists=lambda r: r == "origin/feat/app-notifications-foundation",
+        )
+        self.assertEqual(ref, "origin/feat/app-notifications-foundation")
+
+    def test_neither_form_resolving_returns_none(self):
+        # A deleted or never-fetched branch is genuinely unresolvable, a
+        # different fact from "shares no history with the child" — the
+        # caller must be able to tell the two apart rather than reading a
+        # None here as proof of "unrelated".
+        ref = wb.resolve_ref("feat/gone", exists=lambda r: False)
+        self.assertIsNone(ref)
+
+    def test_bare_is_preferred_over_origin_when_both_resolve(self):
+        ref = wb.resolve_ref("feat/local", exists=lambda r: True)
+        self.assertEqual(ref, "feat/local")
+
+    def test_does_not_probe_origin_once_bare_already_resolved(self):
+        # Pins the "bare, then origin — not both" contract: reconcile scans
+        # hundreds of branches, so a resolver that always probed both forms
+        # would double a git subprocess call it does not need.
+        probed = []
+
+        def exists(ref):
+            probed.append(ref)
+            return ref == "feat/local"
+
+        wb.resolve_ref("feat/local", exists=exists)
+        self.assertEqual(probed, ["feat/local"])
+
+
 if __name__ == "__main__":
     unittest.main()

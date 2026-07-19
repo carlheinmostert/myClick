@@ -688,9 +688,9 @@ def drift_verdict(board: dict, branch: str, *, descends_from, commit_time) -> di
 # the batch counterpart to drift_verdict's one-branch-at-a-time alarm.
 # `pick_parent` is the per-wave discriminator: a plain ancestor test alone
 # claims almost every row, because every branch cut off an integration branch
-# has dozens of ancestors. `true_ancestors` and `owned_branches` close two
-# more gaps found only by running the real board through this — see their
-# docstrings.
+# has dozens of ancestors. `true_ancestors`, `owned_branches`, and
+# `resolve_ref` close three more gaps found only by running the real board
+# through this — see their docstrings.
 
 
 def pick_parent(
@@ -798,6 +798,46 @@ def owned_branches(board: dict) -> set[str]:
                 if member.get("branch"):
                     owned.add(member["branch"])
     return owned
+
+
+def resolve_ref(name: str, *, exists) -> str | None:
+    """Resolve a board-recorded branch name to a ref git can actually use.
+
+    Many row-head branches on the live board exist in this repo ONLY as
+    `origin/<branch>` remote-tracking refs, never checked out locally — the
+    same shape `cmd_status`'s `_descends` closure already solves for its
+    `child` argument: "usually exist only on origin, never checked out
+    locally. Prefer whatever already resolves — bare, then an
+    already-fetched origin/<child> — before paying for a new fetch." This is
+    that same preference order, reused for `_merge_base`/`_commit_time`'s
+    CANDIDATE side, which unfixed just handed the bare name to git and let it
+    fail: `git merge-base feat/app-notifications-foundation
+    chore/decompose-344-p1` dies with "fatal: Not a valid object name", the
+    caller saw None, and `true_ancestors` silently dropped a genuine,
+    closer ancestor as if it were unrelated — a reviewer measured 31 of 103
+    live reconcile proposals wrong this way, always a real but more distant
+    ancestor standing in for the true one, never nonsense, which is why it
+    looked clean.
+
+    Deliberately does NOT fetch as a third fallback the way `_descends`
+    does: `_descends` resolves at most one child per `cmd_status` call,
+    while `reconcile` compares hundreds of local branches against dozens of
+    candidates, so a fetch-on-miss here would make an already ~4-5-minute
+    scan pay for a network round trip per unresolved name. `exists(ref)` is
+    injected (mirrors merge_base/self_sha/commit_time elsewhere in this
+    file) so this is testable without a repo. Returns None — not a guess —
+    when NEITHER form resolves; that is a genuinely different fact from
+    "shares no history" and callers must not conflate the two: a name that
+    resolves nowhere is unresolvable, not unrelated, and must be counted and
+    reported as such rather than silently dropped (see `cmd_reconcile`'s
+    `unresolved` tracking).
+    """
+    if exists(name):
+        return name
+    origin_name = f"origin/{name}"
+    if exists(origin_name):
+        return origin_name
+    return None
 
 
 def next_label_for_wave(wave: dict) -> str:
@@ -1066,13 +1106,54 @@ def cmd_prune(args) -> int:
     return 0
 
 
-def _merge_base(a: str, b: str, root: Path) -> str | None:
-    out = git(["merge-base", a, b], cwd=root, check=False).strip()
+def _default_resolve(root: Path):
+    """A plain, non-memoized resolver: bare name, then origin/<name>.
+
+    `cmd_reconcile` always passes its own memoizing `resolve` (the same
+    branch name is looked up against hundreds of children in one run — see
+    its docstring), but `_merge_base`/`_commit_time` fall back to this so
+    they still behave correctly called standalone, e.g. from a test or a
+    future caller that has no cache to offer.
+    """
+    return lambda name: resolve_ref(name, exists=lambda ref: ref_exists(ref, root=root))
+
+
+def _merge_base(a: str, b: str, root: Path, *, resolve=None) -> str | None:
+    """merge-base of a and b, resolving each to a usable ref first.
+
+    Board-recorded branch names frequently exist in this repo ONLY as
+    `origin/<name>` — passing them to git bare fails outright ("fatal: Not a
+    valid object name feat/..."), and unresolved used to read exactly like
+    "no shared history" to every caller (true_ancestors, pick_parent),
+    silently misattributing a branch to a more distant ancestor that
+    happened to resolve locally. See `resolve_ref` for the resolution order
+    and why it does not fetch.
+    """
+    do_resolve = resolve or _default_resolve(root)
+    ref_a = do_resolve(a)
+    ref_b = do_resolve(b)
+    if ref_a is None or ref_b is None:
+        return None
+    out = git(["merge-base", ref_a, ref_b], cwd=root, check=False).strip()
     return out or None
 
 
-def _commit_time(sha: str, root: Path) -> int | None:
-    out = git(["show", "-s", "--format=%ct", sha], cwd=root, check=False).strip()
+def _commit_time(sha: str, root: Path, *, resolve=None) -> int | None:
+    """Commit time of `sha`, resolving it to a usable ref first.
+
+    In `cmd_reconcile`'s own call graph this only ever receives a real
+    merge-base SHA — always a locally-present object once `_merge_base` has
+    resolved both sides, so resolution is a no-op on that path — but the
+    same resolution is applied here too rather than assuming every caller
+    upholds that; `cmd_status`'s `_commit_time_for` closure already calls
+    this directly with a bare or `origin/`-prefixed branch name, and both
+    forms resolve correctly through `resolve_ref`.
+    """
+    do_resolve = resolve or _default_resolve(root)
+    ref = do_resolve(sha)
+    if ref is None:
+        return None
+    out = git(["show", "-s", "--format=%ct", ref], cwd=root, check=False).strip()
     return int(out) if out.isdigit() else None
 
 
@@ -1112,18 +1193,39 @@ def cmd_reconcile(args) -> int:
     # own tips on every single child. The real repo carries several hundred
     # local branches with no board row at all (agent-worktree scratch, old
     # spikes), so without caching this does not finish in practical time.
+    #
+    # `resolve` memoizes the name-to-ref lookup `_merge_base`/`_commit_time`
+    # now do on every call (see resolve_ref) — without it, each of the ~40
+    # candidate branch names would be re-resolved (up to 2 `git rev-parse`
+    # calls apiece) against every one of the hundreds of unowned local
+    # branches it gets compared to, purely redundant work on a fixed answer.
+    # A name that resolves NOWHERE (neither bare nor origin/<name>) is
+    # recorded into `unresolved` here rather than left for merge_base to
+    # quietly read as "no shared history" — see resolve_ref's docstring for
+    # the real-board defect this closes (measured at 31 of 103 live
+    # proposals wrong before this fix).
     _mb_cache: dict[tuple[str, str], str | None] = {}
     _ct_cache: dict[str, int | None] = {}
+    _resolve_cache: dict[str, str | None] = {}
+    unresolved: set[str] = set()
+
+    def resolve(name: str) -> str | None:
+        if name not in _resolve_cache:
+            ref = resolve_ref(name, exists=lambda r: ref_exists(r, root=root))
+            _resolve_cache[name] = ref
+            if ref is None:
+                unresolved.add(name)
+        return _resolve_cache[name]
 
     def merge_base(a: str, b: str) -> str | None:
         key = (a, b)
         if key not in _mb_cache:
-            _mb_cache[key] = _merge_base(a, b, root)
+            _mb_cache[key] = _merge_base(a, b, root, resolve=resolve)
         return _mb_cache[key]
 
     def commit_time(sha: str) -> int | None:
         if sha not in _ct_cache:
-            _ct_cache[sha] = _commit_time(sha, root)
+            _ct_cache[sha] = _commit_time(sha, root, resolve=resolve)
         return _ct_cache[sha]
 
     proposals = []
@@ -1204,7 +1306,28 @@ def cmd_reconcile(args) -> int:
             }
         )
 
-    print(json.dumps({"proposals": proposals}, indent=2, ensure_ascii=False))
+    if unresolved:
+        # Visible and counted, never silently folded into "unrelated" — a
+        # candidate branch that resolves nowhere (deleted, never fetched) is
+        # a genuinely different fact from "shares no history with child",
+        # and conflating the two is exactly how this shipped wrong (see
+        # resolve_ref). Both a stderr note (for a human watching a 4-5
+        # minute run) and the JSON field below (for anything scripting this)
+        # carry it — nothing about the run fails because of it.
+        print(
+            f"waveboard: reconcile could not resolve {len(unresolved)} "
+            "branch name(s) to a real ref (neither bare nor origin/<name>) "
+            "-- excluded from comparison, not read as unrelated: "
+            + ", ".join(sorted(unresolved)),
+            file=sys.stderr,
+        )
+    print(
+        json.dumps(
+            {"proposals": proposals, "unresolved": sorted(unresolved)},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
 
     if not args.adopt:
         return 0
