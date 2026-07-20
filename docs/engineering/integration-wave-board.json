@@ -2162,7 +2162,8 @@
             {
               "id": "OCD-T49",
               "text": "CROSS-ACCOUNT LEAK CHECK. With an invite pending, sign out. Sign in as someone else. That second person must NOT inherit the first person's pending invite. [OCD35 slice 3]",
-              "status": "Pending"
+              "status": "N/A",
+              "notes": "not device-observable - Carl found the test unreachable. A held invite while signed in ALWAYS has the join sheet up (a signed-out tapper deliberately gets no sheet), so every route to sign-out passes through the dismiss-clear first. The sign-out clear is a BACKSTOP hooked at the raiseGate funnel so a future sign-out call site cannot forget it - real, but not independently observable from the UI. Covered instead by the unit test that drives the real funnel and fails if the call site is deleted. Ordering checked: on gate-up the store is cleared and the view copy dropped; even if those raced, the next gate-down reads the STORE not the stale copy, so it is safe either way."
             },
             {
               "id": "OCD-T50",
@@ -2269,7 +2270,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "92347917",
+      "tip": "c8ccceac",
       "deviceBuild": null
     }
   ],
