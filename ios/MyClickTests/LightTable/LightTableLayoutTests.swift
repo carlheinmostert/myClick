@@ -728,7 +728,14 @@ final class LightTableLayoutTests: XCTestCase {
     private let loupeHoleHeight: CGFloat = 14
     // The loupe's left/right picture gutter (LightTableInspectEditor.frameGutter): the aperture is the region
     // inset by this on each side, so the aperture width is `region.width - 2 * gutter`.
-    private let loupeGutter: CGFloat = 6
+    //
+    // ZERO, because the loupe renders FULL-BLEED (K1): every loupe call site builds its `NegativeTrimFrame` with
+    // `trimHidden: true`, so there is no film rebate and no inter-frame gutter to inset by — "the aperture IS the
+    // whole region and the photo fills the screen width edge to edge". This constant duplicates production's
+    // `frameGutter` and had drifted: it still read 6 long after production went to 0. The gutter is a SYMMETRIC
+    // inset, so the centring assertion below held either way and never caught the drift — which is exactly why
+    // it is worth stating the real value rather than a plausible-looking one.
+    private let loupeGutter: CGFloat = 0
     // The top-right corner chrome geometry (LightTableInspectEditor.chromeControlSize / chromeCornerInset): the
     // exit disc is a `chromeControlSize`-pt circle sitting `chromeCornerInset` in from the trailing glass edge.
     private let loupeChromeControlSize: CGFloat = 46
@@ -927,6 +934,128 @@ final class LightTableLayoutTests: XCTestCase {
         let reelCentreInGeo = geo.width / 2 + (region.midX - screen.width / 2)   // container centre (geo/2) + reel offset (0)
         XCTAssertEqual(reelCentreInGeo, geo.width / 2, accuracy: 0.0001,
                        "the reel lands on the geo centre — the physical screen centre under the width-scalar hypothesis")
+    }
+
+    // MARK: - the loupe BOTTOM CHROME STACK (the two bands on one anchor, in the filmstrip's order)
+
+    /// The picture's aspect-fit bottom edge in screen space — the anchor the loupe feeds `LoupeChromeStack`,
+    /// computed exactly as `LightTableInspectEditor.chromeStackPlacement` does (the aperture is the whole region,
+    /// full-bleed, so `loupeGutter` / the loupe rebate are zero).
+    private func photoBottomY(imageSize: CGSize, region: CGRect) -> CGFloat {
+        let fit = aspectFitRect(imageSize: imageSize, in: region.size)
+        return fit.height > 0 ? region.minY + fit.maxY : region.maxY
+    }
+
+    /// Carl's iPhone 17 Pro, portrait — the glass the defect was measured on.
+    private var chromeRegionPortrait: CGRect {
+        LoupeFrame.region(screen: CGSize(width: 402, height: 874), safeTop: 59, safeBottom: 34,
+                          edgeMargin: loupeEdgeMargin)
+    }
+
+    func test_chromeStack_ordersTransportAboveBand_theSwapThisFixes() throws {
+        // THE BUG GATE. On a 16:9 LANDSCAPE video the picture letterboxes high in the portrait aperture, so the
+        // photo-anchored band sat at 528.6…562.6 while the SCREEN-anchored transport sat at 711…776 — the band
+        // 148pt ABOVE the transport it is supposed to sit under. One anchor now puts them in the filmstrip's
+        // order: transport first, band beneath it, touching edges apart from the row gap.
+        let region = chromeRegionPortrait
+        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
+        let stack = LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                               hasTransport: true, hasBand: true)
+        let s = try XCTUnwrap(stack)
+
+        let transportTop = s.transportBottomY - LoupeChromeStack.transportHeight
+        let bandTop = s.bandBottomY - LoupeChromeStack.bandHeight
+        XCTAssertLessThan(transportTop, bandTop, "the transport is the TOP row of the stack")
+        XCTAssertLessThanOrEqual(s.transportBottomY, bandTop,
+                                 "the transport's bottom never crosses into the band above it")
+        XCTAssertEqual(bandTop - s.transportBottomY, LoupeChromeStack.rowGap, accuracy: 0.0001,
+                       "the two rows are separated by exactly the row gap")
+    }
+
+    func test_chromeStack_landscapePhoto_sitsBelowThePicture_notOverIt() throws {
+        // ROOM BELOW: a letterboxed 16:9 landscape leaves ~273pt under the picture for a 107pt stack, so the whole
+        // stack sits CLEAR of the photo — its top starts exactly at the picture's bottom edge.
+        let region = chromeRegionPortrait
+        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                          hasTransport: true, hasBand: true))
+        XCTAssertEqual(s.top, bottom, accuracy: 0.0001, "the stack starts at the picture's bottom edge")
+        XCTAssertEqual(s.pictureOverlap, 0, accuracy: 0.0001, "nothing rides over the picture when there is room")
+        XCTAssertLessThanOrEqual(s.bottom, region.maxY, "and it still clears the safe-inset floor")
+    }
+
+    func test_chromeStack_portraitVideo_clampsUpOverThePicture_ratherThanOffTheScreen() throws {
+        // NO ROOM: a portrait video nearly fills the region, leaving ~29pt under the picture for a ~107pt stack.
+        // FORK A — the stack is clamped to the region floor and therefore OVERLAYS the picture's bottom. That is
+        // the accepted, intended behaviour: the loupe is full-bleed, so the alternative would be shrinking the
+        // photo (moving the pinch anchor, the pan clamp and the marker projection with it).
+        let region = chromeRegionPortrait
+        let bottom = photoBottomY(imageSize: CGSize(width: 1080, height: 1920), region: region)
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                          hasTransport: true, hasBand: true))
+
+        XCTAssertGreaterThan(s.pictureOverlap, 0, "there is no room below the picture, so the stack rides up over it")
+        XCTAssertEqual(s.bottom, region.maxY, accuracy: 0.0001, "clamped flush to the region floor")
+        XCTAssertLessThan(s.top, bottom, "the stack's top is lifted ABOVE the picture's bottom edge")
+        // THE PROMISE: even clamped, nothing escapes the region — the old screen-pinned transport is what put
+        // chrome at a fixed 776 regardless of where the picture ended.
+        XCTAssertGreaterThanOrEqual(s.top, region.minY)
+        XCTAssertLessThanOrEqual(s.bottom, region.maxY)
+    }
+
+    func test_chromeStack_landscapeOrientation_staysInsideTheRegion_bothRowsOrdered() throws {
+        // LANDSCAPE GLASS (the repo rule: every affordance works in both orientations). Rotated, the region is
+        // only ~373pt tall and a 16:9 photo fills it top to bottom, so there is NO room below the picture at all —
+        // the clamp is the only thing keeping the chrome on screen. Order and containment must both still hold.
+        let region = LoupeFrame.region(screen: CGSize(width: 874, height: 402), safeTop: 0, safeBottom: 21,
+                                       edgeMargin: loupeEdgeMargin)
+        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                          hasTransport: true, hasBand: true))
+
+        XCTAssertEqual(s.bottom, region.maxY, accuracy: 0.0001, "clamped flush to the landscape safe floor")
+        XCTAssertGreaterThanOrEqual(s.top, region.minY, "and never pushed off the top of the region")
+        let bandTop = s.bandBottomY - LoupeChromeStack.bandHeight
+        XCTAssertLessThanOrEqual(s.transportBottomY, bandTop, "still transport-above-band when rotated")
+    }
+
+    func test_chromeStack_bandOnly_whenZoomedInTheTransportSlotIsNotReserved() throws {
+        // The two rows gate independently: the band shows only at fit, the transport at any zoom. With the band
+        // alone the stack is just the band, seated at the picture edge — no phantom transport height reserved.
+        let region = chromeRegionPortrait
+        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                          hasTransport: false, hasBand: true))
+        XCTAssertEqual(s.top, bottom, accuracy: 0.0001)
+        XCTAssertEqual(s.bandBottomY - s.top, LoupeChromeStack.bandHeight, accuracy: 0.0001,
+                       "the stack is exactly the band — the absent transport reserves nothing")
+    }
+
+    func test_chromeStack_transportOnly_seatsAtThePictureEdge() throws {
+        // Zoomed in (band hidden) the transport alone anchors to the picture, not to the screen bottom.
+        let region = chromeRegionPortrait
+        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                          hasTransport: true, hasBand: false))
+        XCTAssertEqual(s.top, bottom, accuracy: 0.0001)
+        XCTAssertEqual(s.transportBottomY - s.top, LoupeChromeStack.transportHeight, accuracy: 0.0001)
+        XCTAssertEqual(s.bottom, s.transportBottomY, accuracy: 0.0001)
+    }
+
+    func test_chromeStack_noRowsShowing_placesNothing() throws {
+        let region = chromeRegionPortrait
+        XCTAssertNil(LoupeChromeStack.placement(photoBottomY: region.maxY, region: region,
+                                                hasTransport: false, hasBand: false))
+    }
+
+    func test_chromeStack_degenerateImageSize_fallsBackToTheRegionFloor_neverOverTheHomeIndicator() throws {
+        // FAIL-SAFE: mid-render `displayedImageSize` can be zero, so the editor feeds `region.maxY`. The stack
+        // must then clamp to the floor — inside the safe inset — rather than run past the glass edge.
+        let region = chromeRegionPortrait
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: region.maxY, region: region,
+                                                          hasTransport: true, hasBand: true))
+        XCTAssertEqual(s.bottom, region.maxY, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(s.bottom, region.maxY)
     }
 
     // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)

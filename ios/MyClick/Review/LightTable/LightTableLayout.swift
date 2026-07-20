@@ -500,6 +500,93 @@ enum LoupeFrame {
     }
 }
 
+/// THE LOUPE'S BOTTOM CHROME STACK — the ONE photo-relative anchor both bottom bands read.
+///
+/// THE BUG THIS PINS. The loupe grew its two bottom bands at different times and they ended up anchored to
+/// DIFFERENT things. `ef2f9d7d` (AF4) seated the Lens/Provenance band's bottom edge on the photo's aspect-fit
+/// bottom so it would stop floating far below a letterboxed picture — but the play/scrub transport stayed pinned
+/// to the SCREEN bottom by `max(safeBottom, 12) + 64`. That `+ 64` had been the BAND's clearance back when the
+/// band was screen-pinned too; once AF4 moved the band onto the picture edge the number meant nothing. Measured
+/// consequence on a 402x874 glass (safe 59 / 34) with a 16:9 landscape video: the band landed at 528.6…562.6 and
+/// the transport at 711…776 — the band 148pt ABOVE the transport, i.e. the two bands rendered in the WRONG ORDER.
+/// The band also overlapped the picture by its full height in every case, because its bottom was seated ON the
+/// picture's bottom edge rather than starting there.
+///
+/// THE MODEL. Both bands are ONE stack with ONE anchor: the picture's bottom edge. The order matches the
+/// filmstrip's composite `LightTableControlBand` — transport on top, Lens/Provenance beneath it — so the two
+/// review surfaces read identically. The stack prefers to sit BELOW the picture, and is CLAMPED so its bottom
+/// never passes `region.maxY`, the same safe-inset floor the film region itself already respects.
+///
+/// WHERE THERE IS NO ROOM, THE STACK OVERLAYS THE PICTURE, AND THAT IS INTENDED. A portrait video fills the
+/// region almost top to bottom, leaving ~29pt below the picture for a ~107pt stack; the clamp then lifts the
+/// stack up over the picture's bottom. The alternative — reserving chrome height inside the aperture — would
+/// mean shrinking the loupe photo, and the loupe renders FULL-BLEED by design (`frameRebate` and `frameGutter`
+/// are both 0: "the aperture IS the whole region and the photo fills the screen width edge to edge"). Shrinking
+/// it would move the pinch anchor, the pan clamp and the marker projection, all of which read the same aperture.
+/// So we move the CHROME, never the PICTURE.
+///
+/// Pure so the ORDER and the CLAMP are regression-checkable without a device — the geometry needs no view.
+enum LoupeChromeStack {
+    /// The play/scrub transport row's height: `EmbeddedVideoPlaybackControls` is a 36pt slider + 4pt spacing +
+    /// a ~13pt caption row inside 6pt vertical padding. This is the height the CLAMP RESERVES, not a height
+    /// imposed on the row — the row keeps its own intrinsic size and is seated by its BOTTOM edge, so a taller
+    /// row (the Live scrub grows an extra "Use shutter still" button) simply extends further UP over the picture
+    /// and can never push past the clamped bottom.
+    static let transportHeight: CGFloat = 65
+    /// The Lens/Provenance band's height. The loupe mounts the control band with `.none` playback (it drives its
+    /// own transport, so the band never duplicates one), which is exactly the base row.
+    static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
+    /// The breathing gap between the transport row and the band below it. The two are separate floating rows in
+    /// the loupe (unlike the filmstrip, where one composite band joins them with a hairline seam).
+    static let rowGap: CGFloat = 8
+
+    /// Where each bottom-chrome row's BOTTOM edge sits, in true-glass screen space.
+    struct Placement: Equatable {
+        /// Bottom edge of the play/scrub transport row. Only meaningful when `placement` was asked for one.
+        let transportBottomY: CGFloat
+        /// Bottom edge of the Lens/Provenance band. Only meaningful when `placement` was asked for one.
+        let bandBottomY: CGFloat
+        /// The whole stack's outer edges.
+        let top: CGFloat
+        let bottom: CGFloat
+        /// How far the stack rides UP over the picture because the clamp ran out of room below it. Zero whenever
+        /// the stack sits clear of the picture; positive on a tall (portrait-video) frame, which is accepted.
+        let pictureOverlap: CGFloat
+    }
+
+    /// Place the bottom chrome stack against the picture's bottom edge, clamped inside the film region.
+    ///
+    /// - Parameters:
+    ///   - photoBottomY: the picture's aspect-fit BOTTOM edge in true-glass screen space.
+    ///   - region: the loupe's film-frame region (`LoupeFrame.region`) — its `maxY` is the clamp floor and its
+    ///     `minY` the ceiling, so the stack always stays inside the safe insets.
+    ///   - hasTransport: is a play/scrub row mounted right now (video ready, or a settled Live photo)?
+    ///   - hasBand: is the Lens/Provenance band mounted right now (it shows only at fit)?
+    /// - Returns: the placement, or `nil` when neither row is showing and there is nothing to place.
+    static func placement(photoBottomY: CGFloat,
+                          region: CGRect,
+                          hasTransport: Bool,
+                          hasBand: Bool,
+                          transportHeight: CGFloat = LoupeChromeStack.transportHeight,
+                          bandHeight: CGFloat = LoupeChromeStack.bandHeight,
+                          rowGap: CGFloat = LoupeChromeStack.rowGap) -> Placement? {
+        guard hasTransport || hasBand else { return nil }
+        let stackHeight = (hasTransport ? transportHeight : 0)
+            + (hasTransport && hasBand ? rowGap : 0)
+            + (hasBand ? bandHeight : 0)
+        // Prefer to start at the picture's bottom edge (chrome BELOW the picture), then clamp the stack's bottom
+        // to the region floor, then keep its top inside the region ceiling. `max` last so a stack taller than the
+        // whole region degrades to "pinned at the top" rather than escaping upward off the glass.
+        let top = max(region.minY, min(photoBottomY, region.maxY - stackHeight))
+        let bottom = top + stackHeight
+        return Placement(transportBottomY: top + (hasTransport ? transportHeight : 0),
+                         bandBottomY: bottom,
+                         top: top,
+                         bottom: bottom,
+                         pictureOverlap: max(0, photoBottomY - top))
+    }
+}
+
 // MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
 
 /// The loupe's FORWARD + INVERSE projection between IMAGE pixels and the on-screen APERTURE point, threaded
