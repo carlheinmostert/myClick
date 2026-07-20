@@ -1987,7 +1987,8 @@
             {
               "id": "OCD-T14",
               "text": "On a fresh install, before granting camera permission, look at the sign-in page. The wording is readable on a mid-grey background - not near-invisible dark-on-black. [OCD9]",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "OCD41 - revoking camera permission crashes the .dev Debug build (assertionFailure trap fires on a normal user denial), so the no-frame cold-start state cannot be reached on a dev build"
             },
             {
               "id": "OCD-T15",
@@ -2292,7 +2293,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e0b24e0d",
+      "tip": "aa1be3e7",
       "deviceBuild": null
     }
   ],
