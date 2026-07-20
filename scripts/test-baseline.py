@@ -45,6 +45,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 
 # `Test Case '-[MyClickTests.SomeTests test_name]' failed (0.801 seconds).`
@@ -112,11 +113,35 @@ def parse(log_path):
 
 
 def load_baseline(root):
+    """Read the baseline, falling back to origin/main when the worktree lacks it.
+
+    The tool is meant to be run from ANY worktree — that is the whole point of
+    consuming it the way `waveboard.py` is consumed. But the baseline JSON lives on
+    `main`, and a code worktree cut from an integration branch does not carry it. The
+    first agent to use this hit exactly that and reported the error as "no baseline",
+    which reads as "nobody has recorded one" rather than "you are in the wrong
+    directory" — so it looked like the tool's own data was missing.
+    """
     path = os.path.join(root, BASELINE_PATH)
-    if not os.path.isfile(path):
-        sys.exit(f"no baseline at {BASELINE_PATH} — run `record` first")
-    with open(path) as fh:
-        return json.load(fh)
+    if os.path.isfile(path):
+        with open(path) as fh:
+            return json.load(fh)
+
+    # Not in this worktree — read it out of origin/main, which is where it lives.
+    try:
+        blob = subprocess.run(
+            ["git", "show", f"origin/main:{BASELINE_PATH}"],
+            cwd=root, capture_output=True, text=True, check=True,
+        ).stdout
+        return json.loads(blob)
+    except (subprocess.CalledProcessError, json.JSONDecodeError, FileNotFoundError):
+        sys.exit(
+            f"no baseline: {BASELINE_PATH} is absent from this worktree AND from "
+            f"origin/main.\n"
+            f"  If you are in a code worktree this is expected — the file lives on main.\n"
+            f"  Try: git fetch origin main, then re-run.\n"
+            f"  If it genuinely has never been recorded, run `record` from a main checkout."
+        )
 
 
 def cmd_record(args):
