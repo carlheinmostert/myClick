@@ -317,6 +317,13 @@ struct RosterListView: View {
             // This row clears its card panel (`.listRowBackground(Color.clear)`) so it sits directly on the
             // translucent frosted backdrop — `.onFrostedBackdrop(.body)` is the app's standard legibility
             // treatment there (K5); plain `.secondary` reads too light on that backdrop (see Theme.swift).
+            //
+            // DELIBERATELY UNPLATED, and it stays that way by OVERRIDE, not by omission: the Section below
+            // does call `.cardSurface()`, but a `.listRowBackground` set on the row WINS over the one the
+            // Section propagates down. The `cardSurface()` call is therefore load-bearing-looking and inert
+            // — it is the `Color.clear` here that decides. Anything that moves plating off
+            // `.listRowBackground` re-plates this note silently, with a diff that looks clean; if you change
+            // the plating model, come back and check this note is still floating.
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(ResponsibilityNote.footerLine)

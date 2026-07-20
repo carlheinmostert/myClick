@@ -908,6 +908,12 @@ struct ClickDetailPhotographySection: View {
 /// three peer decisions, and they aren't: the Click's streaming posture is the loud one, and receive /
 /// notify are personal preferences ON it. Folding them in says that with layout instead of copy.
 ///
+/// The fold into one `Section` is only HALF of what makes it one card — the other half is the plating model
+/// in `Theme.swift`. `cardSurface()` plates a section's rows edge-to-edge so they join into a single slab;
+/// while it instead rounded and inset each row into its own pill, this "one card" rendered as five stacked
+/// pills and the copy above was simply untrue on screen (Carl, on device: "one thing with sub sections").
+/// If a row here ever needs to sit apart, that is a plating question, not a reason to split the Section.
+///
 /// Two things the fold has to get right:
 ///
 ///   * **The notify disable is row-scoped, never card-scoped.** "Notify me" is meaningless while Receive is
@@ -1096,19 +1102,29 @@ private struct ClickDetailStreamingSection: View {
                 Task { await prefsModel.setStreamNotificationsEnabled(newValue) }
             }
         )
-        LabeledContent {
-            Toggle("Notify me", isOn: notificationsBinding)
-                .labelsHidden()
-                .disabled(prefsModel.changingNotifications || pushDisabled)
-        } label: {
-            Text("Notify me")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
-            Text(helper)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        // ONE List row: the toggle and the sentence explaining why it is dead. Tucked UNDER "Notify me" with
+        // NO hairline above it (Carl) — it explains that row specifically and has to read as belonging to
+        // it, not as a peer sub-row of the Streaming card. A separate row cannot express that: a Section
+        // renders as one card with its rows separated by hairlines, and SwiftUI draws a separator as the
+        // BOTTOM edge of the row above, so the caption cannot suppress the line over its own head (see
+        // `Theme.swift` / `PlatingRig`). Same shape as `FeelSlider`, which carries its caption in-row.
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                Toggle("Notify me", isOn: notificationsBinding)
+                    .labelsHidden()
+                    .disabled(prefsModel.changingNotifications || pushDisabled)
+            } label: {
+                Text("Notify me")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
+                Text(helper)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 

@@ -91,6 +91,11 @@ struct OptInChildView: View {
     @ViewBuilder private var form: some View {
         List {
             // WHO — pick the person. Defaults to the first, so there's never a blank selection.
+            //
+            // NOTE for anything that reasons about plating by counting rows: `.pickerStyle(.inline)` expands
+            // each option into its OWN List row, so this section is a DYNAMIC N-row list (one row per
+            // enrolled child) even though it greps as a single `Picker`. It is one card with a row per
+            // child, not one card per child.
             Section {
                 Picker("Who", selection: Binding(
                     get: { model.selectedChildID ?? model.children.first?.id },

@@ -776,6 +776,13 @@ struct MyClickApp: App {
                 // instrument for the in-flight cap + reduced-resolution segmentation fix. Footprint numbers
                 // are only TRUTH on device. Gated by `-CaptureBurstProbe` and skipped under XCTest.
                 CaptureBurstProbeHarness()
+            } else if PlatingRig.isActive {
+                // The CARD-PLATING probe rig: mounts candidate `Section` plating treatments side by side in one
+                // real `translucentCardList()`, so "does a Section read as one card or as N cards" — and whether
+                // the system's inset-grouped container corner-clips a `.listRowBackground` — can be settled by
+                // looking at it. Carries a swipe lane too, so swipe survival shows in the same shot. Gated by
+                // `-PlatingRig`.
+                PlatingRig()
             } else if StreamGlyphRig.isActive {
                 // The animated Stream nav-glyph rig (#F11b): mounts the (file-private) `StreamMatrixGlyph` and a
                 // full `.stream` `PeanutHandle` on a dark camera-like ground so the animated matrix-waterfall nav
