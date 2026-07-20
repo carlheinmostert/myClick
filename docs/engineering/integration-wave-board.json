@@ -1993,7 +1993,8 @@
             {
               "id": "OCD-T15",
               "text": "About a third of a second after the camera starts, the grey dissolves away to reveal the camera picture. It fades, it does not snap. [OCD9]",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "OCD41 - revoking camera permission crashes the .dev Debug build (assertionFailure trap fires on a normal user denial), so the no-frame cold-start state cannot be reached on a dev build"
             },
             {
               "id": "OCD-T16",
@@ -2293,7 +2294,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "aa1be3e7",
+      "tip": "3763bde3",
       "deviceBuild": null
     }
   ],
