@@ -401,8 +401,11 @@ final class CameraSession: NSObject {
     /// interruption after the session was running — the camera was seized, mediaserverd crashed, etc. SURFACE it
     /// loudly, do NOT try to self-heal (the item-55 revert removed the self-heal that wedged the camera; this
     /// observer deliberately does no format re-pin, no session restart). Log the error, then notify the delegate
-    /// via the existing `.noInput` fail path — the viewfinder already renders a loud "camera isn't available"
-    /// state for `.noInput` (ViewfinderModel), so the user sees an honest error instead of a frozen last frame.
+    /// via the existing `.noInput` fail path. The viewfinder renders a loud "camera isn't available" message
+    /// for `.noInput` (`ViewfinderModel.cameraState` -> `LivePreviewLayer`) AND drops the last published frame,
+    /// so a seized camera leaves an honest message rather than a frozen last frame — exactly the failure this
+    /// observer exists to catch. (Until the inline-message change this sentence described an intent the code
+    /// did not have: `.noInput` raised a dismissable "Capture failed" alert with the stale frame still under it.)
     /// AVFoundation posts this on an internal queue; the delegate contract is "background queue", so no hop is
     /// needed here (the delegate already hops to main for its @Published writes).
     @objc private func sessionRuntimeError(_ note: Notification) {

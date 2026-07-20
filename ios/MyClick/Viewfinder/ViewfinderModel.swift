@@ -46,12 +46,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// source without threading a `CGImage` through every init.
     let liveFrameStore = LiveFrameStore()
     @Published var lastError: String?
-    /// True when the camera failed to start specifically because access is denied/restricted (#299). The
-    /// view shows a distinct "camera access needed" alert with an Open-Settings button — a path the user
-    /// can actually act on — instead of the generic `lastError` "Capture failed" message, which is for
-    /// failures the user can't fix from Settings. Set on the camera background queue; @Published, so it is
-    /// flipped on main in the delegate callback.
-    @Published var cameraAccessDenied: Bool = false
+    /// WHERE THE CAMERA IS IN ITS LIFECYCLE, so the viewfinder can draw an INLINE message ("camera access
+    /// is off" / "the camera isn't available") in place of the fail-closed spinner, instead of a modal
+    /// alert (#299 follow-up). This REPLACES the old `cameraAccessDenied` Bool, which was a permanent
+    /// trap: nothing ever cleared it except the alert's own two buttons, so a dismissed alert left the
+    /// user on a silent black screen with a spinner, no explanation, and no route to Settings — a
+    /// transient affordance over a permanent broken state.
+    ///
+    /// Mirrors `EnrolmentModel.cameraState` — the SAME `CameraAccessState` and the same three transitions,
+    /// so both camera surfaces speak one vocabulary: `start()` resets to `.starting`, the first delivered
+    /// frame flips to `.running`, and the input-failure delegate sets `.denied` / `.noInput`. The reset in
+    /// `start()` is the load-bearing half: it is precisely what makes this state RECOVERABLE where the
+    /// Bool was not.
+    ///
+    /// `private(set)` so only those transitions can move it. Always written on main — see
+    /// `publishCameraState(_:)`, which also swallows same-value writes so the per-frame `.running`
+    /// re-assert cannot invalidate this model's observers at camera rate (the AF99c fix).
+    @Published private(set) var cameraState: CameraAccessState = .starting
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
@@ -761,6 +772,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // the authoritative half of the suspension: `onAppear` and scene-activation both call `start()`
         // without knowing about the gate, and one of them WILL fire after the gate raises.
         guard !isSuspendedByAuthGate else { return }
+        // RE-ARM THE CAMERA-STATE MESSAGE on every open. This is the half the old `cameraAccessDenied`
+        // Bool never had: nothing but the alert's buttons ever cleared it, so a denial recorded once
+        // outlived the grant that fixed it and would have pinned a "camera access is off" message over a
+        // perfectly good live camera forever. Resetting here means the inline message is only ever as old
+        // as the current camera open — the delegate re-sets `.denied` / `.noInput` within the same open if
+        // the cause is still there, and the first frame flips it to `.running` if it is not.
+        publishCameraState(.starting)
         // Re-source the recognition threshold on each camera open. In production this is the calibrated
         // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
         // the live Settings > Developer slider override, so changing the slider and re-opening the camera
@@ -775,6 +793,35 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // `setPauseDetectionDuringBurst` so an A/B flip applies without re-opening the camera.
         liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
         camera.configure(); camera.start()
+    }
+
+    /// The ONE writer of `cameraState`. Two jobs, both load-bearing:
+    ///
+    /// 1. MAIN-THREAD SAFETY. This model is deliberately not `@MainActor` (frames arrive on the camera
+    ///    queue), but `cameraState` is `@Published`, so every write must land on main. Callers reach here
+    ///    from the view lifecycle (main) AND from the camera delegate (background), so the hop is decided
+    ///    here rather than remembered at four call sites. The `isMainThread` fast path keeps the common
+    ///    case synchronous — which is also what lets a test assert `start()`'s reset without awaiting.
+    ///
+    /// 2. SAME-VALUE SUPPRESSION. `@Published` fires on assignment, not on change, and the `.running`
+    ///    assert below runs on EVERY delivered frame. An unguarded write there would invalidate every
+    ///    observer of this model 18 times a second — reintroducing by the back door exactly the
+    ///    whole-shell repaint storm AF99c was measured and fixed for. The state genuinely changes about
+    ///    once per camera open, and that is how often observers hear about it.
+    private func publishCameraState(_ new: CameraAccessState) {
+        onMain { if self.cameraState != new { self.cameraState = new } }
+    }
+
+    /// Run main-actor work, SYNCHRONOUSLY when the caller is already on the main thread. The synchronous
+    /// path is not just an optimisation: it is what lets `start()`'s reset and the input-failure delegate
+    /// be asserted in a test without pumping a runloop, and it keeps `publishCameraState` cheap enough to
+    /// sit on the per-frame path.
+    private func onMain(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { work() }
+        } else {
+            DispatchQueue.main.async { @MainActor in work() }
+        }
     }
 
     /// X38 — cheap MainActor-safe gate: stop feeding the `livePreview` store without tearing down
@@ -2333,6 +2380,13 @@ extension ViewfinderModel: CameraSessionDelegate {
     @MainActor
     private func publishPreviewFrame(_ image: CGImage?, camState: String) {
         guard isPreviewPublishingEnabled else { return }
+        // A FRAME ARRIVED, so the camera is running — clear any stale `.starting` / `.denied` / `.noInput`
+        // message state (precedent: `EnrolmentModel.offer(frame:cameraIsFront:)`). Deliberately keyed on
+        // frame ARRIVAL, not on `image != nil`: a nil image is the fail-closed "the processor produced
+        // nothing safe to show" case, and the camera is still very much running — frame-first rendering
+        // then correctly shows the spinner, not a false "no camera" message. `publishCameraState` swallows
+        // the same-value write, so this costs one comparison per frame and publishes once per open.
+        publishCameraState(.running)
         // AF99c: both of these land on `livePreview`, NOT on this model — they fire at camera rate
         // (18 fps cap) and used to invalidate every observer of `ViewfinderModel`, including the whole
         // ring shell. Only the views that draw them observe the store now. Same gate, same cadence,
@@ -2342,20 +2396,41 @@ extension ViewfinderModel: CameraSessionDelegate {
     }
 
     func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {
-        // The session came up with no usable video input. Without surfacing this, the viewfinder would
-        // sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen black
-        // screen. Project rule: no silent fallbacks. We split the two causes (#299) so a denied user
-        // gets a path to fix it, not a dead-end "Capture failed" alert:
-        //   - permissionDenied -> a distinct alert with an Open-Settings button (the user CAN fix this);
-        //   - noInput          -> the generic lastError alert (no camera / busy hardware — no fix here).
-        // Delivered on the camera background queue; hop to main where @Published lives.
-        DispatchQueue.main.async {
+        // The session has no usable video input. Without surfacing this the viewfinder would sit on its
+        // "waiting for a safe frame" spinner forever with no explanation — a frozen black screen. Project
+        // rule: no silent fallbacks. Both causes now route to an INLINE message drawn where the spinner
+        // would be (`LivePreviewLayer`), not to a modal alert:
+        //   - permissionDenied -> `.denied`, which draws the message PLUS an Open-Settings button (the
+        //     user can act on this one);
+        //   - noInput          -> `.noInput`, which draws a message with no button, because there is
+        //     nothing in Settings to fix — the camera is absent, or another app is holding it.
+        //
+        // `.noInput` no longer writes `lastError`. That channel is the "Capture failed" alert, which
+        // still carries the genuinely transient, genuinely alert-worthy failures (a photo that didn't
+        // save, a recording that wouldn't start, a video that couldn't be written). A missing camera is a
+        // persistent state of the surface, not an event — an alert for it is dismissable, and once
+        // dismissed it left nothing behind.
+        //
+        // Delivered on the camera background queue; `onMain` owns the hop, and takes both writes in ONE
+        // hop so the state and the frame can never be observed disagreeing (a body pass that saw `.denied`
+        // while the old frame was still published would draw the stale frame under frame-first, and no
+        // further frame would arrive to correct it).
+        onMain {
             switch reason {
-            case .permissionDenied:
-                self.cameraAccessDenied = true
-            case .noInput:
-                self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+            case .permissionDenied: self.publishCameraState(.denied)
+            case .noInput:          self.publishCameraState(.noInput)
             }
+            // DROP THE STALE FRAME. Rendering is frame-first (a delivered frame always beats the state),
+            // which is what stops a stale state blacking out a working camera — but it cuts both ways:
+            // `stop()` does not clear `displayImage`, so without this a mid-session loss (access revoked in
+            // Settings, the camera seized by another app, an `AVCaptureSessionRuntimeError`) would leave
+            // the last good frame frozen on screen with the message unreachable behind it. This delegate is
+            // the one authoritative "there is no input" signal, so it is the one place where dropping the
+            // frame is provably correct rather than a guess — and it is already what
+            // `CameraSession.sessionRuntimeError` documents as the behaviour here ("an honest error instead
+            // of a frozen last frame"). Self-healing either way: if a frame does arrive after all, it
+            // republishes and wins.
+            self.livePreview.clearDisplayFrame()
         }
     }
 
