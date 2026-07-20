@@ -2414,6 +2414,11 @@
               "text": "REGRESSION GUARD. Rear camera, portrait, Live Photo of the same scene. PASS = unchanged from before; nothing flipped. Guards against over-correcting the front-camera fix onto the rear lane. [OCD39]",
               "status": "Pass",
               "notes": "build 2003"
+            },
+            {
+              "id": "OCD-T55",
+              "text": "Front camera, PORTRAIT, Live Photo with a face the app has never enrolled in frame (a face on a screen or in print works). PASS = the blur sits ON the face, not rotated off into a corner. This is the 90-degree half of the fix and it fails on both cameras in portrait. [OCD39]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2514,7 +2519,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2e45dfbd",
+      "tip": "bdf05564",
       "deviceBuild": null
     }
   ],
