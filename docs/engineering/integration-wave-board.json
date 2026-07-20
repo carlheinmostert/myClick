@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "d71bfa65",
+      "tip": "768aab0f",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1913,7 +1913,7 @@
           "featureBranch": "fix/video-face-marker-tracking",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "On device test",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff",
           "tests": [
             {
@@ -2171,7 +2171,7 @@
             "count": 36,
             "building": 0
           },
-          "notes": "Four branches merged to integ 947ba909. VERIFIED: compile clean incl. test targets (167s); suite 2969 tests / 1 skipped / 2 failures, both the known baseline pair BY NAME, NO new failures; both new test files ran (ClickMembersModelTests 36 cases, StreamGridJumpPublishTimingTests 3). MIGRATION NUMBERING CLOSED 2026-07-19 - Carl: LEAVE IT. The 0083 collision was already cleared the day before by f0e48b7f renaming join-window to 0086 on feat/phone-a-to-b-testing; my question was posed on a stale premise. Renaming needs NO db action here (applies go via MCP apply_migration which mints its own timestamp; filenames and schema_migrations already diverge by design per ADR-0043). NO RENUMBER WORK. Residual to note: the wave's replay folder lacks the join-window migration entirely (it lives only on the unmerged phone-a-to-b branch) while it IS live on staging. STILL UNAPPLIED to staging: 0083_self_capture_control and 0084_cancel_capture_request - both needed before a device test of Cancel/Photography. NEVER run supabase db push against staging (mixed version space; --include-all re-runs applied DDL). NEVER re-apply the join-window migration (re-stamps admitted_at, cuts members off from Stream history, irreversible). Docs debt: #882 (11 fictional ADR-0025 citations, 2 in the PG catalog), #883 (9 stale comments), #884 (pre-existing duplicate 0065 in the replay folder).",
+          "notes": "WAVE INTEGRATED + ON DEVICE. All seven built branches merged to integ/light-table-wave-july @ 768aab0f, pushed. Two conflicts, both COMMENT collisions where two agents fixed the same stale claim: Theme.swift (kept the corrected HISTORY framing, dropped the branch paragraph that restated the disproven per-frame claim) and CollectionListItem.swift (two agents reached the same correction independently; kept the fuller wording). Verified on the merged wave: compile clean incl. test targets (312s), 3078 tests / 1 skipped / 2 failures, both the known baseline pair BY NAME, zero new. DEVICE: build 1989 installed to iPhone CHM as the .dev variant (camera.myclick.ios.dev, 'myClick dev') - separate app, separate keys, so a login-gate lockout cannot touch the real app. 50 acceptance rows pending. NOTE: the ASC API key FAILED authentication (bearer token rejected/expired) - did not block this build (local .dev profiles valid to 2027) but WILL block the next TestFlight upload.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_video-face-marker-tracking.md"
         },
@@ -2265,7 +2265,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9a113605",
+      "tip": "2b729428",
       "deviceBuild": null
     }
   ],
