@@ -61,7 +61,14 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// develop-time re-check lands; nil means "no stamp — always eligible for re-render".
     var rosterVersionStamp: String? = nil
 
-    /// Boxes to blur on a given frame, derived from the final (backtrack-corrected) track verdicts.
+    /// Boxes to blur on a given frame, derived from the final (backtrack-corrected) track verdicts, in the
+    /// movie's NATIVE (undisplayed) pixel space — the raw `naturalSize` frame, before `preferredTransform`.
+    ///
+    /// FOR PASS 2 ONLY. Pass 2 obscures the frames exactly as the decoder hands them over — native, unrotated —
+    /// and hands the rotation to the writer (`writerInput.transform`), so native boxes on native frames is the
+    /// correct pairing there and must stay. Anything obscuring an ALREADY-UPRIGHT image (the Live Photo poster)
+    /// needs `blurBoxes(onFrame:nativeSize:transform:)` instead — passing these boxes to a rotated image is a
+    /// 90-degree mismatch on every portrait clip.
     func blurBoxes(onFrame frameIndex: Int) -> [CGRect] {
         tracks.compactMap { track in
             guard track.shouldObscure(onFrame: frameIndex),
@@ -115,6 +122,21 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 // so a video marker shows the score after the name in a developer build.
                 similarity: identified ? obs.similarity : nil)
         }
+    }
+
+    /// Boxes to blur on a given frame in the movie's UPRIGHT DISPLAY space — `nativeSize` put through
+    /// `transform` and normalized back to a (0,0) origin, the same space `faces(onFrame:nativeSize:transform:)`
+    /// and `displaySize(nativeSize:transform:)` speak.
+    ///
+    /// The overload the Live Photo poster needs. The poster is an already-rotated, already-upright image, so the
+    /// native-space `blurBoxes(onFrame:)` above is 90 degrees wrong against it on any portrait clip. Defined in
+    /// terms of `faces(...)` rather than repeating the mapping, so this type holds exactly ONE implementation of
+    /// the native -> display transform and the two can never drift apart. Callers still scale from this extent
+    /// into their own image's pixels — display space is the movie's, not the poster's.
+    func blurBoxes(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [CGRect] {
+        faces(onFrame: frameIndex, nativeSize: nativeSize, transform: transform)
+            .filter(\.isHidden)
+            .map(\.rect)
     }
 
     /// Upright pixel extent matching `faces(onFrame:nativeSize:transform:)`. Marker

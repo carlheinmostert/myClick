@@ -198,10 +198,15 @@ final class CameraSession: NSObject {
         return lastSwapReason.isEmpty ? base : "\(base) | \(lastSwapReason)"
     }
 
-    /// Read-only accessor for the `-CameraFlipProbe` device harness (issue #153 item 55 revert): the camera
-    /// position ACTUALLY producing pixels right now (the attached input device's position), falling back to the
-    /// cached `position` when no input is attached. Observability only — the probe reads it to confirm a flip
-    /// to front actually attached the front camera, numbers-only (no pixels).
+    /// The camera position ACTUALLY producing pixels right now (the attached input device's position), falling
+    /// back to the cached `position` when no input is attached. Originally added read-only for the
+    /// `-CameraFlipProbe` device harness (issue #153 item 55 revert), which reads it to confirm a flip to front
+    /// really attached the front camera — numbers only, no pixels.
+    ///
+    /// NO LONGER OBSERVABILITY-ONLY. `ViewfinderModel.captureLivePhoto` reads it to decide whether the Live
+    /// shutter still needs un-mirroring before it is sealed. READ IT AT THE MOMENT THE FRAME IS TAKEN and freeze
+    /// the answer: it tracks the LIVE input, so a flip mid-recording changes what it returns, and a later read
+    /// would describe the wrong lens (the cached-position-drift class commit 71242f28 fixed).
     var resolvedPosition: AVCaptureDevice.Position { videoInput?.device.position ?? position }
 
     /// Whether the underlying capture session is currently running. Read by the `-CameraFlipProbe` device harness
@@ -471,11 +476,16 @@ final class CameraSession: NSObject {
 
     /// Belt-and-suspenders for the camera-flip/mirror bug (issue #4): pin AVFoundation's own mirroring
     /// OFF on the video-data-output connection so it never adds a mirror on top of the deterministic
-    /// `.oriented(...)` transform we already apply in `cgImage(from:)`. Without this, AVFoundation can
-    /// auto-mirror the front camera at the connection level (in addition to our `...Mirrored` orientation),
-    /// and after a flip the auto-mirror state can lag the cached position. Capability-gated
-    /// (`isVideoMirroringSupported`) — older paths simply skip it, never a crash. Must be called inside a
-    /// session configuration block.
+    /// `.oriented(...)` transform we already apply in `cgImage(from:)`.
+    ///
+    /// SCOPE + EVIDENCE. This covers `videoOutput` ALONE — the sample-buffer stream feeding the preview and the
+    /// recorder. `photoOutput`'s connection is deliberately left alone. The documented cause behind issue #4 was
+    /// CACHED-POSITION DRIFT after a flip (`automaticallyAdjustsVideoMirroring` re-resolving against a stale
+    /// position), not AVFoundation spontaneously mirroring a connection we never asked it to; there is no
+    /// `AVCaptureVideoPreviewLayer` in this app, which is where the auto-mirror default usually bites. Keeping
+    /// the pin is still right — it makes the mirror state deterministic across flips — but do not read it as a
+    /// pipeline-wide "nothing is ever mirrored" guarantee. Capability-gated (`isVideoMirroringSupported`) —
+    /// older paths simply skip it, never a crash. Must be called inside a session configuration block.
     private func pinConnectionMirroringOff() {
         guard let connection = videoOutput.connection(with: .video),
               connection.isVideoMirroringSupported else { return }
@@ -1016,7 +1026,11 @@ final class CameraSession: NSObject {
     /// display transform, so a portrait recording is not stored sideways. The sample buffers arrive in the camera's
     /// native landscape orientation; instead of re-rendering each frame we set the writer input's `transform` to the
     /// rotation that makes the movie upright on playback. Portrait -> `.right` -> 90deg CW; the two landscapes map to
-    /// `.up`/`.down` (0deg / 180deg). Capture is never mirrored (#287), so no mirrored cases arise here.
+    /// `.up`/`.down` (0deg / 180deg). Its only caller feeds it `captureUprightOrientation()`, which resolves
+    /// through `captureOrientation(for:position:)` and therefore never yields a `...Mirrored` value — so no
+    /// mirrored case arises AT THIS CALL SITE. That is a property of the caller, not a pipeline-wide guarantee
+    /// (the Live Photo shutter still, for one, reaches the pocket carrying the preview's mirror in its pixels);
+    /// the `default` below stays as the fail-safe for any future caller that hands one in.
     static func recordingTransform(for orientation: CGImagePropertyOrientation) -> CGAffineTransform {
         switch orientation {
         case .up:    return .identity
@@ -1120,8 +1134,11 @@ final class CameraSession: NSObject {
     /// MIRRORED value on purpose — a selfie preview must read like a mirror or the framing feels wrong. The
     /// CAPTURED/STORED/EMBEDDED image must NOT be mirrored, though (a mirrored crop trains the matcher on a
     /// flipped face and silently halves recall), so use `captureOrientation(for:position:)` everywhere the
-    /// pixels are kept. Connection-level mirroring is pinned OFF (`pinConnectionMirroringOff`), so the enum
-    /// here is the ONLY mirror in the pipeline.
+    /// pixels are kept. Connection-level mirroring is pinned OFF on `videoOutput` ONLY
+    /// (`pinConnectionMirroringOff`), so for the sample-buffer stream — the live preview and the recorder — the
+    /// enum here is the only mirror. It is NOT a whole-pipeline guarantee: `photoOutput`'s connection is never
+    /// touched, and anything that carries a preview frame onward inherits this mirror in its PIXELS (the Live
+    /// Photo shutter still is exactly that case — see `ViewfinderModel.straightenedLivePhotoShutterStill`).
     static func orientation(for interfaceOrientation: UIInterfaceOrientation,
                             position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
         let front = (position == .front)
@@ -1165,8 +1182,13 @@ final class CameraSession: NSObject {
 
     /// The TRUE (un-mirrored) orientation for what we CAPTURE/STORE/EMBED/SAVE (issue #287). For the FRONT
     /// camera it strips the mirror so the stored frame matches reality; front and rear thus resolve to the
-    /// SAME upright value. Pure, so it is unit-testable next to the preview contract. Connection mirroring is
-    /// pinned off, so stripping the mirror here yields a genuinely un-mirrored stored image, never a double-flip.
+    /// SAME upright value. Pure, so it is unit-testable next to the preview contract.
+    ///
+    /// SCOPE — this is the orientation ENUM handed to `.oriented(...)`, and it governs only the frames oriented
+    /// THROUGH it. It does not make every stored image un-mirrored: a frame that was already materialised in the
+    /// PREVIEW orientation carries that mirror in its pixels and must be straightened with a pixel flip
+    /// (`CGImage.horizontallyFlipped()`), not by re-picking an enum. `videoOutput`'s connection mirroring is
+    /// pinned off (`pinConnectionMirroringOff`), so for frames that DO come through here there is no double-flip.
     ///
     /// CAPTURE vs PREVIEW — DECOUPLED. The capture lane does NOT derive from the preview value, and stays
     /// decoupled now that the preview is landscape-ADAPTIVE. It once derived from the preview

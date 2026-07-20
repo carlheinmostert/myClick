@@ -458,15 +458,33 @@ final class VideoRenderWorker: @unchecked Sendable {
             finishWall: _diagFinishWall, totalWall: CFAbsoluteTimeGetCurrent() - _diagT0)
 
         // Live Photo default key: full-res obscured shutter still when sealed; else movie-res upright poster.
+        //
+        // TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL (the same rule `LightTableInspectEditor.displayFaces`
+        // states for the marker projection, and the poster path now shares its mapping). The timeline's boxes are
+        // in the movie's NATIVE space; the shutter still is an ALREADY-UPRIGHT, full-res image in its own pixel
+        // space. Two corrections, in order:
+        //   1. native -> the movie's upright DISPLAY space (`blurBoxes(onFrame:nativeSize:transform:)`) — without
+        //      it the boxes are 90 degrees out on every portrait clip, because Pass 2 leaves the rotation to
+        //      `writerInput.transform` while the poster carries it in its pixels;
+        //   2. movie display extent -> the poster's own extent, both MEASURED. For a plain video these coincide;
+        //      for a Live Photo they genuinely diverge (full-res sensor still vs movie-res clip).
+        // No mirror component belongs here: the front-camera still is straightened at the SEAL
+        // (`ViewfinderModel.straightenedLivePhotoShutterStill`), so by now poster and movie share a handedness.
         let poster: CGImage
-        if let shutterStill {
-            let blur = timeline.blurBoxes(onFrame: 0)
+        let movieExtent = VideoTrackTimeline.displaySize(nativeSize: naturalSize, transform: transform)
+        if let shutterStill, movieExtent.width > 0, movieExtent.height > 0 {
+            let toPoster = CGAffineTransform(scaleX: CGFloat(shutterStill.width) / movieExtent.width,
+                                             y: CGFloat(shutterStill.height) / movieExtent.height)
+            let blur = timeline.blurBoxes(onFrame: 0, nativeSize: naturalSize, transform: transform)
+                .map { $0.applying(toPoster) }
             if let obscured = obscurer.obscure(shutterStill, blurring: blur, style: style, quality: .develop) {
                 poster = obscured
             } else {
                 poster = try uprightPoster(fromRenderMovieAt: outURL)
             }
         } else {
+            // No still, or degenerate movie geometry we cannot map boxes through. FAIL-CLOSED: take the poster
+            // from the already-obscured render movie rather than obscure the still with boxes we can't place.
             poster = try uprightPoster(fromRenderMovieAt: outURL)
         }
         let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
