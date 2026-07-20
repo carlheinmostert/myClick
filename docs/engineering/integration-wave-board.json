@@ -2072,7 +2072,8 @@
             {
               "id": "OCD-T31",
               "text": "Open the Light Table publish band. Its rain still animates. It is now capped rather than running at full display rate, so it may look very slightly less fluid - confirm that reads fine rather than stuttery. [OCD3]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989 - publish band rain still animates under the new cap"
             },
             {
               "id": "OCD-T32",
@@ -2275,7 +2276,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7afa712f",
+      "tip": "ea0944a6",
       "deviceBuild": null
     }
   ],
