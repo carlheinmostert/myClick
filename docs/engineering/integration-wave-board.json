@@ -1975,7 +1975,8 @@
             {
               "id": "OCD-T12",
               "text": "Drag the spine thumb with your finger. It still tracks smoothly - no stutter, no snapping back. [OCD14 regression]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T13",
@@ -2278,7 +2279,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0f113c21",
+      "tip": "6507fcf2",
       "deviceBuild": null
     }
   ],
