@@ -2226,6 +2226,11 @@
               "text": "Front camera, PORTRAIT, Live Photo with a face the app has never enrolled in frame (a face on a screen or in print works). PASS = the blur sits ON the face, not rotated off into a corner. This is the 90-degree half of the fix and it fails on both cameras in portrait. [OCD39]",
               "status": "Pass",
               "notes": "build 2003"
+            },
+            {
+              "id": "OCD-T56",
+              "text": "REGRESSION GUARD. Take a plain non-Live photo, front and rear. PASS = normal; nothing flipped or misplaced. The seal path was touched, so ordinary capture must be re-checked. [OCD39]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2326,7 +2331,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "56e7fbc3",
+      "tip": "fccb76d8",
       "deviceBuild": null
     }
   ],
