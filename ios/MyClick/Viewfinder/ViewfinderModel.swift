@@ -174,6 +174,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private var livePhotoAutoStopWorkItem: DispatchWorkItem?
     /// Full-res shutter still grabbed at Live press time; sealed onto the pocket item after the clip lands.
     private var pendingLiveShutterStill: CGImage?
+    /// Was the lens that produced `pendingLiveShutterStill` the FRONT camera? FROZEN AT THE PRESS, never read
+    /// back later. The still is `livePreview.displayImage` — the PREVIEW frame, which is deliberately MIRRORED
+    /// for the front camera (`CameraSession.orientation(for:position:)`), while the paired movie is written
+    /// un-mirrored. Sealing the mirrored still as the poster flips poster and playback relative to each other,
+    /// so `processVideoCapture` straightens it before sealing (#287) and needs to know which lens it came from.
+    ///
+    /// WHY FROZEN, NOT READ LATER: the user can flip the camera during the ~1.5 s Live recording, so reading
+    /// `camera.resolvedPosition` at seal time would describe the WRONG lens — the cached-position-drift class
+    /// that commit 71242f28 fixed. Cleared everywhere `pendingLiveShutterStill` is cleared.
+    private var pendingLiveShutterStillWasFront = false
 
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
@@ -1093,7 +1103,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Key still = press-instant display frame (PROTOCOL §8.18 default). Optional — render falls back
         // to a movie frame when nil. Do NOT call `capturePhoto` while the AVAssetWriter recorder is live
         // (same sensor stream — contention / hitch).
+        //
+        // The display frame is the PREVIEW frame, so on the FRONT camera it is MIRRORED on purpose (selfie
+        // feel) while the paired movie is written un-mirrored. `processVideoCapture` straightens it before
+        // sealing (#287) — the poster must share the movie's handedness or poster and playback flip relative
+        // to each other. Freeze WHICH LENS here, at the press: the user can flip mid-recording, so reading
+        // the position at seal time would describe the wrong lens (cached-position drift, commit 71242f28).
         pendingLiveShutterStill = livePreview.displayImage
+        pendingLiveShutterStillWasFront = (camera.resolvedPosition == .front)
         recordVideo()
         scheduleLivePhotoAutoStop()
     }
@@ -1166,6 +1183,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         defer { try? FileManager.default.removeItem(at: url) }
         guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
             pendingLiveShutterStill = nil
+            pendingLiveShutterStillWasFront = false
             return
         }
         let movie: Data
@@ -1175,6 +1193,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
             os_log("video capture: could not read the recorded movie — dropping it: %{public}@",
                    log: .default, type: .error, String(describing: error))
             pendingLiveShutterStill = nil
+            pendingLiveShutterStillWasFront = false
             return
         }
         // The content-free placeholder tile shown while the render is in flight (never a scene frame — no
@@ -1183,8 +1202,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let clickIDs = contributingClicks.map(\.clickID)
         let asLivePhoto = CaptureModeRouting.sealsAsLivePhoto(modeRawValue: captureMode.rawValue)
         let shutterStill = asLivePhoto ? pendingLiveShutterStill : nil
+        let shutterStillWasFront = pendingLiveShutterStillWasFront
         pendingLiveShutterStill = nil
+        pendingLiveShutterStillWasFront = false
         // Seal the original movie (off the main actor — AES + file write), then append the placeholder + enqueue.
+        // The front-camera un-mirror rides along in the SAME detached task: `horizontallyFlipped()` allocates a
+        // CGContext and redraws the full-res frame, which would hitch the capture if it ran on the main actor at
+        // the shutter instant.
         let id: UUID? = await Task.detached(priority: .userInitiated) {
             do {
                 let sealed = try store.putRenderingVideo(originalMovie: movie,
@@ -1193,7 +1217,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                          clickRefs: clickIDs,
                                                          isLivePhoto: asLivePhoto)
                 if asLivePhoto, let shutterStill {
-                    try store.setLivePhotoShutterStill(id: sealed, shutterStill: shutterStill)
+                    // FAIL-CLOSED on a nil flip: skip sealing the still entirely rather than seal a MIRRORED
+                    // one. `VideoRenderWorker.renderOne` then falls through to `uprightPoster(fromRenderMovieAt:)`
+                    // — a movie-derived poster that is correctly oriented, correctly obscured and un-mirrored.
+                    // Sealing the un-flipped still would BE the bug; dropping the whole clip would be too harsh.
+                    if let straightened = Self.straightenedLivePhotoShutterStill(
+                        shutterStill, wasFrontCamera: shutterStillWasFront) {
+                        try store.setLivePhotoShutterStill(id: sealed, shutterStill: straightened)
+                    } else {
+                        os_log("live photo: could not un-mirror the front-camera shutter still — sealing NO still; the render falls back to a movie-derived poster",
+                               log: .default, type: .error)
+                    }
                 }
                 return sealed
             } catch {
@@ -1206,6 +1240,32 @@ final class ViewfinderModel: NSObject, ObservableObject {
         session.appendRenderingVideo(id: id, placeholder: placeholder, clickRefs: clickIDs,
                                      isLivePhoto: asLivePhoto)
         worker.enqueue(id)
+    }
+
+    /// The Live Photo shutter still AS IT MUST BE SEALED — un-mirrored, in the paired movie's handedness (#287).
+    ///
+    /// The still handed in is `livePreview.displayImage`, the PREVIEW frame. On the front camera the preview is
+    /// deliberately mirrored (`CameraSession.orientation(for:position:)` returns a `...Mirrored` value so a selfie
+    /// reads like a mirror), but the movie the recorder writes is NOT: `recordingTransform` consumes the
+    /// un-mirrored `captureOrientation`. Sealing the preview frame verbatim therefore gives a Live Photo whose
+    /// poster and playback are horizontal flips of each other, and — because the poster's blur boxes come from
+    /// the movie's timeline — puts correctly-computed obscuring on the wrong half of every face.
+    ///
+    /// `CGImage.horizontallyFlipped()` (RecognitionKit) is the same instrument `EnrolmentModel.commitWindow` uses
+    /// for the same reason: pure CoreGraphics, `interpolationQuality = .none`, so flipping is pixel-exact and its
+    /// own inverse. NOT `CameraSession.unmirrored(_:)` — that maps orientation ENUMS, and by this point the
+    /// orientation is already baked into the pixels.
+    ///
+    /// ORDER IS FORCED — flip at the SEAL, obscure at the RENDER, never the other way round. #287 requires
+    /// anything STORED to be un-mirrored and this still is stored (`originalBlob`); and `PocketRecord` carries no
+    /// camera-position field, so an obscure-then-flip render would need a new persisted field plus a migration.
+    ///
+    /// Rear camera: returned unchanged (the preview was never mirrored). Front: nil when the flip's CGContext
+    /// cannot be built, which the caller treats fail-closed by sealing NO still at all.
+    ///
+    /// Exposed (not private) so the poster-handedness regression test can drive it without a camera.
+    static func straightenedLivePhotoShutterStill(_ still: CGImage, wasFrontCamera: Bool) -> CGImage? {
+        wasFrontCamera ? still.horizontallyFlipped() : still
     }
 
     /// A small, content-free neutral grey tile — the `.rendering` video placeholder shown on the strip while the
@@ -2450,6 +2510,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             self.videoRenderWorker?.setRecording(false)
             guard usable else {
                 self.pendingLiveShutterStill = nil
+                self.pendingLiveShutterStillWasFront = false
                 try? FileManager.default.removeItem(at: url)
                 if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
                 return

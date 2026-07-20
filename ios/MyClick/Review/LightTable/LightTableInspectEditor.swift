@@ -529,6 +529,14 @@ struct LightTableInspectEditor: View {
     /// That zero-extent guard covers the clock as well as the geometry: the controller assigns duration and
     /// track size in ONE main-actor hop, so a valid `nativeVideoSize` proves `durationSeconds` is the movie's
     /// real duration and not the 1-second placeholder the time -> frame mapping would otherwise divide by.
+    ///
+    /// THE RENDER PATH NOW SHARES THIS MAPPING. `VideoRenderWorker.renderMovie`'s poster block applies the same
+    /// two corrections to the boxes it OBSCURES the shutter still with (native -> movie display via
+    /// `VideoTrackTimeline.blurBoxes(onFrame:nativeSize:transform:)`, then movie extent -> poster extent, both
+    /// measured). Before that it obscured with raw native-space boxes, so on a portrait Live Photo the markers
+    /// drawn here and the blur baked into the poster disagreed by 90 degrees. Handedness is settled upstream of
+    /// both: the front camera's mirrored preview still is straightened at the seal
+    /// (`ViewfinderModel.straightenedLivePhotoShutterStill`), so neither mapping carries a mirror term.
     private var displayFaces: [ReviewFace] {
         guard let timeline = frame.videoTracks, let surface = trackingSurface else { return editFaces }
         let native = surface.nativeVideoSize

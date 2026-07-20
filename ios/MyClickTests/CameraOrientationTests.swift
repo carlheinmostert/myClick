@@ -117,6 +117,30 @@ final class CameraOrientationTests: XCTestCase {
         }
     }
 
+    // MARK: The PREMISE the Live Photo poster's un-mirror rests on
+
+    /// CAPTURE IS EXACTLY THE PREVIEW WITH THE MIRROR STRIPPED — no rotation difference hiding underneath.
+    ///
+    /// THIS PASSES TODAY. It is not a red test and it does not describe a live bug; it pins a RELATIONSHIP the
+    /// rest of the file leaves implicit. Both sides are already pinned SEPARATELY above (the preview rows and
+    /// the capture rows), which means the pair could drift apart in a future edit — someone re-tunes a landscape
+    /// preview row on device, both files' own tests still pass, and nothing notices that preview and capture no
+    /// longer differ by a pure horizontal flip.
+    ///
+    /// That relationship is load-bearing for the Live Photo poster. The shutter still is the PREVIEW frame, so
+    /// `ViewfinderModel.straightenedLivePhotoShutterStill` un-mirrors it with a plain pixel flip
+    /// (`CGImage.horizontallyFlipped()`) and the poster's blur boxes are then mapped with NO mirror term. That is
+    /// only sound while a pixel flip is the whole difference between the two lanes: if some orientation ever
+    /// differed by a rotation as well, the flip would leave the poster rotated against its movie and the boxes
+    /// would silently follow it. This test is the tripwire for that day.
+    func test_capture_isPreviewWithTheMirrorStripped_front_everyOrientation() {
+        for io in [UIInterfaceOrientation.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight] {
+            XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
+                           CameraSession.unmirrored(CameraSession.orientation(for: io, position: .front)),
+                           "front capture must be the front preview with only the mirror removed, for \(io.rawValue)")
+        }
+    }
+
     // MARK: unmirrored() helper — the EXIF horizontal-mirror counterpart (NOT a naive enum-name strip).
 
     func test_unmirrored_horizontalMirrorPairs() {
