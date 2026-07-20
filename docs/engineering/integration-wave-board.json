@@ -2100,7 +2100,8 @@
             {
               "id": "OCD-T37",
               "text": "THE ONE THAT MATTERS MOST. Turn Blur mode ON, then tap face markers repeatedly while scrubbing. No blur smudge is ever painted where you tapped. Before this fix a missed tap silently placed one. [OCD31]",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "same - needs a face held away from its key-photo position"
             },
             {
               "id": "OCD-T38",
@@ -2271,7 +2272,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1ca32d92",
+      "tip": "4cfdf39b",
       "deviceBuild": null
     }
   ],
