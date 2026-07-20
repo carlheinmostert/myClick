@@ -422,30 +422,157 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertGreaterThan(big, 800, "the big bucket block is a tall, scrollable grid (~10 rows)")
     }
 
-    // MARK: Item 6 — tap-to-jump (tap position → fraction; handle-hit exclusion for gesture arbitration)
+    // MARK: Item 6 / OCD-T12 — tap-to-jump (the tap targets THE MARK YOU TOUCHED; handle-hit exclusion)
+    //
+    // THE AXIS THESE PIN. A tap used to answer a proportional HEIGHT fraction — how far down the track the
+    // finger landed — while every consumer reads the value as an INDEX fraction (`scrollGrid` hands it straight
+    // to `index(forFraction:count:)` over the flat photo count). Those two agree ONLY when marks are uniform in
+    // both height and member count, so with unequal marks a tap sent the feed somewhere other than where the
+    // finger was. The founder's rule: touching a thing goes to that thing. `test_..._unequalMarks_...` below is
+    // the one that fails if the height axis ever creeps back in — the uniform cases pass under EITHER model, so
+    // they cannot catch a regression on their own.
 
-    func test_fractionForTap_topInsetIsZero_bottomIsOne() {
-        // A tap at the very top of the usable band → 0 (Now); at the very bottom → 1 (oldest). topInset 8.
-        let H: CGFloat = 408   // usable = 408 - 16 = 392
-        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8, trackHeight: H, topInset: 8),
-                       0, accuracy: 1e-9, "a tap at the top inset is fraction 0 (Now)")
-        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8 + 392, trackHeight: H, topInset: 8),
-                       1, accuracy: 1e-9, "a tap at the bottom of the usable band is fraction 1 (oldest)")
-        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8 + 196, trackHeight: H, topInset: 8),
-                       0.5, accuracy: 1e-9, "a tap at the middle is fraction 0.5")
+    /// The round trip that is the whole contract: the fraction a tap answers must survive
+    /// `index(forFraction:count:)` at the far end of the wire and land back on the intended photo.
+    private func jumpedIndex(y: CGFloat, layout: [TimelineSpineGeometry.MarkRect],
+                             memberCounts: [Int]) -> Int? {
+        let frac = TimelineSpineGeometry.fractionForTap(y: y, layout: layout, memberCounts: memberCounts)
+        var total = 0
+        for c in memberCounts { total += max(1, c) }
+        return TimelineSpineGeometry.index(forFraction: frac, count: total)
     }
 
-    func test_fractionForTap_clampsOutOfBand() {
-        let H: CGFloat = 408
-        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: -50, trackHeight: H, topInset: 8), 0, accuracy: 1e-9)
-        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 9999, trackHeight: H, topInset: 8), 1, accuracy: 1e-9)
+    func test_fractionForIndex_isTheExactInverseOfIndexForFraction() {
+        // The named inverse exists so the tap site and `index(forFraction:)` can never drift apart. Round-trip
+        // EVERY index of a few feed sizes — including the endpoints, where a `count` denominator (the OTHER
+        // convention on this same CGFloat, `viewportTopFraction`) would land one photo short at the bottom.
+        for count in [2, 3, 10, 97, 400] {
+            for idx in 0..<count {
+                let frac = TimelineSpineGeometry.fraction(forIndex: idx, count: count)
+                XCTAssertEqual(TimelineSpineGeometry.index(forFraction: frac, count: count), idx,
+                               "index \(idx) of \(count) must round-trip exactly through the fraction")
+            }
+        }
+        // A single-item (or empty) feed has nothing to travel over.
+        XCTAssertEqual(TimelineSpineGeometry.fraction(forIndex: 0, count: 1), 0, accuracy: 1e-9)
+        XCTAssertEqual(TimelineSpineGeometry.fraction(forIndex: 5, count: 0), 0, accuracy: 1e-9)
+        // Out-of-range indices clamp rather than escaping [0, 1].
+        XCTAssertEqual(TimelineSpineGeometry.fraction(forIndex: -3, count: 10), 0, accuracy: 1e-9)
+        XCTAssertEqual(TimelineSpineGeometry.fraction(forIndex: 99, count: 10), 1, accuracy: 1e-9)
     }
 
-    func test_fractionForTap_degenerateTrack_isZero() {
-        // A track shorter than 2*inset has no usable band → fraction 0 (no NaN / divide-by-zero).
-        let f = TimelineSpineGeometry.fractionForTap(y: 5, trackHeight: 10, topInset: 8)
+    func test_fractionForTap_uniformMarks_topIsZero_bottomIsOne() {
+        // 8 equal marks, one photo each — the feed level with uniform rows, where the height axis and the index
+        // axis coincide. Pins that the fix did NOT move the easy case.
+        let H: CGFloat = 408                                  // usable = 392, so 49pt per mark
+        let weights: [CGFloat] = [10, 10, 10, 10, 10, 10, 10, 10]
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: H, topInset: 8)
+        let counts: [Int] = [1, 1, 1, 1, 1, 1, 1, 1]
+        XCTAssertEqual(jumpedIndex(y: 8, layout: layout, memberCounts: counts), 0, "top of the band ⇒ photo 0 (Now)")
+        XCTAssertEqual(jumpedIndex(y: 8 + 391, layout: layout, memberCounts: counts), 7,
+                       "bottom of the band ⇒ the oldest photo")
+        XCTAssertEqual(jumpedIndex(y: 8 + 196 + 1, layout: layout, memberCounts: counts), 4,
+                       "just past halfway ⇒ the 5th mark's photo")
+    }
+
+    func test_fractionForTap_unequalMarks_targetsTheMarkTouched_notTheProportionalIndex() {
+        // THE REGRESSION GUARD. Three marks with wildly unequal weights but EQUAL member counts (1 photo each):
+        // mark 0 owns 80% of the track, marks 1 and 2 own 10% each. A tap 85% of the way down the track is
+        // plainly inside MARK 1 — but the old height-axis mapping answered fraction 0.85, which
+        // `index(forFraction:count: 3)` maps to photo 2 (0.85 * 2 = 1.7 → 2). A WHOLE MARK PAST the one touched.
+        let H: CGFloat = 216                                  // usable = 200
+        let layout = TimelineSpineGeometry.markLayout(weights: [80, 10, 10], trackHeight: H, topInset: 8)
+        let counts = [1, 1, 1]
+        XCTAssertEqual(layout[1].y, 8 + 160, accuracy: 0.001, "fixture: mark 1 starts 80% down the band")
+
+        let y: CGFloat = 8 + 170                              // 85% down the band — inside mark 1
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: y, layout: layout), 1,
+                       "the finger is inside mark 1's rect")
+        XCTAssertEqual(jumpedIndex(y: y, layout: layout, memberCounts: counts), 1,
+                       "the jump must land on the mark TOUCHED (photo 1), not the proportional height index "
+                       + "(photo 2) the old mapping answered")
+
+        // And the big mark: a tap anywhere in its 80% band goes to ITS photo, never drifts with the finger.
+        let insideMarkZero: [CGFloat] = [8, 8 + 60, 8 + 159]
+        for tap in insideMarkZero {
+            XCTAssertEqual(jumpedIndex(y: tap, layout: layout, memberCounts: counts), 0,
+                           "every tap inside mark 0's band targets mark 0's photo")
+        }
+    }
+
+    func test_fractionForTap_zoomedOut_landsOnTheMarksFirstPhoto() {
+        // Zoomed out a mark covers a whole grid ROW, so "go to the mark" means "put that row's FIRST photo at
+        // the viewport top" — the `.top` anchor `scrollGrid` uses. Equal-height rows of 4, 4, 4, 2 photos.
+        let H: CGFloat = 416                                  // usable = 400, 100pt per mark
+        let layout = TimelineSpineGeometry.markLayout(weights: [10, 10, 10, 10], trackHeight: H, topInset: 8)
+        let counts = [4, 4, 4, 2]                             // 14 photos total, a partial last row
+        XCTAssertEqual(jumpedIndex(y: 8 + 50, layout: layout, memberCounts: counts), 0, "row 0 ⇒ photo 0")
+        XCTAssertEqual(jumpedIndex(y: 8 + 150, layout: layout, memberCounts: counts), 4, "row 1 ⇒ photo 4")
+        XCTAssertEqual(jumpedIndex(y: 8 + 250, layout: layout, memberCounts: counts), 8, "row 2 ⇒ photo 8")
+        XCTAssertEqual(jumpedIndex(y: 8 + 350, layout: layout, memberCounts: counts), 12,
+                       "the partial last row ⇒ photo 12, its first member")
+    }
+
+    func test_markIndexForTap_theBandIsGapless_everyYLandsOnExactlyOneMark() {
+        // `markLayout` TILES the band, so there is no "between two marks" case to decide. Walk the whole band a
+        // point at a time and assert the answer is always the mark whose rect contains y, and that it never
+        // skips or repeats out of order.
+        let H: CGFloat = 316
+        let weights: [CGFloat] = [3, 17, 5, 40, 1, 9]
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: H, topInset: 8)
+        var previous = -1
+        for step in 0...300 {
+            let y = CGFloat(8 + step)
+            guard let m = TimelineSpineGeometry.markIndexForTap(y: y, layout: layout) else {
+                return XCTFail("a laid-out spine always has a mark under a tap inside its band")
+            }
+            XCTAssertGreaterThanOrEqual(m, previous, "the mark under the finger must advance monotonically")
+            let top: CGFloat = layout[m].y - 0.001
+            let bottom: CGFloat = layout[m].y + layout[m].height + 0.001
+            XCTAssertTrue(y >= top && y < bottom, "y=\(y) must be inside mark \(m)'s rect")
+            previous = m
+        }
+        XCTAssertEqual(previous, layout.count - 1, "the walk must finish on the last mark")
+    }
+
+    func test_markIndexForTap_emptyTrackAboveAndBelowClampsToTheNearestMark() {
+        // The only y values NOT in the band are the two `topInset` strips. Above the first mark ⇒ mark 0 (Now);
+        // below the last ⇒ the last mark (oldest) — the same clamping the old proportional mapping did.
+        let H: CGFloat = 216
+        let layout = TimelineSpineGeometry.markLayout(weights: [1, 1, 1, 1], trackHeight: H, topInset: 8)
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: 0, layout: layout), 0, "above the band ⇒ Now")
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: -50, layout: layout), 0, "far above ⇒ Now")
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: H - 4, layout: layout), 3, "below the band ⇒ oldest")
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: 9999, layout: layout), 3, "far below ⇒ oldest")
+    }
+
+    func test_fractionForTap_noMarksOrDegenerateTrack_isZeroNoNaN() {
+        // No marks ⇒ nothing to jump to (the consumer no-ops on an empty feed anyway).
+        XCTAssertNil(TimelineSpineGeometry.markIndexForTap(y: 40, layout: []))
+        let empty = TimelineSpineGeometry.fractionForTap(y: 40, layout: [], memberCounts: [])
+        XCTAssertEqual(empty, 0, accuracy: 1e-9)
+        XCTAssertFalse(empty.isNaN)
+
+        // A track shorter than 2*inset yields zero-height marks — no bands to discriminate between, so answer
+        // the top rather than a NaN or an arbitrary tail mark.
+        let degenerate = TimelineSpineGeometry.markLayout(weights: [1, 1, 1], trackHeight: 10, topInset: 8)
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: 5, layout: degenerate), 0)
+        let f = TimelineSpineGeometry.fractionForTap(y: 5, layout: degenerate, memberCounts: [1, 1, 1])
         XCTAssertEqual(f, 0, accuracy: 1e-9)
         XCTAssertFalse(f.isNaN)
+    }
+
+    func test_firstPhotoIndex_isTheRunningSumOfTheMarksBefore() {
+        let counts = [4, 4, 4, 2]
+        XCTAssertEqual(TimelineSpineGeometry.firstPhotoIndex(ofMark: 0, memberCounts: counts, limit: 4), 0)
+        XCTAssertEqual(TimelineSpineGeometry.firstPhotoIndex(ofMark: 2, memberCounts: counts, limit: 4), 8)
+        XCTAssertEqual(TimelineSpineGeometry.firstPhotoIndex(ofMark: 3, memberCounts: counts, limit: 4), 12)
+        // Out-of-range / degenerate inputs stay in bounds rather than trapping.
+        XCTAssertEqual(TimelineSpineGeometry.firstPhotoIndex(ofMark: 99, memberCounts: counts, limit: 4), 14)
+        XCTAssertEqual(TimelineSpineGeometry.firstPhotoIndex(ofMark: -1, memberCounts: counts, limit: 4), 0)
+        // A zero member count still occupies one photo slot — the same `max(1, …)` THE WALK (`markAt`) applies,
+        // so the two can never disagree about where a mark starts.
+        XCTAssertEqual(TimelineSpineGeometry.firstPhotoIndex(ofMark: 2, memberCounts: [0, 0, 5], limit: 3), 2)
     }
 
     func test_tapHitsHandle_insideHandleIsTrue_coldSpotIsFalse() {
