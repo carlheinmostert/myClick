@@ -1987,8 +1987,8 @@
             {
               "id": "OCD-T14",
               "text": "On a fresh install, before granting camera permission, look at the sign-in page. The wording is readable on a mid-grey background - not near-invisible dark-on-black. [OCD9]",
-              "status": "Blocked",
-              "notes": "OCD41 - revoking camera permission crashes the .dev Debug build (assertionFailure trap fires on a normal user denial), so the no-frame cold-start state cannot be reached on a dev build"
+              "status": "Pass",
+              "notes": "build 1996 - textual screens (My Clicks hub etc.) read fine with no camera frame. The camera SURFACE is wrong for a different reason (no denied state rendered, perpetual spinner) - tracked as OCD45, not a contrast failure."
             },
             {
               "id": "OCD-T15",
@@ -2295,7 +2295,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8544ebae",
+      "tip": "0e1901bd",
       "deviceBuild": null
     }
   ],
