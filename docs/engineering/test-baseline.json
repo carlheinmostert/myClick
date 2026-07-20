@@ -1,0 +1,16 @@
+{
+  "_comment": "MEASURED, not remembered. Regenerate with scripts/test-baseline.py record. known_failing = fails every run at the recorded commit. known_flaky = load-sensitive, may or may not appear; never treat its absence as a fix.",
+  "recorded_at_commit": "c6788e5a",
+  "executed": 3127,
+  "skipped": 1,
+  "seconds": 164.811,
+  "known_failing": [
+    "MyClickTests.FloatingToolPillHitTests.test_expandedLightTablePill_glassPaddingHitDoesNotReachPlateProbe",
+    "MyClickTests.StreamViewModelCacheTests.test_videoPayload_materializesProtectedPlayableMovie_notPosterImage"
+  ],
+  "known_flaky": [
+    "MyClickTests.ViewfinderModelTests.test_refreshRoster_retryChainStopsAtBudget_whenShortfallNeverClears"
+  ],
+  "note": "Measured on the light-table wave after merging camera-denied-inline-state, spine-drag-axis, card-plating-per-section. FloatingToolPillHitTests was verified pre-existing by running it at the pre-merge tip 6ead199e.",
+  "known_flaky_note": "Issue #894, load-sensitive; absent from all three runs on 2026-07-20. Its ABSENCE is not evidence it is fixed. Issue #659 is a second known flake whose test name has not been captured -- record it here when it next appears rather than guessing."
+}
