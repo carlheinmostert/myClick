@@ -2214,6 +2214,11 @@
               "text": "On that same Live Photo, scrub to a different key frame and let go. PASS = the still still matches the playback, no flip either way. [OCD39]",
               "status": "Pass",
               "notes": "build 2003"
+            },
+            {
+              "id": "OCD-T54",
+              "text": "REGRESSION GUARD. Rear camera, portrait, Live Photo of the same scene. PASS = unchanged from before; nothing flipped. Guards against over-correcting the front-camera fix onto the rear lane. [OCD39]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2314,7 +2319,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "48dabbc9",
+      "tip": "4e984abc",
       "deviceBuild": null
     }
   ],
