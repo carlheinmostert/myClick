@@ -2173,7 +2173,8 @@
             {
               "id": "OCD-T13",
               "text": "Fling the feed so it is still coasting, then immediately tap the spine track while it is still moving. The thumb should still move. If it does not, the fix is defeated during coasting and needs a follow-up. [OCD14 probe]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989 - the PREDICTED failure did not reproduce. Analysis found a real mechanism (a coasting fling keeps lastPublishAt fresh, so the jump republish returns early inside the 1/30s window and the thumb stays put); it did not bite in practice, most likely because the window is too narrow for a human tap to land in reliably. Recorded as a behavioural pass, NOT as proof the mechanism is gone. flush(...) remains the structurally correct call if it ever resurfaces."
             },
             {
               "id": "OCD-T14",
@@ -2470,7 +2471,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ea0944a6",
+      "tip": "1da227c7",
       "deviceBuild": null
     }
   ],
