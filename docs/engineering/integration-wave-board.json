@@ -2171,7 +2171,7 @@
             "count": 36,
             "building": 0
           },
-          "notes": "WAVE INTEGRATED + ON DEVICE. All seven built branches merged to integ/light-table-wave-july @ 768aab0f, pushed. Two conflicts, both COMMENT collisions where two agents fixed the same stale claim: Theme.swift (kept the corrected HISTORY framing, dropped the branch paragraph that restated the disproven per-frame claim) and CollectionListItem.swift (two agents reached the same correction independently; kept the fuller wording). Verified on the merged wave: compile clean incl. test targets (312s), 3078 tests / 1 skipped / 2 failures, both the known baseline pair BY NAME, zero new. DEVICE: build 1989 installed to iPhone CHM as the .dev variant (camera.myclick.ios.dev, 'myClick dev') - separate app, separate keys, so a login-gate lockout cannot touch the real app. 50 acceptance rows pending. NOTE: the ASC API key FAILED authentication (bearer token rejected/expired) - did not block this build (local .dev profiles valid to 2027) but WILL block the next TestFlight upload.",
+          "notes": "WAVE INTEGRATED + ON BOTH DEVICES. All seven built branches merged to integ/light-table-wave-july @ 768aab0f, pushed. Two conflicts, both COMMENT collisions where two agents fixed the same stale claim: Theme.swift (kept the corrected HISTORY framing, dropped the branch paragraph restating the disproven per-frame claim) and CollectionListItem.swift (two agents reached the same correction independently). Verified: compile clean incl. test targets, 3078 tests / 1 skipped / 2 failures, both the known baseline pair BY NAME, zero new. BUILD 1989 installed as the .dev variant (camera.myclick.ios.dev, 'myClick dev') on BOTH iPhone CHM (17 Pro) and Carl-Hein's iPhone (12 mini). Separate app, separate keys - a login-gate lockout cannot touch the real app. TWO-PHONE RIG NOW LIVE: T19 (admin approves an already-cancelled request) and T49 (cross-account invite leak) need two accounts and are now runnable for real rather than simulated. The 12 mini is iPhone13,1 / A14 = the MINIMUM SUPPORTED SPEC, so the drag-smoothness rows 28-31 are more meaningful there than on the 17 Pro. BUILD-NUMBER FIX PROVEN ON DEVICE: CFBundleVersion 1989 = BuildInfo.number 1989 = commit count 1989, in a freshly-created worktree - exactly the case that previously shipped 1500. NOTE: the ASC API key FAILED authentication - did not block this (local .dev profiles valid to 2027) but WILL block the next TestFlight upload.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_video-face-marker-tracking.md"
         },
@@ -2265,7 +2265,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2b729428",
+      "tip": "2460e280",
       "deviceBuild": null
     }
   ],
