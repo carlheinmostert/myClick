@@ -2135,7 +2135,8 @@
             {
               "id": "OCD-T42",
               "text": "At your normal zoom, tapping the spine still lands where you expect - this already worked and must not have changed. [OCD18 regression]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T43",
@@ -2281,7 +2282,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "befa49e3",
+      "tip": "05da345f",
       "deviceBuild": null
     }
   ],
