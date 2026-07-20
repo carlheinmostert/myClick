@@ -2605,6 +2605,35 @@ var body: some View {
         }
     }
 
+    /// THE STRIP PLATE'S FACE MARKERS — track boxes for the frame actually on screen while a render movie
+    /// drives the plate, the static poster set otherwise. The strip's counterpart to the loupe's `displayFaces`,
+    /// and the fix for "they don't track on the filmstrip level, but if I zoom in to the loupe level, they do
+    /// track": every strip call site passed `frame.faces`, so a marker sat pinned to its poster box while the
+    /// movie played underneath it.
+    ///
+    /// `drivenBy` is the caller's half of the loupe's `trackingSurface` ladder — the surface whose pixels are
+    /// actually on the plate, or nil when the static poster is drawn. The two playback branches in `plate` pass
+    /// their own surface (embedded video / Live key-photo scrub), which is what keeps the marker source from
+    /// ever disagreeing with the picture underneath it. The X5 press-and-hold `PHLivePhotoView` preview is
+    /// deliberately NOT a tracking surface: it exposes no playback time, so there is no frame to track to.
+    ///
+    /// The clock arrives for free. Both surfaces are `@StateObject`s on this view and publish `currentSeconds`
+    /// from a periodic time observer, so the body already re-evaluates on every tick — only the face-set
+    /// selection was missing. All geometry lives in `StripTrackMarkers` so it is provable without a device.
+    private func stripFaces(for frame: LightTableFrame,
+                            drivenBy surface: EmbeddedRenderMovieController?) -> [FaceRecord] {
+        StripTrackMarkers.faces(
+            posterFaces: frame.faces,
+            timeline: frame.videoTracks,
+            surface: surface.map {
+                StripTrackMarkers.Surface(nativeVideoSize: $0.nativeVideoSize,
+                                          preferredTransform: $0.preferredTransform,
+                                          currentSeconds: $0.currentSeconds,
+                                          durationSeconds: $0.durationSeconds)
+            },
+            posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
+    }
+
     /// Prefetch paired Live resources for the centred Live plate (X5) AND load the band key-photo scrubber's real
     /// player (X34). Both torn down when paging / loupe / leave.
     private func syncStripLiveAperture() {
@@ -2735,7 +2764,7 @@ var body: some View {
                    let player = stripVideoSurface.player {
                     return AnyView(
                         StripPicture(image: frame.displayRender,
-                                     faces: frame.faces,
+                                     faces: stripFaces(for: frame, drivenBy: stripVideoSurface),
                                      showMarkers: session.showMarkers,
                                      embeddedPlayer: player)
                     )
@@ -2750,7 +2779,8 @@ var body: some View {
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
-                                         faces: frame.faces,
+                                         faces: stripFaces(for: frame,
+                                                           drivenBy: showStripLiveScrub ? stripLiveScrubSurface : nil),
                                          showMarkers: session.showMarkers,
                                          embeddedPlayer: showStripLiveScrub ? stripLiveScrubSurface.player : nil)
                             if !stripLiveScrubSurface.isPlaying {
