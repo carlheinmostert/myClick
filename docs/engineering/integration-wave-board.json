@@ -2147,7 +2147,8 @@
             {
               "id": "OCD-T44",
               "text": "Open a Click. Its name in the top bar is white and clearly readable, and the back chevron is white too. Check in a dark room with the camera seeing very little - that is the worst case. [OCD34]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T45",
@@ -2283,7 +2284,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3ea3b6ae",
+      "tip": "ca8b16d5",
       "deviceBuild": null
     }
   ],
