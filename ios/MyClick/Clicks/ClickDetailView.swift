@@ -254,15 +254,25 @@ struct ClickDetailView: View {
         }
         .translucentCardList()
         .navigationBarTitleDisplayMode(.inline)
+        // White chrome on the frosted card backdrop — the same treatment every `CollectionSubscreen` carries
+        // (see `CollectionListItem`). `.translucentCardList()` pins `.toolbarColorScheme(.light)` (dark
+        // foreground) UNDER its own `.toolbarBackground(.black.opacity(0.45))`, so bar content is darkened
+        // against a deliberately darkened bar. This screen never got the override, and the thing worst lit by
+        // it was the principal title — the screen's OWN NAME.
+        .toolbarColorScheme(.dark, for: .navigationBar)
         // INLINE-EDIT NAME IN THE APP-BAR TITLE (item 1): the Click name is the editable title, with the
         // app's standard inline-edit affordance (a dashed underline, as used for enrolment names). No Save
         // button — it auto-persists when focus leaves (house rule). Replaces the old "Name" section.
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 2) {
+                    // No explicit `.foregroundStyle`: the field inherits the bar's `.dark` scheme and renders
+                    // white, exactly like the identical field in `PremisesEditorView`. It used to pin
+                    // `CardSurfacePalette.panel` — a patch over the `.light` scheme above, which would
+                    // otherwise have drawn the text BLACK on the darkened bar. With the scheme corrected the
+                    // grey is the only thing left dulling the title, so it goes.
                     TextField(navTitle, text: $editedName)
                         .font(.headline)
-                        .foregroundStyle(CardSurfacePalette.panel)
                         .multilineTextAlignment(.center)
                         .fixedSize()
                         .focused($nameFocused)
