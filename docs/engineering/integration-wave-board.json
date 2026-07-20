@@ -2195,6 +2195,11 @@
               "text": "Passkey sign-in still works. This shares plumbing with the email rail and must be tested every time this area is touched. [OCD35 regression]",
               "status": "Pass",
               "notes": "build 1989"
+            },
+            {
+              "id": "OCD-T51",
+              "text": "REGRESSION GUARD for the camera-permission fix. With permission GRANTED, open the app and use it normally: live viewfinder, face boxes on recognised people, take a photo, switch front/back camera. Everything behaves exactly as before. [OCD41]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2295,7 +2300,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0e1901bd",
+      "tip": "f55d2d5a",
       "deviceBuild": null
     }
   ],
