@@ -331,8 +331,18 @@ private struct UnifiedMatrixBackdrop: View {
     let anyArmed: Bool
     private static let idleRainOpacity: Double = 0.28
 
+    /// This backdrop drives `MatrixFlowView` with an EXTERNAL clock (`now:`), which takes the branch that
+    /// has no `paused:` of its own — so `MatrixFlowView`'s internal `\.surfaceIsCovered` gate cannot reach
+    /// it. The clock lives here, so the gate has to live here too.
+    @Environment(\.surfaceIsCovered) private var surfaceIsCovered
+
     var body: some View {
-        TimelineView(.animation) { timeline in
+        // Was an UNCAPPED, UNGATED `TimelineView(.animation)` — the only Matrix instance running at full
+        // display rate (120 Hz on ProMotion) with no pause reason at all, while the band's subtree
+        // deliberately never re-mounts. Capped to the same 20 Hz the hub rows use, and paused when
+        // covered. Render work only; nothing here touches the camera queue.
+        TimelineView(.animation(minimumInterval: MatrixFlowView.scrollSurfaceAnimationInterval,
+                                paused: surfaceIsCovered)) { timeline in
             MatrixFlowView(now: timeline.date.timeIntervalSinceReferenceDate)
                 .opacity(anyArmed ? 1 : Self.idleRainOpacity)
                 .animation(.easeInOut(duration: 0.3), value: anyArmed)

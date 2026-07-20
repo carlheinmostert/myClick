@@ -254,7 +254,12 @@ struct MyClicksHubView: View {
                 hubIsStale: hubSync.isStale,
                 hubLastSyncedAt: hubSync.lastSyncedAt,
                 hubNeedsConnect: hubSync.needsConnectToLoad,
-                hubRefreshFailed: hubSync.lastSyncError != nil)
+                hubRefreshFailed: hubSync.lastSyncError != nil,
+                // COVERED: a pushed destination (`path`) or the create flow
+                // (`showCreate`, an isPresented destination that never enters `path`)
+                // hides the whole list. Both routes must be here or the rain keeps
+                // running behind the screen that covered it.
+                isCovered: !path.isEmpty || showCreate)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -630,6 +635,14 @@ private struct HubRowList: View, Equatable {
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
 
+    /// True while a pushed screen or the create flow covers this list — published into the environment as
+    /// `\.surfaceIsCovered` so each row's Matrix rain pauses its clock.
+    ///
+    /// It MUST be a stored property that takes part in `==` below, not something read from the
+    /// environment here: this view is wrapped in `.equatable()`, so a flag that does not move the view
+    /// value would be short-circuited away and the rain would never learn it was covered.
+    let isCovered: Bool
+
     /// X12 — true while the Hub `List` is mid-drag / decelerating (offset motion + ~0.2s idle arm).
     /// Pauses Matrix TimelineView schedules without swapping Canvas ↔ bitmap.
     @State private var listIsScrolling = false
@@ -646,6 +659,7 @@ private struct HubRowList: View, Equatable {
             && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
             && lhs.hubNeedsConnect == rhs.hubNeedsConnect
             && lhs.hubRefreshFailed == rhs.hubRefreshFailed
+            && lhs.isCovered == rhs.isCovered
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -718,6 +732,10 @@ private struct HubRowList: View, Equatable {
     var body: some View {
         listBody()
             .modifier(HubListScrollPhaseModifier(isScrolling: $listIsScrolling))
+            // Pauses every row's Matrix clock while a pushed screen covers the list. Purely a pause —
+            // when `isCovered` goes false again the schedules resume on their own, because the
+            // TimelineView + Canvas identity was never torn down.
+            .surfaceCovered(isCovered)
     }
 
     @ViewBuilder

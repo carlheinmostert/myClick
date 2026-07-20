@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import MyClick
 
@@ -59,6 +60,52 @@ final class MatrixFlowTests: XCTestCase {
         let b = MatrixFlowRasterCache.image(seed: 2, size: size, maxOpacity: 0.36, time: 0)
         XCTAssertNotNil(a)
         XCTAssertNotNil(b)
+    }
+
+    // MARK: - Covered-surface gate (\.surfaceIsCovered)
+
+    func test_surfaceIsCoveredDefaultsToNotCovered() {
+        // Fail-safe direction: a surface that never opts in must behave exactly as before.
+        XCTAssertFalse(SurfaceIsCoveredKey.defaultValue)
+        XCTAssertFalse(EnvironmentValues().surfaceIsCovered)
+    }
+
+    func test_surfaceIsCoveredRoundTripsThroughEnvironment() {
+        var env = EnvironmentValues()
+        env.surfaceIsCovered = true
+        XCTAssertTrue(env.surfaceIsCovered)
+        env.surfaceIsCovered = false
+        XCTAssertFalse(env.surfaceIsCovered)
+    }
+
+    func test_coveredSurfaceStopsTheClockEvenWhenNotScrolling() {
+        // The whole point: an idle (non-scrolling) list still must not tick while covered. The old
+        // scroll-only signal reported "animating" at exactly this moment.
+        XCTAssertFalse(MatrixFlowView.clockRuns(animates: true, surfaceIsCovered: true))
+    }
+
+    func test_uncoveredIdleSurfaceRunsTheClock() {
+        // Regression guard: coming back from a pushed screen must RESUME the rain, never leave it frozen.
+        XCTAssertTrue(MatrixFlowView.clockRuns(animates: true, surfaceIsCovered: false))
+    }
+
+    func test_scrollPauseStillStopsTheClockOnAnUncoveredSurface() {
+        // The pre-existing X12 scroll pause is unchanged by the coverage gate.
+        XCTAssertFalse(MatrixFlowView.clockRuns(animates: false, surfaceIsCovered: false))
+    }
+
+    func test_eitherPauseReasonAloneStopsTheClock() {
+        // `clockRuns` is an AND of two independent reasons — neither masks the other.
+        XCTAssertFalse(MatrixFlowView.clockRuns(animates: false, surfaceIsCovered: true))
+    }
+
+    func test_hubScrollPolicyAloneCannotDetectCoverage() {
+        // Documents WHY the environment flag had to exist: a covered list is not a scrolling list, so the
+        // scroll policy reports "keep animating" for a surface nobody can see.
+        XCTAssertTrue(HubScrollDecorationPolicy.matrixAnimates(isScrolling: false))
+        XCTAssertFalse(MatrixFlowView.clockRuns(
+            animates: HubScrollDecorationPolicy.matrixAnimates(isScrolling: false),
+            surfaceIsCovered: true))
     }
 
     func test_prewarmHubRainPopulatesCanonicalCache() {
