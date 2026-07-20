@@ -2046,7 +2046,8 @@
             {
               "id": "OCD-T25",
               "text": "On a Click, the 'Cancel request' button under the photographer switch is clearly visible AND hugs its own label - it must not stretch the full width of the card like a main action. [OCD24]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T26",
@@ -2289,7 +2290,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c90cc5ed",
+      "tip": "2a789704",
       "deviceBuild": null
     }
   ],
