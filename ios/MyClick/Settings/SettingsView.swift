@@ -34,6 +34,11 @@ struct SettingsView: View {
     /// compiled out.
     let viewfinder: ViewfinderModel
 
+    /// The app-wide roster authority, read from the environment (injected at the app root alongside every
+    /// other roster surface). Backs the outstanding-server-purge readout below — the ONLY thing this view
+    /// uses it for. Dev-only, matching the section it renders in.
+    @EnvironmentObject private var roster: RosterAuthority
+
     /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
     /// `ShareLink` so Carl can AirDrop / Save the file. `nil` until the first successful export.
     @State private var exportURL: URL?
@@ -549,6 +554,18 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 devCaption("A passive count/size line for the encrypted face-crop sidecars (ADR-0007). Reads the journal, decrypts nothing.")
 
+                // Outstanding SERVER purges for deleted people. This is the honest surface for a
+                // fail-open that used to be invisible: when `delete_person` failed, the person vanished
+                // from My Family while staying fully live on the server — still recognised by the camera —
+                // and NOTHING retried, in this launch or any later one. The retry now exists
+                // (`RosterAuthority.reconcilePendingPurges`, driven at launch / foreground / reconnect);
+                // this line is what makes a retry that keeps failing visible rather than an os_log entry
+                // nobody reads. Zero pending is the healthy resting state and says so.
+                Text(pendingPurgeReadout)
+                    .font(.footnote)
+                    .foregroundStyle(roster.unconfirmedPurgeCount == 0 ? .secondary : .primary)
+                devCaption("Deleted people whose server purge has not been confirmed. Retried on every launch, foreground and reconnect; the purge RPC is idempotent, so a retry is safe. Anything other than zero means those people may still be live on the server.")
+
                 }   // end if devToolsRevealed
             } header: {
                 Text("Developer")
@@ -610,6 +627,19 @@ struct SettingsView: View {
     /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk
     /// (encrypted)". Counts journal records and ciphertext bytes only — nothing is decrypted to render
     /// this. "none wired" appears only if a store was constructed without the sidecar integration.
+    /// The outstanding-server-purge line. States the healthy case explicitly ("none outstanding") rather
+    /// than rendering nothing, so an empty readout can never be confused with a missing one — the same
+    /// reason the export path refuses to report an export of nothing as success. Names the last failure
+    /// when there is one, because "3 pending" without a reason sends the reader back to the log.
+    private var pendingPurgeReadout: String {
+        let count = roster.unconfirmedPurgeCount
+        guard count > 0 else { return "Server purges: none outstanding" }
+        let line = "Server purges: \(count) deleted \(count == 1 ? "person" : "people") NOT yet confirmed purged"
+        guard let failure = roster.lastPurgeFailure else { return line }
+        let when = failure.at.formatted(date: .omitted, time: .shortened)
+        return "\(line) — last attempt \(when) failed: \(failure.reason)"
+    }
+
     private var sidecarReadout: String {
         guard let sidecars = rosterStore.sidecars else { return "Face-crop sidecars: none wired" }
         let (count, bytes) = sidecars.stats()

@@ -249,9 +249,10 @@ struct MyClickApp: App {
         // (foreground scenePhase, below) run the IDENTICAL routine — `performReconnect` — so the two
         // can never diverge. See `performReconnect` for why the online verdict is the hub-sync
         // freshness (`!isStale`), not `accountID != nil`.
-        connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel] in
-            guard let sessionModel, let viewfinderModel else { return false }
-            return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel)
+        connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel, weak authority] in
+            guard let sessionModel, let viewfinderModel, let authority else { return false }
+            return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel,
+                                                     roster: authority)
         }
     }
 
@@ -304,9 +305,13 @@ struct MyClickApp: App {
     ///      failure (and `lastSyncError`, the fail-loud signal the hub renders) or false on success;
     ///   4. online IFF the hub sync came back fresh (`!isStale`) — the SAME criterion the foreground
     ///      path uses. Returns that verdict so `ConnectivityModel.reengage()` flips to `.online` on
-    ///      success or stays `.offlineEngaged` (fail loud, never a silent success) on failure.
+    ///      success or stays `.offlineEngaged` (fail loud, never a silent success) on failure;
+    ///   5. drive any outstanding server purges for deleted people. This is the app's one
+    ///      connectivity-RESTORED signal, and an unconfirmed purge is precisely the thing a connectivity
+    ///      loss leaves behind — deleting someone while offline is the ordinary way to create one.
     @MainActor
-    static func performReconnect(session: AuthSessionModel, viewfinder: ViewfinderModel) async -> Bool {
+    static func performReconnect(session: AuthSessionModel, viewfinder: ViewfinderModel,
+                                 roster: RosterAuthority) async -> Bool {
         // Best-effort provision. A throw here (still offline / server unreachable) must NOT abort the
         // routine — the hub sync below is the authoritative connectivity probe, and failing here early
         // was the original manual-reconnect no-op. Fail loud (log), then carry on to the real probe.
@@ -318,6 +323,9 @@ struct MyClickApp: App {
         // The authoritative probe: a full bundle refresh from the server. It is fail-soft internally
         // (keeps the last snapshot) and sets `isStale`/`lastSyncError` so the verdict below is honest.
         await ClicksHubSyncCoordinator.shared.sync(accountID: session.accountID)
+        // Back on the network → settle any server purge a deleted person is still owed. Fail-soft and a
+        // no-op when nothing is pending, so it cannot affect the reconnect verdict below.
+        await roster.reconcilePendingPurges()
         // Online IFF the hub sync genuinely reached the server (fresh, not stale). Identical to the
         // foreground path's criterion, so manual and automatic reconnect agree.
         return !ClicksHubSyncCoordinator.shared.isStale
@@ -558,6 +566,13 @@ struct MyClickApp: App {
                             if !ClicksHubSyncCoordinator.shared.isStale {
                                 connectivity.markOnline()
                             }
+                            // Finish any SERVER PURGE a deleted person is still owed. Runs here — after
+                            // provisioning, so the RPC is authenticated — because a purge that failed at
+                            // delete time previously had nothing anywhere to re-attempt it: the person
+                            // stayed invisible locally and fully live on the server, still recognised by
+                            // the camera, across every relaunch. Fail-soft, and a no-op (no awaits, no
+                            // RPCs) in the healthy case where nothing is pending.
+                            await roster.reconcilePendingPurges()
                         }
                         await NotifKeyCacheRefresher().refresh()
                         if !NotifCache.fileExistsOnDisk() {
@@ -652,6 +667,14 @@ struct MyClickApp: App {
                                     // settle-stamp short-circuits it without touching the network.
                                     await session.reconcileRosterIfNeeded()
                                 }
+                                // Finish any outstanding SERVER PURGE for a deleted person. Placed after
+                                // the reengage/sync block so a foreground that just restored connectivity
+                                // gets its retry on the same pass. Runs whether or not we were offline —
+                                // the ordinary failure is a transport blip while online — and is a no-op
+                                // when nothing is pending. (`performReconnect` runs it too, for the manual
+                                // tap-to-reconnect; a double run is harmless, the RPC is idempotent and
+                                // the pending set is empty by then.)
+                                await roster.reconcilePendingPurges()
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()

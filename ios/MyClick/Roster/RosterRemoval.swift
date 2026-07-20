@@ -76,6 +76,11 @@ enum RosterRemoval {
     ///
     /// Note that `RosterAuthority.delete` tombstones BEFORE its server call, so even a failed purge
     /// leaves the person out of the #473 reinstall heal — nothing resurrects while the retry is pending.
+    /// The retry is real and is not this caller's to remember: the tombstone entry stays purge-unconfirmed
+    /// and `RosterAuthority.reconcilePendingPurges` re-runs the (idempotent) RPC at launch, on foreground
+    /// and on reconnect. Telling the user "please try again" is therefore an invitation, not the only
+    /// thing standing between a failed purge and a person left live on the server — which is exactly what
+    /// it WAS before that reconciler existed.
     /// The callers re-read the store's truth afterwards either way, so the list never shows an
     /// optimistic row for a removal that did not persist.
     @MainActor
