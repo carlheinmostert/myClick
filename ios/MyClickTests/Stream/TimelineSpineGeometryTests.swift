@@ -940,4 +940,214 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertLessThanOrEqual(over.upperBound, 4, "an out-of-range fraction clamps inside the marks")
     }
 
+    // MARK: Thumb drag — the DRAG half of the OCD-T12 axis bug
+
+    // The drag carried the SAME conflation the tap did: it answered `(y - 8) / (H - 16)`, a proportional HEIGHT
+    // fraction, and wrote it into `scrollFraction`, which the thumb renderer and the feed both read as an INDEX
+    // fraction. `indexFractionForHeightY` is the continuous inverse that converts it.
+    //
+    // TWO PROPERTIES ARE UNDER TEST AND THEY PULL AGAINST EACH OTHER, which is why both need guarding:
+    //   * CORRECT AXIS — the answer must be an index fraction, so the feed lands on the mark under the finger.
+    //     `test_..._aspectRunAtNormalZoom_...` and `test_..._unequalBucketsZoomedOut_...` fail if the height axis
+    //     ever creeps back in.
+    //   * SMOOTH — it must NOT quantise. `test_..._isContinuous_neverQuantisesToAMark` fails if someone "fixes"
+    //     this by routing the drag through `fractionForTap` or `fraction(forIndex:count:)`, which are the two
+    //     discrete functions sitting right next to it and would turn a drag into a series of jumps.
+
+    /// A feed-level layout at NORMAL zoom with a RUN of same-aspect photos: 10 portrait rows then 10 landscape
+    /// rows, one photo each. AF48 gives every photo its own true-aspect row height, so the portraits own 64% of
+    /// the track while covering only 50% of the photos — the height axis and the index axis diverge by a whole
+    /// screen's worth right at the boundary. This is the "live at normal zoom, not only zoomed out" case.
+    private func aspectRunFixture() -> (layout: [TimelineSpineGeometry.MarkRect], counts: [Int], H: CGFloat) {
+        let H: CGFloat = 616                                   // usable = 600
+        let weights = [CGFloat](repeating: 16, count: 10) + [CGFloat](repeating: 9, count: 10)
+        let layout = TimelineSpineGeometry.markLayout(weights: weights, trackHeight: H, topInset: 8)
+        return (layout, [Int](repeating: 1, count: 20), H)
+    }
+
+    /// The pre-fix answer, kept here so the regression guards can assert against the real old number rather than
+    /// a remembered one: a proportional HEIGHT fraction over the usable band.
+    private func oldHeightAxisFraction(y: CGFloat, trackHeight: CGFloat) -> CGFloat {
+        max(0, min(1, (y - 8) / max(1, trackHeight - 16)))
+    }
+
+    func test_indexFractionForHeightY_isTheExactContinuousInverseOfHeightYForIndexFraction() {
+        // The contract the drag rests on: convert the finger's height to an index fraction, and the RENDER path
+        // (`heightYForIndexFraction`, which is what positions the thumb) maps it straight back to the same y. The
+        // two maps cancel — that is precisely why the thumb keeps tracking the finger after the conversion.
+        let (layout, counts, _) = aspectRunFixture()
+        for step in 0...600 {
+            let y = 8 + CGFloat(step)
+            let frac = TimelineSpineGeometry.indexFractionForHeightY(y, layout: layout, memberCounts: counts)
+            let back = TimelineSpineGeometry.heightYForIndexFraction(frac, layout: layout,
+                                                                    memberCounts: counts, topInset: 8)
+            XCTAssertEqual(back, y, accuracy: 1e-6, "y=\(y) must survive the round trip through the index axis")
+        }
+        // And zoomed out, where a mark covers many photos, so `within` is interpolated across a bucket.
+        let zoomed = TimelineSpineGeometry.markLayout(weights: [10, 40, 5, 25], trackHeight: 416, topInset: 8)
+        let zoomedCounts = [4, 17, 2, 9]
+        for step in 0...400 {
+            let y = 8 + CGFloat(step)
+            let frac = TimelineSpineGeometry.indexFractionForHeightY(y, layout: zoomed, memberCounts: zoomedCounts)
+            let back = TimelineSpineGeometry.heightYForIndexFraction(frac, layout: zoomed,
+                                                                    memberCounts: zoomedCounts, topInset: 8)
+            XCTAssertEqual(back, y, accuracy: 1e-6, "zoomed-out y=\(y) must round-trip too")
+        }
+    }
+
+    func test_indexFractionForHeightY_aspectRunAtNormalZoom_answersTheIndexAxis_notTheProportionalHeight() {
+        // THE REGRESSION GUARD, at NORMAL zoom. The finger sits exactly on the portrait→landscape boundary: the
+        // 11th photo (index 10) of 20, so the honest index fraction is 0.50. The old height fraction answered
+        // 0.64, because the portraits above the finger are TALLER, not more numerous.
+        let (layout, counts, H) = aspectRunFixture()
+        let boundary: CGFloat = 8 + 384                        // 10 portraits x 38.4pt
+        XCTAssertEqual(layout[10].y, boundary, accuracy: 0.001, "fixture: the landscape run starts here")
+
+        let frac = TimelineSpineGeometry.indexFractionForHeightY(boundary, layout: layout, memberCounts: counts)
+        XCTAssertEqual(frac, 0.5, accuracy: 1e-6, "photo 10 of 20 is HALF way down the index axis")
+
+        let old = oldHeightAxisFraction(y: boundary, trackHeight: H)
+        XCTAssertEqual(old, 0.64, accuracy: 1e-6, "fixture: the old height fraction really did answer 0.64")
+        XCTAssertGreaterThan(abs(old - frac), 0.1, "the two axes must genuinely diverge here, or this guards nothing")
+
+        // What the FEED does with each: the fix lands on the photo under the finger; the old answer overshoots.
+        XCTAssertEqual(TimelineSpineGeometry.index(forFraction: frac, count: 20), 10,
+                       "the drag must scroll to the photo the finger is on")
+        XCTAssertEqual(TimelineSpineGeometry.index(forFraction: old, count: 20), 12,
+                       "the old height fraction overshot by two whole rows at normal zoom")
+    }
+
+    func test_indexFractionForHeightY_unequalBucketsZoomedOut_landsInsideTheMarkUnderTheFinger() {
+        // THE REGRESSION GUARD, zoomed out — the same shape the tap's guard uses, so tap and drag are pinned
+        // against the same divergence. Mark 0 owns 80% of the track with ONE photo in it.
+        let layout = TimelineSpineGeometry.markLayout(weights: [80, 10, 10], trackHeight: 216, topInset: 8)
+        let counts = [1, 1, 1]
+        let y: CGFloat = 8 + 170                               // 85% down the band — plainly inside mark 1
+
+        XCTAssertEqual(TimelineSpineGeometry.markIndexForTap(y: y, layout: layout), 1,
+                       "fixture: the finger is inside mark 1's rect")
+        let frac = TimelineSpineGeometry.indexFractionForHeightY(y, layout: layout, memberCounts: counts)
+        // Halfway into mark 1 ⇒ photo position 1.5 of 3.
+        XCTAssertEqual(frac, 0.5, accuracy: 1e-6, "half way into the second of three photos")
+        XCTAssertEqual(TimelineSpineGeometry.index(forFraction: frac, count: 3), 1,
+                       "the feed lands on the mark under the finger")
+        XCTAssertEqual(TimelineSpineGeometry.index(forFraction: oldHeightAxisFraction(y: y, trackHeight: 216),
+                                                   count: 3), 2,
+                       "the old height fraction landed a WHOLE MARK past the one under the finger")
+
+        // Every y inside the big mark stays inside ITS photo's slot — the drag never drifts out of mark 0.
+        for band in stride(from: CGFloat(0), through: 159, by: 8) {
+            let f = TimelineSpineGeometry.indexFractionForHeightY(8 + band, layout: layout, memberCounts: counts)
+            XCTAssertTrue(f >= 0 && f < 1.0 / 3.0 + 1e-9, "band \(band) is inside mark 0's photo slot (got \(f))")
+        }
+    }
+
+    func test_indexFractionForHeightY_isContinuous_neverQuantisesToAMark() {
+        // THE SMOOTHNESS GUARD — the founder rejected quantise-to-marks outright ("a drag would be a series of
+        // jumps"). Route the drag through `fractionForTap` or `fraction(forIndex:count:)` and this test dies,
+        // because both answer ONE value for the whole of a mark.
+        let (layout, counts, _) = aspectRunFixture()
+        let markTop = layout[0].y
+        let markMid = layout[0].y + layout[0].height / 2
+        let markEnd = layout[0].y + layout[0].height - 0.001
+
+        let top = TimelineSpineGeometry.indexFractionForHeightY(markTop, layout: layout, memberCounts: counts)
+        let mid = TimelineSpineGeometry.indexFractionForHeightY(markMid, layout: layout, memberCounts: counts)
+        let end = TimelineSpineGeometry.indexFractionForHeightY(markEnd, layout: layout, memberCounts: counts)
+        XCTAssertGreaterThan(mid, top, "the fraction must MOVE within a single mark, not sit on its first photo")
+        XCTAssertGreaterThan(end, mid, "and keep moving to the mark's far edge")
+        XCTAssertEqual(mid, (top + end) / 2, accuracy: 1e-3, "and move LINEARLY across the mark's interior")
+
+        // Walk the whole band a third of a point at a time: strictly non-decreasing, and no step ever jumps a
+        // whole photo (which is what any quantising implementation would do at each mark boundary).
+        let onePhoto: CGFloat = 1.0 / 20.0
+        var previous = TimelineSpineGeometry.indexFractionForHeightY(8, layout: layout, memberCounts: counts)
+        var sawStrictIncrease = 0
+        for step in 1...1800 {
+            let y = 8 + CGFloat(step) / 3.0
+            let f = TimelineSpineGeometry.indexFractionForHeightY(y, layout: layout, memberCounts: counts)
+            XCTAssertGreaterThanOrEqual(f, previous, "the fraction must never go backwards under a downward drag")
+            XCTAssertLessThan(f - previous, onePhoto,
+                              "a single 1/3pt drag step jumped a whole photo at y=\(y) — that is quantising")
+            if f > previous { sawStrictIncrease += 1 }
+            previous = f
+        }
+        XCTAssertGreaterThan(sawStrictIncrease, 1700,
+                             "nearly every step must move the fraction; long flat runs mean it is quantising")
+        XCTAssertEqual(previous, 1, accuracy: 1e-6, "the walk ends at the oldest photo")
+    }
+
+    func test_indexFractionForHeightY_clampsOutsideTheBand_andDegenerateIsZeroNoNaN() {
+        let (layout, counts, _) = aspectRunFixture()
+        // The two `topInset` strips clamp to the nearest end, exactly as `markIndexForTap` does for a tap.
+        XCTAssertEqual(TimelineSpineGeometry.indexFractionForHeightY(0, layout: layout, memberCounts: counts),
+                       0, accuracy: 1e-9, "above the band ⇒ Now/newest")
+        XCTAssertEqual(TimelineSpineGeometry.indexFractionForHeightY(-500, layout: layout, memberCounts: counts),
+                       0, accuracy: 1e-9, "far above ⇒ Now/newest")
+        XCTAssertEqual(TimelineSpineGeometry.indexFractionForHeightY(9999, layout: layout, memberCounts: counts),
+                       1, accuracy: 1e-9, "far below ⇒ oldest")
+
+        // No marks at all.
+        let none = TimelineSpineGeometry.indexFractionForHeightY(40, layout: [], memberCounts: [])
+        XCTAssertEqual(none, 0, accuracy: 1e-9)
+        XCTAssertFalse(none.isNaN)
+
+        // A track shorter than 2*inset yields zero-height marks — no interior to interpolate, so no divide.
+        let degenerate = TimelineSpineGeometry.markLayout(weights: [1, 1, 1], trackHeight: 10, topInset: 8)
+        let d = TimelineSpineGeometry.indexFractionForHeightY(5, layout: degenerate, memberCounts: [1, 1, 1])
+        XCTAssertEqual(d, 0, accuracy: 1e-9)
+        XCTAssertFalse(d.isNaN)
+
+        // `layout` outrunning `memberCounts` resolves inside the counted marks rather than reading off the end.
+        let clipped = TimelineSpineGeometry.indexFractionForHeightY(8 + 500, layout: layout, memberCounts: [1, 1])
+        XCTAssertTrue(clipped >= 0 && clipped <= 1, "a phantom tail still answers inside [0, 1] (got \(clipped))")
+        XCTAssertFalse(clipped.isNaN)
+    }
+
+    func test_thumbDrag_handleCentreFollowsTheFinger_closerThanTheOldHeightFraction() {
+        // The whole drag pipeline, end to end and view-free: finger y → index fraction → the top fraction the
+        // view writes into `scrollFraction` → the rendered handle. The handle must sit under the finger.
+        //
+        // NOT EXACT, and honestly so: `handleRectCentred` centres the handle on the MIDPOINT of the viewport
+        // span, while the drag centres the span on the INDEX axis, so wherever the height map curves across the
+        // span the two differ slightly. That residual is pre-existing (it is a property of the shared at-rest
+        // centring, which the feed-driven auto-track uses too) and is NOT what this fix changes. What this fix
+        // changes is the axis — and it more than halves the miss at the worst point on the track.
+        let (layout, counts, H) = aspectRunFixture()
+        let length: CGFloat = 6.0 / 20.0                       // 6 rows on screen of 20
+
+        func handleCentre(topFraction: CGFloat) -> CGFloat {
+            let box = TimelineSpineGeometry.viewportBoxOnHeightAxis(
+                topFraction: topFraction, lengthFraction: length,
+                layout: layout, memberCounts: counts, topInset: 8)
+            let handle = TimelineSpineGeometry.handleRectCentred(onBox: box, trackHeight: H, topInset: 8)
+            return handle.y + handle.height / 2
+        }
+        func dragTop(_ centre: CGFloat) -> CGFloat {            // the view's own clamp, verbatim
+            max(0, min(max(0, 1 - length), centre - length / 2))
+        }
+
+        // The worst point on this fixture: the aspect-run boundary, where the viewport straddles tall and short
+        // rows at once.
+        let finger: CGFloat = 8 + 384
+        let fixed = handleCentre(topFraction: dragTop(
+            TimelineSpineGeometry.indexFractionForHeightY(finger, layout: layout, memberCounts: counts)))
+        let old = handleCentre(topFraction: dragTop(oldHeightAxisFraction(y: finger, trackHeight: H)))
+        XCTAssertLessThan(abs(fixed - finger), abs(old - finger) / 2,
+                          "the axis fix must at least HALVE the handle's miss at the worst point "
+                          + "(fixed \(abs(fixed - finger))pt vs old \(abs(old - finger))pt)")
+
+        // Across the interior the handle tracks within a finger's width, and — the property that matters most —
+        // it moves MONOTONICALLY with the finger: no reversal, which is what a drag feels as a stutter.
+        var previousCentre = -CGFloat.infinity
+        for band in stride(from: CGFloat(60), through: 540, by: 4) {
+            let y = 8 + band
+            let centre = handleCentre(topFraction: dragTop(
+                TimelineSpineGeometry.indexFractionForHeightY(y, layout: layout, memberCounts: counts)))
+            XCTAssertGreaterThanOrEqual(centre, previousCentre - 1e-9,
+                                        "the handle must never travel backwards as the finger moves down (y=\(y))")
+            previousCentre = centre
+        }
+    }
+
 }
