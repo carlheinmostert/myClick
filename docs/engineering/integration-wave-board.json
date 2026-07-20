@@ -1999,7 +1999,8 @@
             {
               "id": "OCD-T16",
               "text": "The black bars either side of the viewfinder are still black, unchanged. [OCD9 regression]",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "OCD41 - revoking camera permission crashes the .dev Debug build (assertionFailure trap fires on a normal user denial), so the no-frame cold-start state cannot be reached on a dev build"
             },
             {
               "id": "OCD-T17",
@@ -2294,7 +2295,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3763bde3",
+      "tip": "a1218cc6",
       "deviceBuild": null
     }
   ],
