@@ -80,9 +80,14 @@ struct RequestOutcomeNotificationDestinationView: View {
             Section {
                 Text(message)
                     .foregroundStyle(.secondary)
+                // Full width: this whole screen is the message plus this one control, so Refresh IS the
+                // screen's main action. Opaque blue fill + white label — a tint-following style would
+                // inherit the `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the
+                // environment for the nav bar and render this near-black on the near-black card plate.
                 Button("Refresh") {
                     Task { await clicks.load() }
                 }
+                .buttonStyle(StableProminentButtonStyle())
             }
             .cardSurface()
         }

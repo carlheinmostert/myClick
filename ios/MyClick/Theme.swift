@@ -610,11 +610,30 @@ private struct FrostedBackdropFromStore: View {
 /// rock-steady under whatever re-renders do still occur, at any rate. Blue = actions (house rule); white
 /// label + spinner. It DIMS (never flickers) when disabled, and dips slightly on press. Use this for the
 /// prominent action on any card screen instead of `.borderedProminent` + `.tint`.
+///
+/// ## Why this is also the LEGIBILITY fix on card screens
+///
+/// `translucentCardList()` pins the whole List's `.tint` to `CardSurfacePalette.panel` (white 0.16 ~ #292929)
+/// so the NAV BAR chrome reads panel-grey. `.tint` is an environment value, so it reaches every descendant:
+/// any button in the list BODY whose style FOLLOWS the tint (`.automatic`, `.borderless`) renders its label
+/// in that near-black on the near-black card plate — measured 1.07:1 to 2.23:1 depending on what the camera
+/// is pointed at, i.e. effectively invisible. This style never consults the tint: it paints an opaque
+/// `Color.accentColor` fill with a hard-coded white label, so contrast is a constant 4.02:1 on ANY backdrop.
+/// That is why it — not a tint override at the call site — is the house answer for an action on a card screen.
+///
+/// ## Width
+///
+/// `expandsToFullWidth` (default `true`) stretches the pill across its container: correct when the button is
+/// the SCREEN's main action. Pass `false` for an action that sits INLINE in a row beside other content, where
+/// a full-width capsule would shout — the pill then hugs its label with symmetric horizontal padding.
 struct StableProminentButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 12
+    /// `true` (default) = the pill fills its container, for a screen's main action. `false` = it hugs its
+    /// label, for an inline row action. Defaulted so every existing call site keeps its current full width.
+    var expandsToFullWidth: Bool = true
 
     func makeBody(configuration: Configuration) -> some View {
-        Content(configuration: configuration, cornerRadius: cornerRadius)
+        Content(configuration: configuration, cornerRadius: cornerRadius, expandsToFullWidth: expandsToFullWidth)
     }
 
     // Internal (not private): the opaque return type of `makeBody` must be as accessible as the conforming
@@ -623,6 +642,8 @@ struct StableProminentButtonStyle: ButtonStyle {
     struct Content: View {
         let configuration: ButtonStyleConfiguration
         let cornerRadius: CGFloat
+        /// See `StableProminentButtonStyle.expandsToFullWidth`.
+        let expandsToFullWidth: Bool
         /// `.disabled(...)` on the button sets this; we DIM the static fill rather than swapping to the
         /// system material (the dim is a constant opacity, so it can't flicker under the per-frame repaint).
         @Environment(\.isEnabled) private var isEnabled
@@ -631,9 +652,15 @@ struct StableProminentButtonStyle: ButtonStyle {
             configuration.label
                 .font(.body.weight(.semibold))
                 // White label + white inline ProgressView spinner (`.tint`) on the blue fill, both schemes.
+                // This is a HARD-CODED white, deliberately: it is what makes the style immune to the ambient
+                // `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the environment.
                 .foregroundStyle(.white)
                 .tint(.white)
-                .frame(maxWidth: .infinity)
+                // Full width for a screen's main action; hug the label for an inline row action. The hugging
+                // case needs its own horizontal padding — the stretched case gets its breathing room from the
+                // container, but a content-width pill would otherwise sit flush against the fill's edge.
+                .frame(maxWidth: expandsToFullWidth ? .infinity : nil)
+                .padding(.horizontal, expandsToFullWidth ? 0 : 16)
                 .padding(.vertical, 14)        // ~ the height of `.controlSize(.large)`
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
