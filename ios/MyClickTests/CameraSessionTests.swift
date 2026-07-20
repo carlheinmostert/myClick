@@ -120,6 +120,49 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertEqual(nilCount, count, "every dormant capture must resolve fail-closed with nil")
     }
 
+    // MARK: Developer-trap policy — shouldTrapOnInputFailure, pure and hardware-free.
+    //
+    // Revoking camera permission crashed the Debug (`-Onone`) app on launch: the input attach failed, and the
+    // developer `assertionFailure` fired even though a denial is a NORMAL user state the app already handles
+    // (the Open-Settings UI, #299). The trap could not tell a developer error from a user's choice. These pin
+    // the corrected policy — the reason a real device is now allowed to skip the trap, and the reason it still
+    // fires for a genuine no-camera bug. The delegate fail-loud signal is NOT gated by this and always fires;
+    // that contract lives in the two announce sites, not here.
+
+    func test_permissionDenied_onRealDevice_doesNotTrap() {
+        // THE REGRESSION. Real device (no XCTest, no rig) + the user revoked camera access = must NOT trap.
+        // This is the exact combination that killed the app on every launch until access was restored.
+        XCTAssertFalse(CameraSession.shouldTrapOnInputFailure(reason: .permissionDenied,
+                                                              isUnderXCTest: false,
+                                                              simRigActive: false),
+                       "a permission denial is a normal user state, not a developer error — never trap")
+    }
+
+    func test_noInput_onRealDevice_stillTraps() {
+        // The fail-loud half: permission is fine yet no camera attached, on a real device with no rig. That
+        // is a genuine developer-facing fault and MUST keep trapping — the fix must not blanket-disable it.
+        XCTAssertTrue(CameraSession.shouldTrapOnInputFailure(reason: .noInput,
+                                                             isUnderXCTest: false,
+                                                             simRigActive: false),
+                      "a no-camera failure with permission granted is still a developer error — keep the trap")
+    }
+
+    func test_cameraLessHosts_neverTrap_forEitherReason() {
+        // XCTest and the Simulator rig are camera-less HOSTS: an attach failure there is expected, so neither
+        // reason may trap — including `.noInput`, which is what a camera-less host actually reports. (Without
+        // this the suite would take itself down during bootstrap.)
+        for reason in [CameraInputFailure.permissionDenied, .noInput] {
+            XCTAssertFalse(CameraSession.shouldTrapOnInputFailure(reason: reason,
+                                                                  isUnderXCTest: true,
+                                                                  simRigActive: false),
+                           "XCTest host must never trap (reason: \(reason))")
+            XCTAssertFalse(CameraSession.shouldTrapOnInputFailure(reason: reason,
+                                                                  isUnderXCTest: false,
+                                                                  simRigActive: true),
+                           "SimRig host must never trap (reason: \(reason))")
+        }
+    }
+
     // MARK: Teardown — stop() / flushPendingCaptures, camera-less-safe.
 
     func test_stop_onUnconfiguredSession_doesNotCrash() {

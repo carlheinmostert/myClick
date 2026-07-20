@@ -53,7 +53,11 @@ extension CameraSessionDelegate {
 /// the runtime handling for that (the loud `.noInput` delegate + UI state) is correct and stays. What
 /// must NOT happen under test is the *developer* `assertionFailure` trap — it would crash the host app
 /// during test bootstrap and take the whole suite down. This flag suppresses ONLY that debug trap when
-/// running tests; the delegate fail-loud path is untouched, so behaviour on real devices is unchanged.
+/// running tests; the delegate fail-loud path is untouched.
+///
+/// This is one of THREE trap-suppression inputs, not the whole policy — a camera-less host (this flag or
+/// `SimRig.active`) suppresses it, and so does a `.permissionDenied` reason on a real device. See
+/// `CameraSession.shouldTrapOnInputFailure` for the single place that decides.
 private let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
 
 /// THE PROVEN BUILD-412 CAMERA TOPOLOGY (issue #153 item 55 REVERT). This file was reverted to the pre-item-55
@@ -788,13 +792,21 @@ final class CameraSession: NSObject {
             if announceFailure {
                 // Surface it loudly (project rule: no silent fallbacks) so the owner can show an error
                 // state instead of waiting forever on frames that never come. The delegate is the
-                // load-bearing fail-loud signal (drives the `.noInput` UI); the assertion is a developer
-                // trap, suppressed under XCTest AND on any interactive Simulator (both camera-less hosts
-                // where it would otherwise crash on launch). The real-device path keeps the assert.
-                if !isRunningUnderXCTest && !SimRig.active {
+                // load-bearing fail-loud signal (it drives BOTH the `.noInput` and the `.permissionDenied`
+                // UI, including the Open-Settings path, #299) and fires for EVERY reason — never suppressed.
+                //
+                // The assertion is only a DEVELOPER trap, and `shouldTrapOnInputFailure` decides it: not
+                // under XCTest, not on an interactive Simulator (both camera-less hosts), and NOT on a
+                // permission denial — a denial is a normal user state the app already handles, not a
+                // developer error. The reason is computed ONCE and shared with the delegate call, so the
+                // trap decision and the reported reason cannot disagree if authorization changes mid-call.
+                let reason = currentInputFailureReason()
+                if CameraSession.shouldTrapOnInputFailure(reason: reason,
+                                                          isUnderXCTest: isRunningUnderXCTest,
+                                                          simRigActive: SimRig.active) {
                     assertionFailure("CameraSession could not attach a video input for the requested position")
                 }
-                delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
+                delegate?.cameraSession(self, didFailInputWith: reason)
             }
             return false
         }
@@ -809,13 +821,42 @@ final class CameraSession: NSObject {
     /// the hardware is genuinely unavailable. Kept separate so the swap/recovery path stays quiet while it
     /// still has a working camera or is mid-retry (no false `.noInput`).
     private func announceInputFailure(for _: AVCaptureDevice.Position) {
-        // The delegate is the load-bearing fail-loud signal; the assertion is a developer trap suppressed
-        // under XCTest AND on any interactive Simulator (both camera-less hosts where it would otherwise
-        // crash on launch). The real-device path keeps the assert.
-        if !isRunningUnderXCTest && !SimRig.active {
+        // The delegate is the load-bearing fail-loud signal (it drives BOTH the `.noInput` and the
+        // `.permissionDenied` UI, including the Open-Settings path, #299) and fires for EVERY reason. The
+        // assertion is only a developer trap, gated by `shouldTrapOnInputFailure`: not under XCTest, not on
+        // an interactive Simulator, and not on a permission denial (a normal user state — see `addInput`).
+        // Reason computed ONCE so the trap decision and the reported reason cannot disagree.
+        let reason = currentInputFailureReason()
+        if CameraSession.shouldTrapOnInputFailure(reason: reason,
+                                                  isUnderXCTest: isRunningUnderXCTest,
+                                                  simRigActive: SimRig.active) {
             assertionFailure("CameraSession could not attach a video input for the requested position")
         }
-        delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
+        delegate?.cameraSession(self, didFailInputWith: reason)
+    }
+
+    /// Should the DEVELOPER `assertionFailure` trap fire for an input failure with `reason`? Pure policy,
+    /// factored out of the two announce sites above so they can never drift apart, and so it is unit-testable
+    /// without a camera (the real attach path is invisible to both the Simulator and the test host).
+    ///
+    /// The trap is suppressed in three cases:
+    ///   - `isUnderXCTest` and `simRigActive` — camera-less HOSTS. An attach failure there is expected, and
+    ///     the trap would crash the app during test bootstrap or on Simulator launch (see `SimRig`).
+    ///   - `.permissionDenied` — a NORMAL USER STATE, not a developer error. The user revoked camera access
+    ///     in Settings; the app already handles exactly that with the Open-Settings UI (#299). Because
+    ///     `assertionFailure` is live under `-Onone`, trapping here crashed the Debug build on EVERY launch
+    ///     until access was restored — and the crash landed before any screen was reachable, so the very UI
+    ///     built to guide the user back to Settings could never be shown. Release builds (`-O`) compiled the
+    ///     assert out and behaved correctly, which is why this was dev-only.
+    ///
+    /// Only `.noInput` — authorization is fine, yet no camera attached — still indicates something a
+    /// developer should look at, so that case keeps the trap. Note the delegate signal is NOT gated by this:
+    /// callers always announce the failure, whatever this returns.
+    static func shouldTrapOnInputFailure(reason: CameraInputFailure,
+                                         isUnderXCTest: Bool,
+                                         simRigActive: Bool) -> Bool {
+        if isUnderXCTest || simRigActive { return false }
+        return reason != .permissionDenied
     }
 
     /// Classify why the input attach failed, so the owner can offer an Open-Settings path on a denial and
