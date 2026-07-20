@@ -125,6 +125,11 @@ enum TimelineSpineGeometry {
     /// deliberately matches `index(forFraction:)`, the function that actually consumes a JUMP, because a jump's
     /// fraction is a transient COMMAND and never stored state: what settles on the bridge afterwards is the
     /// honest post-jump `viewportTopFraction` the grid re-publishes for itself.
+    ///
+    /// NOT FOR THE THUMB DRAG, on both counts. This is DISCRETE — it answers a whole photo's fraction, and at the
+    /// feed level one photo is one mark, so routing a drag through it would quantise the drag to marks (the
+    /// behaviour the founder explicitly rejected). And a drag writes STORED state, not a command, so it owes the
+    /// `total` convention. `indexFractionForHeightY` is the drag's function; see its note.
     static func fraction(forIndex idx: Int, count: Int) -> CGFloat {
         guard count > 1 else { return 0 }
         let clamped = max(0, min(count - 1, idx))
@@ -250,7 +255,9 @@ enum TimelineSpineGeometry {
     /// interpolates within that mark's rect by the photo's position inside it — so an index fraction lands at the
     /// exact height its photo's mark occupies, even when block heights vary (masonry / unequal buckets). This is
     /// the bridge from the index-axis scroll fraction (what the feed publishes + the drag writes) onto the marks'
-    /// height axis (what the heat marks are drawn on) that the old index-axis box/handle skipped. `memberCounts` is
+    /// height axis (what the heat marks are drawn on) that the old index-axis box/handle skipped.
+    /// `indexFractionForHeightY` is the exact CONTINUOUS inverse — the direction a thumb drag needs, because a
+    /// finger's truth is a height — and the two must stay tied to each other. `memberCounts` is
     /// each mark's photo count (`SpineMark.memberCount`) — all 1 at the Feed level (⇒ a linear map over uniform
     /// marks), the bucket sizes when zoomed out. An empty layout yields the top inset (no marks to map).
     static func heightYForIndexFraction(_ frac: CGFloat, layout: [MarkRect], memberCounts: [Int],
@@ -443,9 +450,20 @@ enum TimelineSpineGeometry {
     // landscape one), and zoomed out an unmeasured block falls back to an estimate while its neighbours use
     // measured heights. So the further the mix from uniform, the further the feed landed from the finger. The
     // fix is not a better proportional mapping — it is to stop asking a proportional question at all.
+    //
+    // THE THUMB DRAG CARRIED THE SAME BUG, on the same line of reasoning, and is fixed in its own section below
+    // ("Thumb drag"). The two fixes diverge deliberately: a TAP is discrete and may land on the touched mark's
+    // first photo, but a DRAG must stay SMOOTH under the finger, so it converts the same height to a CONTINUOUS
+    // index fraction rather than quantising to a mark.
 
-    /// The MARK a tap LANDS ON: the index into `layout` whose rect contains `y`. The whole of "the mark you
+    /// The MARK A FINGER LANDS ON: the index into `layout` whose rect contains `y`. The whole of "the mark you
     /// touched" (OCD-T12).
+    ///
+    /// TWO GESTURES SHARE THIS, and that sharing is the point. A TAP takes the mark and jumps to its first photo
+    /// (`fractionForTap`); a DRAG takes the same mark and interpolates CONTINUOUSLY within it
+    /// (`indexFractionForHeightY`). Both therefore agree, by construction, about which mark owns a given y —
+    /// there is no second "which mark is the finger over" oracle to drift (AF70). Named for the tap because the
+    /// tap fix introduced it; it is gesture-agnostic.
     ///
     /// THERE IS NO "BETWEEN TWO MARKS" CASE, by construction. `markLayout` TILES the band
     /// `[topInset, topInset + usable]` contiguously — each mark's rect begins exactly where the previous one
@@ -467,8 +485,10 @@ enum TimelineSpineGeometry {
     }
 
     /// The FIRST photo a mark covers on the FLAT photo axis — the running sum of the member counts BEFORE it.
-    /// That photo is the jump's anchor, so "go to the mark" means "put the mark's first photo at the viewport
-    /// top" (the `.top` anchor every scroll path here uses). `max(1, …)` per member count mirrors THE WALK
+    /// For a TAP that photo is the jump's anchor, so "go to the mark" means "put the mark's first photo at the
+    /// viewport top" (the `.top` anchor every scroll path here uses). For a DRAG it is the BASE the continuous
+    /// position is measured from — `indexFractionForHeightY` adds `within × memberCount` to it — so the two
+    /// gestures share one answer for where a mark begins. `max(1, …)` per member count mirrors THE WALK
     /// (`markAt`), so a degenerate zero-count mark still occupies one photo slot in both and the two can never
     /// disagree about where a mark starts. `limit` bounds the walk to the marks actually laid out.
     static func firstPhotoIndex(ofMark mark: Int, memberCounts: [Int], limit: Int) -> Int {
@@ -506,6 +526,73 @@ enum TimelineSpineGeometry {
     /// area so it never steals those). A small `slop` pads the handle so a near-miss still favours the handle.
     static func tapHitsHandle(y: CGFloat, handleTop: CGFloat, handleHeight: CGFloat, slop: CGFloat = 6) -> Bool {
         y >= (handleTop - slop) && y <= (handleTop + handleHeight + slop)
+    }
+
+    // MARK: - Thumb drag — the DRAG half of the OCD-T12 axis bug (the tap's sibling)
+    //
+    // THE SAME CONFLATION THE TAP HAD, on the other gesture. The drag read the finger as `(y - topInset) /
+    // usable` — a PROPORTIONAL HEIGHT fraction, how far down the TRACK the finger sits — and wrote it straight
+    // into `scrollFraction`, which every consumer downstream reads as an INDEX fraction: the thumb renders
+    // through `heightYForIndexFraction` (which multiplies by the photo total), the feed scrolls through
+    // `index(forFraction:count:)`, and the feed re-publishes the same slot as `firstVisibleIndex / total`. The
+    // two axes are the same number only when every mark is the same height AND covers the same number of
+    // photos. AF48 broke exactly that at NORMAL zoom — every photo gets its own true-aspect row height, so a
+    // portrait mark is honestly taller than a landscape one — so this was never a zoomed-out-only artefact.
+    //
+    // WHAT THE FOUNDER CHOSE. The drag FOLLOWS THE FINGER SMOOTHLY on the height axis, and the feed follows as
+    // closely as it can. Landing slightly off the mark you stopped on is ACCEPTED — that was already the
+    // behaviour, and it is made deliberate here rather than accidental.
+    //
+    // WHAT HE RULED OUT, AND WHY THAT DECIDES THE IMPLEMENTATION. Quantise-to-marks was explicitly rejected: it
+    // turns a drag into a series of jumps. That rejection also rules out the two DISCRETE functions a reader
+    // will reach for first — `fractionForTap` and `fraction(forIndex:count:)`. Both answer a WHOLE photo's
+    // fraction, and at the FEED level (`memberCounts` all 1) one photo IS one mark, so either would quantise
+    // the drag to marks: the rejected behaviour exactly, felt as a stutter whose step size varies row by row
+    // with each photo's aspect. A drag needs the CONTINUOUS inverse — the same reasoning
+    // `viewportBoxOnHeightAxis` already records for why the handle's centre is not quantised to whole glyphs.
+    //
+    // NO SECOND ORACLE (AF70). `indexFractionForHeightY` is built on the primitives the TAP uses —
+    // `markIndexForTap` for which mark owns a y, `firstPhotoIndex` for where that mark starts, `totalPhotos`
+    // for the denominator — so a drag and a tap can never disagree about which mark a given y belongs to.
+
+    /// The exact CONTINUOUS INVERSE of `heightYForIndexFraction`: map a track Y on the marks' weighted-height
+    /// layout back onto the INDEX FRACTION (0…1 over the total photo count) that renders there. This is what the
+    /// thumb DRAG needs — the finger's truth is a HEIGHT, and every consumer of `scrollFraction` reads an INDEX.
+    /// Converting here means the two maps cancel for the thumb (it slides back under the finger) while the feed
+    /// finally receives the axis it actually consumes.
+    ///
+    /// CONTINUOUS IS THE POINT, not an implementation detail: `within` stays a real fraction of the mark instead
+    /// of collapsing to the mark's first photo, so a slow drag yields a smoothly-varying fraction and the handle
+    /// slides rather than stepping between marks. See the section note above for why the discrete siblings
+    /// (`fractionForTap`, `fraction(forIndex:count:)`) are the wrong tool here.
+    ///
+    /// THE `total` DENOMINATOR, deliberately. This inverts `heightYForIndexFraction`, whose `frac * total` is the
+    /// convention `viewportTopFraction` (`firstVisibleIndex / total`) publishes into this same slot — the OTHER
+    /// convention from `fraction(forIndex:count:)`'s `count - 1` (see its note). `total` is the right one here
+    /// because a drag writes STORED thumb state, which `inViewMarkRange`'s integer recovery also reads and which
+    /// the feed's own auto-track publish must agree with — not the transient jump COMMAND a tap emits.
+    ///
+    /// NOTE WHAT IS NOT A PARAMETER, for the same reason `fractionForTap` says it: `trackHeight` and `topInset`
+    /// are already baked into `layout`, and passing them again could only introduce a disagreement between the
+    /// marks the user sees and the band the finger is measured against. The layout IS the track.
+    ///
+    /// A y above the band clamps to 0 (Now/newest) and below it to 1 (oldest) — the same clamping
+    /// `markIndexForTap` gives a tap. No marks, or a degenerate zero-height layout, ⇒ 0 (no NaN, no divide).
+    static func indexFractionForHeightY(_ y: CGFloat, layout: [MarkRect], memberCounts: [Int]) -> CGFloat {
+        let n = min(layout.count, memberCounts.count)
+        guard n > 0, let mark = markIndexForTap(y: y, layout: layout) else { return 0 }
+        // `min(mark, n - 1)` matters only if `layout` outruns `memberCounts` (it never does — both come off
+        // `spineMarks`); a drag into that phantom tail resolves to the last COUNTED mark rather than off the end.
+        let m = min(mark, n - 1)
+        let rect = layout[m]
+        // A degenerate (zero-height) mark has no interior to interpolate across — pin to its start rather than
+        // divide by zero. A wholly-degenerate layout already answers mark 0, so that case yields 0 overall.
+        let within = rect.height > 0 ? max(0, min(1, (y - rect.y) / rect.height)) : 0
+        let first = firstPhotoIndex(ofMark: m, memberCounts: memberCounts, limit: n)
+        // `max(1, …)` mirrors THE WALK (`markAt`) and `firstPhotoIndex`, so a degenerate zero-count mark occupies
+        // the same one photo slot in all three and they can never disagree about where the next mark begins.
+        let photoPosition = CGFloat(first) + within * CGFloat(max(1, memberCounts[m]))
+        return max(0, min(1, photoPosition / CGFloat(totalPhotos(memberCounts: memberCounts, limit: n))))
     }
 }
 
@@ -954,15 +1041,32 @@ struct TimelineSpine: View {
                         DragGesture()
                             .onChanged { v in
                                 isDragging = true
-                                // A3 — the finger points at a CONTENT-centre fraction over the usable band;
-                                // convert it to the TOP fraction the feed scroll consumes (top = centre −
-                                // length/2), so the viewport span stays centred under the finger and the feed
-                                // scrolls so the top-visible item lands at the top. `scrollFeed` /
-                                // `gridRequestScroll` map this top fraction onto an item index (the SAME index axis
-                                // the marks use). Clamped to [0, 1−length] so the span never over-runs the bottom
-                                // of the track.
-                                let usable = max(1, H - 16)
-                                let fingerCentre = max(0, min(1, (v.location.y - 8) / usable))
+                                // THE AXIS CONVERSION (the DRAG half of OCD-T12 — see the geometry note on
+                                // `indexFractionForHeightY`). The finger's truth is a HEIGHT on the marks' own
+                                // layout; `scrollFraction` is read by everything downstream as an INDEX fraction
+                                // (the thumb renders through `heightYForIndexFraction`, the feed scrolls through
+                                // `index(forFraction:)`). So convert ONCE, here, with the continuous inverse.
+                                // The thumb keeps tracking the finger because the two maps cancel — the render
+                                // path maps straight back to the y the finger is at — while the feed finally
+                                // receives the axis it consumes. What this replaces was the raw height fraction
+                                // `(v.location.y - 8) / (H - 16)`, which only equals the index fraction when
+                                // every mark is the same height AND covers the same photo count; AF48's
+                                // true-aspect row heights broke that at NORMAL zoom, not just zoomed out.
+                                //
+                                // `v.location.y` is in the SPINE's own space, the same space `layout`'s rects
+                                // are in: the handle's LAYOUT frame is top-aligned at the spine's origin and
+                                // `.offset(y: handleTop)` moves only the rendering, so a `.local` drag reports
+                                // against the unoffset origin. (The replaced code relied on this too — that is
+                                // what its `- 8` topInset and `H - 16` band were measured against.)
+                                //
+                                // The finger points at the CONTENT-CENTRE; convert to the TOP fraction the feed
+                                // scroll consumes (top = centre − length/2) so the viewport span stays centred
+                                // under the finger. Both terms are NOW on the same index axis, so this
+                                // subtraction is sound — it used to take an index-axis length off a height-axis
+                                // position, a second conflation on the same line. Clamped to [0, 1−length] so
+                                // the span never over-runs the bottom of the track.
+                                let fingerCentre = TimelineSpineGeometry.indexFractionForHeightY(
+                                    v.location.y, layout: layout, memberCounts: memberCounts)
                                 let top = fingerCentre - thumbHeightFraction / 2
                                 scrollFraction = max(0, min(max(0, 1 - thumbHeightFraction), top))
                             }
