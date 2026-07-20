@@ -87,6 +87,24 @@ final class ConnectivityModel: ObservableObject {
         mode = .online
         Self.log.log("online mode restored (background sync)")
     }
+
+    /// Drop offline mode on SIGN-OUT, returning to the resting `.online` default.
+    ///
+    /// NOT the same event as `markOnline()`, which means "connectivity came back on its own" — hence a
+    /// separate method rather than a shared one, so neither log line lies about what happened. Nothing
+    /// here claims the server is reachable. Offline mode simply stops APPLYING: its premise is "a saved
+    /// session is held but the server is unreachable, so run on the cached snapshot", and sign-out
+    /// destroys the session half of that. The gate is up and the camera is stopped, so there is nothing
+    /// left to run offline.
+    ///
+    /// `.online` is the right resting state to return to rather than some third "unknown" case: if the
+    /// user signs back in while still genuinely offline, the auth path re-engages offline mode by
+    /// itself through `AuthSessionModel.engageOfflineIfPossible`. Idempotent.
+    func disengageOfflineForSignOut() {
+        guard mode != .online else { return }
+        mode = .online
+        Self.log.log("offline mode dropped — signed out; no session left to run on cached Click data")
+    }
 }
 
 /// Client-side gate for server-dependent actions (streaming-publish to Clicks, governance RPCs) while

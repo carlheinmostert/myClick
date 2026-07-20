@@ -142,6 +142,11 @@ final class JoinViewModel: ObservableObject {
             // a failure here must not fail the join (it just leaves the pending name unset).
             await writePendingName(inviterPubkeyBase64: row.inviterIdentityPubkeyBase64)
             NotifKeyCacheRefresher.scheduleRefresh()
+            // The invite has been SPENT — drop the durable copy now rather than waiting for the sheet
+            // to be dismissed (which also clears it). A bearer capability should stop existing the
+            // moment it stops being needed, not whenever the user next taps Done — or kills the app
+            // on the confirmation screen and leaves a spent token held for the rest of its seven days.
+            PendingInviteStore.clear()
             // Prefer the link-carried Click name (server-blind, the inviter told us) over the server's
             // id-stub placeholder, so the confirmation can name what you asked to join in English.
             state = .joined(linkClickName ?? row.clickNamePlaceholder)
