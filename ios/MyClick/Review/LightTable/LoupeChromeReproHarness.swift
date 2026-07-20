@@ -55,7 +55,25 @@ struct LoupeChromeReproHarness: View {
                             positionLabelFor: { _ in "1 / 1" },
                             liveFrame: nil,
                             safeArea: threaded,
-                            onClose: {}
+                            onClose: {},
+                            // THE LENS/PROVENANCE BAND. The rig used to leave this at its EmptyView default, so
+                            // the loupe's LOWER bottom-chrome row never rendered here and the rig could not show
+                            // the two rows' ORDER — the very thing it is named for. Mount the REAL
+                            // `LightTableControlBand` with the same `.none` playback kind and 22pt inset the
+                            // production host uses, so the rig's band has production height and shape.
+                            bottomBandRack: { f in
+                                AnyView(LightTableControlBand(
+                                    lens: (label: LensCornerLabel(activeLensName: nil),
+                                           context: ContributingClicksContext(contributingClickIDs: [],
+                                                                              resolveName: { _ in "" })),
+                                    provenance: nil,
+                                    statusCounter: "1 / 1",
+                                    statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
+                                                                               isLivePhoto: f.isLivePhoto),
+                                    statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
+                                    playbackKind: .none) { EmptyView() }
+                                    .padding(.horizontal, 22))
+                            }
                         )
                         // MEASUREMENT HUD — the threaded inset the loupe actually receives, stated in points so a
                         // single screenshot says whether the host chain delivered real insets or zeros. Centred,
@@ -95,8 +113,23 @@ private final class ChromeReproModel: ObservableObject {
             let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
             self.store = store
 
-            // A device-shaped portrait original, identical provenance to the shape rig.
-            let original = DeviceShapedImage.portrait()
+            let args = ProcessInfo.processInfo.arguments
+            // A device-shaped portrait original, identical provenance to the shape rig — unless
+            // `-LoupeChromeLandscape` asks for the 16:9 shape. A landscape photo LETTERBOXES in the portrait
+            // aperture, so the picture's bottom edge sits well above the safe floor: the case where the bottom
+            // chrome stack has room to sit BELOW the picture, and the case whose mis-anchoring put the
+            // Lens/Provenance band 148pt ABOVE the transport it should sit under.
+            // `-LoupeChromeTall` seeds the 9:16 shape a portrait VIDEO has: it nearly fills the region, leaving
+            // less room under the picture than the chrome stack needs, which is the case that exercises the
+            // stack's CLAMP (chrome rides up OVER the picture rather than off the glass).
+            let original: CGImage
+            if args.contains("-LoupeChromeLandscape") {
+                original = DeviceShapedImage.landscape()
+            } else if args.contains("-LoupeChromeTall") {
+                original = DeviceShapedImage.tall()
+            } else {
+                original = DeviceShapedImage.portrait()
+            }
             let w = CGFloat(original.width), h = CGFloat(original.height)
 
             // Seed ONE MANUAL (hidden, blur-only) face centred on the subject so a real tap selects it and the
@@ -104,7 +137,27 @@ private final class ChromeReproModel: ObservableObject {
             let side: CGFloat = w * 0.30
             let manual = FaceRecord(rect: CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side),
                                     isMatch: false, isHidden: true, source: "manual", shape: "ellipse")
-            let id = try store.putUndecided(original: original, render: original, faces: [manual])
+
+            // `-LoupeChromeLive` seeds the item as a LIVE PHOTO so the loupe mounts its play/scrub TRANSPORT row
+            // — the OTHER half of the bottom chrome stack, and the row that used to hang off the screen bottom
+            // while the band hung off the picture.
+            //
+            // WHY THIS WORKS WITHOUT A REAL MOVIE: the store seals `renderMovie` OPAQUELY (it never transcodes
+            // or inspects those bytes), so dummy bytes are enough for `setVideoRender` to flip the item out of
+            // `.rendering`. The Live scrub row's mount gate is `isLivePhoto && !isRendering` with NO readiness
+            // gate, so the bar lays out; its play button simply stays disabled because the controller never
+            // becomes ready on garbage bytes. Layout is exactly what this rig exists to photograph.
+            let id: UUID
+            if args.contains("-LoupeChromeLive") {
+                let dummyMovie = Data(repeating: 0, count: 1024)
+                id = try store.putRenderingVideo(originalMovie: dummyMovie,
+                                                 placeholderThumbnail: original,
+                                                 isLivePhoto: true)
+                try store.setVideoRender(id: id, renderMovie: dummyMovie,
+                                         posterRender: original, faces: [manual])
+            } else {
+                id = try store.putUndecided(original: original, render: original, faces: [manual])
+            }
 
             let s = LightTableSession(store: store)
             try s.load()

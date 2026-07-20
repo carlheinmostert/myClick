@@ -643,15 +643,18 @@ struct LightTableInspectEditor: View {
                         .allowsHitTesting(true)
                         .zIndex(20)
 
-                    VStack {
-                        Spacer()
-                        EmbeddedVideoPlaybackControls(controller: videoSurface)
-                            .padding(.horizontal, 22)
-                            .padding(.bottom, max(safeArea.bottom, 12) + 64)
+                    // The play/scrub transport is the TOP row of the bottom chrome stack, seated against the
+                    // PICTURE's bottom edge like the band below it (`LoupeChromeStack`). It used to hang off the
+                    // SCREEN bottom by `max(safeArea.bottom, 12) + 64` — where the undocumented `+ 64` was the
+                    // Lens/Provenance band's clearance from BEFORE AF4 moved that band onto the picture edge. With
+                    // the band photo-anchored and the transport screen-anchored the two drifted apart, and on a
+                    // letterboxed frame they swapped order outright. One anchor now serves both.
+                    if let stack = chromeStackPlacement(region: region, hasTransport: true) {
+                        seatChromeRow(EmbeddedVideoPlaybackControls(controller: videoSurface)
+                                        .padding(.horizontal, 22),
+                                      bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                            .zIndex(19)
                     }
-                    .frame(width: screen.width, height: screen.height)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .zIndex(19)
                 }
 
                 // X34 / #669 — Live key-photo scrub. Same sibling mount as video scrub above: inside
@@ -659,24 +662,24 @@ struct LightTableInspectEditor: View {
                 // STAYS MOUNTED during playback (the `&& !liveAperture.isPlaying` gate is gone) so its bar can
                 // sweep the real play-head — the scrubber's own play button drives its AVPlayer, and the X5
                 // long-press motion preview coexists as a separate bottom-of-aperture overlay.
-                if frame.isLivePhoto && !frame.isRendering {
-                    VStack {
-                        Spacer()
-                        LivePhotoKeyPhotoScrub(
-                            frameID: frame.id,
-                            session: session,
-                            controller: liveScrubSurface,
-                            currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                            isFullResShutter: frame.keyPhotoIsFullResShutter)
-                        .padding(.horizontal, 22)
-                        .padding(.bottom, max(safeArea.bottom, 12) + 64)
-                    }
-                    // X34 — mount EXACTLY like the working video controls VStack: sibling of `trueGlass`, zIndex
+                if frame.isLivePhoto && !frame.isRendering,
+                   let stack = chromeStackPlacement(region: region, hasTransport: true) {
+                    // X34 — mount EXACTLY like the working video controls above: sibling of `trueGlass`, zIndex
                     // 19. The bar + its play button ride the real `EmbeddedRenderMovieController` (`liveScrubSurface`),
                     // and the interactive `ExclusiveScrubSlider` wins its own touch via UIKit control-tracking.
-                    .frame(width: screen.width, height: screen.height)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .zIndex(19)
+                    // Same bottom-chrome-stack seating as the video transport, so Live and video place identically.
+                    // This row can render TALLER than the reserved `transportHeight` (it grows a "Use shutter
+                    // still" button when a movie-frame key is picked); seated by its BOTTOM edge, that extra
+                    // height extends UP over the picture and never past the stack's clamped bottom.
+                    seatChromeRow(LivePhotoKeyPhotoScrub(
+                                    frameID: frame.id,
+                                    session: session,
+                                    controller: liveScrubSurface,
+                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                                    isFullResShutter: frame.keyPhotoIsFullResShutter)
+                                    .padding(.horizontal, 22),
+                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                        .zIndex(19)
                 }
 
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
@@ -684,28 +687,17 @@ struct LightTableInspectEditor: View {
                 // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
                 // inset by the threaded safe area so it clears the home indicator. DEVICE-ONLY-TRUTH: its overlap
                 // with the loupe's pan/zoom gesture lanes is first-pass and verified on device.
-                if zoom <= fitZoom + 0.001 {
-                    // AF4 — anchor the control band to the PHOTO'S aspect-fit BOTTOM EDGE, not the screen safe-area
-                    // bottom. On a letterboxed frame (a landscape photo in the portrait aperture) the picture ends
-                    // well above the home indicator, so a screen-pinned band floated far below the image. Reuse the
-                    // SAME aspect-fit geometry the marker layer + pan clamp read (`aspectFitRect` inside the
-                    // rebate/gutter-free aperture) so the band tracks the real picture bottom at ANY aspect — no
-                    // hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the region
-                    // bottom (`region.maxY`, already inside the safe inset), so the band is never worse-placed than
-                    // before, never over the home indicator.
-                    let bandAperture = apertureSize(in: region.size)
-                    let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
-                    let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
-                    bottomBandRack(frame)
-                        .frame(width: screen.width)
-                        // Seat the band's BOTTOM edge on the picture's bottom edge (`photoBottomY`, true-glass
-                        // space): a [0, photoBottomY]-tall wrapper pins the band to its own bottom, then a full
-                        // screen-tall wrapper pinned to the TOP places that band-bottom exactly at the picture bottom.
-                        .frame(width: screen.width, height: photoBottomY, alignment: .bottom)
-                        .frame(width: screen.width, height: screen.height, alignment: .top)
-                        // The SAME true-glass centring every other loupe surface uses (item 22) so screen-space Ys
-                        // map straight through the phantom `geo` — the band lines up with the photo, not the phantom.
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                if showsBottomBand,
+                   let stack = chromeStackPlacement(region: region, hasTransport: hasBottomTransport) {
+                    // AF4 anchored this band to the PHOTO'S aspect-fit BOTTOM EDGE rather than the screen safe-area
+                    // bottom — right instinct (on a letterboxed frame the picture ends well above the home
+                    // indicator, so a screen-pinned band floated far below the image), but it left the play/scrub
+                    // transport screen-pinned and seated the band's bottom ON the picture edge, so the band always
+                    // sat fully OVER the picture and, on a letterboxed frame, ABOVE the transport it should sit
+                    // under. Both rows now come from ONE clamped, photo-anchored stack (`LoupeChromeStack`), in the
+                    // filmstrip's order: transport first, this band beneath it.
+                    seatChromeRow(bottomBandRack(frame),
+                                  bottomY: stack.bandBottomY, screen: screen, geo: geo)
                         .transition(.opacity)
                 }
 
@@ -2496,6 +2488,54 @@ struct LightTableInspectEditor: View {
     /// rebate/gutter inset. A screen-space touch maps into aperture-local space by subtracting this.
     private func apertureOrigin(region: CGRect) -> CGPoint {
         CGPoint(x: region.minX + frameGutter, y: region.minY + frameRebate)
+    }
+
+    // MARK: - the bottom chrome stack (transport + Lens/Provenance band on ONE photo-relative anchor)
+
+    /// Does the Lens/Provenance band show right now? Only at fit: a band rack mounted under a pixel-peeked photo
+    /// would crowd the pan, and at full zoom the loupe suppresses the publish flick anyway.
+    private var showsBottomBand: Bool { zoom <= fitZoom + 0.001 }
+
+    /// Is a play/scrub transport row mounted above the band right now — the UNION of the two transport gates in
+    /// `body` (a ready embedded video, or a settled Live photo)? The band has to know, because the stack's clamp
+    /// reserves the transport's height before deciding where the band's bottom edge lands.
+    private var hasBottomTransport: Bool {
+        EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: isEmbeddedVideo,
+                                                         surfaceReady: videoSurface.isReady)
+            || (frame.isLivePhoto && !frame.isRendering)
+    }
+
+    /// Where this frame's bottom chrome rows sit — the ONE anchor shared by the transport and the band.
+    ///
+    /// The picture's bottom edge comes from the SAME aspect-fit geometry the marker layer and the pan clamp read
+    /// (`aspectFitRect` inside the rebate/gutter-free aperture), so the stack tracks the real picture bottom at
+    /// ANY aspect with no hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the
+    /// region bottom, which is already inside the safe inset, so the chrome is never placed over the home
+    /// indicator. Returns `nil` when neither row is showing.
+    private func chromeStackPlacement(region: CGRect, hasTransport: Bool) -> LoupeChromeStack.Placement? {
+        let bandAperture = apertureSize(in: region.size)
+        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
+        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
+        return LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
+                                          hasTransport: hasTransport, hasBand: showsBottomBand)
+    }
+
+    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space: a `[0, bottomY]`-tall
+    /// wrapper pins the row to its own bottom, then a full screen-tall wrapper pinned to the TOP places that edge
+    /// exactly at `bottomY`. The trailing `.position` is the same true-glass centring every other loupe surface
+    /// uses (item 22), so screen-space Ys map straight through the phantom `geo` — the rows line up with the
+    /// photo, not with the phantom width.
+    ///
+    /// Pinning by the BOTTOM (rather than the top) is deliberate: a row that renders TALLER than the height
+    /// `LoupeChromeStack` reserved for it grows UPWARD, so the clamp's promise — chrome never runs off the bottom
+    /// of the screen — holds even when a row's intrinsic height drifts from the constant.
+    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
+                                        screen: CGSize, geo: GeometryProxy) -> some View {
+        row
+            .frame(width: screen.width)
+            .frame(width: screen.width, height: max(0, bottomY), alignment: .bottom)
+            .frame(width: screen.width, height: screen.height, alignment: .top)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
     }
 
     /// Map an anchor from the CONTAINER's unit space (full screen) into the APERTURE's unit space, so the
