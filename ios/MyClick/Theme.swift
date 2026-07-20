@@ -225,6 +225,11 @@ enum CardSurfacePalette {
     /// everywhere" Carl expects behind form content: `CardPlate` fills with it, and any screen that draws its
     /// own box (rather than going through `cardSurface()`) uses the same value so the app reads consistent.
     static let panel = Color(white: 0.16)
+    /// White's alpha for a hairline drawn ON a panel — the separators between a card's rows. The system's
+    /// default separator tint disappears against `panel`, so `cardSurface()` pins this instead. Sits between
+    /// `MultiLevelSelectBar`'s 0.07 (a whisper, on near-black) and a full `Divider()`: legible on the panel
+    /// at the designed 0.65 card opacity without drawing a ladder of lines across the card.
+    static let separatorAlpha: Double = 0.18
 }
 
 // MARK: - On-backdrop text legibility (app-wide, OS-vibrancy driven)
@@ -431,10 +436,16 @@ extension View {
     ///      simulator) it is the component's own light `noFrameSurface` grey — the section headers and footer
     ///      paragraphs below are dark grey, so a black fallback would render them unreadable — cross-fading
     ///      to the camera picture once the first frame lands.
-    ///   3. Every section is backed by `CardPlate` — a SOLID dark-grey panel with a 1px light rim — applied
-    ///      per-`Section` via `cardSurface()`. The panel is the legibility fix: content reads white-on-grey
-    ///      on a solid box, while the transparent backdrop still shows in the gaps between panels. (Carl's
-    ///      correction: add a readable panel behind the content, do NOT flatten the transparency everywhere.)
+    ///   3. Every section is backed by `CardPlate` — a dark-grey panel — via `cardSurface()` on the
+    ///      `Section`, which SwiftUI propagates to each of that section's ROWS as their `.listRowBackground`.
+    ///      The row plates are flat and EDGE-TO-EDGE, so they butt into one continuous slab and a section
+    ///      with N rows reads as ONE card with N rows inside it, not as N stacked cards. The rounded outer
+    ///      corners and the hairline separators between rows are both drawn by the system's inset-grouped
+    ///      section container — `cardSurface()` only TINTS the hairlines, since the system's default tint is
+    ///      invisible against the panel grey. The panel is the legibility fix: content
+    ///      reads white-on-grey on a solid box, while the transparent backdrop still shows in the gaps
+    ///      BETWEEN sections. (Carl's correction: add a readable panel behind the content, do NOT flatten
+    ///      the transparency everywhere.)
     ///   4. `.environment(\.colorScheme, .dark)` forces these screens dark regardless of the system
     ///      appearance — so every `.primary` / `.secondary` label, toggle, menu and inline affordance (the
     ///      eye, the share icon, the dashed "Your name" underline, the owed-approvals badge) flips to a LIGHT
@@ -490,9 +501,30 @@ private struct TranslucentCardListModifier: ViewModifier {
 }
 
 extension View {
-    /// The PER-SECTION card surface. Apply to each `Section` (or row) inside a `translucentCardList()` List /
-    /// Form so the frosted-glass `CardPlate` becomes the cell's ACTUAL background — driven by the user's
-    /// "Card transparency" setting.
+    /// The card surface for a `Section` inside a `translucentCardList()` List / Form, so the `CardPlate`
+    /// becomes the cell's ACTUAL background. Applied to the `Section`; SwiftUI propagates a
+    /// `.listRowBackground` to every ROW in that section, so the plate lands on each cell. (It is only ever
+    /// applied to Sections — there is no row-level call site anywhere in the app.)
+    ///
+    /// **A `Section` renders as ONE card, not one per row.** The plate is deliberately flat and
+    /// EDGE-TO-EDGE — no corner rounding, no inset, no per-row rim or shadow — so the rows' plates butt into
+    /// a single continuous slab. The rounded outer corners and the hairline separators BETWEEN the rows are
+    /// then drawn by the system's inset-grouped section container, correctly for any row count and without
+    /// any row needing to know whether it is first or last (which matters: 22 of these sections are dynamic
+    /// `ForEach` lists whose row count is only known at runtime). Rounding and insetting each row plate
+    /// individually — what this used to do — is what made a 5-row section render as 5 stacked pills.
+    ///
+    /// The one thing this DOES draw is the separator TINT: the system's default hairline colour is invisible
+    /// against the panel grey, which would leave the card one undifferentiated block rather than "one thing
+    /// with sub sections".
+    ///
+    /// A caption that must read as belonging to the control above it rather than as a peer sub-row goes in
+    /// the SAME List row as that control (a `VStack`) — the `FeelSlider` / `GatedOptInCard` house pattern.
+    /// Do not reach for `.listRowSeparator(.hidden, edges: .top)` on the caption: SwiftUI draws a separator
+    /// as the BOTTOM edge of the row above, so hiding a row's top edge is a silent no-op here (measured in
+    /// `PlatingRig`, variant A). Hiding the control's `.bottom` works, but a caption that renders
+    /// conditionally then has to drive that modifier from the same condition, in two places; one row is the
+    /// simpler truth.
     ///
     /// Why it lives on the Section and not in `translucentCardList()` itself: `.listRowBackground` only
     /// reaches cells when applied to a Section or row INSIDE the List. Applied to the List *container* (as a
@@ -520,48 +552,59 @@ private struct CardRowSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.listRowBackground(
-            // The whole solid dark-grey panel (fill + lit rim + drop shadow), at the user's card-transparency
-            // opacity (default 1.0 = the solid box; 0.0 = the panel gone, only the row content floating over
-            // the dark page).
+            // The dark-grey panel at the designed card opacity (`AppSettings.cardOpacityDefault`, 0.65 — the
+            // plate is TRANSLUCENT on purpose, so the frosted backdrop reads through it; 0.0 would be the
+            // panel gone entirely, only the row content floating over the page).
+            //
+            // NO padding. The plate fills the cell edge-to-edge so consecutive rows in a section join into
+            // one continuous slab. The 2pt vertical / 1pt horizontal inset that used to sit here is exactly
+            // what cut each row into its own free-floating pill. Re-adding padding would not just re-notch
+            // the card: at 0.65 opacity the gap lets the bright frosted backdrop through, striping a light
+            // band across every row join.
             CardPlate(opacity: plateOpacity)
-                .padding(.vertical, 2)
-                .padding(.horizontal, 1)
         )
+        // The hairlines that separate the rows INSIDE the card. The system already draws these (nothing in
+        // the app ever calls `.listRowSeparator`), but at their default tint they are INVISIBLE on the
+        // panel grey — the card then reads as one undifferentiated block instead of "one thing with sub
+        // sections" (Carl). Tinting them to the house white-hairline value is what makes the rows read as
+        // rows. Same idiom as `GatedOptInCard`'s `Divider().opacity(0.4)`; a lit hairline, never a colour.
+        .listRowSeparatorTint(Color.white.opacity(CardSurfacePalette.separatorAlpha))
     }
 }
 
-/// The solid dark CARD PLATE — a `CardSurfacePalette.panel` dark-grey pane with a 1px light rim and a soft
-/// drop shadow — that backs every `translucentCardList()` row. This is the "dark grey panel behind
-/// everywhere" (Carl) that the earlier frosted-glass plate had dissolved into the live camera feed. Its
-/// visibility is still the user's "Card transparency" setting: at `opacity == 1` it is the solid dark-grey
-/// box, at `0` it is fully transparent so only the row content floats over the dark page. The fade scales
-/// each layer's colour alpha by `opacity` (a bare view `.opacity()` is avoided so the behaviour stays
-/// identical to how the slider worked before — predictable, per-layer).
+/// The dark CARD PLATE — a `CardSurfacePalette.panel` dark-grey pane — that backs every
+/// `translucentCardList()` row. This is the "dark grey panel behind everywhere" (Carl) that the earlier
+/// frosted-glass plate had dissolved into the live camera feed. Its visibility is the designed card opacity:
+/// at `opacity == 1` it is a solid dark-grey box, at `0` it is fully transparent so only the row content
+/// floats over the dark page. The fade scales the fill's colour alpha by `opacity` (a bare view `.opacity()`
+/// is avoided so the behaviour stays predictable).
+///
+/// A FLAT, SQUARE, edge-to-edge rectangle on purpose. One plate is not one card — a card is a whole
+/// `Section`, and a section's card is the union of its rows' plates butted together. So the plate draws no
+/// corner rounding, no rim and no shadow of its own:
+///
+///   * **Rounding** would notch every row join, which is what made a multi-row section read as N pills.
+///     The system's inset-grouped section container rounds the section's real outer corners instead —
+///     including all four for a single-row section, so those render exactly as they always did.
+///   * **A rim** drawn per row would either stripe a doubled hairline across every join or, clipped by the
+///     container's corner radius, leave the four corner arcs unpainted. The `page`/`panel` value step
+///     carries the card shape on its own (house rule: monochrome, no hue).
+///   * **A shadow** cast by each row would fall on its neighbours and band the card.
+///
+/// The hairlines that separate rows INSIDE the card are the system's own row separators — already on by
+/// default app-wide (`.listRowSeparator` is never called), which is why nothing here draws them.
 private struct CardPlate: View {
     /// 0 = fully transparent (panel gone), 1 = the solid dark-grey box. Already clamped by the caller.
     let opacity: Double
 
     var body: some View {
-        // Fade by scaling each layer's colour alpha by `opacity`. At `opacity == 0` every layer is fully
-        // clear, so the panel genuinely disappears and only the row content remains over the dark page.
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            // The SOLID dark-grey box — not a see-through material. This is what makes content read as
-            // white-on-grey and legible, instead of floating over whatever is behind the list.
+        // At `opacity == 0` the fill is fully clear, so the panel genuinely disappears and only the row
+        // content remains over the dark page.
+        Rectangle()
+            // The dark-grey box — translucent at the designed 0.65, so the frosted backdrop still reads
+            // through. This is what makes content read as white-on-grey and legible, instead of floating
+            // over whatever is behind the list.
             .fill(CardSurfacePalette.panel.opacity(opacity))
-            .overlay(
-                // A gradient RIM — brighter at the top edge, fading down the sides — so the box has a clean
-                // lit edge against the dark page rather than a flat join. White at low opacity: a lit edge,
-                // never a colour.
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.18 * opacity), Color.white.opacity(0.05 * opacity)],
-                            startPoint: .top, endPoint: .bottom),
-                        lineWidth: 1)
-            )
-            // Soft elevation so the panel sits above the dark page — its alpha also scales with the setting,
-            // so the shadow fades out with the box it casts.
-            .shadow(color: .black.opacity(0.35 * opacity), radius: 8, x: 0, y: 4)
     }
 }
 
