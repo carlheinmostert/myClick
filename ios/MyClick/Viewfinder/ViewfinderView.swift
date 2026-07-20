@@ -51,12 +51,33 @@ private struct RecognisedFaceOverlay: View {
 /// `ViewfinderView`'s body — and, crucially, never reaches `RingNavShell`, which wraps the camera plus BOTH
 /// overlay surfaces and was measured re-rendering once per frame during a bean-handle drag.
 ///
-/// The rendering itself is unchanged from when these lines lived inline in `ViewfinderView.body`: same
-/// `scaledToFit` framing, same full-bleed, same fail-closed spinner while there is no processed frame.
-private struct LivePreviewLayer: View {
+/// The `scaledToFit` framing and the full-bleed are unchanged from when these lines lived inline in
+/// `ViewfinderView.body`. What changed is the NO-FRAME branch: it used to be an unconditional spinner, so
+/// a denied camera showed a spinner on black forever, with the explanation and the route to Settings
+/// living in a modal alert that vanished on the first dismissal and never came back. The no-frame branch
+/// now switches on `cameraState` and draws the message inline, where it cannot be dismissed away.
+///
+/// Internal rather than private so `LivePreviewContentTests` can host it directly and assert the message
+/// actually reaches pixels — the denied state is otherwise unreachable from a test host, and on a Simulator
+/// (which has no camera) `SimRig` seeds a frame that frame-first would correctly draw instead.
+struct LivePreviewLayer: View {
     @ObservedObject var store: LivePreviewStore
+    /// WHERE THE CAMERA IS — a plain `let`, deliberately NOT an `@ObservedObject` of `ViewfinderModel`.
+    /// Observing the model here would undo the measured AF99c fix this whole view exists for: this layer
+    /// re-renders once per delivered frame, so anything it observes gets read at 18 fps, and the model is
+    /// exactly what must not be. A value passed in changes only when the state genuinely changes (about
+    /// once per camera open), and the parent's body pass is what carries it.
+    let cameraState: CameraAccessState
 
     var body: some View {
+        // FRAME-FIRST. The frame is checked BEFORE the state, so a delivered frame always draws no matter
+        // what `cameraState` says. This deliberately diverges from the enrolment viewport
+        // (`CaptureViewport.viewport`), which switches on the state first. On the app's PRIMARY surface the
+        // asymmetry of the two failure modes decides it: a stale message over a live camera is a black
+        // screen where the product is, while a stale frame under a correct state is a moment of lag. So the
+        // pixel evidence outranks the bookkeeping — no state value, however wrong, can black out a working
+        // camera. (The bookkeeping is still kept honest at the source: `start()` re-arms the state on every
+        // open, and the input-failure delegate drops the frame so the message below is reachable.)
         if let img = store.displayImage {
             Image(decorative: img, scale: 1, orientation: .up)
                 .resizable()
@@ -81,8 +102,141 @@ private struct LivePreviewLayer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
         } else {
-            // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
-            ProgressView().tint(.white)
+            // NO FRAME. This branch runs ONLY when `store.displayImage == nil`, which is what makes it the
+            // one safe home for a message on this screen: it is structurally incapable of covering a live
+            // frame. (A sibling in `ViewfinderView.body`'s ZStack would not be — it would overlay whatever
+            // the preview happens to be showing.)
+            switch cameraState {
+            case .denied:
+                cameraMessageState(.denied)
+            case .noInput:
+                cameraMessageState(.unavailable)
+            case .starting, .running:
+                // Fail-closed: show nothing recognisable until a processed (safe) frame exists. `.running`
+                // reaches here whenever the camera is delivering but the processor has not yet produced a
+                // frame that is safe to show — the spinner is the correct answer to that, not a message.
+                ProgressView().tint(.white)
+            }
+        }
+    }
+
+    /// One no-camera message, laid out from its `CameraMessage`. Ported from `CaptureViewport`'s pair of
+    /// denied / unavailable states — same icon size, same spacing, same voice — so the two camera surfaces
+    /// fail the same way. The only structural difference between the two messages is the button, and that
+    /// is carried by the copy (`opensSettings`) rather than by two near-identical view builders.
+    private func cameraMessageState(_ message: CameraMessage) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: message.icon)
+                .font(.system(size: 40)).foregroundStyle(.white.opacity(0.85))
+            Text(message.headline)
+                .font(.headline).foregroundStyle(.white)
+            Text(message.body)
+                .font(.subheadline).multilineTextAlignment(.center)
+                .foregroundStyle(.white.opacity(0.85)).padding(.horizontal, 28)
+            if message.opensSettings {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .accessibilityIdentifier(message.accessibilityIdentifier)
+    }
+}
+
+/// THE NO-CAMERA COPY, as data rather than as literals buried in a view body.
+///
+/// Two reasons it lives out here. First, this is user-facing copy on a product whose voice is a deliberate
+/// thing (plain English, slightly warm, honest about limits) — copy that can be read, reviewed, and
+/// diffed on its own is copy that stays in voice. Second, SwiftUI renders `Text` into a drawing layer
+/// rather than into inspectable subviews, so string literals inside a `body` are effectively untestable;
+/// pulled out here, the exact words a user reads are asserted directly by `LivePreviewContentTests`.
+struct CameraMessage: Equatable {
+    let icon: String
+    let headline: String
+    let body: String
+    /// Whether this message earns an Open-Settings button. True for denied ONLY — see `unavailable`.
+    let opensSettings: Bool
+    let accessibilityIdentifier: String
+
+    /// Permission denied or restricted: the one no-camera state the user can actually fix, so it is the
+    /// one that gets a button. The body says what the camera is FOR before asking for it back — a
+    /// permission prompt that re-states the bargain reads as an explanation rather than a demand.
+    static let denied = CameraMessage(
+        icon: "camera.fill",
+        headline: "Camera access is off",
+        body: "myClick needs the camera to take a photo and blur the people who aren't in your Clicks. "
+            + "Turn it on in Settings and we'll pick up where we left off.",
+        opensSettings: true,
+        accessibilityIdentifier: "viewfinder.cameraDenied")
+
+    /// No usable camera: absent hardware, or another app holding it. Deliberately NO button — there is
+    /// nothing in Settings to turn on here, and a button that fixes nothing is worse than no button.
+    ///
+    /// The closing clause is not filler. This is the only warning triangle a myClick user is likely ever to
+    /// meet, and on a product whose entire promise is custody of photos, an unexplained warning invites
+    /// exactly the wrong inference — that something has happened to the photos they already have. It says
+    /// plainly that nothing has.
+    static let unavailable = CameraMessage(
+        icon: "exclamationmark.triangle.fill",
+        headline: "The camera isn't available",
+        body: "myClick couldn't start the camera. Another app may still be holding it, or there's no "
+            + "camera we can reach on this device. Closing other camera apps and reopening myClick usually "
+            + "clears it — nothing you've already taken is affected.",
+        opensSettings: false,
+        accessibilityIdentifier: "viewfinder.cameraUnavailable")
+}
+
+/// WHAT THE LIVE PREVIEW DRAWS RIGHT NOW — the frame-first rule as a pure function, lifted out of
+/// `LivePreviewLayer.body` so the invariant can be tested exhaustively without a camera, a host, or a
+/// render pass. The layer's `body` is the same decision expressed in views; this is the decision itself.
+///
+/// The ordering IS the contract: `hasFrame` is consulted before `cameraState`, so every state maps to
+/// `.frame` when a frame is present. `LivePreviewContentTests` cross-products all four states against both
+/// frame conditions to hold that.
+enum LivePreviewContent: Equatable {
+    /// A delivered, already-obscured frame — always drawn when one exists, whatever the state says.
+    case frame
+    /// No frame yet and no failure: the fail-closed spinner. Covers `.starting` AND `.running`, because a
+    /// running camera whose processor has not yet produced a safe frame must show a spinner, not a message.
+    case spinner
+    /// Permission denied or restricted — message plus an Open-Settings button.
+    case denied
+    /// No usable camera input — message, no button.
+    case unavailable
+
+    static func resolve(hasFrame: Bool, cameraState: CameraAccessState) -> LivePreviewContent {
+        // FRAME FIRST — before any look at the state. See `LivePreviewLayer.body`.
+        if hasFrame { return .frame }
+        switch cameraState {
+        case .denied:             return .denied
+        case .noInput:            return .unavailable
+        case .starting, .running: return .spinner
+        }
+    }
+
+    /// The message this content displays, or nil when it draws a frame or a spinner instead. The single
+    /// mapping from "what is on screen" to "which words" — `LivePreviewLayer` switches on the state and
+    /// this returns the same answer, so a test can pin the pairing without a render pass.
+    var message: CameraMessage? {
+        switch self {
+        case .denied:          return .denied
+        case .unavailable:     return .unavailable
+        case .frame, .spinner: return nil
+        }
+    }
+
+    /// Whether capture chrome (the shutter + the flip button) is coherent alongside this content. False for
+    /// the two message states: a shutter drawn over a message that says there is no camera promises
+    /// something the app cannot do. The floating pill is NOT gated on this — it is the navigation hub to the
+    /// Stream and the Light Table, both of which work perfectly well without a camera, and stranding the
+    /// user away from their own photos would be a worse failure than the one being reported.
+    var showsCaptureChrome: Bool {
+        switch self {
+        case .frame, .spinner:     return true
+        case .denied, .unavailable: return false
         }
     }
 }
@@ -138,9 +292,6 @@ struct ViewfinderView: View {
     /// two provisioning round-trips.
     @State private var retryingProvision = false
     @State private var showError = false
-    /// Mirrors `model.cameraAccessDenied` into a presentation flag for the distinct permission-denied
-    /// alert (#299), which offers an Open-Settings button the generic capture-failure alert lacks.
-    @State private var showCameraAccessDenied = false
     /// Whether the My Clicks hub sheet is presented (item 19). The "My Clicks" button is a single tap that
     /// flips this; the hub is a full sheet (titled "My Clicks", + Add a Click in the title bar) that REPLACES
     /// the old anchored dropdown, the standalone manage screen, and the separate Family button. Closed on
@@ -230,6 +381,21 @@ struct ViewfinderView: View {
         case .landscapeLeft:  return .leading     // interface landscapeLeft  -> home edge on the LEFT  (was glyphRotation -90)
         case .portrait:       return .bottom      // portrait (and any flat/unknown fallback) -> screen bottom, unchanged
         }
+    }
+
+    /// Whether the capture chrome (the shutter + flip cluster and its landscape scrim) should be mounted.
+    /// False exactly when `LivePreviewLayer` is drawing a "no camera" message in place of the preview, so
+    /// the two can never disagree — both derive from the SAME `LivePreviewContent.resolve`, which is why
+    /// that resolver is a pure function rather than logic buried in a view body.
+    ///
+    /// Reads `model.livePreview.displayImage` for the frame test. `ViewfinderView` does NOT observe that
+    /// store (AF99c — observing it here would repaint the whole shell at 18 fps); this is a plain read
+    /// inside a body pass that some OTHER published change already triggered. The consequence is that the
+    /// chrome's return is driven by the `model.cameraState` flip to `.running`, which is published on the
+    /// first frame and therefore lands in the same beat — not by the frame arrival itself.
+    private var captureChromeVisible: Bool {
+        LivePreviewContent.resolve(hasFrame: model.livePreview.displayImage != nil,
+                                   cameraState: model.cameraState).showsCaptureChrome
     }
 
     /// The bottom control CLUSTER — flip, shutter, and a neutral balancer in one line — laid out so the shutter
@@ -648,10 +814,14 @@ struct ViewfinderView: View {
                     .ignoresSafeArea()
                 )
             // AF99c — the live frame + trust-display overlay moved into `LivePreviewLayer`, which owns the
-            // observation of `model.livePreview`. This body must NOT observe that store: it repaints once
+            // observation of `model.livePreview`. This body must NOT OBSERVE that store: it publishes once
             // per delivered camera frame, and containing that repaint to the one small view that draws it
-            // is the whole fix. Rendering is unchanged.
-            LivePreviewLayer(store: model.livePreview)
+            // is the whole fix. (`captureChromeVisible` READS `livePreview.displayImage` — a plain read
+            // inside a body pass something else already triggered, not an `@ObservedObject` binding, so it
+            // subscribes to nothing and the per-frame repaint still stops at the layer.) The AF99c move
+            // itself was render-neutral; the no-frame branch changed later, when the camera-state message
+            // replaced the unconditional spinner.
+            LivePreviewLayer(store: model.livePreview, cameraState: model.cameraState)
             // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
             // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
             // screen RIGHT when the phone is tilted left, the screen LEFT in the other landscape — and it does
@@ -666,39 +836,53 @@ struct ViewfinderView: View {
             // its POSITION moves, never a glyph. In landscape the preview is now FULL-BLEED, so a subtle scrim
             // (`landscapeControlScrim`) sits BEHIND the cluster on the home-indicator edge for legibility
             // (iPhone-style). Portrait draws NO scrim — its layout is byte-identical to before.
-            switch physicalBottomEdge {
-            case .bottom:
-                // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster. No scrim.
-                VStack {
-                    Spacer()
-                    bottomControlCluster(vertical: false, reversed: false)
-                        .padding(.horizontal, 28)
-                        .padding(.bottom, 40)
-                }
-            case .trailing:
-                // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
-                // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
-                // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge. A scrim
-                // on the trailing edge (behind the cluster) keeps the controls legible over the full-bleed feed.
-                ZStack(alignment: .trailing) {
-                    landscapeControlScrim(edge: .trailing)
-                    HStack {
+            //
+            // HIDDEN ENTIRELY WHEN THERE IS NO CAMERA (Carl's call). A shutter drawn over a message that
+            // says the camera is off promises something the app cannot deliver, and a tap on it can only
+            // fail. The flip button goes with it for the same reason — there is no second camera to flip to
+            // — and so does the landscape scrim, which would otherwise be a gradient shading nothing. This
+            // follows `ControlPanel.body`, which collapses the whole enrolment control panel to `EmptyView`
+            // on `.denied` / `.noInput` rather than hiding one control out of it.
+            //
+            // The floating pill deliberately STAYS (it is mounted elsewhere in this body, untouched). It is
+            // the navigation hub to the Stream and the Light Table, which work perfectly well with no
+            // camera; hiding it would strand the user away from photos they have already taken, which is a
+            // worse failure than the one being reported.
+            if captureChromeVisible {
+                switch physicalBottomEdge {
+                case .bottom:
+                    // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster. No scrim.
+                    VStack {
                         Spacer()
-                        bottomControlCluster(vertical: true, reversed: true)
-                            .padding(.vertical, 28)
-                            .padding(.trailing, 40)
+                        bottomControlCluster(vertical: false, reversed: false)
+                            .padding(.horizontal, 28)
+                            .padding(.bottom, 40)
                     }
-                }
-            case .leading:
-                // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
-                // leading edge. Not reversed, mirroring the trailing case. Scrim on the leading edge.
-                ZStack(alignment: .leading) {
-                    landscapeControlScrim(edge: .leading)
-                    HStack {
-                        bottomControlCluster(vertical: true, reversed: false)
-                            .padding(.vertical, 28)
-                            .padding(.leading, 40)
-                        Spacer()
+                case .trailing:
+                    // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
+                    // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
+                    // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge. A scrim
+                    // on the trailing edge (behind the cluster) keeps the controls legible over the full-bleed feed.
+                    ZStack(alignment: .trailing) {
+                        landscapeControlScrim(edge: .trailing)
+                        HStack {
+                            Spacer()
+                            bottomControlCluster(vertical: true, reversed: true)
+                                .padding(.vertical, 28)
+                                .padding(.trailing, 40)
+                        }
+                    }
+                case .leading:
+                    // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
+                    // leading edge. Not reversed, mirroring the trailing case. Scrim on the leading edge.
+                    ZStack(alignment: .leading) {
+                        landscapeControlScrim(edge: .leading)
+                        HStack {
+                            bottomControlCluster(vertical: true, reversed: false)
+                                .padding(.vertical, 28)
+                                .padding(.leading, 40)
+                            Spacer()
+                        }
                     }
                 }
             }
@@ -1235,25 +1419,23 @@ struct ViewfinderView: View {
         .onChange(of: model.showReview) { _, isReviewing in
             if isReviewing { showHub = false }
         }
+        // THE "CAPTURE FAILED" ALERT STAYS, and is deliberately not folded into the inline camera-state
+        // message below the preview. It carries EVENTS, not states: a photo that didn't save ("Couldn't
+        // take the photo - nothing was saved"), a recording that wouldn't start, a video that couldn't be
+        // written. Each is a one-off about a specific attempt that has already passed, and each needs to
+        // interrupt — a lost capture the user believes they took is the one thing on this surface worth
+        // blocking for. An inline message would be the wrong shape: there is no ongoing condition to
+        // describe, and the next frame would paint over it.
+        //
+        // The camera-permission path was REMOVED from this alert (it now renders inline in
+        // `LivePreviewLayer`). What routed here was the OPPOSITE shape — a persistent condition, not an
+        // event — so an alert could only ever be dismissed, after which nothing was left on screen. The
+        // `.noInput` branch of `cameraSession(_:didFailInputWith:)` no longer writes `lastError` at all.
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
-        }
-        // Distinct permission-denied path (#299): a denied camera gets an Open-Settings affordance — the
-        // user can actually act on this — instead of the dead-end "Capture failed" alert above.
-        .onChange(of: model.cameraAccessDenied) { _, denied in showCameraAccessDenied = denied }
-        .alert("Camera access needed", isPresented: $showCameraAccessDenied) {
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-                model.cameraAccessDenied = false
-            }
-            Button("Not now", role: .cancel) { model.cameraAccessDenied = false }
-        } message: {
-            Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
     }
 }

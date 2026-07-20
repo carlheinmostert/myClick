@@ -83,6 +83,22 @@ final class LivePreviewStore: ObservableObject {
         debugCamera = camState
     }
 
+    /// Drop the displayed frame and its face markers, returning the layer to its no-frame state.
+    ///
+    /// Called from exactly one place: `ViewfinderModel.cameraSession(_:didFailInputWith:)`, the single
+    /// authoritative "this session has no video input" signal. The viewfinder renders FRAME-FIRST — a
+    /// delivered frame always beats the camera-state message — so without this a camera lost mid-session
+    /// would leave its last good frame frozen on screen with the "camera isn't available" message
+    /// unreachable behind it. Face markers go with the frame: a white outline naming someone, floating
+    /// over a still that is no longer live, is the most misleading thing this surface could draw.
+    ///
+    /// NOT called on `stop()`. A normal teardown (the Light Table opening, the app backgrounding) keeps
+    /// its last frame exactly as before — that is the calm behaviour, and the camera is coming back.
+    func clearDisplayFrame() {
+        displayImage = nil
+        recognisedFaces = []
+    }
+
     /// Publish the smoothed recognised-face set. Called only on DETECTION frames
     /// (`ViewfinderModel.liveDetectionInterval`, ~4 Hz) and on the burst-suspend transition, which is
     /// precisely when it was written on the model — the cadence is untouched.
