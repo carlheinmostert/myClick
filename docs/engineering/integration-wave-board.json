@@ -1969,7 +1969,8 @@
             {
               "id": "OCD-T11",
               "text": "Open the Stream and expand the timeline spine. Tap a spot on the track. The feed jumps there AND the thumb moves to where you tapped - before this fix the feed jumped but the thumb stayed put. [OCD14]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T12",
@@ -2277,7 +2278,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1da227c7",
+      "tip": "0f113c21",
       "deviceBuild": null
     }
   ],
