@@ -2141,7 +2141,8 @@
             {
               "id": "OCD-T43",
               "text": "When you tap the spine, the thumb still moves to where you tapped. That was a separate fix and must survive this one. [OCD18 regression]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T44",
@@ -2282,7 +2283,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "05da345f",
+      "tip": "3ea3b6ae",
       "deviceBuild": null
     }
   ],
