@@ -202,7 +202,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "6ead199e",
+      "tip": "d86cd349",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2396,6 +2396,11 @@
               "text": "REGRESSION GUARD for the camera-permission fix. With permission GRANTED, open the app and use it normally: live viewfinder, face boxes on recognised people, take a photo, switch front/back camera. Everything behaves exactly as before. [OCD41]",
               "status": "Pass",
               "notes": "build 1996 - Carl confirmed live viewfinder, face boxes, capture and camera switch all normal after the CameraSession assert change"
+            },
+            {
+              "id": "OCD-T52",
+              "text": "Front camera, portrait. Take a Live Photo of a page of text or with one hand raised. Look at the still, then press and hold to play it. PASS = the text reads the right way round in BOTH, and the subject does not jump left-to-right when playback starts. [OCD39]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2496,7 +2501,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4c83653f",
+      "tip": "e5dadf89",
       "deviceBuild": null
     }
   ],
