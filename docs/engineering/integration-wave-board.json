@@ -2129,7 +2129,8 @@
             {
               "id": "OCD-T41",
               "text": "Tap the small strip of empty track ABOVE all the marks - the feed goes to the newest photo. Tap below all of them - it goes to the oldest. Neither does nothing. [OCD18]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T42",
@@ -2280,7 +2281,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d47770b2",
+      "tip": "befa49e3",
       "deviceBuild": null
     }
   ],
