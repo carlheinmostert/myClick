@@ -2089,7 +2089,8 @@
             {
               "id": "OCD-T35",
               "text": "Take a Live Photo of someone moving across the frame. In the loupe, scrub until their face has clearly moved away from where it sits in the still. Tap the box on their face. The picture STOPS, the menu opens, and it names the person you tapped - not a neighbour. [OCD31]",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "key-photo scrub reverts on release (pre-existing) - cannot hold a moved face"
             },
             {
               "id": "OCD-T36",
@@ -2270,7 +2271,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c8ccceac",
+      "tip": "1ca32d92",
       "deviceBuild": null
     }
   ],
