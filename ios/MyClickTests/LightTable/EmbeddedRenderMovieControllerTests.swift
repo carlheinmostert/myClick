@@ -1,0 +1,138 @@
+import AVFoundation
+import XCTest
+@testable import MyClick
+
+/// OCD3 — the film-strip control band's play/pause + scrubber are gated on
+/// `EmbeddedRenderMovieController.isReady` (`LightTableControlBand`). Opening the Light Table fires
+/// `syncStripEmbeddedVideo()` from SEVERAL triggers in the same beat — the `.onAppear` warm-up call plus the
+/// `session.currentIndex` and `session.negativeFrames` `onChange`s that `loadFromPocketAsync()` sets off — and
+/// the surface's re-entrancy guard (`loadedFrameID == frame.id, isReady`) cannot close until the FIRST decrypt
+/// has already finished. So overlapping loads of one frame are normal. They used to all resolve to the SAME
+/// deterministic temp path (`play-<frame id>.mov`), which is what made the overlap destructive.
+///
+/// `LightTableSession.writeRenderMovieTemp` now mints a UNIQUE path per decrypt, so production callers no
+/// longer collide — but the controller must STILL be idempotent for a repeat load of the URL it already holds,
+/// and that is what these tests pin. Nothing in the controller's contract says who minted the path, so the
+/// same-URL case is kept deliberately (the tests below construct the shared-path shape by hand). It previously
+/// deleted that file inside `tearDown` before `AVPlayerItem` ever opened it; validation then failed,
+/// `markLoadFailed` tore the surface down, and the transport sat disabled until the user paged away and back.
+/// These tests pin both halves of the fix: the file survives a repeat load, and a superseded load's failure
+/// cannot disable the load that replaced it.
+///
+/// Hardware-free: the clip is a real AVAssetWriter-written `.mov`, so `AVAsset.load` genuinely validates it.
+@MainActor
+final class EmbeddedRenderMovieControllerTests: XCTestCase {
+    private var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("embedded-movie-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// Write a real playable clip. `name` reproduces the SHARED per-frame path the session used to hand out, so
+    /// the controller's same-URL idempotency is exercised directly rather than depending on how the session
+    /// happens to mint paths today.
+    @discardableResult
+    private func writeClip(named name: String) throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        try VideoRenderWorkerTests.makeSyntheticClip(frames: 6).write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Wait for the async `AVAsset.load` validation to settle. `nativeVideoSize` is written only on success and
+    /// `loadFailure` only on failure, so the pair is an unambiguous settled-state signal.
+    private func settle(_ controller: EmbeddedRenderMovieController) async {
+        for _ in 0..<200 {
+            if controller.nativeVideoSize != .zero || controller.loadFailure != nil { return }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTFail("the render-movie validation never settled")
+    }
+
+    // MARK: - The regression
+
+    /// THE PIN: a duplicate load of the path the controller is already holding must leave the transport LIVE.
+    /// This is the exact shape the Light Table open used to take, when several sync triggers raced on one temp
+    /// path — and the contract the controller owes any caller that re-hands it a URL it already holds.
+    func test_repeatLoadOfSameURL_keepsTheTempFileAndStaysReady() async throws {
+        let id = UUID()
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(id).mov")
+
+        controller.load(url: url, frameID: id)
+        // The second decrypt rewrites the same path, then loads it — exactly what a duplicate sync trigger does.
+        try writeClip(named: "play-\(id).mov")
+        controller.load(url: url, frameID: id)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path),
+                      "the repeat load deleted the very file it was about to play")
+
+        await settle(controller)
+        XCTAssertNil(controller.loadFailure)
+        XCTAssertTrue(controller.isReady, "the band's play/pause + scrubber would be dead on arrival")
+        XCTAssertEqual(controller.loadedFrameID, id)
+        XCTAssertGreaterThan(controller.durationSeconds, 0)
+        XCTAssertNotEqual(controller.nativeVideoSize, .zero)
+    }
+
+    /// A load that is SUPERSEDED before its validation lands must not tear down the load that replaced it.
+    /// The two loads are issued in one MainActor turn, so the stale validation is guaranteed to resolve late.
+    func test_supersededFailingLoad_doesNotDisableTheLoadThatReplacedIt() async throws {
+        let id = UUID()
+        let controller = EmbeddedRenderMovieController()
+        let missing = dir.appendingPathComponent("play-\(id).mov")   // never written — validation must fail
+
+        controller.load(url: missing, frameID: id)
+        let good = try writeClip(named: "play-\(UUID()).mov")
+        controller.load(url: good, frameID: id)
+
+        await settle(controller)
+        XCTAssertNil(controller.loadFailure, "a superseded load's failure disabled the live transport")
+        XCTAssertTrue(controller.isReady)
+        XCTAssertNotEqual(controller.nativeVideoSize, .zero)
+    }
+
+    /// A genuinely unreadable asset must STILL fail loud — the fix must not turn the honest failure path into a
+    /// silent fallback that leaves a black player behind a live-looking transport.
+    func test_unreadableAsset_failsLoudAndDisablesTheTransport() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let junk = dir.appendingPathComponent("play-\(UUID()).mov")
+        try Data("not a movie".utf8).write(to: junk)
+
+        controller.load(url: junk, frameID: UUID())
+        await settle(controller)
+
+        XCTAssertNotNil(controller.loadFailure)
+        XCTAssertFalse(controller.isReady)
+    }
+
+    /// Replacing the asset with a DIFFERENT path must still shred the previous temp — the privacy contract
+    /// (a decrypted obscured render never outlives its use) has to survive the idempotency fix.
+    func test_loadOfDifferentURL_deletesThePreviousTemp() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let first = try writeClip(named: "play-\(UUID()).mov")
+        let second = try writeClip(named: "play-\(UUID()).mov")
+
+        controller.load(url: first, frameID: UUID())
+        controller.load(url: second, frameID: UUID())
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path),
+                       "the superseded decrypted temp was left on disk")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    /// `tearDown` shreds the temp it holds. Pinned alongside the above so the two deletion paths stay honest.
+    func test_tearDown_shredsTheTemp() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(UUID()).mov")
+
+        controller.load(url: url, frameID: UUID())
+        controller.tearDown()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(controller.isReady)
+    }
+}
