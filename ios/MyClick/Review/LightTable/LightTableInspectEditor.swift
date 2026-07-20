@@ -498,8 +498,13 @@ struct LightTableInspectEditor: View {
     /// mutation target and the sole persistence baseline (`seedFingerprint`). A track face is a per-frame
     /// PROJECTION of the sealed Pass-1 timeline, not an entry in the working copy: it is recomputed on every
     /// tick and carries the TRACK's id, so writing one back into `editFaces` would corrupt the persisted face
-    /// set with a rect that was only ever true for one frame. Nothing here mutates; `handlePhotoTap`'s video
-    /// branch moves the SELECTION and stops.
+    /// set with a rect that was only ever true for one frame. Nothing here mutates.
+    ///
+    /// The track id is nonetheless the BRIDGE to the working copy, not a dead end: `posterFaces` is
+    /// `faces(onFrame: firstObserved)` and both mint `FaceRecord(id: track.id)`, so a tapped track box resolves
+    /// by id to its `editFaces` entry when it has one. `handlePhotoTap`'s track branch uses that to pause and
+    /// open "Who is this?" against the ENTRY (poster space, decrypted still) — never against the track box.
+    /// A track with no such entry (first observed mid-clip) only moves the SELECTION.
     ///
     /// VANISH, NOT FREEZE. `faces(onFrame:)` returns empty for a frame no track was observed on, so a marker
     /// disappears when its subject is occluded and returns when the tracker re-acquires it — no freeze, no
@@ -1148,8 +1153,12 @@ struct LightTableInspectEditor: View {
                     // the drag ends (`activeHandle` back to nil), and `applyHandleDrag(.end)` re-obscures against
                     // the released rect — so the blur reappears on release with no per-tick re-render cost.
                     revealLayer(fit: fit)
-                    // The SwiftUI marker layer, in the photo's display space. Interactive only once the
-                    // original is in hand (fail-loud on decrypt — no fake editor).
+                    // The SwiftUI marker layer, in the photo's display space. The MUTATING interactions (toggle
+                    // obscure, place / move / resize a mask, teach an identity) still need the original in hand
+                    // and fail loud without it — no fake editor. SELECTION is the exception, and deliberately:
+                    // a track marker on a video whose original is nil by design accepts a tap and highlights,
+                    // because a surface that swallowed every touch would read as broken rather than as
+                    // view-only (`handlePhotoTap`'s track branch, which runs ahead of the `editable` guard).
                     markerLayer(fit: fit)
                 }
                 // ANCHOR THE ZOOM AGAINST THE APERTURE BOX, NOT THE FIT BOX (issue #153 item 33 — the
@@ -2587,28 +2596,68 @@ struct LightTableInspectEditor: View {
     }
 
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        // VIDEO TRACK MARKERS ARE VIEW-ONLY, AND THEY ARE HIT-TESTED FIRST — ahead of the `editable` guard
-        // below, which a video loupe can never pass: `seed()` deliberately leaves `original` nil and latches
-        // `decryptFailed` for an embedded video (a movie is not a still editing source), so every tap on one
-        // would otherwise be dropped and a paused tap could never select the track you are looking at.
+        // TRACK MARKERS ARE HIT-TESTED FIRST — ahead of the `editable` guard below, which an EMBEDDED VIDEO
+        // loupe can never pass: `seed()` deliberately leaves `original` nil and latches `decryptFailed` for one
+        // (a movie is not a still editing source), so every tap on one would otherwise be dropped and a paused
+        // tap could never select the track you are looking at. A LIVE PHOTO does pass it — it takes `seed()`'s
+        // still path — which is what makes the identity branch below reachable there and only there.
         //
-        // A track face is not an `editFaces` entry. It carries the TRACK's id, it is recomputed every frame,
-        // and nothing may write it back (see `displayFaces`). So this branch does exactly one thing — it moves
-        // the SELECTION, which is pure view state. It never toggles obscure, never opens "Who is this?" (there
-        // is no in-memory frame to teach an identity against), and never places a mask. Tapping the selected
-        // track again clears it; tapping empty picture deselects, matching the still router's `.deselect`.
-        // Feeding these ids into that router instead would dead-end silently in `tapDetected`, which looks up
-        // `editFaces` by id and finds nothing.
+        // HIT-TEST WHAT IS DRAWN. The faces under the finger are `displayFaces` — the CURRENT frame's track
+        // boxes while a render movie drives the picture. Hit-testing `editFaces` here instead (the poster's
+        // first-observed boxes) is the mid-scrub defect: the moment a subject walks more than its own box
+        // half-width from its poster position, a tap on the marker you can SEE matches nothing, falls through
+        // to `PhotoTapRouter`, and with Blur mode ON drops a stray manual mask. `TrackMarkerTapRouter` owns the
+        // decision from here and cannot place a mask, so that fall-through is structurally gone.
+        //
+        // A track face is still never a MUTATION target. It carries the TRACK's id, it is recomputed every
+        // frame, and nothing writes it back (see `displayFaces`). What the shared track id DOES buy is the
+        // identity branch: `posterFaces` is `faces(onFrame: firstObserved)` and both mint
+        // `FaceRecord(id: track.id)`, so a track box tapped mid-clip resolves to the SAME `editFaces` entry the
+        // paused surface would have hit — and that entry, in poster space against the decrypted still, is what
+        // "Who is this?" teaches from. A track first observed MID-CLIP has no such entry (the kept photo never
+        // saw them); it highlights and opens nothing.
         //
         // Because the ids are track ids, the selection is stable across frames: a track that vanishes behind an
         // occlusion and reappears comes back STILL SELECTED. A brush owns the surface when armed, so this
         // defers to the same mode gate the still path uses.
-        if !session.removeMode, !brushArmed, frame.videoTracks != nil, trackingSurface != nil {
+        if !session.removeMode, !brushArmed, frame.videoTracks != nil, let surface = trackingSurface {
             let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
             let hitID = onScreenHit(at: location, among: displayFaces,
                                     imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
-            selectedFaceId = (hitID == selectedFaceId) ? nil : hitID
-            LoupeTapDiag.log("route video-track-select id=\(LoupeTapDiag.id(hitID)) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            // Erased faces are excluded: their rect marks an inpainted hole, and `tapDetected` would drop the
+            // menu on its own `isRemoved` guard — a silent dead end. They route to `.select` instead.
+            //
+            // A LEGACY SIDECAR DEGRADES SAFELY, not silently-wrongly. `FaceRecord.id` is optional (it postdates
+            // the earliest sidecars) and `FaceBridge.face` mints a FRESH id for a nil one, so an old frame's
+            // `editFaces` ids are unrelated to its track ids and nothing matches. That yields select-only —
+            // the menu is lost on a clip that old, but the tap still never reaches the still router. Losing the
+            // menu is acceptable; painting a stray mask on the photo is not.
+            let stillIDs = Set(editFaces.filter { !$0.isRemoved }.map(\.id))
+            let action = TrackMarkerTapRouter.route(hitTrackID: hitID,
+                                                    identifiableStillFaceIDs: stillIDs,
+                                                    selectedID: selectedFaceId,
+                                                    canIdentify: editable)
+            switch action {
+            case .identify(let id):
+                // PAUSE BEFORE THE MENU, always. What you see must be what you act on: with the surface still
+                // running, the picture would keep moving between the tap and the choice, and the face you were
+                // looking at would no longer be where you tapped by the time you named it. Stopping BOTH drivers
+                // (`isPlaying` and `isScrubbing`) drops `liveScrubActive`, so `trackingSurface` goes nil, the
+                // aperture reverts to the static re-obscured poster, and `displayFaces` reverts to `editFaces` —
+                // i.e. the surface lands in exactly the PAUSED state, where this menu already behaves correctly.
+                surface.pause()
+                surface.setScrubbing(false)
+                // Deliberately does NOT touch `selectedFaceId`: the paused still path opens the menu without
+                // selecting, and this branch exists to reproduce that outcome, not a variant of it.
+                tapDetected(id: id)
+            case .select(let id):
+                selectedFaceId = id
+            case .deselect:
+                selectedFaceId = nil
+            case .none:
+                break
+            }
+            LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) canIdentify=\(editable) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
             return
         }
         guard editable, original != nil else {

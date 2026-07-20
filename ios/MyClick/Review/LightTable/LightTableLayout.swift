@@ -644,6 +644,67 @@ enum PhotoTapRouter {
     }
 }
 
+// MARK: - the track-marker tap (the mid-scrub identity fix)
+
+/// WHAT A TAP ON A FACE MARKER MEANS WHILE A RENDER MOVIE IS DRIVING THE PICTURE — a Live Photo being scrubbed
+/// or played, or an embedded video. Pure, and deliberately so: a simulator cannot produce a real Live Photo, so
+/// this seam is the ONLY place the decision can be proven at all. Everything geometric (which marker is under
+/// the finger) is resolved by the caller's `onScreenHit` first; this owns only the routing law.
+///
+/// THE STRAY-MASK BUG THIS REPLACES. Mid-scrub the markers on screen are `displayFaces` — CURRENT-FRAME track
+/// boxes scaled into poster space. The still router hit-tests `editFaces`, which is the POSTER's set
+/// (`VideoTrackTimeline.posterFaces` — the first observed frame, unmoved, in movie space). Those two agree only
+/// while nobody has moved. Once a subject walks more than its own box half-width from where it stood on the
+/// poster frame, a tap on the marker the user can SEE misses every poster box, falls through to
+/// `PhotoTapRouter`, and — with Blur mode ON — silently drops a stray manual mask onto the photo. Hit-testing
+/// what is DRAWN and routing it here closes that path structurally: no action in this enum can place a mask.
+///
+/// THE IDS ARE SHARED, WHICH IS THE WHOLE TRICK. `posterFaces` is literally `faces(onFrame: firstObserved)`,
+/// and BOTH mint `FaceRecord(id: track.id)`. So the box tapped at second 2 carries the SAME id as its poster
+/// entry in `editFaces` — which is what lets `.identify` hand the still surface a genuine working-copy entry to
+/// teach against, rather than a rect that was only ever true for one frame.
+///
+/// THE ONE HONEST GAP is a track FIRST OBSERVED MID-CLIP: someone who walks in AFTER the shutter fired. They
+/// exist in the movie and have no `editFaces` entry at all, because the kept photo never saw them. Naming them
+/// would mean teaching an identity against a movie frame — a different concept with its own machinery — so
+/// `.select` highlights them and opens nothing. The highlight is load-bearing: without it the tap is
+/// indistinguishable from a broken one.
+enum TrackMarkerTapRouter {
+    /// The action a track-marker tap resolves to. Note what is ABSENT: there is no "add a mask" case, and no
+    /// fall-through — every tap on this surface ends inside this enum.
+    enum Action: Equatable {
+        /// The tapped track HAS a live still-set entry. The caller PAUSES the surface first, then opens
+        /// "Who is this?" on that entry — what you see must be what you act on, so the picture cannot move on
+        /// underneath you between the tap and the choice.
+        case identify(UUID)
+        /// Highlight the tapped face; open nothing. Either it has no still-set entry (the mid-clip arrival
+        /// above) or this surface cannot identify at all (an embedded video, whose original is a movie and
+        /// never decrypts to a still editing source — select-only, deliberately).
+        case select(UUID)
+        /// Clear the selection: a tap on empty picture, or a second tap on the already-selected face.
+        case deselect
+        /// A tap on empty picture with nothing selected — nothing to do.
+        case none
+    }
+
+    /// - Parameters:
+    ///   - hitTrackID: the id of the DRAWN face under the finger (`displayFaces`), or nil for empty picture.
+    ///   - identifiableStillFaceIDs: ids of the still working copy's LIVE entries. Erased faces are excluded by
+    ///     the caller — their rect still marks an inpainted hole, so a tap must not open an identity menu that
+    ///     `tapDetected` would then silently drop on its own `isRemoved` guard.
+    ///   - selectedID: what is selected right now (a track id, stable across frames).
+    ///   - canIdentify: whether this surface can teach an identity at all — the still original is in hand.
+    static func route(hitTrackID: UUID?,
+                      identifiableStillFaceIDs: Set<UUID>,
+                      selectedID: UUID?,
+                      canIdentify: Bool) -> Action {
+        guard let hit = hitTrackID else { return selectedID != nil ? .deselect : .none }
+        if canIdentify, identifiableStillFaceIDs.contains(hit) { return .identify(hit) }
+        // Select-only. Tapping the selected face again clears it, matching the still router's manual-select.
+        return hit == selectedID ? .deselect : .select(hit)
+    }
+}
+
 // MARK: - the face-fix marker drag (item 14 — real move/resize handles under live zoom)
 
 /// The manual-blur marker's MOVE + RESIZE drag math (issue #153 item 14 — Carl: "the resize and drag icons are
