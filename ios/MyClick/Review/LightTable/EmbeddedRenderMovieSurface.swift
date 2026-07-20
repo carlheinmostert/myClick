@@ -51,9 +51,20 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// The requested position survives asset replacement. It is applied only after the
     /// new item's real duration is known, avoiding a 1-second placeholder clamp.
     private var pendingRestoreSeconds: Double = 0
+    /// Monotonic id for the CURRENT load, bumped by every `load` / `tearDown`. The async validation below uses it
+    /// to decide whether it is still the live load. It deliberately does NOT compare URLs:
+    /// `LightTableSession.writeRenderMovieTemp` returns a DETERMINISTIC path (`play-<frame id>.mov`), so two
+    /// overlapping loads of the same frame share one URL and a URL comparison cannot tell them apart — a
+    /// superseded (or cancelled) validation would then tear down a healthy newer load. Generation ids can.
+    private var loadGeneration: UInt64 = 0
 
     func load(url: URL, frameID: UUID? = nil, revision: Int = 0, restoringAt seconds: Double = 0) {
-        tearDown(deleteTemp: true)
+        // NEVER delete the file we are about to play. Overlapping loads of the SAME frame resolve to the SAME
+        // deterministic temp path, so an unconditional delete here unlinks the incoming asset before
+        // `AVPlayerItem` ever opens it; the item then fails validation, `markLoadFailed` tears the surface down,
+        // and the band's play/pause + scrubber sit disabled until the user pages away and back (OCD3).
+        tearDown(deleteTemp: tempURL != url)
+        let generation = loadGeneration   // captured AFTER tearDown's bump: this is THIS load's id
         tempURL = url
         loadedFrameID = frameID
         loadedRevision = revision
@@ -86,7 +97,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 let native = try await track.load(.naturalSize)
                 let transform = try await track.load(.preferredTransform)
                 await MainActor.run { [weak self] in
-                    guard let self, self.tempURL == url else { return }
+                    guard let self, generation == self.loadGeneration else { return }
                     self.durationSeconds = seconds
                     self.nativeVideoSize = native
                     self.preferredTransform = transform
@@ -94,8 +105,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    guard let self, self.tempURL == url else { return }
-                    self.markLoadFailed(url: url)
+                    // A superseded or cancelled load must never disable the transport that replaced it.
+                    guard let self, generation == self.loadGeneration else { return }
+                    self.markLoadFailed()
                 }
             }
         }
@@ -176,6 +188,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
     }
 
     func tearDown(deleteTemp: Bool = true) {
+        // Invalidate any in-flight validation. `cancel()` alone is not enough — `AVAsset.load` does not reliably
+        // honour cancellation, so the generation bump is what makes a superseded result inert deterministically.
+        loadGeneration &+= 1
         durationLoadTask?.cancel()
         durationLoadTask = nil
         if let timeObserver, let player {
@@ -215,7 +230,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
         }
     }
 
-    private func markLoadFailed(url: URL) {
+    /// Only ever called for the LIVE load (the caller checks the generation first) — a genuinely unreadable
+    /// asset, not a superseded one.
+    private func markLoadFailed() {
         // The old item was already torn down before this replacement started. Leaving the bad
         // replacement attached would render black and make it look like the old correction won.
         tearDown(deleteTemp: true)
