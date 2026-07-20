@@ -2153,7 +2153,8 @@
             {
               "id": "OCD-T45",
               "text": "Tap the Click name to rename it. Inline editing still works exactly as before. [OCD34 regression]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 1989"
             },
             {
               "id": "OCD-T46",
@@ -2284,7 +2285,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ca8b16d5",
+      "tip": "d333ab14",
       "deviceBuild": null
     }
   ],
