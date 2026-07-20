@@ -7,10 +7,13 @@ import XCTest
 /// `syncStripEmbeddedVideo()` from SEVERAL triggers in the same beat — the `.onAppear` warm-up call plus the
 /// `session.currentIndex` and `session.negativeFrames` `onChange`s that `loadFromPocketAsync()` sets off — and
 /// the surface's re-entrancy guard (`loadedFrameID == frame.id, isReady`) cannot close until the FIRST decrypt
-/// has already finished. So overlapping loads of one frame are normal, and they all resolve to the SAME
-/// deterministic temp path (`play-<frame id>.mov`, `LightTableSession.writeRenderMovieTemp`).
+/// has already finished. So overlapping loads of one frame are normal. They used to all resolve to the SAME
+/// deterministic temp path (`play-<frame id>.mov`), which is what made the overlap destructive.
 ///
-/// The controller must therefore be idempotent for a repeat load of the URL it already holds. It previously
+/// `LightTableSession.writeRenderMovieTemp` now mints a UNIQUE path per decrypt, so production callers no
+/// longer collide — but the controller must STILL be idempotent for a repeat load of the URL it already holds,
+/// and that is what these tests pin. Nothing in the controller's contract says who minted the path, so the
+/// same-URL case is kept deliberately (the tests below construct the shared-path shape by hand). It previously
 /// deleted that file inside `tearDown` before `AVPlayerItem` ever opened it; validation then failed,
 /// `markLoadFailed` tore the surface down, and the transport sat disabled until the user paged away and back.
 /// These tests pin both halves of the fix: the file survives a repeat load, and a superseded load's failure
@@ -29,8 +32,9 @@ final class EmbeddedRenderMovieControllerTests: XCTestCase {
 
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
-    /// Write a real playable clip. `name` mirrors the session's deterministic per-frame temp path, which is the
-    /// whole point: every decrypt of the same frame lands on the same URL.
+    /// Write a real playable clip. `name` reproduces the SHARED per-frame path the session used to hand out, so
+    /// the controller's same-URL idempotency is exercised directly rather than depending on how the session
+    /// happens to mint paths today.
     @discardableResult
     private func writeClip(named name: String) throws -> URL {
         let url = dir.appendingPathComponent(name)
@@ -51,7 +55,8 @@ final class EmbeddedRenderMovieControllerTests: XCTestCase {
     // MARK: - The regression
 
     /// THE PIN: a duplicate load of the path the controller is already holding must leave the transport LIVE.
-    /// This is the exact shape of a Light Table open, where several sync triggers race on one temp path.
+    /// This is the exact shape the Light Table open used to take, when several sync triggers raced on one temp
+    /// path — and the contract the controller owes any caller that re-hands it a URL it already holds.
     func test_repeatLoadOfSameURL_keepsTheTempFileAndStaysReady() async throws {
         let id = UUID()
         let controller = EmbeddedRenderMovieController()

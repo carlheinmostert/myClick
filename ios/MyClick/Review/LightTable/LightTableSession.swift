@@ -705,7 +705,10 @@ final class LightTableSession: ObservableObject {
         store: EncryptedPocketStore, id: UUID, at timeSeconds: Double
     ) throws -> CGImage {
         let data = try store.decryptRenderVideo(id)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("key-\(id).mov")
+        // A FRESH path per extraction (`LightTablePlaybackTemp`). The old `key-<id>.mov` was one path per
+        // frame, so two concurrent key-still extractions of the same frame shared a file and the first
+        // `defer` below deleted it out from under the second generator — the same collision class as OCD3.
+        let tmp = LightTablePlaybackTemp.url(for: .keyStill, frameID: id, pathExtension: "mov")
         try data.write(to: tmp, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: tmp))
@@ -727,6 +730,7 @@ final class LightTableSession: ObservableObject {
     /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
     /// sealed original (privacy / fail-closed). The caller plays it and deletes the temp on dismiss. Throws loud
     /// if the frame is not a rendered video (no render movie yet) or the decrypt fails.
+    /// Every call returns a DISTINCT path — see `writeRenderMovieTemp`.
     /// Prefer `renderMovieTempFileURLOffMain` from UI paths — this sync form blocks the calling thread.
     func renderMovieTempFileURL(for id: UUID) throws -> URL {
         try Self.writeRenderMovieTemp(store: store, id: id)
@@ -740,9 +744,18 @@ final class LightTableSession: ObservableObject {
         }.value
     }
 
+    /// Decrypt the OBSCURED render movie onto a temp path that is UNIQUE TO THIS CALL.
+    ///
+    /// It used to be `play-<frame id>.mov` — one path per frame, shared by every decrypt of that frame.
+    /// Two independent readers exist for one frame (the film-strip controller and the loupe controller),
+    /// plus several `syncStripEmbeddedVideo()` triggers that fire in the same beat on open, so whichever
+    /// one tore down first unlinked the file another was playing: OCD3's dead transport, and the same
+    /// symptom again on loupe close. Uniqueness removes the collision at its root — each reader holds its
+    /// own file and owns its own deletion. Orphans left by a crash are reaped by
+    /// `LightTablePlaybackTemp.sweepAtLaunch`; the holder's eager delete stays the primary mechanism.
     nonisolated private static func writeRenderMovieTemp(store: EncryptedPocketStore, id: UUID) throws -> URL {
         let data = try store.decryptRenderVideo(id)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(id).mov")
+        let url = LightTablePlaybackTemp.url(for: .play, frameID: id, pathExtension: "mov")
         try FileProtection.writeProtected(data, to: url)
         return url
     }
@@ -779,10 +792,13 @@ final class LightTableSession: ObservableObject {
         keyPhotoTimeSeconds: Double?
     ) throws -> (still: URL, movie: URL) {
         let movieData = try store.decryptRenderVideo(id)
-        let tmp = FileManager.default.temporaryDirectory
-        let rawMovie = tmp.appendingPathComponent("live-prev-raw-\(id).mov")
-        let pairedStill = tmp.appendingPathComponent("live-prev-\(id).heic")
-        let pairedMovie = tmp.appendingPathComponent("live-prev-\(id).mov")
+        // A FRESH set of paths per call (`LightTablePlaybackTemp`). The old `live-prev-<id>.*` were one
+        // set per frame, and the strip aperture and the loupe aperture prepare the same frame
+        // independently — so whichever tore down first shredded the pair the other was previewing. Same
+        // collision as the render-movie play path; same fix.
+        let rawMovie = LightTablePlaybackTemp.url(for: .livePairSource, frameID: id, pathExtension: "mov")
+        let pairedStill = LightTablePlaybackTemp.url(for: .livePair, frameID: id, pathExtension: "heic")
+        let pairedMovie = LightTablePlaybackTemp.url(for: .livePair, frameID: id, pathExtension: "mov")
         // Obscured preview temps still carry clear-ish media — same NSFileProtectionComplete +
         // backup-exclusion posture as pocket / Stream receive temps (ADR-0005).
         try FileProtection.writeProtected(movieData, to: rawMovie)
