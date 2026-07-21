@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>myClick — where does the unobscured frame live?</title>
+<title>myClick — where does the unobscured original live?</title>
 <style>
   :root{
     --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
@@ -11,10 +11,12 @@
     --node:#1b212b; --node-stroke:#3a4452;
     --flow:#5b6675; --flowhead:#8a93a1;
     /* instructive colour axis: where the unobscured frame lives */
-    --ram:#5fbf8f;   /* IN RAM — safe, never persists */
+    --ram:#5fbf8f;   /* IN RAM — memory only, gone on a power-cut */
     --disk:#d9654f;  /* ON DISK — persists / risk */
     /* desaturated red for obscured-output disk nodes (data is safe, but it's on disk) */
     --disk-calm:#a9594a;
+    /* the sealed ENCRYPTED original — on disk, persists, but ciphertext not a face */
+    --enc:#8a7fd4;
   }
   *{box-sizing:border-box}
   html,body{margin:0}
@@ -114,15 +116,16 @@
   g.node-g:hover .node-bg,
   g.node-g:hover .ram-bg,
   g.node-g:hover .dest-bg,
+  g.node-g:hover .enc-bg,
   g.node-g:hover .res-bg{stroke:var(--accent)}
   g.node-g:hover .leave-bg{stroke-width:2.8}
 </style>
 </head>
 <body>
-  <h2 class="sr-only">This diagram answers where the unobscured frame actually lives, and for how long, across myClick's two capture pipelines. Every box is tagged in RAM (memory only, gone on a power-cut) or on disk (survives a crash or reboot); the privacy guarantee is only ever threatened by an on-disk box holding the raw frame. Colour reinforces this axis: in-RAM boxes are green (safe, the frame never persists), on-disk boxes are red (the frame persists and is a risk), and the single warm box marked with a warning sign is the one cleartext raw original that iOS writes to disk, the crux of the whole argument; the colour is redundant with the text pills and box shapes, so the diagram reads correctly with no colour at all. The left lane, Flow A, is the normal photo and video path where AVFoundation hands us each frame in memory, we obscure first, and only the obscured result is ever written, so originals never persist as a literal fact. The right lane, Flow B, is the Apple-owned pipeline for Cinematic, ProRes and some slow-mo, where iOS writes a finished raw movie to disk with unobscured faces before we can read it back and delete it; that one raw-movie-on-disk box is the entire conflict, exposed by a crash before delete runs, a wrong backup folder, or an unlinked-but-recoverable delete. A branch from that box shows three honest exits: (a) encrypted scratch with crypto-shred, (b) offer the fancy mode only when nothing needs obscuring, or (c) drop the mode. The reframe is to stop defending no bytes touch disk and instead defend that no recoverable cleartext original ever persists. The diagram can be zoomed, panned by dragging, and reset.</h2>
+  <h2 class="sr-only">This diagram answers where the unobscured original actually lives, and for how long, across myClick's two capture pipelines. Every box is tagged in RAM (memory only, gone on a power-cut) or on disk (survives a crash or reboot). The guarantee is not that nothing is written; it is that no recoverable cleartext original ever persists. Colour carries three states: green boxes are in RAM, red boxes are on disk holding only safe obscured output, violet is the sealed encrypted original which is on disk and does persist but is ciphertext under a device-only key, and the warm boxes marked with a warning sign are cleartext originals on disk, the only ones that are a real exposure; the colour is redundant with the text pills and box shapes, so the diagram reads correctly with no colour at all. The left lane, Flow A, is the normal photo and video path where AVFoundation hands us each frame in memory and we obscure before anything readable is written. The right lane, Flow B, is the Apple-owned pipeline for Cinematic, ProRes and some slow-mo, where iOS writes a finished cleartext movie to disk with unobscured faces before we can read it back and shred it. Below both lanes is the band that applies to every media type, including Mode B import: an encrypted copy of the untouched original is sealed into the pocket and kept for as long as the item sits on the Light Table, then crypto-shredded when the photo is published or discarded; alongside it, honestly marked as the known gap, are the video recorder's own cleartext temp files, which have iOS file protection but no per-file key and no journal entry, so they belong to neither flow and are governed by neither. A branch from the Flow B box shows the three exits that were on the table: (a) encrypted scratch with crypto-shred, which is the one that was taken, (b) offer the fancy mode only when nothing needs obscuring, or (c) drop the mode. The diagram can be zoomed, panned by dragging, and reset.</h2>
 
-  <h1>myClick — where does the unobscured frame actually live?</h1>
-  <p class="sub">Two capture pipelines, side by side. The whole question: in which one does a cleartext picture of a child ever land on disk &mdash; and for how long. <b class="pill" style="background:#12231b;border:1px solid #5fbf8f;color:#8fe0bb;font-size:9px;padding:1px 6px;border-radius:3px">in RAM</b> = memory only, gone on a power-cut (<b style="color:#5fbf8f">green</b>, safe). <b class="pill" style="background:#2a1512;border:1px solid #d9654f;color:#eaa193;font-size:9px;padding:1px 6px;border-radius:3px">on disk</b> = survives a crash, reboot, or battery-pull (<b style="color:#d9654f">red</b>, risk). <b>Solid grey</b> = the numbered activity flow (square <span class="gold">F#</span>); <span class="gold">gold dashed</span> = an access relationship — a zeroing or a delete (square <span class="gold">A#</span>). The <span class="warm">warm-outlined node</span> is the one on-disk box that holds a raw frame &mdash; the whole argument. Hover anything for the detail; zoom with the controls top-right or scroll / pinch; drag the background to pan.</p>
+  <h1>myClick — where does the unobscured original actually live?</h1>
+  <p class="sub">Two capture pipelines, side by side, and the band beneath them that applies to both. The whole question: where does a picture of a child land on disk, in what form, and for how long. Something <i>is</i> written for every media type &mdash; the promise that holds is <b class="gold">no recoverable cleartext original ever persists</b>, not "nothing touches disk". <b class="pill" style="background:#12231b;border:1px solid #5fbf8f;color:#8fe0bb;font-size:9px;padding:1px 6px;border-radius:3px">in RAM</b> = memory only, gone on a power-cut (<b style="color:#5fbf8f">green</b>). <b class="pill" style="background:#2a1512;border:1px solid #d9654f;color:#eaa193;font-size:9px;padding:1px 6px;border-radius:3px">on disk</b> = survives a crash, reboot, or battery-pull (<b style="color:#d9654f">red</b>). <b style="color:#8a7fd4">Violet</b> = on disk and it persists, but as ciphertext under a device-only key. <b>Solid grey</b> = the numbered activity flow (square <span class="gold">F#</span>); <span class="gold">gold dashed</span> = an access relationship — a zeroing or a shred (square <span class="gold">A#</span>). The <span class="warm">warm-outlined nodes</span> are the ones holding <i>cleartext</i> on disk &mdash; the only real exposure. Hover anything for the detail; zoom with the controls top-right or scroll / pinch; drag the background to pan.</p>
 
   <div class="card stage">
     <!-- ===== floating zoom / pan controls ===== -->
@@ -133,8 +136,8 @@
       <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
     </div>
 
-    <svg id="diagram" viewBox="0 0 1180 1200" role="img"
-         aria-label="Two parallel capture pipelines, Flow A and Flow B, with a three-exit branch off the Flow B raw-movie-on-disk node. Zoomable and pannable.">
+    <svg id="diagram" viewBox="0 0 1180 1320" role="img"
+         aria-label="Two parallel capture pipelines, Flow A and Flow B, a shared band showing what actually persists on disk, and a three-exit branch off the Flow B cleartext-movie-on-disk node. Zoomable and pannable.">
       <defs>
         <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
@@ -145,12 +148,15 @@
         .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
         .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
         /* ---- instructive colour: where the unobscured frame lives ---- */
-        /* IN-RAM node = safe, never persists → green tint + stroke */
+        /* IN-RAM node = this buffer is memory only, gone on a power-cut → green */
         .ram-bg{fill:#12231b;stroke:#5fbf8f;stroke-width:1.6}
         /* ON-DISK obscured-output node = on disk but holds only safe data
            → calmer/desaturated red so the RAW box still dominates */
         .dest-bg{fill:#241715;stroke:#a9594a;stroke-width:1.4}
-        /* the one cleartext RAW original on disk = the crux → warm + heavy stroke */
+        /* the sealed ENCRYPTED original: on disk and it persists, but it is
+           ciphertext under a device-only key, not a readable face → violet */
+        .enc-bg{fill:#1a1826;stroke:#8a7fd4;stroke-width:1.8}
+        /* a CLEARTEXT original on disk = the real exposure → warm + heavy stroke */
         .leave-bg{fill:#241a14;stroke:#d98a5b;stroke-width:2.2}
         .res-bg{fill:#161a21;stroke:#3a4452;stroke-width:1.2}
         .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
@@ -168,6 +174,7 @@
         .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
         .badge{fill:#e6b34d}
         .badge-leave{fill:#d98a5b}
+        .badge-enc{fill:#8a7fd4}
         .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
         .sectlbl{fill:#6f7886;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.1em}
         .sectsub{fill:#5f6776;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
@@ -198,8 +205,9 @@
       <text class="sectsub" x="730" y="52" text-anchor="middle">Cinematic, ProRes, some slow-mo</text>
 
       <!-- ============================================================
-           FLOW A — left lane (x-centre 240). Every node RAM except the
-           final obscured-only Apple Photos write.
+           FLOW A — left lane (x-centre 240). Every node in the lane is RAM
+           except the final obscured-only Apple Photos write; the encrypted
+           seal of the original is node 14, in the shared band below.
            ============================================================ -->
       <!-- solid flow connectors A-lane -->
       <path class="fl flowedge" data-edge="F1" data-tip="F1" d="M240,116 L240,150" marker-end="url(#flowhead)"/>
@@ -275,8 +283,8 @@
 
       <!-- ============================================================
            FLOW B — right lane (x-centre 700). Sensor → Apple pipeline →
-           RAW movie ON DISK (the danger node) → read+decode → obscure →
-           write obscured → Apple Photos. Delete = dashed happy-path A2.
+           CLEARTEXT movie ON DISK (the exposed node) → read+decode → obscure →
+           write obscured → Apple Photos. Crypto-shred = dashed happy-path A2.
            ============================================================ -->
       <path class="fl flowedge" data-edge="F6"  data-tip="F6"  d="M700,116 L700,150" marker-end="url(#flowhead)"/>
       <path class="fl flowedge" data-edge="F7"  data-tip="F7"  d="M700,218 L700,252" marker-end="url(#flowhead)"/>
@@ -301,12 +309,12 @@
         <circle class="badge" cx="608" cy="169" r="11"/><text class="bt" x="608" y="173" text-anchor="middle">8</text>
       </g>
 
-      <!-- B3 — FINISHED RAW MOVIE ON DISK (the danger node, --leave) -->
+      <!-- B3 — FINISHED CLEARTEXT MOVIE ON DISK (an exposed node, --leave) -->
       <g class="node-g" data-tip="b3" data-kind="leave">
         <rect class="leave-bg" x="582" y="248" width="236" height="86" rx="9"/>
         <text class="t" x="712" y="272" text-anchor="middle">FINISHED raw movie</text>
         <text class="ts" x="712" y="290" text-anchor="middle" fill="#e0a987">written to disk by iOS &#183; unobscured</text>
-        <text class="ts" x="712" y="307" text-anchor="middle" fill="#e0a987">&#9888; the one box that holds a raw frame</text>
+        <text class="ts" x="712" y="307" text-anchor="middle" fill="#e0a987">&#9888; cleartext until we shred it</text>
         <rect class="tagbox-disk" x="688" y="314" width="48" height="14" rx="3"/>
         <text class="tagdisk" x="712" y="324" text-anchor="middle">ON DISK</text>
         <circle class="badge-leave" cx="600" cy="267" r="11"/><text class="bt" x="600" y="271" text-anchor="middle">9</text>
@@ -354,72 +362,111 @@
       <!-- B6 → Apple Photos solid (F11) -->
       <path class="fl flowedge" data-edge="F11" data-tip="F11" d="M700,636 L700,676" marker-end="url(#flowhead)"/>
 
-      <!-- A2: delete (happy path) — dashed access edge from write-obscured (12)
+      <!-- A2: crypto-shred (happy path) — dashed access edge from write-obscured (12)
            back up to the RAW movie (9), down the right edge then across. -->
       <path class="ac accedge" data-edge="A2" data-tip="A2"
             d="M810,602 L884,602 L884,291 L818,291" marker-end="url(#acchead)"/>
-      <text class="nd" x="892" y="446" text-anchor="middle" transform="rotate(90 892 446)">delete (happy path)</text>
+      <text class="nd" x="892" y="446" text-anchor="middle" transform="rotate(90 892 446)">crypto-shred (happy path)</text>
 
       <!-- ============================================================
-           THREE HONEST EXITS — branch off the Flow-B RAW node (9).
-           Fans down-left into three option columns, each with a result.
+           WHAT ACTUALLY PERSISTS — the band that applies to BOTH lanes
+           and to Mode B import. Node 14 = the sealed encrypted original
+           (violet: on disk, persists, but ciphertext). Node 15 = the
+           recorder's own cleartext temp files (warm: the known gap).
            ============================================================ -->
-      <text class="sectlbl" x="430" y="852" text-anchor="middle">THREE HONEST EXITS FOR THE ON-DISK RAW BOX</text>
+      <rect x="296" y="787" width="428" height="18" fill="#161a21"/>
+      <text class="sectlbl" x="510" y="800" text-anchor="middle">WHAT ACTUALLY PERSISTS &#183; BOTH FLOWS, EVERY MEDIA TYPE</text>
+
+      <!-- feeds: from the Flow A frame, from the Flow B movie, and from the recorder -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M130,210 L30,210 L30,870 L170,870" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M582,320 L500,320 L500,870 L460,870" marker-end="url(#acchead)"/>
+      <path class="fl flowedge" data-edge="F18" data-tip="F18" d="M350,510 L530,510 L530,870 L560,870" marker-end="url(#flowhead)"/>
+
+      <!-- 14 — the sealed ENCRYPTED original in the pocket -->
+      <g class="node-g" data-tip="p1" data-kind="node">
+        <rect class="enc-bg" x="170" y="820" width="290" height="112" rx="9"/>
+        <text class="t" x="315" y="846" text-anchor="middle">sealed ENCRYPTED original</text>
+        <text class="ts" x="315" y="866" text-anchor="middle">AES-GCM, per-item key, device-only</text>
+        <text class="ts" x="315" y="883" text-anchor="middle">Keychain &#183; backup-excluded</text>
+        <text class="ts" x="315" y="900" text-anchor="middle">crypto-shredded on publish or discard</text>
+        <rect class="tagbox-disk" x="400" y="909" width="48" height="13" rx="3"/>
+        <text class="tagdisk" x="424" y="919" text-anchor="middle">ON DISK</text>
+        <circle class="badge-enc" cx="188" cy="839" r="11"/><text class="bt" x="188" y="843" text-anchor="middle">14</text>
+      </g>
+
+      <!-- 15 — the recorder's own CLEARTEXT temp files (the known gap) -->
+      <g class="node-g" data-tip="p2" data-kind="leave">
+        <rect class="leave-bg" x="560" y="820" width="290" height="112" rx="9"/>
+        <text class="t" x="705" y="846" text-anchor="middle" style="font-size:12.5px">recorder's CLEARTEXT temp files</text>
+        <text class="ts" x="705" y="866" text-anchor="middle" fill="#e0a987">capture-&lt;uuid&gt;.mov while recording;</text>
+        <text class="ts" x="705" y="883" text-anchor="middle" fill="#e0a987">videorender-in-&lt;id&gt;.mov on every render</text>
+        <text class="ts" x="705" y="900" text-anchor="middle" fill="#e0a987">&#9888; no per-file key, no journal entry</text>
+        <rect class="tagbox-disk" x="790" y="909" width="48" height="13" rx="3"/>
+        <text class="tagdisk" x="814" y="919" text-anchor="middle">ON DISK</text>
+        <circle class="badge-leave" cx="578" cy="839" r="11"/><text class="bt" x="578" y="843" text-anchor="middle">15</text>
+      </g>
+
+      <!-- ============================================================
+           THREE HONEST EXITS — branch off the Flow-B cleartext node (9).
+           Fans down-left into three option columns, each with a result.
+           (a) is the exit that was taken — ADR-0005.
+           ============================================================ -->
+      <text class="sectlbl" x="430" y="972" text-anchor="middle">THE THREE EXITS THAT WERE ON THE TABLE &#183; (a) IS THE ONE WE TOOK</text>
 
       <!-- branch trunk from node 9 down to the fan bar -->
-      <path class="fl flowedge" data-edge="F12" data-tip="F12" d="M582,300 L430,300 L430,876 L162,876 L162,902" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" data-edge="F13" data-tip="F13" d="M430,876 L500,876 L500,902" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" data-edge="F14" data-tip="F14" d="M430,876 L838,876 L838,902" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F12" data-tip="F12" d="M582,300 L430,300 L430,996 L162,996 L162,1022" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F13" data-tip="F13" d="M430,996 L500,996 L500,1022" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F14" data-tip="F14" d="M430,996 L838,996 L838,1022" marker-end="url(#flowhead)"/>
 
-      <!-- option (a) — encrypted scratch -->
+      <!-- option (a) — encrypted scratch (the exit we took) -->
       <g class="node-g" data-tip="opta" data-kind="node">
-        <rect class="node-bg" x="44" y="902" width="236" height="86" rx="9"/>
-        <text class="t" x="162" y="926" text-anchor="middle">(a) encrypted scratch</text>
-        <text class="ts" x="162" y="945" text-anchor="middle">NSFileProtectionComplete +</text>
-        <text class="ts" x="162" y="961" text-anchor="middle">per-file key, backup-excluded,</text>
-        <text class="ts" x="162" y="977" text-anchor="middle">crypto-shred on delete</text>
+        <rect class="node-bg" x="44" y="1022" width="236" height="86" rx="9"/>
+        <text class="t" x="162" y="1046" text-anchor="middle">(a) encrypted scratch &#10003;</text>
+        <text class="ts" x="162" y="1065" text-anchor="middle">NSFileProtectionComplete +</text>
+        <text class="ts" x="162" y="1081" text-anchor="middle">per-file key, backup-excluded,</text>
+        <text class="ts" x="162" y="1097" text-anchor="middle">crypto-shred on delete</text>
       </g>
       <!-- option (b) — Normal-Mode only -->
       <g class="node-g" data-tip="optb" data-kind="node">
-        <rect class="node-bg" x="382" y="902" width="236" height="86" rx="9"/>
-        <text class="t" x="500" y="926" text-anchor="middle">(b) Normal-Mode only</text>
-        <text class="ts" x="500" y="945" text-anchor="middle">offer the fancy mode ONLY</text>
-        <text class="ts" x="500" y="961" text-anchor="middle">when nothing needs obscuring</text>
-        <text class="ts" x="500" y="977" text-anchor="middle">(a solo shot)</text>
+        <rect class="node-bg" x="382" y="1022" width="236" height="86" rx="9"/>
+        <text class="t" x="500" y="1046" text-anchor="middle">(b) Normal-Mode only</text>
+        <text class="ts" x="500" y="1065" text-anchor="middle">offer the fancy mode ONLY</text>
+        <text class="ts" x="500" y="1081" text-anchor="middle">when nothing needs obscuring</text>
+        <text class="ts" x="500" y="1097" text-anchor="middle">(a solo shot)</text>
       </g>
       <!-- option (c) — don't support it -->
       <g class="node-g" data-tip="optc" data-kind="node">
-        <rect class="node-bg" x="720" y="902" width="236" height="86" rx="9"/>
-        <text class="t" x="838" y="926" text-anchor="middle">(c) don't support it</text>
-        <text class="ts" x="838" y="945" text-anchor="middle">drop the mode from parity</text>
-        <text class="ts" x="838" y="970" text-anchor="middle">&mdash;</text>
+        <rect class="node-bg" x="720" y="1022" width="236" height="86" rx="9"/>
+        <text class="t" x="838" y="1046" text-anchor="middle">(c) don't support it</text>
+        <text class="ts" x="838" y="1065" text-anchor="middle">drop the mode from parity</text>
+        <text class="ts" x="838" y="1090" text-anchor="middle">&mdash;</text>
       </g>
 
       <!-- result connectors -->
-      <path class="fl flowedge" data-edge="F15" data-tip="F15" d="M162,988 L162,1024" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" data-edge="F16" data-tip="F16" d="M500,988 L500,1024" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" data-edge="F17" data-tip="F17" d="M838,988 L838,1024" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F15" data-tip="F15" d="M162,1108 L162,1144" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F16" data-tip="F16" d="M500,1108 L500,1144" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F17" data-tip="F17" d="M838,1108 L838,1144" marker-end="url(#flowhead)"/>
 
       <!-- result (a) -->
       <g class="node-g" data-tip="resa" data-kind="node">
-        <rect class="res-bg" x="44" y="1024" width="236" height="92" rx="9"/>
-        <text class="t" x="162" y="1048" text-anchor="middle" style="font-size:12.5px">invariant holds</text>
-        <text class="ts" x="162" y="1067" text-anchor="middle">no RECOVERABLE CLEARTEXT</text>
-        <text class="ts" x="162" y="1083" text-anchor="middle">original ever persists &#183; crash</text>
-        <text class="ts" x="162" y="1099" text-anchor="middle">window = encrypted blob</text>
+        <rect class="res-bg" x="44" y="1144" width="236" height="92" rx="9"/>
+        <text class="t" x="162" y="1168" text-anchor="middle" style="font-size:12.5px">invariant holds</text>
+        <text class="ts" x="162" y="1187" text-anchor="middle">no RECOVERABLE CLEARTEXT</text>
+        <text class="ts" x="162" y="1203" text-anchor="middle">original ever persists &#183; what</text>
+        <text class="ts" x="162" y="1219" text-anchor="middle">persists is an encrypted blob</text>
       </g>
       <!-- result (b) -->
       <g class="node-g" data-tip="resb" data-kind="node">
-        <rect class="res-bg" x="382" y="1024" width="236" height="92" rx="9"/>
-        <text class="t" x="500" y="1048" text-anchor="middle" style="font-size:12.5px">invariant N/A</text>
-        <text class="ts" x="500" y="1071" text-anchor="middle">nothing to hide,</text>
-        <text class="ts" x="500" y="1087" text-anchor="middle">so nothing to leak</text>
+        <rect class="res-bg" x="382" y="1144" width="236" height="92" rx="9"/>
+        <text class="t" x="500" y="1168" text-anchor="middle" style="font-size:12.5px">invariant N/A</text>
+        <text class="ts" x="500" y="1191" text-anchor="middle">nothing to hide,</text>
+        <text class="ts" x="500" y="1207" text-anchor="middle">so nothing to leak</text>
       </g>
       <!-- result (c) -->
       <g class="node-g" data-tip="resc" data-kind="node">
-        <rect class="res-bg" x="720" y="1024" width="236" height="92" rx="9"/>
-        <text class="t" x="838" y="1048" text-anchor="middle" style="font-size:12.5px">invariant trivially holds</text>
-        <text class="ts" x="838" y="1079" text-anchor="middle">the feature never runs</text>
+        <rect class="res-bg" x="720" y="1144" width="236" height="92" rx="9"/>
+        <text class="t" x="838" y="1168" text-anchor="middle" style="font-size:12.5px">invariant trivially holds</text>
+        <text class="ts" x="838" y="1199" text-anchor="middle">the feature never runs</text>
       </g>
 
       <!-- connector reference badges injected here by script, inside #viewport -->
@@ -434,60 +481,60 @@
     <div class="card legend">
       <h2 class="h">How to read it</h2>
       <ul style="padding-left:18px;margin:0">
-        <li><b>Two lanes.</b> Left = <b>Flow A</b> (we get the frames). Right = <b>Flow B</b> (Apple owns the pipeline). Steps 1&ndash;6 are Flow A, 7&ndash;13 Flow B; the branch below is the three exits.</li>
-        <li>Every node carries a tag: <span class="pill ram">in RAM</span> (memory only) or <span class="pill disk">on disk</span> (survives a crash). The guarantee is only ever threatened by an on-disk box holding a <i>raw</i> frame.</li>
-        <li><b>Colour is the axis &mdash; where the unobscured frame lives:</b>
+        <li><b>Two lanes, then a shared band.</b> Left = <b>Flow A</b> (we get the frames). Right = <b>Flow B</b> (Apple owns the pipeline). Steps 1&ndash;6 are Flow A, 7&ndash;13 Flow B. Steps <b>14</b> and <b>15</b> are the band beneath: what persists for <i>every</i> media type, Mode B import included. The branch below that is the three exits.</li>
+        <li>Every node carries a tag: <span class="pill ram">in RAM</span> (memory only) or <span class="pill disk">on disk</span> (survives a crash). Plenty is on disk. What matters is whether an on-disk box holds <i>cleartext</i>.</li>
+        <li><b>Colour is the axis &mdash; what form the original is in, and where:</b>
           <ul style="margin:6px 0 0;padding-left:18px;list-style:none">
-            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--ram);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--ram);font-weight:700">green = in RAM</span> &mdash; safe, never persists; a power-cut wipes it.</li>
-            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--disk);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--disk);font-weight:700">red = on disk</span> &mdash; persists / risk. The obscured outputs are red but desaturated: on disk, yet only safe data.</li>
-            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--leave);vertical-align:-1px;margin-right:7px"></span><span class="warmkey">warm &#9888; = the one cleartext raw original on disk</span> &mdash; node 9, the whole conflict.</li>
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--ram);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--ram);font-weight:700">green = in RAM</span> &mdash; memory only; a power-cut wipes it.</li>
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--disk);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--disk);font-weight:700">red = on disk</span> &mdash; persists. The obscured outputs are red but desaturated: on disk, yet only safe data.</li>
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--enc);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--enc);font-weight:700">violet = the sealed encrypted original</span> &mdash; node 14. On disk, it persists, and it <i>is</i> the original &mdash; but as ciphertext under a device-only key, so it is not a readable face.</li>
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--leave);vertical-align:-1px;margin-right:7px"></span><span class="warmkey">warm &#9888; = cleartext on disk</span> &mdash; nodes 9 and 15. The only real exposure.</li>
           </ul>
-          (Greyscale-safe: the pills and box shape carry the same meaning with no colour at all.)
+          (Greyscale-safe: the pills and the words on each box carry the same meaning with no colour at all.)
         </li>
-        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span class="key">A#</span> = a dashed access edge (the zeroing in Flow A, the delete in Flow B). Round number = a step.</li>
-        <li>Node <b>9</b>, the <span class="warmkey">warm-outlined</span> <code>FINISHED raw movie</code>, is the whole conflict &mdash; the one on-disk box that holds an unobscured frame. Its warmer outline marks "this is where safety can leak", not an action colour.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span class="key">A#</span> = a dashed access edge (a zeroing, a seal, or a shred). Round number = a step.</li>
+        <li>Node <b>15</b>, the recorder's own <code>capture-&lt;uuid&gt;.mov</code> and <code>videorender-in-&lt;id&gt;.mov</code>, is drawn <span class="warmkey">warm</span> because it is the <b>known gap</b>: cleartext with iOS file protection but no per-file key and no journal entry, so neither flow governs it. It is on the diagram to be seen, not to be presented as safe.</li>
         <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
         <li><b>Pan &amp; zoom:</b> +/&minus; buttons, or scroll / pinch over the diagram; drag the background to pan; <b>Reset</b> restores the default view.</li>
       </ul>
     </div>
     <div class="card">
-      <h2 class="h">Where the raw original lives, per flow</h2>
+      <h2 class="h">Where the original lives, per flow</h2>
       <table>
         <tr><th>Stage</th><th>Flow A <span style="font-weight:400;text-transform:none;letter-spacing:0">(we get frames)</span></th><th>Flow B <span style="font-weight:400;text-transform:none;letter-spacing:0">(Apple-owned)</span></th></tr>
         <tr><td class="stage-c">Raw frame at capture</td><td class="ramcol"><span class="pill ram">RAM only</span></td><td class="diskcol">inside Apple's pipeline</td></tr>
-        <tr><td class="stage-c">After capture completes</td><td class="ramcol">RAM, then zeroed</td><td class="diskcol"><span class="pill disk">cleartext file on disk</span></td></tr>
-        <tr><td class="stage-c">During obscuring</td><td class="ramcol">RAM</td><td class="diskcol">raw still on disk while we work</td></tr>
-        <tr><td class="stage-c">If the app crashes mid-flow</td><td class="ramcol">gone (RAM cleared)</td><td class="diskcol">raw original orphaned on disk</td></tr>
-        <tr><td class="stage-c">After "delete"</td><td class="ramcol">never existed on disk</td><td class="diskcol">unlinked, recoverable unless crypto-shredded</td></tr>
+        <tr><td class="stage-c">After capture completes</td><td class="ramcol">RAM zeroed; an <b>encrypted</b> copy sealed into the pocket</td><td class="diskcol"><span class="pill disk">cleartext file on disk</span>, then sealed as encrypted scratch</td></tr>
+        <tr><td class="stage-c">During obscuring</td><td class="ramcol">RAM</td><td class="diskcol">original still on disk while we work</td></tr>
+        <tr><td class="stage-c">While it sits on the Light Table</td><td class="ramcol">encrypted original kept &mdash; unbounded, no age expiry</td><td class="diskcol">same &mdash; encrypted original kept for the dwell</td></tr>
+        <tr><td class="stage-c">If the app crashes mid-flow</td><td class="ramcol">RAM gone; the encrypted seal survives</td><td class="diskcol">original orphaned until the journal reconciles it</td></tr>
+        <tr><td class="stage-c">On publish or discard</td><td class="ramcol">crypto-shredded</td><td class="diskcol">crypto-shredded</td></tr>
       </table>
-      <p style="color:var(--dim);font-size:12px;margin:10px 0 0">The entire disagreement is the right-hand column. Flow A is already safe and unblocked &mdash; <b style="color:var(--ink)">the camera-parity features on hold are almost all Flow B.</b></p>
+      <p style="color:var(--dim);font-size:12px;margin:10px 0 0">The two columns are no longer opposites. Both write an encrypted original; Flow B additionally has a cleartext window before the seal. <b style="color:var(--ink)">Mode B import behaves exactly like Flow A &mdash; it calls the identical seal function the camera calls.</b></p>
     </div>
   </div>
 
   <!-- ===================== ARGUMENT CALLOUTS ===================== -->
   <div class="prose">
-    <div class="arg clean">
-      <h3>Clean &mdash; Flow A</h3>
-      <p>The only thing that ever hits disk in Flow A is the obscured output (and for video, <code>AVAssetWriter</code> &mdash; AVFoundation's streaming movie-writer &mdash; streams the obscured movie to disk as it records, still obscured). The raw frame lives and dies in RAM. <b>"Originals never persist" is a literal architectural fact here, not a promise. No change needed.</b></p>
+    <div class="arg reframe">
+      <h3>The claim that holds</h3>
+      <p><b class="gold">No recoverable cleartext original ever persists.</b> That is the promise, and it is intact. It survives a <b>DPIA</b> (Data Protection Impact Assessment &mdash; the formal privacy-risk review a regulator expects), because encrypted under a device-only key is not cleartext.</p>
+      <p>Two other things that are also still true, and are worth saying plainly: <b>no stranger embedding is ever persisted</b>, in either mode; and <b>nothing unobscured ever crosses into Apple Photos</b>.</p>
     </div>
     <div class="arg conflict">
-      <h3>The conflict &mdash; one box, <code>RAW movie on disk</code></h3>
-      <p>It exists in cleartext from the moment iOS finishes recording until our delete runs. "We control the lifecycle, we delete it" is exactly the <span class="warm">happy-path</span> arrow. The problem is everything that interrupts it:</p>
-      <ul>
-        <li><b>Crash window</b> &mdash; an app crash, OOM kill (Out-Of-Memory: iOS terminates the app to reclaim memory), or battery death <i>between</i> write and delete leaves the raw movie sitting there. Not a virus. An ordinary Tuesday.</li>
-        <li><b>Wrong folder = backup leak</b> &mdash; if that file lands anywhere iCloud / device-backup / Spotlight reaches, it syncs off-device by default. No compromise required.</li>
-        <li><b>"Delete" isn't "gone"</b> &mdash; on flash storage, unlinking leaves the bytes recoverable until overwritten, unless we crypto-shred (throw away the only decryption key, so the ciphertext is instantly unreadable).</li>
-      </ul>
+      <h3>The claim we retired</h3>
+      <p>This diagram used to say the original was "never a file" in Flow A. <b>That is true of no shipped media type.</b> An ordinary photo, a plain video, a Live Photo's movie, and a Mode B import all seal a full-resolution <i>encrypted</i> original into the pocket. Mode B is the commercially serious one, because it is the flow we describe to schools &mdash; and it calls the identical seal function the camera calls.</p>
+      <p>The seal is deliberate, not an oversight (founder decision, 2026-07-21): it is what makes correcting a missed face possible. It is kept for as long as the item dwells on the Light Table &mdash; unbounded, with no age expiry &mdash; and crypto-shredded on publish or discard. One exception worth knowing: a Live Photo's key still is <i>not</i> an unobscured original, it is the already-obscured preview frame. For a Live Photo, only the movie is.</p>
+      <p>So: "originals never touch disk", "the original is never a file", "we never keep a copy" &mdash; all retired. Say the encrypted version instead.</p>
     </div>
-    <div class="arg reframe">
-      <h3>The reframe</h3>
-      <p>Stop defending <b>"no bytes touch disk"</b> &mdash; Flow A already gives that for free, and Flow B can't. Defend the thing that actually protects a child and survives a <b>DPIA</b> (Data Protection Impact Assessment &mdash; the formal privacy-risk review a regulator expects): <b class="gold">no recoverable cleartext original ever persists.</b></p>
-      <p>Option (a) lets us write to disk and still honour that &mdash; the crash-window file is an encrypted blob with a key we throw away. That unblocks the parity features without downgrading the brand claim from "cannot exist" to "we promise to delete it."</p>
+    <div class="arg conflict">
+      <h3>The gap we are not hiding &mdash; node 15</h3>
+      <p>The video recorder writes its own working files in cleartext: <code>capture-&lt;uuid&gt;.mov</code> while recording, and <code>videorender-in-&lt;id&gt;.mov</code> re-created on every render. They get iOS file protection, but <b>no per-file key and no journal entry</b>. They are neither Flow A nor Flow B, and neither posture governs them.</p>
+      <p>The three ways that bites are the same three that motivated encrypted scratch in the first place: a crash or an OOM kill (Out-Of-Memory: iOS terminates the app to reclaim memory) leaves the file sitting there; a wrong folder is a backup leak; and an ordinary unlink leaves bytes recoverable on flash until they are overwritten. Closing this is bringing them under the same seal-and-shred discipline as everything else.</p>
     </div>
     <div class="arg">
-      <h3>The decision in front of you</h3>
-      <p>For each on-hold parity feature, it's a one-question triage: <i>is this Flow A or Flow B?</i> If A, it was never blocked &mdash; ship it. If B, pick (a), (b), or (c). My hunch: most of the wish-list is Flow B and splits cleanly between (a) and (b), and we build the encrypted-scratch machinery once.</p>
-      <p>Caveat worth verifying before we commit: exactly which named modes are truly "Apple-owned, no frame access" vs. quietly Flow-A-capable. That's a per-mode <b>AVFoundation</b> (Apple's audio/video capture framework) check, not a guess.</p>
+      <h3>Where the decision landed</h3>
+      <p>Exit <b>(a)</b>, encrypted scratch, is the one we took &mdash; <b>ADR-0005</b> (capture on-disk posture), with <b>ADR-0034 &sect;2.4</b> adding that the original is retained for the Light-Table dwell and shredded on develop. Both accepted 2026-07-08. The normative mechanism is <code>PROTOCOL.md</code> &sect;8.</p>
+      <p>Exits (b) and (c) stay on the diagram because they are still the right answer for genuinely un-obscurable formats &mdash; RAW / ProRAW, where the format <i>is</i> the unprocessed sensor data. Those are Normal-Mode-scoped or dropped, not scratched.</p>
     </div>
   </div>
 
@@ -508,7 +555,7 @@
       "The hardware sensor in the normal photo / video path. AVFoundation (Apple's audio/video capture framework) is configured so each frame comes to us, rather than being handed off to a closed Apple pipeline." },
 
     a2: { n:"2", title:"CMSampleBuffer — raw frame IN RAM", body:
-      "AVFoundation delivers each frame as a CMSampleBuffer (Apple's in-memory container for one media sample — a single video/photo frame plus its timing) directly into memory, before anything is written. IN RAM = it exists only in memory; a power-cut wipes it. This is the strongest posture: the raw frame never reaches a file." },
+      "AVFoundation delivers each frame as a CMSampleBuffer (Apple's in-memory container for one media sample — a single video/photo frame plus its timing) directly into memory, before anything is written. IN RAM = this buffer exists only in memory; a power-cut wipes it. It is not the end of the story: an encrypted copy of the untouched original is also sealed into the pocket — node 14." },
 
     a3: { n:"3", title:"Detect + match IN RAM", body:
       "Vision (Apple's on-device image-analysis framework) finds every face; MobileFaceNet (a small face-recognition model) turns each into a numeric signature and matches it to your roster. All in memory — strangers are flagged to obscure and their signatures zeroed immediately." },
@@ -520,20 +567,20 @@
       "Only the already-obscured frame is encoded. For video, AVAssetWriter (AVFoundation's streaming movie-writer) streams that obscured movie to disk as it records — what hits disk is obscured, frame by frame." },
 
     a6: { n:"6", title:"Apple Photos — obscured only ON DISK", body:
-      "The obscured result is written to Apple Photos. ON DISK = it persists, but it was never the raw frame — only the safe, obscured output. The raw original never existed as a file." },
+      "The obscured result is written to Apple Photos. ON DISK = it persists, but it was never the raw frame — only the safe, obscured output. Nothing unobscured ever crosses into Apple Photos, in either flow." },
 
     awipe: { title:"Wiped from RAM", body:
-      "Once the obscured frame is produced, the raw CMSampleBuffer (Apple's in-memory frame container) is zeroed and released from memory. There is nothing left to recover — the original is gone the instant the work finishes." },
+      "Once the obscured frame is produced, the raw CMSampleBuffer (Apple's in-memory frame container) is zeroed and released from memory. What survives is not this buffer but the encrypted seal in the pocket (node 14) — ciphertext under a device-only key, shredded when the photo is published or discarded." },
 
     /* ---- Flow B nodes ---- */
     b1: { n:"7", title:"Camera sensor (Flow B)", body:
       "The same hardware sensor, but feeding one of Apple's closed capture modes — Cinematic, ProRes (Apple's high-quality video codec), some slow-mo. These run end-to-end in Apple's hardware pipeline for speed and quality, so we don't get clean per-frame access mid-flight." },
 
     b2: { n:"8", title:"Apple capture pipeline — we never see the frames", body:
-      "iOS runs the whole capture in hardware. We get no usable per-frame hook while it records — the frames stay inside Apple's pipeline until it finishes and hands us a file. (Shown IN RAM because nothing of ours has persisted yet; the danger is the next box.)" },
+      "iOS runs the whole capture in hardware. We get no usable per-frame hook while it records — the frames stay inside Apple's pipeline until it finishes and hands us a file. (Shown IN RAM because nothing of ours has persisted yet; the cleartext file is the next box.)" },
 
-    b3: { n:"9", title:"FINISHED raw movie — ON DISK (the conflict)", kind:"leave", body:
-      "This is the entire problem. iOS writes a FINISHED movie file to disk with unobscured faces in it, before we can touch it. ON DISK = it survives a crash, a reboot, a battery-pull. It is cleartext from the moment recording finishes until our delete runs. Every honest exit (a)/(b)/(c) is about this one box." },
+    b3: { n:"9", title:"FINISHED raw movie — ON DISK, cleartext", kind:"leave", body:
+      "iOS writes a FINISHED movie file to disk with unobscured faces in it, before we can touch it. ON DISK = it survives a crash, a reboot, a battery-pull, and it is cleartext from the moment recording finishes until we shred it. This is the box the three exits (a)/(b)/(c) were argued over; we took (a), so it is written as encrypted scratch and crypto-shredded rather than merely unlinked." },
 
     b4: { n:"10", title:"Read back + decode IN RAM", body:
       "To obscure Flow B, we read the finished file back off disk and decode it into memory. The raw file is still sitting on disk while we do this." },
@@ -545,11 +592,18 @@
       "We write a new, safe, obscured movie to disk. ON DISK, but safe — it has no unobscured faces. With this in hand, the delete of the raw original (the dashed happy-path edge A2) can run." },
 
     b7: { n:"13", title:"Apple Photos (Flow B)", body:
-      "The obscured movie is written to Apple Photos. ON DISK and safe. The raw original should be deleted by now — but only on the happy path." },
+      "The obscured movie is written to Apple Photos. ON DISK and safe — nothing unobscured ever crosses this boundary. The cleartext original should be shredded by now, but only on the happy path." },
+
+    /* ---- what actually persists (both flows) ---- */
+    p1: { n:"14", title:"Sealed ENCRYPTED original — ON DISK", body:
+      "For every media type — an ordinary photo, a plain video, a Live Photo's movie, and a Mode B import, which calls the identical seal — an encrypted copy of the untouched original is sealed into the pocket: AES-GCM (an authenticated encryption cipher) with a per-item key, wrapped under a non-syncing device-only Keychain key, NSFileProtectionComplete, and excluded from backup. It is kept for as long as the item sits on the Light Table (there is no age expiry), which is what makes correcting a missed face possible, and crypto-shredded when the photo is published or discarded. ON DISK and it does persist — but it is ciphertext, not a readable face, so \"no recoverable cleartext original ever persists\" still holds. The one exception: a Live Photo's key still is not an unobscured original, it is the already-obscured preview frame; only the movie is." },
+
+    p2: { n:"15", title:"Recorder's own CLEARTEXT temp files — the known gap", kind:"leave", body:
+      "The video recorder writes its own working files: capture-<uuid>.mov while recording, and videorender-in-<id>.mov re-created on every render. These are cleartext on disk. They carry iOS file protection, but no per-file key and no journal entry, so they are neither Flow A nor Flow B and are governed by neither. Shown here honestly rather than hidden: this is the gap, not a safe path." },
 
     /* ---- three exits ---- */
-    opta: { title:"(a) Encrypted scratch", body:
-      "Write the unavoidable raw file as encrypted scratch: NSFileProtectionComplete (iOS file-encryption class that keeps a file unreadable while the device is locked) + a per-file key, excluded from backup, and crypto-shred on delete (throw away the only key so the bytes are instantly unreadable, not merely unlinked)." },
+    opta: { title:"(a) Encrypted scratch — the exit we took", body:
+      "Write the unavoidable raw file as encrypted scratch: NSFileProtectionComplete (iOS file-encryption class that keeps a file unreadable while the device is locked) + a per-file key, excluded from backup, and crypto-shred on delete (throw away the only key so the bytes are instantly unreadable, not merely unlinked). This is the exit that was taken — ADR-0005, accepted 2026-06-06, and extended by ADR-0034 section 2.4 to keep the sealed original for the Light-Table dwell." },
 
     optb: { title:"(b) Normal-Mode only", body:
       "Offer the fancy Apple-owned mode ONLY when nothing needs obscuring — a solo shot with no strangers in frame. If there is nothing to hide, the on-disk raw file leaks nothing." },
@@ -558,7 +612,7 @@
       "Drop the mode from camera parity entirely. The feature never runs, so the conflicting on-disk box never exists." },
 
     resa: { title:"Result of (a) — invariant holds", body:
-      "No RECOVERABLE CLEARTEXT original ever persists. The crash-window file is an encrypted blob with a key we throw away — not a child's face. This is the option that unblocks parity features without weakening the brand claim." },
+      "No RECOVERABLE CLEARTEXT original ever persists. What persists is an encrypted blob with a key we throw away — not a child's face. This is the option that was taken: it unblocks the parity features and it is what makes correcting a missed face possible, without weakening the promise." },
 
     resb: { title:"Result of (b) — invariant N/A", body:
       "Nothing to hide, so nothing to leak. If the mode only runs when no obscuring is needed, the on-disk raw file is a solo shot with no strangers in it." },
@@ -568,7 +622,7 @@
 
     /* ---- Flow A flow edges ---- */
     F1: { n:"F1", edge:true, title:"flow F1 · sensor → CMSampleBuffer", body:
-      "Solid flow edge. The sensor frame arrives as an in-memory CMSampleBuffer (Apple's in-memory frame container) — straight into RAM, never a file." },
+      "Solid flow edge. The sensor frame arrives as an in-memory CMSampleBuffer (Apple's in-memory frame container) — straight into RAM, before anything readable is written." },
     F2: { n:"F2", edge:true, title:"flow F2 · CMSampleBuffer → detect + match", body:
       "Solid flow edge. The in-memory frame is handed to Vision + MobileFaceNet for face detection and recognition — still in RAM." },
     F3: { n:"F3", edge:true, title:"flow F3 · detect → composite", body:
@@ -576,7 +630,7 @@
     F4: { n:"F4", edge:true, title:"flow F4 · composite → encode obscured", body:
       "Solid flow edge. The obscured frame is encoded — and for video streamed via AVAssetWriter (AVFoundation's movie-writer) — still obscured." },
     F5: { n:"F5", edge:true, title:"flow F5 · encode → Apple Photos", body:
-      "Solid flow edge. Only the obscured output is written to Apple Photos. The single thing that ever hits disk in Flow A." },
+      "Solid flow edge. Only the obscured output is written to Apple Photos — the single thing that ever crosses out of the app. What else hits disk (the encrypted seal, node 14; the recorder's temp files, node 15) never leaves it." },
 
     /* ---- Flow B flow edges ---- */
     F6: { n:"F6", edge:true, title:"flow F6 · sensor → Apple pipeline", body:
@@ -608,9 +662,15 @@
 
     /* ---- dashed access edges ---- */
     A1: { n:"A1", edge:true, title:"access A1 · zeroed → wiped from RAM", body:
-      "Dashed access edge. After the obscured frame is produced, the raw CMSampleBuffer (Apple's in-memory frame container) is zeroed and freed — nothing is left to recover. This is why Flow A's original never persists." },
-    A2: { n:"A2", edge:true, title:"access A2 · delete (happy path) → raw movie", body:
-      "Dashed access edge. Once the obscured movie is written, we delete the raw original. This is the HAPPY path only — a crash, a wrong backup folder, or an unlinked-but-recoverable delete all break it. That gap is the whole argument for encrypted scratch." }
+      "Dashed access edge. After the obscured frame is produced, the raw CMSampleBuffer (Apple's in-memory frame container) is zeroed and freed. The in-memory copy is gone; the encrypted seal in the pocket (node 14) is what remains until publish or discard." },
+    A2: { n:"A2", edge:true, title:"access A2 · crypto-shred (happy path) → raw movie", body:
+      "Dashed access edge. Once the obscured movie is written, we shred the original by discarding its per-file key. This is the HAPPY path only — a crash or a dead battery between write and shred defers cleanup, which is what the review-set journal exists to reconcile on the next launch." },
+    A3: { n:"A3", edge:true, title:"access A3 · Flow A original → sealed encrypted", body:
+      "Dashed access edge. An encrypted copy of the untouched Flow A original is sealed into the pocket. This is the edge the old \"the original is never a file\" claim denied — it is real, and it is what lets a photographer re-render against the true source after catching a missed face." },
+    A4: { n:"A4", edge:true, title:"access A4 · Flow B original → sealed encrypted", body:
+      "Dashed access edge. The Flow B movie handed to us by iOS is sealed the same way, by the same code path. Mode B import calls the identical seal function." },
+    F18:{ n:"F18", edge:true, title:"flow F18 · recorder → its own temp files", body:
+      "Solid flow edge. Separately from the seal, the video recorder writes its own working files in cleartext while recording and on every render. Neither flow governs them — see node 15." }
   };
 
   /* ============================================================
@@ -851,7 +911,7 @@
   var viewport = document.getElementById('viewport');
   var zoomLevelEl = document.getElementById('zoomLevel');
 
-  var VB_W = 1180, VB_H = 1200;
+  var VB_W = 1180, VB_H = 1320;
   var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
   var state = { s:1, tx:0, ty:0 };
 
@@ -862,7 +922,7 @@
       'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
     zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
     svg.setAttribute('aria-label',
-      'Two-lane disk-lifecycle dataflow, Flow A and Flow B, with a three-exit branch. Zoom ' + Math.round(state.s*100) + ' percent.');
+      'Two-lane disk-lifecycle dataflow, Flow A and Flow B, a shared what-persists band, and a three-exit branch. Zoom ' + Math.round(state.s*100) + ' percent.');
   }
   function r2(n){ return Math.round(n*100)/100; }
   function r4(n){ return Math.round(n*10000)/10000; }

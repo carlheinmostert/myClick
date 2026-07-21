@@ -258,7 +258,7 @@
         {
           "file": "docs/disk-lifecycle-dataflow.html",
           "title": "Disk lifecycle & data-flow",
-          "desc": "Where the unobscured frame actually lives, across both capture pipelines — colour-coded green for in-RAM (safe, never persists) and red for on-disk, with the one cleartext raw-original-on-disk box flagged as the crux. Interactive, hover any node."
+          "desc": "Where the unobscured original actually lives, across both capture pipelines and the band beneath them that applies to every media type, Mode B import included. Green = in RAM, red = on disk, violet = the sealed encrypted original (it persists, but as ciphertext under a device-only key), warm = cleartext on disk. Includes the recorder's own cleartext temp files, drawn as the known gap. Interactive, hover any node."
         },
         {
           "file": "docs/diagrams/explainer-diagrams.html",
