@@ -47,8 +47,32 @@ So the resolver:
     create_person(text, boolean, age_band) and create_person(uuid, text, boolean,
     age_band) are different functions and must not be diffed against each other.
   * tracks `drop function` as well as `create function`, so a dropped-and-recreated
-    function resolves to the right prior -- and so a drop that resets an EXECUTE
-    grant can be reported (that is the second of the three known incidents).
+    function resolves to the right prior -- and so the ACL variant of the same bug
+    can be reported (that is the second of the three known incidents). A DROP
+    discards the function's ACL and CREATE restores Postgres' default of EXECUTE TO
+    PUBLIC, so what a drop-and-recreate silently loses is the REVOKE. Losing a
+    revoke fails OPEN, which is why it survives unnoticed; losing a grant would
+    fail closed and be caught within minutes.
+
+WHAT GATES, AND WHY IT IS NOT EVERYTHING
+----------------------------------------
+Two tiers, because the two signals are qualitatively different:
+
+  * An identifier that existed in the prior body and appears NOWHERE in the new one
+    means a named thing was dropped rather than rewritten. That is the shape of the
+    join_click bug and it FAILS the build, unless the migration carries an
+    `-- INTENTIONAL-REMOVAL:` marker naming what is going and why.
+  * Code that changed while every identifier survived is an ordinary rewrite. It is
+    reported loudly but does not gate.
+
+Measured on this repo's history, the identifier gate fires on 20% of
+function-defining migrations; gating every removed line would fire on 47%. A check
+that cries wolf gets switched off, and a switched-off check misses everything. Use
+`--gate any` to gate on any removed line, `--gate none` to report without gating.
+
+The acknowledgement marker lives in the MIGRATION FILE, not the PR body: the
+migration is the durable record. The next person to copy this body will read the
+file and will never see the PR description.
 
 Usage
 -----
@@ -59,10 +83,12 @@ Usage
   migration_function_diff.py --as-if 0063
 
   # retrospective audit of the whole tree
-  migration_function_diff.py --all
+  migration_function_diff.py --all --gate none
 
-Exit codes: 0 = clean or warn-only, 1 = unacknowledged code removal (strict mode),
-2 = tool/usage error.
+  # the acceptance tests, including the join_click 0063 regression
+  migration_function_diff.py --self-test
+
+Exit codes: 0 = nothing gating, 1 = a gating removal, 2 = tool/usage error.
 """
 
 from __future__ import annotations
