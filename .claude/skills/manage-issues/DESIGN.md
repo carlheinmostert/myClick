@@ -28,10 +28,10 @@ Five parts, two of them skills:
 
 | Part | What it does | Runs |
 |---|---|---|
-| **`init`** (mode of manage-issues) | Reconciles a repo to the desired state: labels, Projects board, the CLAUDE.md memory rule, and writes `.github/managed-issues.json` | You, deliberately, per repo |
+| **`init`** (mode of manage-issues) | Reconciles a repo to the desired state: labels, Projects board, and writes `.github/managed-issues.json`. Never touches `CLAUDE.md` | You, deliberately, per repo |
 | **`manage-issues`** (the sweep) | The unattended state machine over open issues | Hourly Routine + interactive |
 | **intake skill** | Captures a session tangent into a rich GitHub issue | Background sub-agent, on demand |
-| **intake memory rule** | The always-on trigger that fires intake proactively | Auto-loaded from repo `CLAUDE.md` |
+| **intake memory rule** *(superseded — see Capture discipline)* | The always-on trigger that fired intake proactively | Removed; init no longer writes to `CLAUDE.md` |
 | **`.github/managed-issues.json`** | Per-repo wiring (project IDs, branch, owner, phone-cursor path, version) | Read by the sweep + intake |
 
 The two skills never talk directly — they meet only through GitHub issues and the
@@ -189,6 +189,10 @@ channel → fail loud, don't skip.
 
 ## Capture discipline (intake)
 
+**Superseded 2026-07-20.** The always-on memory rule described below was
+rejected. Intake is on-demand only; init no longer writes to CLAUDE.md. Kept for
+design history.
+
 Keeps live sessions focused: tangents go to GitHub, not into the conversation.
 
 - **Trigger:** I proactively auto-file a tangent that is a *distinct,
@@ -215,9 +219,9 @@ create what's missing, update what's drifted, report, and be safe to re-run.
    moves *out* of the sweep into init.
 2. **Projects board** — create if missing; configure the Status field columns;
    add any that drifted; link to the repo.
-3. **Memory rule** — write the intake rule into the repo's `CLAUDE.md` as a marked
-   managed section (`<!-- managed-issues:intake start/end -->`), so re-runs update
-   it without clobbering anything.
+3. ~~**Memory rule** — write the intake rule into the repo's `CLAUDE.md` as a
+   marked managed section.~~ **Superseded 2026-07-20** — init does not touch
+   `CLAUDE.md` at all. See `init.md` Step 3.
 4. **Config file** — write `.github/managed-issues.json`, the wiring + init marker.
 
 ```jsonc
