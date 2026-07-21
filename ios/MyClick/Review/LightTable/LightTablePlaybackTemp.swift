@@ -1,13 +1,16 @@
 // MyClick/Review/LightTable/LightTablePlaybackTemp.swift
 //
-// The one namespace for the Light Table's decrypted-playback temp files, and the only thing that
-// reaps them.
+// The one namespace for the Light Table's decrypted-playback temp files, and the app's ONE launch
+// reaper for every owned temp namespace — these playback temps and Mode B's claimed Files-picker
+// copies (`ModeBImportTemp`, minted and eagerly deleted over there; swept here).
 
 import Foundation
 import os
 
 /// Mints — and sweeps — the temp files the Light Table writes when it decrypts an OBSCURED render
-/// movie for playback.
+/// movie for playback. The SWEEP additionally covers every other owned temp namespace
+/// (`sweptPrefixes` — today that adds Mode B's claimed Files-picker copies), so the app keeps ONE
+/// reaper; the minting doctrine documented here is the playback temps' own.
 ///
 /// **What these files are.** `EncryptedPocketStore.decryptRenderVideo` returns the OBSCURED RENDER
 /// MOVIE: the processed output, faces already resolved. It is NOT a cleartext original, so nothing
@@ -52,9 +55,17 @@ enum LightTablePlaybackTemp {
         case livePairSource = "live-pair-source"
     }
 
-    /// The prefix that makes a file OURS. Deliberately distinctive: `temporaryDirectory` is shared with
-    /// system and framework machinery, and the sweep must never blindly empty it.
+    /// The prefix that makes a file one THIS type minted. Deliberately distinctive: `temporaryDirectory`
+    /// is shared with system and framework machinery, and the sweep must never blindly empty it.
     static let filenamePrefix = "myclick-lt-playback-"
+
+    /// Every owned prefix the launch sweep reaps (AN3/OCD60). This type stays the ONE reaper: the
+    /// playback temps minted above, plus Mode B's claimed Files-picker copies — CLEARTEXT picked
+    /// originals whose primary deletion is the picker batch's own eager delete + cleanup
+    /// (`ModeBImportTemp`); the sweep is their crash/force-quit backstop exactly as it is for
+    /// playback temps. Each prefix is distinctive for the same shared-directory reason as
+    /// `filenamePrefix`.
+    static let sweptPrefixes: [String] = [filenamePrefix, ModeBImportTemp.filenamePrefix]
 
     /// A matching file must be at least this old before the sweep will touch it. See `sweepOrphans`
     /// for why this — combined with sweeping only at launch — makes reaping a live file impossible.
@@ -71,10 +82,11 @@ enum LightTablePlaybackTemp {
         return directory.appendingPathComponent(name)
     }
 
-    /// Whether `name` is a file this type minted. The sweep's entire matching rule — anything else in
-    /// `temporaryDirectory` belongs to someone else and is left strictly alone.
+    /// Whether `name` is a file one of OUR owned namespaces minted (`sweptPrefixes`). The sweep's entire
+    /// matching rule — anything else in `temporaryDirectory` belongs to someone else and is left
+    /// strictly alone.
     static func isOurs(_ name: String) -> Bool {
-        name.hasPrefix(filenamePrefix)
+        sweptPrefixes.contains { name.hasPrefix($0) }
     }
 
     // MARK: - Sweep
@@ -99,13 +111,13 @@ enum LightTablePlaybackTemp {
         }
     }
 
-    /// Remove orphaned playback temps.
+    /// Remove orphaned temps from OUR owned namespaces (playback temps + Mode B picker copies).
     ///
     /// **It cannot reap a live file.** Two independent guards, per the brief, because a sweep racing a
     /// live playback session would recreate the very bug this branch fixes:
     ///
     ///   1. It runs ONCE, dispatched at process launch (`sweepAtLaunch`), long before any Light Table
-    ///      surface — and therefore any mint — can exist.
+    ///      surface or Mode B picker — and therefore any mint in either namespace — can exist.
     ///   2. It only considers files whose newest timestamp is older than `minimumAge` (60s by default).
     ///      So even if (1) were ever weakened, a file this process minted would have to be a minute old
     ///      within milliseconds of launch to qualify. It cannot be.
