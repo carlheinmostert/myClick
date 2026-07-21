@@ -172,6 +172,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Auto-stop work item for a Live Photo capture (~1.5 s). Cancelled if the user / system stops early.
     private var livePhotoAutoStopWorkItem: DispatchWorkItem?
+
+    /// The durable record of UNOBSCURED scratch movies on disk (ADR-0005, PROTOCOL §8.4). Registered before
+    /// the recorder writes, settled when the clip is sealed, and reconciled to empty at launch — so a crash
+    /// mid-capture defers cleanup instead of stranding an unobscured movie of whoever was in frame. Injectable
+    /// so tests can drive the register/destroy/reconcile cycle against a temp directory.
+    let scratchJournal: CaptureScratchJournal
     /// The REAL full-resolution shutter still for the in-flight Live capture — the frame
     /// `AVCapturePhotoOutput` produced at the press, held COMPRESSED (`CapturedFrame`, ~3-5MB) and decoded
     /// once at seal time, exactly as the still path does. Nil until the photo output's completion lands.
@@ -543,9 +549,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
          backendRoster: BackendRosterProvider? = nil,
          location: LocationResolving = Backend.location,
          shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback(),
-         rosterMembers: (() -> [(id: UUID, name: String)])? = nil) {
+         rosterMembers: (() -> [(id: UUID, name: String)])? = nil,
+         scratchJournal: CaptureScratchJournal = .shared) {
         self.store = store
         self.location = location
+        self.scratchJournal = scratchJournal
         // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source — the "Who is
         // this?" picker and the `FaceIdentityHydration` name→id heal. Defaults to the local store (the
         // historical behaviour); the app root passes `RosterAuthority.people` instead so CLOUD-ONLY
@@ -1215,12 +1223,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Start recording a clip (Video toggle, or Live single-press). Suspends the background render worker
     /// for the duration, then records into an `NSFileProtectionComplete` temp file.
+    ///
+    /// REGISTERED BEFORE A SINGLE BYTE IS WRITTEN (ADR-0005, PROTOCOL §8.4). The file about to appear is the
+    /// UNOBSCURED movie; a crash between writing it and sealing it used to strand it with nothing recording
+    /// that it existed. `CaptureScratchJournal.register` commits that record first, and if the commit is not
+    /// durable we DO NOT RECORD — an unregistered clear file is precisely the unrecoverable state the journal
+    /// exists to prevent, and §8.4 puts it plainly: a capture mode that cannot satisfy pre-registration must
+    /// not ship. Fail loud, no silent fallback.
     @MainActor
     func recordVideo() {
         guard !isRecordingVideo else { return }
         guard captureMode != .photo else { return }
         guard let url = Self.makeRecordingTempURL() else {
             lastError = "Couldn't start recording — no temporary space available."
+            return
+        }
+        guard scratchJournal.register(path: url) else {
+            lastError = "Couldn't start recording — the safety record for the unprocessed clip couldn't be saved."
             return
         }
         isRecordingVideo = true
@@ -1260,11 +1279,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// worker (video/Live-Photo spine). Mirrors `persistToPocket` / `ModeBImporter.persist`: the UNOBSCURED
     /// original movie is sealed as ciphertext (never developed), a content-free placeholder frame is appended to
     /// the open Light Table, and the worker produces the obscured render off the main actor. The temp recording
-    /// file is deleted once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
+    /// file is destroyed once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
     /// unobscured is ever written to Photos). Live mode also seals the press-time shutter still when present.
+    ///
+    /// THE CLEAR FILE'S DESTRUCTION IS JOURNALED, not best-effort. `CaptureScratchJournal.destroy` moves the
+    /// record to `unlinkPending`, unlinks, and VERIFIES the path is absent before dropping the record — so an
+    /// unlink that silently failed, or a crash inside this very `defer`, leaves work on file for the next
+    /// launch's reconciliation instead of leaving an unobscured movie nobody is looking for. It is the delete,
+    /// not a substitute for it: the file still goes away on the normal path exactly as before. (Platform
+    /// UNLINK, never a crypto-shred — the clear handoff has no app-held key; PROTOCOL §8.4/§8.5.)
     @MainActor
     private func processVideoCapture(url: URL) async {
-        defer { try? FileManager.default.removeItem(at: url) }
+        defer { destroyScratchRecording(at: url) }
         guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
             armLiveShutterStill()
             return
@@ -1362,11 +1388,29 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return Self.tinyPlaceholderPixel   // unreachable on supported devices; never force-unwrap on this path
     }
 
+    /// Destroy a scratch recording through the journal — unlink, verify absent, then clear the record.
+    ///
+    /// FAIL-LOUD AND LEAVE THE WORK ON FILE. A throw here means the clear file could not be proven gone, so the
+    /// record deliberately survives and the next launch's reconciliation retries it. Never swallowed silently:
+    /// this is the one file the whole Mode A guarantee says must not survive.
+    @MainActor
+    private func destroyScratchRecording(at url: URL) {
+        do {
+            try scratchJournal.destroy(path: url)
+        } catch {
+            os_log("video capture: could NOT destroy the unobscured scratch movie — the journal record is kept and the next launch will retry: %{public}@",
+                   log: .default, type: .fault, String(describing: error))
+        }
+    }
+
     /// A temp `.mov` URL inside an `NSFileProtectionComplete` directory (video/Live-Photo spine). The directory's
     /// complete-protection default is inherited by the movie file the OS writes into it, so the unobscured
-    /// recording is encrypted at rest for the brief window before it is sealed into the pocket and deleted.
+    /// recording is encrypted at rest for the brief window before it is sealed into the pocket and destroyed.
+    ///
+    /// The directory comes from `CaptureScratchJournal.productionScratchDirectory` — ONE definition, so the
+    /// journal's orphan sweep can never end up looking at a different directory from the one we record into.
     private static func makeRecordingTempURL() -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("video-capture", isDirectory: true)
+        let dir = CaptureScratchJournal.productionScratchDirectory
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                     attributes: [.protectionKey: FileProtectionType.complete])
@@ -2589,7 +2633,9 @@ extension ViewfinderModel: CameraSessionDelegate {
             self.videoRenderWorker?.setRecording(false)
             guard usable else {
                 self.armLiveShutterStill()
-                try? FileManager.default.removeItem(at: url)
+                // Through the journal, not a bare remove: the registration exists whether or not the recorder
+                // produced a usable file, so it must be settled here too or it lingers as phantom work.
+                self.destroyScratchRecording(at: url)
                 if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
                 return
             }
