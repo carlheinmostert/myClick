@@ -2526,6 +2526,11 @@
               "id": "AN-T2",
               "text": "Simulator only — CaptureScratchJournalWiringTests (3) pass: register-before-record, fail-closed, destroy-after-seal. [OCD61]",
               "status": "Pass"
+            },
+            {
+              "id": "AN-T3",
+              "text": "Import a few photos via Files (not Photos) into the Light Table and let the batch finish; then run a second Files import and cancel it mid-batch. Both behave normally — photos appear / the batch stops cleanly, no errors. The no-leftover-copies guarantee itself is pinned by sim tests (cleanup fires on every exit path; launch sweep reaps aged strays). [AN3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2552,7 +2557,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1f20d5b2",
+      "tip": "035065ef",
       "deviceBuild": null
     }
   ],
