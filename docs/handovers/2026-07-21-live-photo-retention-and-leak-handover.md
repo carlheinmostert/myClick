@@ -208,6 +208,7 @@ written — see §6.
 | 6 | **Apply is PER-ITEM**, not per-batch. |
 | 7 | **Stills adopt the same Apply gate.** Note: the "free undo" upside originally claimed for this is **not free** — the undo system has no concept of a face change and adding one needs its own funding. |
 | 8 | **Keep the encrypted original for photos, same as video, and update the docs to match.** What is given up: the claim "the original is never a file". What survives intact: "no recoverable cleartext original ever persists". |
+| 9 | **He wants audio.** Restore it — do not remove the microphone permission or the toggle. See OCD63. |
 
 ### Still un-answered by Carl
 
@@ -289,6 +290,7 @@ Full text via `stack-list` (§2). Summary, most urgent first:
 | **OCD59** | — | The capture-doctrine reconciliation. Carl's decision 8. Largely executed; verify the in-flight work landed. |
 | **OCD53** | — | House style for deep-link approval cards, modelled on Apple's passkey sheet — white card over the dimmed black app. Carl wants one reusable component for every inbound deep-link approval. |
 | **OCD62** | — | **Two false iOS permission strings, shipped and Apple-reviewed.** See below — this is the only instance of the retired claim with a real user in front of it. |
+| **OCD63** | — | **Audio is stranded on the other wave.** Carl has decided he wants it. A fork-and-miss, not a missing feature — see below. |
 
 ### OCD62 — the permission strings. Read this one properly.
 
@@ -321,6 +323,66 @@ This is **code, not docs** — it needs a `fix/` branch off the integration wave
 Traceable origin: the string was first written in
 `docs/superpowers/specs/2026-05-28-recognition-spike.md:1118` and propagated from there into
 shipped code.
+
+**The microphone half of OCD62 is answered by OCD63 below.** Carl has decided he wants audio, so
+the fix is to restore the feature, not to remove the permission. Do not delete the toggle.
+
+### OCD63 — audio. Carl was right; the earlier finding was too broad.
+
+**Carl's decision: he wants audio. Build it.** He also said he had tested audio working and was
+surprised to be told it did not exist. **He was correct, and this is worth understanding before
+you touch anything**, because the obvious reading of the code is misleading.
+
+**Verified by direct inspection, not inherited from a report:**
+
+- `origin/integ/light-table-wave-july` — the wave you are on — has **no microphone capture at
+  all**. No `AVCaptureDevice.default(for: .audio)` anywhere under `ios/`.
+- `origin/integ/stream-wave-2` — a **different** integration wave — has the full recording half:
+  permission handling at `CameraSession.swift:435`, the device at `:499`, the input at `:1595`,
+  and permission again in `ViewfinderModel.swift:1176`.
+- The feature is `origin/feat/video-audio-o2`, three commits: `7447698c` (mic-on capture plus
+  render audio passthrough), `65bfc548` (match the AAC sample rate to the mic, fail loud on empty
+  audio), `3169c2b9` (unstick the mic-on render via composition mux).
+
+**What happened — a fork-and-miss, not a deletion.** The two waves forked on 8 July. The audio
+work landed on `stream-wave-2` on 9 July, one day too late to be inherited. On 10 July the video
+work was re-landed onto the light-table wave as a single **flattened** commit rather than a merge.
+That commit brought across every part of the app that *consumes* an audio track — confirmed
+present in `VideoRenderWorker.swift`, `LivePhotoPairing.swift`, `StreamVideoTrimmer.swift` and
+`StreamVideoWire.swift` — and simultaneously re-introduced a stale "video-only, no audio, TODO"
+comment.
+
+So this wave has the entire **receiving** half of audio installed and idle, waiting for a track
+that never arrives. Nothing was reverted; there is no revert commit anywhere. But from Carl's
+seat it is a regression: the build he tested had sound and the build he has now does not.
+
+**Porting it — the traps, in order:**
+
+1. **Expect a manual re-apply, not a clean cherry-pick.** The clip recorder gained resolution and
+   bitrate capping on the light-table wave after the fork, in the exact function the audio patch
+   modifies. The edits collide and need reconciling by hand.
+2. **Bring both follow-up fixes, not just the feature commit.** Without `3169c2b9` the obscuring
+   re-render **hangs** when an audio track is present. Without `65bfc548` the track is written at
+   44.1 kHz against a 48 kHz microphone and comes out **present but silent** — the worst failure
+   mode, because it looks like it worked.
+3. **Re-render passthrough is already correct here** — it copies the source audio untouched rather
+   than re-encoding. Do not rebuild it.
+4. **Add real permission handling.** This wave requests no microphone permission at all, yet
+   activates a record-capable audio session. The ported code has the full ask-and-revert flow.
+
+**Also owed, and not on any branch:** the `Audio: ON - mind surroundings` viewfinder disclosure
+banner promised in the founding brief, and putting the founder-approved line *"We hide faces, not
+voices"* on an in-app surface rather than only in a document.
+
+**One unverified claim — do not repeat it as fact.** An earlier report said turning the mic on
+interrupts the user's music. The code passes `mixWithOthers` specifically to avoid that, but an
+adjacent comment asserts the opposite and nobody has checked on a device. It is a two-minute test
+and it decides whether users need a warning.
+
+**The wider lesson for whoever reads this:** the earlier "no audio anywhere" finding was accurate
+line-for-line about this wave and wrong as a statement about the app. This repository has multiple
+live integration waves, and a claim verified on one of them is not a claim about the product.
+Always name the branch you checked.
 
 ### Two findings with no stack item, raised to Carl and not yet actioned
 
