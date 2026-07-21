@@ -35,7 +35,8 @@ SCOPE
   0065 migration and its 0065 test are a matched pair, not a collision).
 
 EXIT CODES
-  0  every name conforms and every ordinal is unique
+  0  every name conforms, and every ordinal is either unique or an ALLOWLIST exception
+     (an allowed collision is still printed, and still named in the summary line)
   1  a violation was found, or the directory is missing/empty (see ALLOWLIST)
 """
 
@@ -57,7 +58,7 @@ MIGRATIONS_DIR = ROOT / "supabase/migrations"
 # rather than quietly parsing as "2026" and "0065".
 ORDINAL_RE = re.compile(r"^(\d{4})_")
 
-# Known, accepted collisions -- deliberately EMPTY.
+# Known, accepted collisions -- one entry, for 0065.
 #
 # An entry here suppresses the build failure for ONE named collision. It never hides it:
 # an allowlisted collision is still printed in full on every run. An entry is a dated,
@@ -68,15 +69,32 @@ ORDINAL_RE = re.compile(r"^(\d{4})_")
 # recorded here, this check goes red demanding the entry be removed or re-justified. So a
 # third file joining an allowlisted prefix still fails, and a fixed collision forces the
 # cleanup rather than leaving dead permission behind.
-#
-# Shape:
-#   "0065": {
-#       "issue": "#757",
-#       "added": "2026-07-21",
-#       "files": frozenset({"0065_revoke_capture.sql", "0065_stream_notification_delivery.sql"}),
-#       "reason": "Renumbering rewrites applied migration history; owner decides which file moves.",
-#   }
-ALLOWLIST: dict[str, dict[str, Any]] = {}
+ALLOWLIST: dict[str, dict[str, Any]] = {
+    "0065": {
+        "issue": "#757",
+        "added": "2026-07-21",
+        "files": frozenset(
+            {"0065_revoke_capture.sql", "0065_stream_notification_delivery.sql"}
+        ),
+        "reason": (
+            "Renumbering is NOT currently believed to be the right fix -- allowlisted "
+            "on evidence, not skipped. Established 2026-07-21 by a full from-zero "
+            "replay of the whole 89-migration chain, applied explicitly via psql: "
+            "(a) the duplicate ordinal breaks ONLY the Supabase CLI's schema_migrations "
+            "ledger INSERT -- the existing filenames already sort into correct deployed "
+            "order, so applying the chain explicitly works fine; (b) a from-zero "
+            "`supabase db reset` cannot complete this chain regardless, for an unrelated "
+            "reason -- it re-seeds cluster globals and wipes the supabase_auth_admin "
+            "grant that 0072 needs, before any migration runs (that is #826, not this); "
+            "and (c) renumbering either file to a free ordinal would move it AFTER "
+            "migrations it originally ran before, changing deployed order to fix a "
+            "problem that does not need fixing. The `00655_` style rename is worse "
+            "still: it sorts BEFORE 0065_revoke_capture.sql and inverts deployed order. "
+            "If #757 is ever actioned, supabase/tests/0065_stream_notification_delivery"
+            ".test.sql moves with its migration and this entry must be deleted."
+        ),
+    },
+}
 
 
 def fail(message: str) -> None:
