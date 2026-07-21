@@ -1,0 +1,351 @@
+name: SQL tests
+
+# WHY THIS WORKFLOW EXISTS
+#
+# supabase/tests/ has never run in CI, not once. That is not a cosmetic gap. The repo owns
+# supabase/tests/0055_receive_scope_category_default.test.sql, which asserts a contract that
+# migration 0063 broke by rebuilding join_click from a stale base. The break shipped, was
+# re-shipped, and survived to 0066 before a human found it by hand; 0088 restored it. The test
+# that would have caught it on day one was sitting in the repo the whole time. A test nobody
+# runs is worse than no test: it buys confidence it has not earned.
+#
+# Verified 2026-07-21: on a full chain including 0088, that test PASSES. So this gate would have
+# caught the 0063 regression the day it landed.
+#
+# Compounding it: ios-ci.yml completes green for a migration-only PR by design (its change
+# detector reports success when no ios/** files changed), and help-contracts.yml only validates
+# Help metadata. So before this workflow, a PR touching nothing but supabase/** had NO gate.
+#
+# WHY A GITHUB-HOSTED RUNNER, NOT chm-mac-mini
+#
+# #429 parked this gate on "Docker availability on the self-hosted runner". That framing was
+# wrong in two ways, and both are worth stating so it is not re-litigated:
+#
+#   1. The premise is stale. Docker is installed AND the daemon is running on chm-mac-mini
+#      (verified 2026-07-21, Docker 29.2.1).
+#   2. More importantly, the premise was never load-bearing. Nothing about this job requires the
+#      self-hosted Mac. help-contracts.yml and help-projection-sync.yml already run on
+#      ubuntu-latest in this repo, green. GitHub-hosted Linux runners ship a running Docker
+#      daemon, so the Supabase CLI works there with no host setup at all.
+#
+# Running here rather than on the Mac mini is also cheaper and kinder. ios-ci.yml is self-hosted
+# because GitHub-hosted *macOS* minutes bill at 10x and exhausted the allowance; Linux bills at
+# 1x. And chm-mac-mini is not a spare machine — it is a working desktop that also hosts the
+# runner, so a database stack booting on it during every backend PR is a real cost. This job
+# puts zero load on it.
+#
+# WHAT THIS RUNS
+#
+# Despite the name used in #375 / #429 / #419, these tests are NOT pgTAP. There is no pgtap
+# extension and no pg_prove anywhere in the repo — 0080_biometric_verification_record.test.sql
+# says so in its own header. Every file in supabase/tests/ is a plain psql script that opens a
+# transaction, asserts with plpgsql `assert` / `raise exception`, and rolls back. So:
+#   - the runner is `psql -f`, one invocation per file, exit code = pass/fail;
+#   - because every file rolls back, all of them run against ONE migrated database with no state
+#     leaking between them and no reset in between.
+
+on:
+  pull_request:
+  push:
+    branches: [staging, integ/light-table-wave-july]
+
+# NOTE: deliberately NO workflow-level `paths:` filter, and the change detection lives inside
+# the job instead. This repeats the lesson ios-ci.yml learned the hard way in #419: a required
+# check that is path-filtered never fires on an unrelated PR, so the check sits "Expected"
+# forever and BLOCKS the merge. Keeping the trigger unconditional means this check can be
+# promoted to a required check in branch protection later without re-introducing that bug.
+
+concurrency:
+  group: sql-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sql-tests:
+    name: SQL tests (supabase/tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      # `supabase start` publishes the database on 54322 with these fixed local credentials.
+      # This is the throwaway CI stack only. It is never a remote project: this workflow must
+      # not hold, and does not need, any credential for staging (gjwsgizrruxhviuffhqj) or
+      # production (wmfunnzchykqkkeuqmev).
+      DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+      # supabase_admin is the ONLY superuser in the local stack; `postgres` is not
+      # (rolsuper = f). Needed for the one grant below.
+      SUPER_URL: postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Change detection diffs against the PR base.
+          fetch-depth: 0
+
+      - name: Detect whether backend SQL changed
+        id: detect
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          else
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+          fi
+          # Missing or unreachable base (new branch, force push, first push): fail SAFE by
+          # running the full gate. Never skip because we could not work out what changed.
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "Base sha unavailable; running the full SQL gate to be safe."
+            echo "sql_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$base" "$head")"
+          echo "Changed files:"
+          echo "$changed"
+          if echo "$changed" | grep -qE '^(supabase/|\.github/workflows/supabase-sql-tests\.yml$)'; then
+            echo "Backend SQL changed -> running the full gate."
+            echo "sql_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No supabase/** changes -> gate not applicable."
+            echo "sql_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---------------------------------------------------------------------------------------
+      # THE CI BOOTSTRAP, AND WHY IT IS NOT A FUDGE
+      #
+      # The committed migration chain cannot replay from zero unaided. #826 tracks three defects;
+      # two of them force a deviation here. Without them this job cannot build a database at all,
+      # and would test nothing, forever.
+      #
+      # Each deviation is printed to the log and the job summary, so the debt is visible on every
+      # run rather than buried in a comment.
+      #
+      # The critical property: this bootstrap is SELF-EXPIRING. The step below asserts each
+      # underlying defect is STILL PRESENT. The moment one is fixed upstream, its workaround
+      # becomes a lie, and this job fails and says so. This repo has a documented recurring bug
+      # class of comments and workarounds that outlived what they described — 0063 shipped a
+      # regression precisely because it was built on a stale base. A workaround that cannot
+      # notice it is obsolete is that same bug, so this one notices.
+      #
+      # NOT FIXED HERE, DELIBERATELY: renumbering a migration rewrites applied history and is the
+      # founder's call, not a CI change (#757).
+      # ---------------------------------------------------------------------------------------
+      - name: Verify the CI bootstrap is still required
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+          cd supabase/migrations
+          stale=0
+
+          # Deviation A precondition — schema `private` created by no migration (#826 blocker 3).
+          if grep -rqiE '^[[:space:]]*create[[:space:]]+schema' . ; then
+            echo "STALE deviation A: a migration now creates a schema. #826 blocker 3 looks FIXED."
+            echo "      Delete the 'create schema private' bootstrap below."
+            stale=1
+          else
+            echo "OK   deviation A still required: no migration creates schema private (#826)."
+          fi
+
+          # Deviation B precondition — unguarded index on auth.users (#826 blocker 2).
+          if grep -q 'create index if not exists users_email_lower_idx on auth.users' 0072_get_account_id_by_email.sql; then
+            echo "OK   deviation B still required: 0072 indexes auth.users unguarded (#826)."
+          else
+            echo "STALE deviation B: 0072 no longer creates an unguarded auth.users index."
+            echo "      #826 blocker 2 looks FIXED. Delete the supabase_auth_admin grant below,"
+            echo "      and re-evaluate whether 'supabase db reset' can replace the explicit"
+            echo "      apply loop (see the note on that step)."
+            stale=1
+          fi
+
+          # Informational only — does NOT gate this job. #757 (duplicate ordinal 0065) breaks
+          # `supabase db reset` for anyone working locally, but not this workflow, because the
+          # explicit apply loop below never writes the schema_migrations ledger that collides.
+          if [ -f 0065_revoke_capture.sql ] && [ -f 0065_stream_notification_delivery.sql ]; then
+            echo "NOTE #757 still open: duplicate ordinal 0065. Harmless here, but it still"
+            echo "     breaks 'supabase db reset' for local development."
+          else
+            echo "NOTE #757 appears fixed (duplicate 0065 gone)."
+          fi
+
+          if [ "$stale" -ne 0 ]; then
+            echo
+            echo "One or more CI bootstrap workarounds are now OBSOLETE."
+            echo "This is GOOD NEWS: an upstream defect was fixed. Delete the matching workaround"
+            echo "so this workflow stops describing a problem that no longer exists."
+            exit 1
+          fi
+
+      - name: Install the Supabase CLI
+        if: steps.detect.outputs.sql_changed == 'true'
+        uses: supabase/setup-cli@v1
+        with:
+          # Pinned, not "latest". The replay behaviour documented in #826 and reproduced on
+          # 2026-07-21 was established on 2.90.0; an unpinned CLI could change migration
+          # ordering or error handling underneath this gate with nothing in the repo changing.
+          version: 2.90.0
+
+      - name: Start the stack with the migration chain parked
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+          # SEQUENCING. `supabase start` applies supabase/migrations itself when it initialises a
+          # volume, and `supabase db reset` re-seeds the cluster globals — which WIPES the role
+          # grant that migration 0072 depends on (verified: grant, reset, membership gone). So
+          # neither CLI path can ever carry this chain to completion locally. Instead: park the
+          # migrations, bring the stack up empty, make the grant, then apply the chain explicitly.
+          mkdir -p /tmp/migrations-parked
+          mv supabase/migrations/*.sql /tmp/migrations-parked/
+          supabase start \
+            -x studio,imgproxy,edge-runtime,logflare,vector,mailpit,realtime,postgres-meta
+
+      - name: Assert the database is genuinely cold
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+          # A warm volume is the nastiest failure mode found while building this. `supabase start`
+          # will happily restore a pre-existing database from backup ("Starting database from
+          # backup..."), skip migration application entirely, and exit 0 — presenting as a
+          # SILENTLY TRUNCATED schema under a green job. A GitHub-hosted runner is cold by
+          # construction, but this gate does not get to assume that: if the database is not
+          # empty, something restored state we did not apply, and every result after this point
+          # would be a lie.
+          leftover="$(psql "$DB_URL" -t -A -c "select count(*) from pg_tables where schemaname='public';")"
+          if [ "$leftover" != "0" ]; then
+            echo "Expected an empty public schema before applying the chain, found $leftover tables."
+            echo "The stack restored pre-existing state. Refusing to report a result from it."
+            exit 1
+          fi
+          echo "Database is cold: public schema is empty."
+
+      - name: Apply the migration chain from zero
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+
+          # Deviation B (#826 blocker 2). 0072 runs
+          #   create index if not exists users_email_lower_idx on auth.users (lower(email));
+          # `if not exists` does not save it: ownership is checked BEFORE existence, and
+          # auth.users is owned by supabase_auth_admin. This is an ENVIRONMENT-PRIVILEGE
+          # difference, not a repo defect — the hosted project grants postgres that membership
+          # and the local CLI does not. Making the grant here makes CI match production rather
+          # than weakening the check, which is exactly why this deviation is legitimate and
+          # deviation A is only a stopgap.
+          psql "$SUPER_URL" -v ON_ERROR_STOP=1 -c 'grant supabase_auth_admin to postgres;'
+          echo "deviation B applied: postgres granted supabase_auth_admin (#826 blocker 2)"
+
+          # Deviation A (#826 blocker 3). 0075 creates private.drain_stream_blob_r2_deletions_from_cron()
+          # and schedules it via pg_cron, but NO migration creates schema `private`. It exists on
+          # staging only because it was made by hand. That is real repo-vs-deployed drift; this
+          # only unblocks the other 89 migrations so they can be exercised at all.
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'create schema if not exists private;'
+          echo "deviation A applied: schema private pre-created (#826 blocker 3)"
+
+          # Apply in filename order. NOTE ON #757: the duplicate 0065 ordinal needs no rename
+          # here. It only breaks the CLI's schema_migrations ledger INSERT, which this loop does
+          # not write. The two files already sort into the deployed order on their own
+          # (0065_revoke_capture.sql < 0065_stream_notification_delivery.sql, matching
+          # 2026-07-04 then 2026-07-05). Renaming would be actively WRONG: a "00655_" prefix
+          # sorts BEFORE "0065_revoke_capture.sql", because '5' (0x35) < '_' (0x5F).
+          count=0
+          for m in $(ls -1 /tmp/migrations-parked/*.sql | sort); do
+            # No `|| true`, no skip-on-error. If any migration fails, the chain is incomplete and
+            # every test result after it would be meaningless, so stop loud and immediately.
+            if ! psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$m" > /tmp/migration.log 2>&1; then
+              echo "MIGRATION FAILED: $(basename "$m")"
+              cat /tmp/migration.log
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          echo "Applied $count migrations from zero."
+          # Restore the parked files so the tree matches the checkout for anything downstream.
+          mv /tmp/migrations-parked/*.sql supabase/migrations/
+
+      - name: Run supabase/tests
+        if: steps.detect.outputs.sql_changed == 'true'
+        id: run_tests
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          tests=(supabase/tests/*.test.sql)
+          if [ "${#tests[@]}" -eq 0 ]; then
+            # An empty suite is a broken gate, not a passing one.
+            echo "No test files found in supabase/tests/. Refusing to report success."
+            exit 1
+          fi
+
+          mkdir -p /tmp/sql-test-logs
+          passed=0
+          failed=0
+          : > /tmp/sql-test-results.tsv
+
+          for t in "${tests[@]}"; do
+            name="$(basename "$t" .test.sql)"
+            echo "::group::$name"
+            # Every test file opens its own transaction and rolls back, so they share one
+            # database safely and in any order. ON_ERROR_STOP makes a failed plpgsql `assert`
+            # or `raise exception` (how these tests assert) a non-zero exit.
+            if psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$t" > "/tmp/sql-test-logs/$name.log" 2>&1; then
+              echo "PASS $name"
+              printf '%s\tPASS\t\n' "$name" >> /tmp/sql-test-results.tsv
+              passed=$((passed + 1))
+            else
+              echo "FAIL $name"
+              cat "/tmp/sql-test-logs/$name.log"
+              # Surface the assertion text itself so the summary is diagnosable without
+              # opening the artifact.
+              reason="$(grep -m1 -oE 'ERROR:.*' "/tmp/sql-test-logs/$name.log" | head -c 300 || true)"
+              printf '%s\tFAIL\t%s\n' "$name" "${reason:-see log}" >> /tmp/sql-test-results.tsv
+              failed=$((failed + 1))
+            fi
+            echo "::endgroup::"
+          done
+
+          {
+            echo "## SQL tests (supabase/tests)"
+            echo
+            echo "Replayed the full migration chain from zero, then ran ${#tests[@]} test files."
+            echo
+            echo "| Test | Result | Failing assertion |"
+            echo "|------|--------|-------------------|"
+            while IFS=$'\t' read -r n r why; do
+              echo "| \`$n\` | $r | ${why//|/\\|} |"
+            done < /tmp/sql-test-results.tsv
+            echo
+            echo "**$passed passed, $failed failed.**"
+            echo
+            echo "### CI bootstrap in effect"
+            echo
+            echo "The committed chain cannot replay from zero unaided. These deviations were"
+            echo "applied to the ephemeral CI database to get a schema at all:"
+            echo
+            echo "| Deviation | Why | Tracked |"
+            echo "|-----------|-----|---------|"
+            echo "| Pre-created schema \`private\` | No migration creates it; it exists on staging by hand | #826 |"
+            echo "| Granted \`postgres\` membership in \`supabase_auth_admin\` | 0072 indexes \`auth.users\`; hosted grants this, local does not | #826 |"
+            echo
+            echo "The first is real repo-vs-deployed drift and should be fixed at source. The"
+            echo "second is an environment-privilege difference and is expected to persist."
+            echo "\`supabase db reset\` cannot be used here: it re-seeds cluster globals and wipes"
+            echo "the grant before the migrations run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "$passed passed, $failed failed."
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload test logs
+        if: ${{ always() && steps.detect.outputs.sql_changed == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sql-test-logs
+          path: /tmp/sql-test-logs
+          if-no-files-found: ignore
+
+      - name: No backend SQL changes — gate not applicable
+        if: steps.detect.outputs.sql_changed == 'false'
+        run: |
+          echo "No supabase/** changes in this PR; the SQL gate is not applicable."
+          echo "Reporting success so this check can safely be made a required check."
