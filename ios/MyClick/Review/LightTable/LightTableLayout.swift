@@ -541,7 +541,11 @@ enum LoupeTransportRow {
     static let sliderHeight: CGFloat = 36
     /// The capsule's internal `VStack` spacing between the scrub line and the caption line.
     static let rowSpacing: CGFloat = 4
-    /// Measured line height of the `.caption2` monospaced-digit caption line.
+    /// The `.caption2` monospaced-digit caption line's height. The line actually RENDERS at 13.33 at default
+    /// Dynamic Type, so the real row measures 65.33 against a 65 reserve. The constant stays 13 deliberately: a
+    /// third of a point is not a layout defect, and 65 is the figure every loupe chrome row has always been
+    /// seated against — chasing the rounding would shift the band below it for no visible gain.
+    /// `LoupeKeyPhotoPromptTests` measures the real row and records both numbers.
     static let captionRowHeight: CGFloat = 13
     /// The capsule's `.padding(.vertical, _)`, applied top and bottom.
     static let verticalPadding: CGFloat = 6

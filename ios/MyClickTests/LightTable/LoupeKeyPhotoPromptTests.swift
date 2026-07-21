@@ -180,6 +180,13 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
     /// Hosted and measured with `sizeThatFits`, the same UIKit hosting the Pill tests use. The controller is a
     /// bare `EmbeddedRenderMovieController` — not ready, no player — which is exactly the row's cold state and
     /// the only one reachable without a real Live Photo.
+    ///
+    /// THE MEASURED NUMBERS, so the tolerance is not a shrug. The fixed row renders at 65.333pt against a 65pt
+    /// reserve: the `.caption2` line rounds to 13.33, not the flat 13 `LoupeTransportRow.captionRowHeight`
+    /// states. A third of a point is not a layout defect and the reserve has always been 65, so the constant
+    /// stays put rather than dragging every loupe chrome row a third of a point. The tolerance is set just wide
+    /// enough to swallow that and nothing else — with the "Use shutter still" button restored this same
+    /// measurement reads 84.667pt, so the guard has ~40x the margin it needs.
     @MainActor
     func test_livePhotoTransportRow_rendersAtTheReservedHeight() {
         let host = UIHostingController(rootView: LivePhotoKeyPhotoScrub(
@@ -188,9 +195,9 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
             isFullResShutter: true,
             onScrubEnded: { _ in }))
         let measured = host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude))
-        XCTAssertEqual(measured.height, LoupeChromeStack.transportHeight, accuracy: 1,
+        XCTAssertEqual(measured.height, LoupeChromeStack.transportHeight, accuracy: 0.5,
                        "the Live transport row must fit the reserve it is seated into — the button that broke "
-                       + "this took it ~19pt over, which is the device-confirmed defect")
+                       + "this took it to 84.667pt, which is the device-confirmed defect")
     }
 
     /// The state that USED to grow the row. `isFullResShutter: false` with a picked time is precisely the
