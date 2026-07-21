@@ -3,9 +3,16 @@
 // The continuous Stream grid lays every photo out in one flowing strip (X59: no bucket sections, no header
 // lines, no per-bucket gaps — see `StreamGridLayout`), but the underlying data is grouped into day-period
 // buckets (Morning / Afternoon / Evening — see `StreamDayPeriodBucket`). Since the layout itself draws no
-// bucket seam, ONE reader needs this mapping: the scrub cue names the bucket under the current scroll position
+// bucket seam, TWO readers need this mapping: the scrub cue names the bucket under the current scroll position
 // ("Yesterday · Evening · 2 photos" — `StreamViewModel.scrubBucketLabel`), and the current-group spotlight
-// (`refreshCurrentTopGroup`) resolves its group through the same call so the two cannot disagree.
+// (`refreshCurrentTopGroup`) resolves its group through the same call.
+//
+// SHARING THIS CALL DOES NOT BY ITSELF KEEP THEM IN STEP — an earlier version of this note claimed it did. This
+// is a pure function of an ITEM INDEX, so it is only as coherent as the index its two callers arrive with. Both
+// must derive that index from the same scroll axis (the INDEX-axis `TimelineSpineGeometry.viewportTopFraction`
+// the grid publishes onto `StreamSpineScrollBridge.fraction`). While the spotlight was instead fed the
+// points-axis `autoTrackFraction`, both callers used this same function and still named different buckets on a
+// masonry feed. The guarantee is conditional: same item index in ⇒ same bucket out.
 //
 // This is the single home for that mapping. It is pure arithmetic over the per-bucket item counts (the cluster
 // sizes, in feed order) — no UIKit, no view, no store, no clock, no protocol/EXIF seam. Everything is derived

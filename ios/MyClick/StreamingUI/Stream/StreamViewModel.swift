@@ -946,9 +946,14 @@ final class StreamViewModel: ObservableObject {
     // `@State` + a `ScrollViewReader`). The new `UICollectionView` grid owns its own scroll, so the spine is
     // re-hosted onto it through this thin bridge — the same two wires the eager path uses, just routed through
     // the model so the SwiftUI spine overlay and the UIKit collection view can talk:
-    //   - FEED → THUMB: the grid's `scrollViewDidScroll` writes `gridScrollFraction` + `gridThumbHeightFraction`
-    //     (the SAME `TimelineSpineGeometry.autoTrackFraction` / `thumbHeightFraction` maths the eager path uses);
-    //     the spine binds to them so its thumb + position track the grid's scroll.
+    //   - FEED → THUMB: the grid's `scrollViewDidScroll` writes `gridScrollFraction` + `gridThumbHeightFraction`;
+    //     the spine binds to them so its thumb + position track the grid's scroll. These are on the INDEX axis —
+    //     `TimelineSpineGeometry.viewportTopFraction` (`firstVisibleIndex / total`) and `viewportLengthFraction`
+    //     (`visibleCount / total`) — NOT the points-axis `autoTrackFraction` this note used to name, which FIX 3
+    //     moved off precisely because it drifted from the marks whenever tile heights varied. Only `offsetMinY`
+    //     still travels in the `autoTrackFraction` convention (reveal detector + coalesce timing). Anything
+    //     resolving this fraction back to an ITEM must therefore stay on the index axis; see
+    //     `refreshCurrentTopGroup`.
     //   - DRAG → FEED: the spine's thumb drag / tap-to-jump calls `gridRequestScroll(toFraction:)`, which the
     //     attached `gridScroller` (the grid Coordinator) turns into a `setContentOffset`.
     // PRIVACY: pure on-device UI plumbing — no protocol, no server field, nothing synced. Only meaningful while
@@ -1093,12 +1098,19 @@ final class StreamViewModel: ObservableObject {
                             total: total,
                             isDraggingThumb: gridSpineIsDragging,
                             feedIsScrolling: feedIsScrolling)
-        // CURRENT-GROUP SPOTLIGHT: recompute the top bucket from the SAME offset the spine uses (independent of the
-        // bridge's deadband, so the spotlight tracks precisely). The guarded assignment inside means this
-        // invalidates the grid ONLY when the top bucket actually changes — a pure scroll between boundaries is
-        // model-only work with no SwiftUI fan-out (respects the X31 no-per-tick-invalidation contract).
-        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.autoTrackFraction(
-            offsetMinY: offsetMinY, viewport: viewport, content: content))
+        // CURRENT-GROUP SPOTLIGHT: recompute the top bucket from the INDEX-axis fraction
+        // (`firstVisibleIndex / total`) — the SAME axis the bridge above publishes and the scrub label consumes.
+        // NOT the points-axis `autoTrackFraction` (offset / scrollable span): the two axes diverge whenever tile
+        // heights vary (the masonry grid of mixed portrait/landscape cells), and `refreshCurrentTopGroup` maps its
+        // fraction straight back to an ITEM INDEX. Feeding it a points fraction therefore spotlighted a different
+        // item than the label named — the defect this call site carried. `viewport`/`content` are deliberately
+        // unread here for that reason; they remain parameters only because the bridge's offset triple travels
+        // together. Still computed independently of the bridge's deadband, so the spotlight tracks precisely. The
+        // guarded assignment inside means this invalidates the grid ONLY when the top bucket actually changes — a
+        // pure scroll between boundaries is model-only work with no SwiftUI fan-out (respects the X31
+        // no-per-tick-invalidation contract).
+        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.viewportTopFraction(
+            firstVisibleIndex: firstVisibleIndex, total: total))
     }
 
     /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
@@ -1112,9 +1124,10 @@ final class StreamViewModel: ObservableObject {
         // Settle the spotlight on the final resting bucket (drag / deceleration end). The FEED-CHANGE + initial
         // seed comes through `gridPublishScroll` instead: the grid's post-apply `publishSpineState` runs
         // `publishAutoTrack` → `gridPublishScroll`, so a new arrival (or first layout) re-lights the correct top
-        // bucket without waiting for a scroll.
-        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.autoTrackFraction(
-            offsetMinY: offsetMinY, viewport: viewport, content: content))
+        // bucket without waiting for a scroll. INDEX axis, for the reason spelled out at the `gridPublishScroll`
+        // call above — the settle must land on the same item the label names.
+        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.viewportTopFraction(
+            firstVisibleIndex: firstVisibleIndex, total: total))
     }
 
     /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
@@ -2570,16 +2583,17 @@ final class StreamViewModel: ObservableObject {
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
         // The spine + scrub label read GROUPING only when zoomed out; at the Feed floor there is no bucketing
         // to draw, so `clusters()` keeps its long-standing empty-at-feed contract. The underlying grouping is
-        // itself zoom-INDEPENDENT (`dayPeriodGroups()`), shared with the grid cell's bucket position, so the
-        // two can never disagree about where a bucket starts.
+        // itself zoom-INDEPENDENT (`dayPeriodGroups()`) and is the single partition every bucket reader walks,
+        // so they agree about where a bucket STARTS. Agreeing on which bucket is CURRENT additionally requires
+        // arriving with the same item index — see the note on `refreshCurrentTopGroup`.
         guard !isFeedLevel else { return [] }
         return dayPeriodGroups()
     }
 
     /// The day-period grouping over the visible feed — INDEPENDENT of zoom (unlike `clusters()`, which returns
-    /// [] at the Feed floor). The single home for the Morning / Afternoon / Evening partition that BOTH the
-    /// spine + scrub label (`clusters()`) and the grid cell's "# / total" bucket position (`bucketPosition`)
-    /// read, so they can never drift.
+    /// [] at the Feed floor). The single home for the Morning / Afternoon / Evening partition that the spine +
+    /// scrub label (`clusters()`) and the current-group spotlight (`refreshCurrentTopGroup`) both read, so the
+    /// partition itself can never drift between them.
     ///
     /// MEMOIZED on the visible id ORDER (#608). This grouping is read on every SwiftUI render of the spine
     /// (`spineMarks`, twice per body), every `updateUIView` section rebuild, AND every visible grid cell's info
@@ -2613,18 +2627,6 @@ final class StreamViewModel: ObservableObject {
         return (groups, keyByID)
     }
 
-    /// The item's 1-based position within its day-period bucket and the bucket's size — the "3 / 8" the grid
-    /// cell's bottom info bar shows so bucket boundaries stay legible in the continuous grid. Zoom-INDEPENDENT
-    /// (reads `dayPeriodGroups()`, so it works at the Feed floor too, where `clusters()` is empty). The day-
-    /// period buckets are contiguous runs of `visible` in feed order (the SAME partition `StreamBucketBoundaries`
-    /// walks), so the flat feed index maps straight onto the per-bucket counts via `StreamBucketPosition`. nil
-    /// if the id has left the visible feed. The memoized grouping keeps this cheap on an unchanged feed.
-    func bucketPosition(of id: BlobID) -> (index: Int, total: Int)? {
-        guard let itemIndex = visible.firstIndex(where: { $0.id == id }) else { return nil }
-        let counts = dayPeriodGroups().map { $0.entries.count }
-        return StreamBucketPosition.resolve(itemIndex: itemIndex, clusterCounts: counts)
-    }
-
     /// The `dayPeriodGrouping()` memo (#608) — the last computed grouping AND its flat id→bucket-key map, keyed by
     /// the exact visible id order it was computed from. Pure cache; never read directly except by
     /// `spotlightBucketKey(of:)`, which reads the map for an O(1) per-cell membership lookup.
@@ -2654,12 +2656,23 @@ final class StreamViewModel: ObservableObject {
     /// invalidates the grid on a boundary crossing rather than on every coalesced scroll tick.
     @Published private(set) var currentTopGroupKey: Int?
 
-    /// Recompute `currentTopGroupKey` from a scroll `fraction` (0 = newest/top, 1 = oldest/bottom). Uses the SAME
+    /// Recompute `currentTopGroupKey` from a scroll `fraction` (0 = newest/top, 1 = oldest/bottom). Uses the same
     /// fraction → top-item (`TimelineSpineGeometry.index`) → bucket (`StreamBucketBoundaries.bucketIndex`) mapping
-    /// the scrub label reads, so the spotlight and the label can't drift from each other. Refreshes the
-    /// memoized id→key map as a shared side effect (one `dayPeriodGrouping()` call) so cell membership stays
-    /// coherent with the key it computes. FAIL-CLOSED + LOUD: an empty feed or empty grouping resolves to nil (all
-    /// cells full) and, when there ARE items but no grouping, logs rather than dimming silently.
+    /// the scrub label reads.
+    ///
+    /// SHARING THAT MAPPING IS NOT ON ITS OWN A COHERENCE GUARANTEE, and this docstring used to claim it was. The
+    /// mapping only preserves whatever axis it is handed: `fraction` MUST be the INDEX-axis
+    /// `viewportTopFraction` (`firstVisibleIndex / total`) that the scrub label also consumes off
+    /// `StreamSpineScrollBridge.fraction`. Handed the points-axis `autoTrackFraction` instead, the identical
+    /// mapping resolves an entirely different item on a masonry feed, and the spotlight and the label visibly
+    /// disagree — which is exactly what shipped until the axis was corrected at the `gridPublishScroll` /
+    /// `gridFlushScrollPublish` call sites. What the code guarantees is conditional: SAME AXIS IN ⇒ same bucket
+    /// out. Callers own the axis.
+    ///
+    /// Refreshes the memoized id→key map as a shared side effect (one `dayPeriodGrouping()` call) so cell
+    /// membership stays coherent with the key it computes. FAIL-CLOSED + LOUD: an empty feed or empty grouping
+    /// resolves to nil (all cells full) and, when there ARE items but no grouping, logs rather than dimming
+    /// silently.
     func refreshCurrentTopGroup(forFraction fraction: CGFloat) {
         let grouping = dayPeriodGrouping()
         let itemCount = grouping.keyByID.count

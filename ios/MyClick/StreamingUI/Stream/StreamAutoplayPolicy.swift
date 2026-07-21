@@ -10,7 +10,7 @@ import CoreGraphics
 // (a non-playing) cell, one of the two currently-playing pauses — the LEAST-VISIBLE of the two — so the count
 // is never above two. Anything scrolled off-screen pauses.
 //
-// This is the single home for that decision — the SAME house pattern as `StreamBucketPosition` /
+// This is the single home for that decision — the SAME house pattern as `StreamBucketBoundaries` /
 // `StreamGroupSpotlight` / `FocusBrowse`: pure value logic, no view, no player, no store, no clock, no
 // protocol/EXIF seam, generic over the id type so it is unit-tested with plain `Int` / `UUID` ids and can
 // never drift from the controller that drives the real `AVPlayer`s.
