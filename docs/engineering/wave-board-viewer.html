@@ -2484,7 +2484,7 @@
           "featureBranch": "fix/multi-device-no-silent-key-clobber",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Ready",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-adr0048-stage0",
           "tests": [],
           "stack": {
@@ -2492,7 +2492,7 @@
             "building": 0
           },
           "notes": "ADR-0048 Stage 0 (#880) — DONE, tested, pushed, UNMERGED. Two commits: 7eee26fb (the fix) + d90a1c99 (the copy). 2966 tests executed, 2964 pass, 1 skip; ViewfinderModelTests 40/40, AccountProvisionerRecoveryTests 13/13, AccountProvisionerTests 18/18; only the 2 pre-existing wave failures. WHAT IT DOES: stops a second device on one account stealing the first device's keys. The half that actually fixes it is CLIENT-side — AccountProvisioner compares the server's registered pubkey to the local identity key, returns .secondaryDevice and SKIPS the ADR-0019 Option B recovery pass. Migration 0085 alone would NOT have worked: recovery re-wraps under the local key and distribute_group_key upserts on (group_key_version_id, account_id), so the second device would still overwrite the registered device's WRAP every launch. The wrap overwrite is the ping-pong, not the key slot. Fails OPEN on an unreadable registered key so a network blip can never demote the true primary. Copy now names the real cause instead of the re-join/re-admit advice, which on a second device is a loop that cannot terminate. SCOPE: does NOT grant multi-device — that needs PROTOCOL.md 6.2 device-key ledger + 6.2.2 per-device wraps (ADR-0048 Stages 1+2, INDIVISIBLE; per-device wraps without the ledger would let a malicious relay insert itself as a decryption target). OWED, deliberately left for Carl: a caller for claim_identity_key. The RPC exists; nothing invokes it. That button lets one phone destroy another phone's access — an irreversible user-facing action, so its existence/placement/wording is a founder call, not one to make unattended. GATED ON CARL: (1) ADR-0048 is Proposed — two threat-model calls in its section 6 (who authorises a new device; recourse for a single-device non-admin who loses their phone); (2) merge Stage 0 (crypto); (3) device install. Migration 0085 NOT applied to any database. Handover: ~/.claude/projects/-Users-chm-dev-myClick/handovers/fix_multi-device-no-silent-key-clobber.md",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Unknown"
         },
         {
           "label": "AM",
@@ -2552,7 +2552,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7a2997f4",
+      "tip": "9e82d7eb",
       "deviceBuild": null
     }
   ],
