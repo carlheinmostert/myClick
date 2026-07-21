@@ -2322,7 +2322,13 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm",
-          "tests": [],
+          "tests": [
+            {
+              "id": "AN-T1",
+              "text": "Fresh install (or reset Photos permission) — the system Photos dialog says the original is never readable on disk and never leaves your phone. It must NOT say 'never written to disk'. [OCD62]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -2347,7 +2353,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4a03278e",
+      "tip": "f5f762e1",
       "deviceBuild": null
     }
   ],
