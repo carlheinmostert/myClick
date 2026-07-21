@@ -7,38 +7,24 @@
 3. [Key documents](#key-documents)
 4. [Brand](#brand)
 5. [Architecture principles](#architecture-principles)
-6. [Tech stack (planned)](#tech-stack-planned)
+6. [Tech stack](#tech-stack)
 7. [Key domain model](#key-domain-model)
 8. [Conventions and ground rules](#conventions-and-ground-rules)
 9. [Immediate next steps](#immediate-next-steps)
 10. [Origin](#origin)
+11. [Findings and issues](#findings-and-issues)
 
 ---
 
 ## What is this?
 
-**myClick** is a native iOS camera and photo-processing app for two related user groups: parents who want to take photos of their kids in public without filming other people's children, and schools that run photography on their premises and currently spend hours manually cross-referencing consent spreadsheets and obscuring unconsented children. On-device face recognition keeps the recognised set visible; every other face is obscured with a configurable blur or icon. End-to-end encrypted biometrics, no cloud photo storage, photos go to Apple Photos (or to a chosen folder for institutional accounts).
+**myClick** is a native iOS camera and photo-processing app for two user groups: parents who want photos of their own kids in public without capturing other people's children, and schools that run photography on their premises and today spend hours cross-referencing consent spreadsheets by hand. On-device face recognition keeps the recognised set visible and obscures every other face. Biometrics are end-to-end encrypted, there is no cloud photo storage, and photos go to Apple Photos (or to a chosen folder for institutional accounts).
 
-The product is built around one primitive — **a Click**, a private circle of people who consent to recognise each other's children at specified places. A parent's family is one kind of Click. A class is another. A school's marketing-photo group is a third. Same primitive, four members or four hundred.
-
-**Two surfaces, at launch:**
-1. **Native iOS app** (Swift + SwiftUI) — the camera + Click management + Mode B import processing
-2. **Marketing site** at `myclickapp.com` (recommended primary, pending trademark + domain clearance) — splash + privacy posture + open-source links
-
-Web portal and Android come post-v1.0. Schools are a v1.0 user type, not v2.
+Everything is built on one primitive — **a Click**, a private circle of people who consent to recognise each other's children at specified places. A family is a Click, a class is a Click, a school's marketing-photo group is a Click: same primitive, four members or four hundred. The surfaces are the iOS app and a marketing site; web portal and Android come post-v1.0. Schools are a v1.0 user type, not v2. Full product context is in the founding brief.
 
 ## Current phase
 
-**Early build.** Concept is locked and the iOS app is in active development, now consolidated into `myClick/ios/` (see [ADR-0003](docs/adr/0003-open-source-posture-private-working-public-mirror.md)) — `myClick` is the private working repo and `myclick-ios` is the public code mirror. In parallel, several non-engineering tracks remain upstream and partly pending; the founding brief v2 is drafted for Cat (proposed cofounder, pending). Key upstream actions:
-
-1. Cat reads the founding brief and decides
-2. Cofounder agreement signed (Clerky template) + mutual NDA
-3. Trademark + domain clearance kicks off (myClick is conditional until cleared; the v1 backup name **Crew** is dropped — see [Brand](#brand); a new backup is TBD)
-4. Brand identity sprint (Carl + Cat, ~2-3 weeks): wordmark, signature colour (NOT coral — that's homefit's), icon mark
-5. **Closed-beta school recruitment** (newly elevated to Month 1 in v2 of the brief — Cat-led)
-6. Engineering kickoff: Xcode project bootstrap, AVFoundation pipeline, Vision face detection
-
-When a session opens in this repo for the first time, the right question to Carl is usually: *"Has Cat said yes? Are we at brand-sprint, school-recruitment, repo-bootstrap, or something else upstream?"* See [docs/myClick_founding_brief.md §17](docs/myClick_founding_brief.md) for the full sequence.
+**Active build.** The iOS app is in continuous development in `myClick/ios/` — `myClick` is the private working repo, `myclick-ios` the public code mirror (see [ADR-0003](docs/adr/0003-open-source-posture-private-working-public-mirror.md)). The non-engineering tracks under [Immediate next steps](#immediate-next-steps) run upstream of the code at various stages; don't assume where any of them stands — ask Carl, or read [docs/myClick_founding_brief.md §17](docs/myClick_founding_brief.md).
 
 ## Key documents
 
@@ -73,25 +59,18 @@ When a session opens in this repo for the first time, the right question to Carl
 - **No direct DB access.** All reads/writes go through enumerated SECURITY DEFINER RPCs at the data-access layer (mirror homefit's `api_client.dart` / `api.ts` pattern).
 - **No third-party SDKs.** No analytics, no crash reporters, no tracking. Apple-native crash reports via App Store Connect only. The "What we store" public page is a marketing asset *because* the list is so short.
 
-## Tech stack (planned)
+## Tech stack
 
-Nothing is implemented yet. This is what v1.0 will be built on:
-
-- **iOS app:** native Swift + SwiftUI (no Flutter — performance, privacy depth, and integration with Lock Screen / Action Button / Camera Control all favour native)
-- **Min target:** iOS 17+, iPhone 12+ (Neural Engine A14+)
+- **iOS app:** native Swift + SwiftUI. Min target iOS 17+, iPhone 12+ (Neural Engine A14+).
 - **Camera:** AVFoundation (`AVCaptureSession`, `AVCapturePhotoOutput`, `AVAssetWriter` for video)
-- **Face detection:** Vision (`VNDetectFaceRectanglesRequest`, `VNDetectFaceLandmarksRequest`)
+- **Vision:** face detection (`VNDetectFaceRectanglesRequest`, `VNDetectFaceLandmarksRequest`) and person segmentation (`VNGeneratePersonSegmentationRequest`)
 - **Face embedding:** MobileFaceNet via CoreML (same model as homefit's pipeline, converted from TFLite)
-- **Person segmentation:** Vision `VNGeneratePersonSegmentationRequest`
-- **Crypto:** CryptoKit + Secure Enclave (P-256 keys, EncryptedKeychain)
-- **Key escrow:** iCloud Keychain
-- **Group keys (per-Click):** Signal-style group ratchet (reference design needed; possibly libsignal-swift)
-- **Backend:** Supabase (Postgres + RLS + storage + edge functions + auth) — reusing homefit muscle memory. Encrypted blob storage is bytea or storage buckets with no server-side decrypt key.
-- **Marketing site / status page:** Vercel
-- **Subscriptions:** StoreKit 2 with Apple Family Sharing
+- **Crypto:** CryptoKit + Secure Enclave (P-256 keys, EncryptedKeychain); iCloud Keychain for key escrow
+- **Backend:** Supabase (Postgres + RLS + storage + edge functions + auth). Encrypted blob storage is bytea or storage buckets with no server-side decrypt key.
 - **Notifications:** APNs via Supabase edge functions
-- **Crash reporting:** Apple-native via App Store Connect (no Sentry, no Firebase, no third-party SDKs)
-- **Open-source licence:** Apache 2.0 or MPL 2.0 (decide at repo creation)
+- **Subscriptions:** StoreKit 2 with Apple Family Sharing
+- **Marketing site / status page:** Vercel
+- **Crash reporting:** Apple-native via App Store Connect
 
 **Explicitly NOT in the stack:** Flutter, any third-party analytics or tracking SDK, any cloud face recognition service (AWS Rekognition / Azure Face / Google Cloud Vision), iCloud Photos as a sync surface (we write to the Photos library; we never sync from it).
 
@@ -148,69 +127,26 @@ myClick-specific:
 
 ## Immediate next steps
 
-In rough sequence. Full detail in [docs/myClick_founding_brief.md §17](docs/myClick_founding_brief.md).
+The non-engineering tracks running alongside the build. Sequence and detail in [docs/myClick_founding_brief.md §17](docs/myClick_founding_brief.md); check with Carl before assuming any of them has moved.
 
-**Pre-engineering**
-1. Carl shares the founding brief with Cat
-2. Cat reads, marks up, returns with questions (~1 week)
-3. Meeting 2: formal cofounder discussion + agreement draft
-4. Sign cofounder agreement (Clerky template, ~$500)
-5. Sign mutual NDA
-
-**Project setup**
-6. Trademark search + filings in launch jurisdictions (SA + EU + UK + AU + NZ + CA). Paid attorney engagement, given the SA common-law risk on `myclick.co.za` and live unrelated `myclick.ai` / `myclick.app` businesses to clear coexistence with.
-7. Domain registration: `myclickapp.com` (primary), plus `getmyclick.com`, `joinmyclick.com`, `myclick.camera`
-8. Apple Developer Program (Carl already has one from homefit; check if a new entity is needed)
-
-**Brand identity sprint** (Carl + Cat, ~2-3 weeks)
-9. Wordmark, icon mark, signature colour (NOT coral)
-10. Voice guide, tagline final selection
-11. Marketing site v0 (one-page splash with both parent and school stories)
-12. App Store screenshot concepts (likely two variants: parent + school)
-
-**Closed-beta school recruitment** (Cat-led, starts Month 1 in v2 — previously framed as v2.0 / month 9)
-13. Cat-network + Carl-network outreach to SA private schools
-14. Pitch as workflow tool (replaces photo touch-up pain), not as privacy tool
-15. Offer: free Pro for the closed-beta school's parents + free school account
-16. Target: one school committed by month 11 (kill criterion if not — fall back to chatty-mom recruitment)
-
-**Engineering kickoff**
-17. Native Swift / SwiftUI Xcode project bootstrap
-18. AVFoundation realtime camera pipeline prototype (Mode A)
-19. Vision face detection + MobileFaceNet matching binding
-20. Secure Enclave key generation + iCloud Keychain escrow
-21. Mode B import processing + batch UI (review-by-grid)
-22. Public GitHub repo (private at first while founding brief contains Cat's offer terms; planned public flip ~month 6)
-
-**Legal kickoff** (parallel)
-23. SA Information Regulator Responsible Party registration
-24. DPIA consultancy engagement (~R50-90k) — with the school workflow explicitly in scope
-25. Privacy lawyer engagement for PP / ToS / DPA + school-DPA template (~R20-40k)
-26. Outsourced DPO contract (~R60-90k/year)
+- **Cofounder** — Cat reads the founding brief and decides; cofounder agreement and mutual NDA follow.
+- **Name and domains** — trademark search and filings across the six launch jurisdictions (SA, EU, UK, AU, NZ, CA), plus domain registration. Attorney-led, given the SA common-law risk on `myclick.co.za` and the live unrelated `myclick.ai` / `myclick.app` businesses to clear coexistence with.
+- **Brand identity sprint** (Carl + Cat) — wordmark, icon mark, signature colour (NOT coral), voice guide, tagline, marketing site v0, App Store screenshots.
+- **Closed-beta school recruitment** (Cat-led) — SA private schools, pitched as a workflow tool that replaces photo touch-up pain, not as a privacy tool.
+- **Legal** — SA Information Regulator Responsible Party registration, DPIA consultancy (school workflow in scope), privacy lawyer for PP / ToS / DPA + school-DPA template, outsourced DPO.
 
 ## Origin
 
-myClick was conceptualised across two intensive design sessions on 2026-05-27 — a structured "grill me" decision-tree workshop in the morning, and an architecture grilling in the evening that materially clarified the core model (Click as the universal primitive, capture-context-by-union from photographer identity, schools as a first-class v1.0 user). It is a spin-out from **homefit.studio** (in repo `/Users/chm/dev/TrainMe/`), where the Safe Mode feature — geofenced bystander-blur for biokineticists in shared gym spaces — was the inspiration. Reuse muscle memory from that codebase where helpful (Supabase patterns, MobileFaceNet pipeline, brand discipline, ADR habit) — but myClick is a separate product with separate engineering, separate brand, separate cap table, separate cofounder.
+myClick was conceptualised across two design sessions on 2026-05-27 and is a spin-out from **homefit.studio** (repo `/Users/chm/dev/TrainMe/`), where the Safe Mode feature — geofenced bystander-blur for biokineticists in shared gym spaces — was the inspiration. Reuse muscle memory from that codebase where helpful (Supabase patterns, MobileFaceNet pipeline, brand discipline, ADR habit) — but myClick is a separate product with separate engineering, brand, cap table, and cofounder.
 
-Founder: **Carl-Hein Mostert**. Proposed cofounder: **Cat Hermida** (parent, marketer, technically literate, in the right cultural community for the SA launch market).
+Founder: **Carl-Hein Mostert**. Proposed cofounder: **Cat Hermida**. The workshop codename "Safe Mode Camera" is retired; all new work uses **myClick**.
 
-The codename "Safe Mode Camera" used during workshop discussions in the homefit repo is retired. All new work uses **myClick**.
+## Findings and issues
 
-<!-- managed-issues:intake start -->
-## Issue intake discipline (managed-issues)
+When something surfaces mid-session — a bug, a tangent, an idea, a scope-expanding unit of work — it comes back to Carl **in the conversation**. Do not file it as a GitHub issue. Carl's ruling:
 
-During any working session in this repo, do not let new features/bugs/ideas
-derail the task at hand. When something raised is a **distinct, scope-expanding
-unit of work** (not a clarification, sub-step, or correction of the current task):
+> Findings come back into the conversation as stack items. If I want them to be deferred as issues, I will make a recommendation as such.
 
-- Dispatch the **`manage-issues-intake` skill in a background sub-agent** to file
-  it as a GitHub issue (rich, front-loaded body; **bare in TRIAGE** — no labels,
-  no assignee), then carry on. Announce in one line ("Filed #N — parking it, back
-  to X"). A one-word veto from Carl pulls it back (close the issue).
-- Explicit triggers: **park / log / capture / "file an issue"**. Default **one
-  issue per distinct item**; on a burst, **"park these as one"** bundles them
-  into a single checklist issue.
-- Never block the conversation to ask permission first: file + notice + continue.
-
-The sweep (`manage-issues`) classifies and routes from there.
-<!-- managed-issues:intake end -->
+- A finding becomes a **stack item** on the current workline (the `wb-session-stack` skill), reflected back to Carl in the conversation.
+- Issues are filed **only** when Carl says so. His "park it" / "log it" / "file an issue" is the trigger; nothing else is — not a session's own judgement that something is out of scope.
+- This binds sub-agents too. A sub-agent returns findings in its report to its parent and never files an issue on its own initiative.
