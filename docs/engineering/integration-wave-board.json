@@ -2314,6 +2314,21 @@
           },
           "notes": "MERGED to integ/light-table-wave-july at 405bd6f6 on 2026-07-19. Three fixes: (1) admin 'Restore their access' re-keys ONE member without rotating the Click, closing #495 - device-tested PASS on build 1946; (2) the Stream grid no longer shows 'Loading your Stream...' forever over photos that permanently failed - showsInitialLoading extracted to a pure static with a test per branch; (3) migration 0087, THE ONE THAT MATTERED - Stream delivery had been broken for EVERY recipient since 0076 because the ADR-0042 Flow meter's ON CONFLICT column list names blob_id, which is ambiguous against the function's own blob_id OUT parameter, raising 42702 on every recipient delivery. Applied to staging and DEVICE-CONFIRMED by Carl: phone B's Stream now works. Verified pre-merge: 2987 tests executed, 2984 pass, 1 skip, zero regressions; migration ordinals 0080-0087 now exactly one file each. CAVEAT recorded: the two known pre-existing failures both sit on Stream and Pill surfaces, which is precisely where the two workstreams overlap - device verification of Stream and Light Table is the honest next gate. NOTE: commit dcb5aa6b (the re-key button) is the shortcut ADR-0048 section 4 forbids - it wraps to whatever key the server returns, with no ledger. It must be SUPERSEDED by the ceremony's admin route when #889 lands, not extended.",
           "onDeviceBuild": "Unknown"
+        },
+        {
+          "label": "AN",
+          "featureBranch": "fix/photos-permission-string",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -2332,7 +2347,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5a9fdb86",
+      "tip": "4a03278e",
       "deviceBuild": null
     }
   ],
