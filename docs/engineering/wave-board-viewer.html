@@ -2521,13 +2521,18 @@
               "id": "AN-T1",
               "text": "Fresh install (or reset Photos permission) — the system Photos dialog says the original is never readable on disk and never leaves your phone. It must NOT say 'never written to disk'. [OCD62]",
               "status": "Pending"
+            },
+            {
+              "id": "AN-T2",
+              "text": "Simulator only — CaptureScratchJournalWiringTests (3) pass: register-before-record, fail-closed, destroy-after-seal. [OCD61]",
+              "status": "Pending"
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Photos permission string only. Mic/audio parked on OCD63. Branch ahead of wave tip a3bdd6cb by 1 commit (1131284a).",
+          "notes": "Photos string + OCD61 wiring tests. Ahead of wave: 1131284a + 9cbf12a7. Merge package also includes loupe-keyphoto-prompt + stream-bucket-axis (clean auto-merge).",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -2547,7 +2552,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "af04d236",
+      "tip": "45537f3f",
       "deviceBuild": null
     }
   ],
