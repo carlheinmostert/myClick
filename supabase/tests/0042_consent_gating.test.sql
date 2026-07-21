@@ -10,7 +10,8 @@
 --
 -- The contract under test (data-model.md §7.4 / §7.5, ADR-0011/ADR-0012):
 --   A. approve_optin is ADMIN-gated. A NON-ADMIN member caller RAISES, and the
---      opt-in stays 'pending'.
+--      opt-in is UNCHANGED by the rejected call (it sits at 'approved', where
+--      opt_in_person minted it — see the CASE A note on ADR-0018).
 --   B. admit_member is ADMIN-gated. A NON-ADMIN member caller RAISES, and the
 --      pending member stays 'pending' (never silently admitted).
 --   C. TWO-SIDED CAPTURE GRANT. In a school (asymmetric) Click, an admitted
@@ -56,16 +57,29 @@ begin
 
     perform pg_temp.become(v_member); perform public.join_click(v_invite);   -- -> pending
 
-    -- Admin's own child, opted into the Click (pending).
+    -- Admin's own child, opted into the Click. Under ADR-0018 / migration 0053 the
+    -- guardian's opt-in is IMMEDIATE: this mints state='approved' directly.
     perform pg_temp.become(v_admin);
     perform public.create_person(v_person, encode('sealed-name'::bytea, 'base64'), false, null);
     -- consent_ref MUST be NULL (migration 0025 rejects free-text consent PII).
     v_optin := public.opt_in_person(v_click, v_person, null);
 
     -- =====================================================================
-    -- CASE A — a NON-ADMIN member cannot approve an opt-in (raises); stays pending.
+    -- CASE A — a NON-ADMIN member cannot approve an opt-in (raises); the opt-in
+    -- state is UNCHANGED by the rejected call.
     -- v_member is still 'pending' here, but approve_optin gates on is_admin (active
     -- admin). Use v_member who is definitively NOT an admin.
+    --
+    -- WHY THE TRAILING ASSERT SAYS 'approved' AND NOT 'pending' (contract change,
+    -- 2026-06-27): ADR-0018 ("Guardian opt-in is immediate; admin curates by
+    -- removal", migration 0053_immediate_optin_admin_remove.sql) made opt_in_person
+    -- mint 'approved' directly, so there is no 'pending' opt-in to observe here any
+    -- more. The GATE being tested is unchanged and still fires — approve_optin still
+    -- raises 'caller is not an admin' for a non-admin. What this assert checks is that
+    -- the rejected call CHANGED NOTHING: the state after the raise is exactly the
+    -- state before it. approve_optin itself is retained deliberately (ADR-0018 keeps
+    -- it as the input side of a deferred, off-by-default per-Click strict gate), so
+    -- its admin gate stays worth testing.
     -- =====================================================================
     perform pg_temp.become(v_member);
     begin
@@ -78,8 +92,9 @@ begin
                 'CASE A: expected the not-an-admin error, got: ' || v_err;
     end;
     select state into v_state from public.optin where id = v_optin;
-    assert v_state = 'pending', 'CASE A: the opt-in must remain pending after a rejected approve';
-    raise notice 'CASE A passed: approve_optin is admin-gated; opt-in stays pending.';
+    assert v_state = 'approved',
+        'CASE A: the opt-in must be UNCHANGED after a rejected approve (ADR-0018: opt_in_person mints approved), got: ' || v_state;
+    raise notice 'CASE A passed: approve_optin is admin-gated; the rejected call left the opt-in state unchanged.';
 
     -- =====================================================================
     -- CASE B — a NON-ADMIN member cannot admit a member (raises); stays pending.
