@@ -1,12 +1,16 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.10, 2026-07-13*
+*Prepared for Cat · By Carl-Hein Mostert · v2.11, 2026-07-21*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.11 — 2026-07-21 (the on-disk claim corrected: sealed, not absent)
+
+"Originals never touch disk" is retired from §3 and §6. It was not true of any shipped media type. A photo, a video, a Live Photo's movie, and a Mode B import all seal a full-resolution encrypted original into the pocket at the moment they are taken or brought in — AES-GCM under a device-only key, kept while the item sits on the Light Table so a missed face can still be fixed, and crypto-shredded when the item is published or discarded ([ADR-0005](adr/0005-capture-on-disk-posture.md), [ADR-0034](adr/0034-video-and-live-photo-async-pocket-render.md) §2.4). The claim that survives — and the one to lead with — is **no recoverable cleartext original ever persists**: encrypted under a key that never leaves the phone is not cleartext. Two things the correction does not touch, because both remain true: no embedding of an unconsented face is ever persisted, in either mode, and nothing unobscured ever crosses into Apple Photos. Carl's decision, 2026-07-21: keep the encrypted original for every media type — it is what makes correcting a missed face possible — and bring the documents in line. The customer-facing PDF still lags the markdown (the pre-existing, owed gap noted in v2.9 and v2.10).
 
 ### v2.10 — 2026-07-13 (§14 revenue rebased onto the Flow model)
 
@@ -163,7 +167,7 @@ The product has two capture modes that share the same underlying recognition pip
 
 The classic workflow. You open the camera; the viewfinder shows live obscuring at 15-20fps; you press the shutter; the post-shutter review confirms the result before commit; the obscured photo lands in Apple Photos.
 
-**The original frame never touches disk.** It exists only in memory, is processed in-memory to produce the obscured output, and is zeroed from memory immediately after. The output is the only thing that's ever written. This is the strongest privacy guarantee in the product.
+**The original is never readable on disk.** It is sealed the instant it's taken — encrypted with a key that lives only on your phone — and kept sealed while the photo is on your Light Table, so you can fix a face we missed. When you publish it or throw it away, the key is discarded and the bytes go with it. This is the strongest privacy guarantee in the product.
 
 The recognition set — *who stays visible vs who gets obscured* — is computed automatically from your account's Click memberships:
 
@@ -182,7 +186,7 @@ The school workflow. You import a batch of photos — from a professional photog
 
 This replaces what schools today do manually with a spreadsheet and Photoshop. Mode B is faster, more accurate, and carries the same identity-free, in-file provenance stamp that every photo myClick develops carries (see "What's actually written on the photo" below) — an audit trail that survives into the school's CMS without writing any name onto the file.
 
-**Critically**: myClick never keeps a copy of the imported original. The original stays in your photo library (or wherever you imported it from); we process it in-memory and write the obscured version. No persistent biometric is created for unconsented faces — embeddings of non-matching faces are computed in-memory only and zeroed immediately after the obscuring decision. We don't build a recognition database of children we don't have consent to remember.
+**Critically**: your imported originals are sealed on your phone the same way a photo you take is — encrypted, never uploaded, never handed to Photos, and destroyed when you publish or discard the photo. No persistent biometric is created for unconsented faces — embeddings of non-matching faces are computed in-memory only and zeroed immediately after the obscuring decision. We don't build a recognition database of children we don't have consent to remember.
 
 This positioning matters. Mode B is not a *concession* on the privacy claim — it's a dramatic improvement on the manual workflow that schools already perform on already-on-disk originals. The professional photographer's CF card already exists, the laptop already has the un-touched-up files, the social-media post is the moment of public disclosure. myClick replaces the most error-prone step in that chain (the manual cross-reference and blur) with an automated, audit-logged, defensible-under-POPIA process.
 
@@ -503,17 +507,17 @@ The product's entire reason to exist is privacy. Wrong execution here = brand su
 
 - All face matching happens on the iPhone or iPad, using the Neural Engine
 - Raw images of children's faces NEVER exist on the server
-- Mode A captured photos never leave the device unobscured; the unobscured frame exists in memory only
+- Mode A captured photos never leave the device unobscured; the unobscured original is sealed on the device under a key that never leaves it
 - Mode B imported photos are processed locally; we don't upload them to any server
 
 ### The privacy claim — two postures, both true
 
 | Mode | What we claim |
 |---|---|
-| **A — in-app capture** | *"Originals never touch disk."* The unobscured frame exists in memory only, is processed in-memory, and is zeroed immediately. The output is the only thing ever written. |
-| **B — import processing** | *"Replace your manual touch-up workflow. Drop in a professional photographer's shoot, get back obscured output in seconds — faster than the spreadsheet workflow, more accurate than manual blurring, audit-logged per photo. myClick never keeps a copy of the imported original."* |
+| **A — in-app capture** | *"Originals are never readable on disk. Sealed at capture, kept sealed while you review, destroyed when you publish."* |
+| **B — import processing** | *"Replace your manual touch-up workflow. Drop in a professional photographer's shoot, get back obscured output in seconds — faster than the spreadsheet workflow, more accurate than manual blurring, audit-logged per photo. Your originals never leave the phone, and they're gone the moment you're done with them."* |
 
-Both are honest. Both are strong. The two postures are surfaced plainly to users — there's no pretence that Mode B carries the same on-disk guarantee as Mode A, because Mode B by definition is processing files that already exist outside our pipeline. The framing is positive: Mode B is an *upgrade* on the existing school workflow (where originals already touch disk and the unobscured photo regularly leaks to social media through manual error), not a *concession* on our privacy posture.
+Both are honest. Both are strong. Inside myClick the on-disk posture is the same either way — sealed at the start, shredded when you're done. What Mode B cannot do is reach the copies that already exist outside our pipeline, and we say so plainly rather than imply we've cleaned up the photographer's card. The framing is positive: Mode B is an *upgrade* on the existing school workflow (where originals already touch disk and the unobscured photo regularly leaks to social media through manual error), not a *concession* on our privacy posture.
 
 ### E2EE cloud sync (for biometric embeddings)
 
@@ -688,7 +692,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 ### Camera and pipeline (Mode A)
 
 - Live preview overlay at 15-20fps showing obscuring in real time
-- Photo shutter: in-memory capture + in-memory process + write obscured-only to Apple Photos
+- Photo shutter: sealed encrypted original + in-memory process + write obscured-only to Apple Photos
 - Video capture ≤60s, 1080p30, stream-processed frame-by-frame
 - Live Photos with same pipeline + audio policy
 - Post-shutter review screen for photos (tap-to-unblur)

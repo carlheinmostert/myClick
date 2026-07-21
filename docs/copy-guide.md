@@ -1,6 +1,6 @@
 # myClick — Copy Guide
 
-*v1.0 · 2026-05-27 · Locked during the front-end design grilling. §7 added 2026-07-08 with the video / Live Photo feature (see [ADR-0034](adr/0034-video-and-live-photo-async-pocket-render.md)).*
+*v1.0 · 2026-05-27 · Locked during the front-end design grilling. §7 added 2026-07-08 with the video / Live Photo feature (see [ADR-0034](adr/0034-video-and-live-photo-async-pocket-render.md)). "Originals never touch disk" retired 2026-07-21 in favour of "Originals are never readable on disk" (see [ADR-0005](adr/0005-capture-on-disk-posture.md)).*
 
 Brand voice and tone for the app, marketing surfaces, and founder-blog content. Companion to [docs/myClick_founding_brief.md](myClick_founding_brief.md). When the brief and this guide disagree, the brief wins until this guide is updated.
 
@@ -145,8 +145,8 @@ Reference samples that pattern-match the voice. Use as a calibration tool when d
 > *"Revocation applies to future photos."*
 > *— §4. Admits a limit plainly. No hedging.*
 
-> *"Originals never touch disk."*
-> *— §6. A true claim, stated as fact. No qualifier.*
+> *"Originals are never readable on disk."*
+> *— §6. A true claim, stated as fact. No qualifier. It replaces "Originals never touch disk", retired under [ADR-0005](adr/0005-capture-on-disk-posture.md) — every media type does write a sealed original, so the honest claim is about readability, not absence.*
 
 > *"We can't reach into anyone else's photos — revocation is forward-only."*
 > *— §4. Honest about limits in conversational tone.*
@@ -169,7 +169,7 @@ Reference samples that pattern-match the voice. Use as a calibration tool when d
 
 | Concept | Preferred phrase | Avoid |
 |---|---|---|
-| The privacy guarantee for in-app capture | *"Originals never touch disk."* | *"Strong privacy protections", "Industry-leading security"* |
+| The privacy guarantee for in-app capture | *"Originals are never readable on disk."* | *"Originals never touch disk", "Strong privacy protections", "Industry-leading security"* |
 | The economic framing for parents | *"Free for parents."* | *"No cost to families", "Pay nothing"* |
 | The licence inventory model | *"Photographer licence"* | *"User account", "Pro subscription", "Premium plan"* |
 | Children opted into a Click | *"Opted-in children"* | *"Enrolled users", "Click subscribers"* |
@@ -191,9 +191,9 @@ Founder-approved, 2026-07-08. The public-facing promise for how myClick handles 
 
 ### What happens to a video or Live Photo you take
 
-When you take a photo, myClick hides the faces that aren't yours the instant you tap — the original is never written to your phone in a form anyone could read. That's the strongest promise we make, and it still holds for every still.
+When you take a photo, myClick hides the faces that aren't yours the instant you tap — the original is never written to your phone in a form anyone could read. That holds for everything myClick develops — a photo, a clip, a Live Photo, an imported shoot.
 
-Video and Live Photos work differently, and we want to be straight about why. Hiding faces in a moving clip live, as you film, would cook your phone and wreck the video. So we don't. Instead:
+Video and Live Photos differ in one way, and we want to be straight about it: we can't hide faces as you film. Doing it live, on a moving clip, would cook your phone and wreck the video. So we don't. Instead:
 
 - Your clip records at full quality, exactly like your normal camera.
 - It goes straight into a locked space on your phone — not your camera roll, not iCloud. A private, encrypted area only myClick can open, and only while your phone is unlocked and open in front of you.
