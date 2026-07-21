@@ -953,6 +953,11 @@
       "blurb": "Working process and deprecated documents.",
       "items": [
         {
+          "file": "docs/handovers/2026-07-21-live-photo-retention-and-leak-handover.md",
+          "title": "Handover: Live Photo retention and the develop leak (21 Jul)",
+          "desc": "Written for an agent in another toolset. The reproduced Live Photo leak, the stranded-original fix, the capture-doctrine correction, and the wave-board state for workline OCD."
+        },
+        {
           "file": "docs/wave-status/README.md",
           "title": "Bug status board",
           "desc": "Centralized open-items tracker for all sessions — source of truth is docs/wave-status/wave-status.json on main; viewer.html renders open items in the browser panel (history kept in JSON, filtered from default view). Iteration budget 3 out of 3 before escalating investigation.",
