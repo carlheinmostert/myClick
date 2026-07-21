@@ -315,6 +315,30 @@ struct LightTableInspectEditor: View {
     /// from `liveAperture` (which stays the X5 press-and-hold motion preview).
     @StateObject private var liveScrubSurface = EmbeddedRenderMovieController()
 
+    // MARK: - the Live key-photo prompt (the transient offer that replaced the permanent button)
+
+    /// The live offer raised by a scrub-end, or nil at rest. See `LoupeKeyPhotoPrompt`.
+    ///
+    /// The prompt's RECT is deliberately not state beside this: it is a pure function of the chrome-stack
+    /// placement and the glass width (`keyPhotoPromptRect(screen:region:)`), both of which the tap handler
+    /// already has in hand. Deriving it in both places from one function means the hit target cannot drift off
+    /// the pixels that were drawn, and there is no binding to write back during a layout pass.
+    @State private var keyPhotoOffer: LoupeKeyPhotoPrompt.Offer?
+    /// THE PARKED SCRUB FRAME — what keeps "it stays on the frame I scrubbed to" true.
+    ///
+    /// `liveScrubActive` used to drop the instant the finger lifted (`isPlaying || isScrubbing` both false), so
+    /// the aperture reverted to the static poster. That was invisible only because scrub-end COMMITTED, which
+    /// rewrote the poster to be the scrubbed frame. Now that scrubbing no longer commits, nothing would hold the
+    /// picture there — it would snap back mid-prompt, and the prompt would be offering a frame the user could no
+    /// longer see.
+    ///
+    /// So a scrub-end PARKS the surface: the render-movie layer stays up, showing the frame under the play-head,
+    /// until something legitimately changes the picture. Dismissing the prompt is NOT one of those things — that
+    /// is the founder's explicit ruling, and it is why this outlives `keyPhotoOffer`. The displayed frame and the
+    /// stored key photo are allowed to diverge; only a commit, a Reset, or paging to another frame reconciles
+    /// them.
+    @State private var liveScrubParked = false
+
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
 
     /// The selected face's MOVE and RESIZE handle frames, in the loupe container's coordinate space, reported
@@ -468,11 +492,16 @@ struct LightTableInspectEditor: View {
         frame.isVideo && !frame.isLivePhoto && !frame.isRendering
     }
     /// X34 — the Live key-photo scrub surface is actively driving the aperture picture: PLAYING (press play →
-    /// picture animates in sync with the bar) or being DRAGGED (the scrubbed frame is WYSIWYG). While true the
-    /// loupe shows the `liveScrubSurface` render-movie layer over the static re-obscured `display`; when it goes
-    /// idle the picture reverts to `display`. Separate from the X5 press-and-hold PHLivePhotoView preview.
+    /// picture animates in sync with the bar), being DRAGGED (the scrubbed frame is WYSIWYG), or PARKED on the
+    /// frame a finished scrub left it at (`liveScrubParked`). While true the loupe shows the `liveScrubSurface`
+    /// render-movie layer over the static re-obscured `display`; when it goes idle the picture reverts to
+    /// `display`. Separate from the X5 press-and-hold PHLivePhotoView preview.
+    ///
+    /// The PARKED term is what makes "scrubbing is looking" possible at all. Without it the picture would snap
+    /// back to the poster the moment the finger lifted, because a scrub-end no longer writes the poster.
     private var liveScrubActive: Bool {
-        liveScrubSurface.isReady && (liveScrubSurface.isPlaying || liveScrubSurface.isScrubbing)
+        liveScrubSurface.isReady
+            && (liveScrubSurface.isPlaying || liveScrubSurface.isScrubbing || liveScrubParked)
     }
 
     /// The render-movie surface currently DRIVING the aperture picture, or nil when the static poster
@@ -678,18 +707,35 @@ struct LightTableInspectEditor: View {
                     // 19. The bar + its play button ride the real `EmbeddedRenderMovieController` (`liveScrubSurface`),
                     // and the interactive `ExclusiveScrubSlider` wins its own touch via UIKit control-tracking.
                     // Same bottom-chrome-stack seating as the video transport, so Live and video place identically.
-                    // This row can render TALLER than the reserved `transportHeight` (it grows a "Use shutter
-                    // still" button when a movie-frame key is picked); seated by its BOTTOM edge, that extra
-                    // height extends UP over the picture and never past the stack's clamped bottom.
+                    // This row is EXACTLY `LoupeTransportRow.height` — the same capsule the video transport is,
+                    // and nothing else. It used to grow a second stacked child (a permanent "Use shutter still"
+                    // button), which took it ~19pt past the reserve; seated by its BOTTOM edge that surplus rode
+                    // UP over the picture and lifted the row off the Provenance band below. Carl rejected that on
+                    // device; the button is gone and the prompt that replaced it mounts SEPARATELY below.
                     seatChromeRow(LivePhotoKeyPhotoScrub(
-                                    frameID: frame.id,
-                                    session: session,
                                     controller: liveScrubSurface,
                                     currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                                    isFullResShutter: frame.keyPhotoIsFullResShutter)
+                                    isFullResShutter: frame.keyPhotoIsFullResShutter,
+                                    onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) })
                                     .padding(.horizontal, 22),
                                   bottomY: stack.transportBottomY, screen: screen, geo: geo)
                         .zIndex(19)
+
+                    // THE TRANSIENT KEY-PHOTO PROMPT — a POSITIONED SIBLING of the row above, not a child of it.
+                    // That separation is the fix: the prompt gets to sit over the picture (fine — it is transient
+                    // and deliberate) without adding a single point to the transport row's height.
+                    if keyPhotoOffer != nil {
+                        let promptRect = LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY,
+                                                                   screenWidth: screen.width)
+                        LoupeKeyPhotoPromptView(
+                            onMakeKeyPhoto: { resolveKeyPhotoPrompt(.makeKeyPhoto) },
+                            onReset: { resolveKeyPhotoPrompt(.reset) })
+                            .position(x: promptRect.midX, y: promptRect.midY)
+                            .frame(width: screen.width, height: screen.height)
+                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                            .transition(.opacity)
+                            .zIndex(21)
+                    }
                 }
 
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
@@ -762,7 +808,13 @@ struct LightTableInspectEditor: View {
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
-        .onChange(of: frame.id) { _, _ in seed() }
+        .onChange(of: frame.id) { _, _ in
+            seed()
+            // Paging to another negative ends any key-photo offer AND its parked frame: the park holds the
+            // PREVIOUS movie's play-head position, which means nothing on the frame now centred.
+            keyPhotoOffer = nil
+            liveScrubParked = false
+        }
         // REMOVE-PERSON UX (spec section 4.2). The host toolbar's Undo sets `undoRequested` (a one-shot command)
         // — the editor owns the snapshot + live render, so it consumes the flag and performs the restore here.
         .onChange(of: session.removalFlow.undoRequested) { _, requested in
@@ -1963,6 +2015,38 @@ struct LightTableInspectEditor: View {
     /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
     private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
         LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
+        // THE LIVE KEY-PHOTO PROMPT'S OUTSIDE-TAP DISMISSAL, decided FIRST and by the same authority every other
+        // loupe tap goes through.
+        //
+        // WHY HERE AND NOT A DISMISSAL LAYER. The obvious shape — a full-glass `Color.clear` behind the prompt
+        // with an `.onTapGesture` — is the exact thing `LightTableOverlayHitGate` exists because of ("SwiftUI
+        // `Color.clear` + `contentShape` is flaky as a hit target under simultaneous gesture graphs"), and a real
+        // hit-testable layer would swallow the loupe's pinch/pan the way `LoupeTapCatcher`'s retired fourth fix
+        // did (K32: pinch went dead). The catcher is already a pure WINDOW-LEVEL OBSERVER that intercepts
+        // nothing, and `handleCatcherTap` is already the loupe's sole tap authority with a swallow-first
+        // convention (video play/pause, then the marker controls). The prompt joins that convention: no new
+        // layer, no new recogniser, nothing added to the gesture graph.
+        //
+        // `.passThrough` — the no-prompt case — falls straight into the existing routing untouched, so with no
+        // prompt up NOTHING about loupe tap handling changes. Face markers keep working exactly as before.
+        switch LoupeKeyPhotoPrompt.route(tapAt: local,
+                                         offer: keyPhotoOffer,
+                                         promptRect: keyPhotoPromptRect(screen: screen, region: region)) {
+        case .insidePrompt:
+            // The prompt's own SwiftUI buttons own this touch. Returning WITHOUT dismissing is load-bearing: the
+            // window recogniser and the button both see the same tap, so tearing the prompt down here could
+            // remove the button before its action ran and eat the commit silently.
+            LoupeTapDiag.log("key-photo prompt swallow single-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        case .dismiss:
+            // Outside the prompt: dismiss and SWALLOW, so this tap does not also place a mask / open an identity
+            // menu / deselect underneath. The picture STAYS on the scrubbed frame (`liveScrubParked` survives).
+            LoupeTapDiag.log("key-photo prompt outside-tap dismiss loc=\(LoupeTapDiag.p(local))")
+            dismissKeyPhotoPrompt()
+            return
+        case .passThrough:
+            break
+        }
         // X8 — play/pause is a sibling UIButton above trueGlass; the window catcher still observes the same
         // touch. Swallow here so play does not also place a mask / open identity / deselect.
         if isEmbeddedVideo, videoSurface.isReady,
@@ -2530,15 +2614,68 @@ struct LightTableInspectEditor: View {
                                           hasTransport: hasTransport, hasBand: showsBottomBand)
     }
 
+    // MARK: - the Live key-photo prompt
+
+    /// Where the prompt sits right now, in true-glass screen space — or `nil` when there is no transport row to
+    /// hang it above. Derived, never stored: the body positions the prompt with this and `handleCatcherTap`
+    /// hit-tests with this, so the target and the pixels are the same rect by construction.
+    private func keyPhotoPromptRect(screen: CGSize, region: CGRect) -> CGRect? {
+        guard let stack = chromeStackPlacement(region: region, hasTransport: true) else { return nil }
+        return LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY, screenWidth: screen.width)
+    }
+
+    /// A scrub ended. PARK the surface on that frame (so the picture stays where the user left it — the poster is
+    /// no longer rewritten on scrub-end) and raise the offer.
+    private func raiseKeyPhotoPrompt(at seconds: Double) {
+        liveScrubParked = true
+        withAnimation(.easeOut(duration: 0.18)) {
+            keyPhotoOffer = LoupeKeyPhotoPrompt.offer(scrubEndedAt: seconds)
+        }
+    }
+
+    /// One of the prompt's two buttons was pressed. The decision is `LoupeKeyPhotoPrompt`'s; this performs it.
+    private func resolveKeyPhotoPrompt(_ choice: LoupeKeyPhotoPrompt.Choice) {
+        switch LoupeKeyPhotoPrompt.effect(of: choice, offer: keyPhotoOffer) {
+        case .commitKeyPhoto(let seconds):
+            // `setKeyPhoto` persists AND rewrites the poster to this frame, so dropping the park shows the same
+            // pixels — no jump. It carries its own fail-loud copy on failure (`session.lastError`); we do not
+            // second-guess it here. `Haptics.shutter()` is the house cue for a Light Table commit, the same one
+            // an applied removal fires.
+            _ = session.setKeyPhoto(id: frame.id, timeSeconds: seconds)
+            Haptics.shutter()
+            liveScrubParked = false
+        case .restoreShutterStill:
+            // The only route back to the full-res shutter still now that the permanent button is gone. Restores
+            // the poster, so the park must drop too — otherwise the movie layer would keep showing the scrubbed
+            // frame over the very still we just restored.
+            _ = session.setKeyPhoto(id: frame.id, timeSeconds: nil)
+            liveScrubSurface.seek(to: 0)
+            Haptics.tap()
+            liveScrubParked = false
+        case .dismissKeepingFrame, .none:
+            break
+        }
+        dismissKeyPhotoPrompt()
+    }
+
+    /// Dismiss the prompt. Deliberately does NOT clear `liveScrubParked`: dismissing is not cancelling, and the
+    /// picture stays on the frame the user scrubbed to. That is the founder's explicit ruling — the displayed
+    /// frame and the stored key photo are allowed to diverge.
+    private func dismissKeyPhotoPrompt() {
+        withAnimation(.easeOut(duration: 0.18)) { keyPhotoOffer = nil }
+    }
+
     /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space: a `[0, bottomY]`-tall
     /// wrapper pins the row to its own bottom, then a full screen-tall wrapper pinned to the TOP places that edge
     /// exactly at `bottomY`. The trailing `.position` is the same true-glass centring every other loupe surface
     /// uses (item 22), so screen-space Ys map straight through the phantom `geo` — the rows line up with the
     /// photo, not with the phantom width.
     ///
-    /// Pinning by the BOTTOM (rather than the top) is deliberate: a row that renders TALLER than the height
-    /// `LoupeChromeStack` reserved for it grows UPWARD, so the clamp's promise — chrome never runs off the bottom
-    /// of the screen — holds even when a row's intrinsic height drifts from the constant.
+    /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the clamp's promise — chrome
+    /// never runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant.
+    /// That is a BACKSTOP, not a licence: the reserve is fixed and every row mounted here must measure
+    /// `LoupeTransportRow.height`. A taller row does not fall off the bottom, but it does ride up over the
+    /// picture and lift itself off the band below, which is exactly the defect the Live scrubber shipped with.
     private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
                                         screen: CGSize, geo: GeometryProxy) -> some View {
         row
