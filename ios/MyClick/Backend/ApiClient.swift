@@ -32,6 +32,22 @@ final class ApiClient {
         self.client = client
     }
 
+    // MARK: - Family 0: The world (PROTOCOL.md §2 / §2.1, ADR-0051, migration 0091)
+
+    /// This deployment's `world_id` — the outermost field of every protocol context binding
+    /// (§6.2, §6.2.2, §6.2.3, §6.9) and of the Stream envelope AAD (§11.2 / §11.2.1).
+    ///
+    /// Callers should not use this directly. Go through `WorldResolver`, which resolves it **once**
+    /// and pins it: this value must never be re-read and re-adopted per call, because a client that
+    /// followed a changed answer would be silently migrated into another world by the relay
+    /// (ADR-0051 §3.2 / §5).
+    ///
+    /// The RPC raises rather than returning null on an unbootstrapped deployment, so a transport
+    /// success here always carries a real world.
+    func getWorldID() async throws -> UUID {
+        try await callReturningNoParams("get_world_id")
+    }
+
     // MARK: - Family 1: Account and identity (data-model.md §7.2)
 
     /// Mint (or no-op return) the caller's account plus its `free_personal` licence.
@@ -1251,6 +1267,13 @@ extension RpcError: LocalizedError {
         (underlying as? LocalizedError)?.errorDescription ?? "RPC \(rpc) failed: \(underlying.localizedDescription)"
     }
 }
+
+// MARK: - WorldApi seam (PROTOCOL.md §2 / §2.1, ADR-0051)
+
+/// `ApiClient` already implements `getWorldID`, so this conformance adds nothing to its behaviour —
+/// it exists so `WorldResolver` can be unit-tested against a fake. The protocol itself is declared
+/// beside the resolver in `Crypto/World.swift`.
+extension ApiClient: WorldApi {}
 
 // MARK: - ClicksReadApi seam (Plan 2)
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import os
 import RecognitionKit
 import UserNotifications
 import NotificationCryptoKit
@@ -188,6 +189,27 @@ struct MyClickApp: App {
     /// the roster publisher share ONE `RosterStore` object (recognition stays byte-identical). The two are
     /// `@StateObject`s, so each is wrapped exactly once here — SwiftUI then owns their lifecycle as usual.
     init() {
+        // PRE-AVAILABILITY, AND FIRST (ADR-0005, PROTOCOL §8.4). Before any camera, Light Table, Stream, or
+        // notification media surface can exist, drive the capture-scratch journal to empty: any record still
+        // outstanding means an interrupted capture left an UNOBSCURED movie on disk, and the only correct
+        // response is to destroy it and prove the path absent. It also sweeps the scratch directory for
+        // unjournaled clear files, which is exactly the shape every install predating this journal is in.
+        //
+        // Synchronous, in `init`, deliberately: §8.4 requires reconciliation to complete before media
+        // processing becomes available, and a `.task` races the camera view's own construction. The work is a
+        // handful of tiny file operations on the healthy path (an empty journal is two `stat`s), so this costs
+        // nothing measurable at launch.
+        //
+        // FAIL-LOUD, NOT FATAL. A throw means we could not prove the scratch directory is clear. The full
+        // §8.4 remedy is to block every media surface; that is a user-visible product change beyond this
+        // fix's scope, so this logs at fault level and the record survives for the next launch to retry.
+        // Named here rather than papered over.
+        do {
+            try CaptureScratchJournal.shared.reconcile()
+        } catch {
+            Logger(subsystem: "camera.myclick", category: "CaptureScratchJournal").fault(
+                "launch reconciliation could NOT prove the capture scratch directory is clear — an unobscured movie may still be on disk; the record is kept and the next launch will retry: \(String(describing: error), privacy: .public)")
+        }
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
         // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source reads the

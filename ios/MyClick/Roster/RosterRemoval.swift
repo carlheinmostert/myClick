@@ -32,7 +32,7 @@ enum RosterRemoval {
     /// English, warm, and honest about the limit: revocation is forward-only, and we say so rather than
     /// implying a reach we do not have.
     static let confirmMessage =
-        "Her face data is deleted and she stops being recognised everywhere. It's forward-only - it doesn't reach photos already taken."
+        "Their face data is deleted and they stop being recognised everywhere. It's forward-only — it doesn't reach photos already taken."
 
     /// The banner's cancel title — the calm way out, matching the "Keep it" the last-place banner uses.
     static let cancelTitle = "Keep them"

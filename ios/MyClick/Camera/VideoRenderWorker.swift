@@ -467,12 +467,25 @@ final class VideoRenderWorker: @unchecked Sendable {
         //      it the boxes are 90 degrees out on every portrait clip, because Pass 2 leaves the rotation to
         //      `writerInput.transform` while the poster carries it in its pixels;
         //   2. movie display extent -> the poster's own extent, both MEASURED. For a plain video these coincide;
-        //      for a Live Photo they genuinely diverge (full-res sensor still vs movie-res clip).
-        // No mirror component belongs here: the front-camera still is straightened at the SEAL
-        // (`ViewfinderModel.straightenedLivePhotoShutterStill`), so by now poster and movie share a handedness.
+        //      for a Live Photo they genuinely diverge (full-res sensor still vs movie-res clip) — and since the
+        //      still became the real `AVCapturePhotoOutput` frame rather than a preview-sized copy of the movie's
+        //      own lane, that divergence is now the ORDINARY case, which is what this scale was written for.
+        // No mirror component belongs here — and it is no longer "corrected upstream", it does not arise: the
+        // still comes off the photo output stamped with `CameraSession.captureUprightOrientation()`, the same
+        // un-mirrored function the movie's `recordingTransform` consumes, so both lanes share a handedness at
+        // source (`ViewfinderModel.captureLivePhoto`).
+        //
+        // SHAPE, NOT ONLY SIZE — the fail-closed guard. A per-axis scale carries boxes correctly only while the
+        // two extents describe the SAME framing. Different aspect ratios mean different fields of view (one is
+        // cropped or padded relative to the other) and then NO scale is right — the blur would sit
+        // plausibly-but-wrongly on the poster, which is the exact failure mode this whole path guards against.
+        // Both lanes run off the `.photo` session preset and so should agree at 4:3, but "should" is not a
+        // guarantee across devices and formats, so we MEASURE rather than trust.
         let poster: CGImage
         let movieExtent = VideoTrackTimeline.displaySize(nativeSize: naturalSize, transform: transform)
-        if let shutterStill, movieExtent.width > 0, movieExtent.height > 0 {
+        if let shutterStill, movieExtent.width > 0, movieExtent.height > 0,
+           Self.posterFramingMatches(stillWidth: shutterStill.width, stillHeight: shutterStill.height,
+                                     movieExtent: movieExtent) {
             let toPoster = CGAffineTransform(scaleX: CGFloat(shutterStill.width) / movieExtent.width,
                                              y: CGFloat(shutterStill.height) / movieExtent.height)
             let blur = timeline.blurBoxes(onFrame: 0, nativeSize: naturalSize, transform: transform)
@@ -483,8 +496,14 @@ final class VideoRenderWorker: @unchecked Sendable {
                 poster = try uprightPoster(fromRenderMovieAt: outURL)
             }
         } else {
-            // No still, or degenerate movie geometry we cannot map boxes through. FAIL-CLOSED: take the poster
-            // from the already-obscured render movie rather than obscure the still with boxes we can't place.
+            // No still, degenerate movie geometry, or a still whose framing does not match the movie's. In every
+            // case FAIL-CLOSED: take the poster from the already-obscured render movie rather than obscure the
+            // still with boxes we cannot place.
+            if let shutterStill, movieExtent.width > 0, movieExtent.height > 0 {
+                os_log("live photo: the shutter still (%{public}dx%{public}d) does not share the movie's framing (%{public}.0fx%{public}.0f) — falling back to a movie-derived poster rather than placing blur by an unsound scale",
+                       log: .default, type: .error,
+                       shutterStill.width, shutterStill.height, movieExtent.width, movieExtent.height)
+            }
             poster = try uprightPoster(fromRenderMovieAt: outURL)
         }
         let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
@@ -557,6 +576,25 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         sem.wait()
         return try outcome.get()
+    }
+
+    /// Do the full-res shutter still and the movie's upright display extent describe the SAME framing?
+    ///
+    /// The poster path maps the movie timeline's blur boxes onto the still with a pure per-axis scale. That is
+    /// sound only when the two images show the same field of view at different resolutions — which is what the
+    /// `.photo` session preset is expected to give (both lanes 4:3). If the aspect ratios disagree, one image is
+    /// cropped or padded relative to the other, no scale can place the boxes, and the caller must fall back to
+    /// the movie-derived poster instead of baking blur in the wrong place.
+    ///
+    /// The tolerance is deliberately tight but not zero: integer pixel dimensions round (e.g. 1440x1080 against
+    /// 4032x3024 differ in the ratio by ~1e-16, but a 1920x1440 against a 4032x3023 would differ by ~3e-4), so a
+    /// hard equality would fail-closed on ordinary rounding. 1% is far below any real framing difference (the
+    /// 4:3-vs-16:9 case this exists to catch is 33% out) and far above rounding.
+    static func posterFramingMatches(stillWidth: Int, stillHeight: Int, movieExtent: CGSize) -> Bool {
+        guard stillWidth > 0, stillHeight > 0, movieExtent.width > 0, movieExtent.height > 0 else { return false }
+        let stillAspect = CGFloat(stillWidth) / CGFloat(stillHeight)
+        let movieAspect = movieExtent.width / movieExtent.height
+        return abs(stillAspect - movieAspect) <= 0.01 * movieAspect
     }
 
     private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {

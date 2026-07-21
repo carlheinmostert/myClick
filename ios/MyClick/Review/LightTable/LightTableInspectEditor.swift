@@ -534,9 +534,11 @@ struct LightTableInspectEditor: View {
     /// two corrections to the boxes it OBSCURES the shutter still with (native -> movie display via
     /// `VideoTrackTimeline.blurBoxes(onFrame:nativeSize:transform:)`, then movie extent -> poster extent, both
     /// measured). Before that it obscured with raw native-space boxes, so on a portrait Live Photo the markers
-    /// drawn here and the blur baked into the poster disagreed by 90 degrees. Handedness is settled upstream of
-    /// both: the front camera's mirrored preview still is straightened at the seal
-    /// (`ViewfinderModel.straightenedLivePhotoShutterStill`), so neither mapping carries a mirror term.
+    /// drawn here and the blur baked into the poster disagreed by 90 degrees. Handedness never enters either
+    /// mapping: the Live Photo's key still is the `AVCapturePhotoOutput` frame, stamped with the same
+    /// un-mirrored `CameraSession.captureUprightOrientation()` the movie's `recordingTransform` consumes
+    /// (`ViewfinderModel.captureLivePhoto`), so the two lanes agree at source. (It used to be the front
+    /// camera's MIRRORED preview frame, un-mirrored at the seal; that correction is gone with its cause.)
     private var displayFaces: [ReviewFace] {
         guard let timeline = frame.videoTracks, let surface = trackingSurface else { return editFaces }
         let native = surface.nativeVideoSize

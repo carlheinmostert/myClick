@@ -42,7 +42,7 @@ final class RosterRemovalTests: XCTestCase {
         // of the sentence, not decoration.
         XCTAssertEqual(
             RosterRemoval.confirmMessage,
-            "Her face data is deleted and she stops being recognised everywhere. It's forward-only - it doesn't reach photos already taken.")
+            "Their face data is deleted and they stop being recognised everywhere. It's forward-only — it doesn't reach photos already taken.")
     }
 
     func test_failureMessage_isOneVoiceAcrossBothPaths() {

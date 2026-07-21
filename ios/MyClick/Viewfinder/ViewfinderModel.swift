@@ -172,18 +172,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Auto-stop work item for a Live Photo capture (~1.5 s). Cancelled if the user / system stops early.
     private var livePhotoAutoStopWorkItem: DispatchWorkItem?
-    /// Full-res shutter still grabbed at Live press time; sealed onto the pocket item after the clip lands.
-    private var pendingLiveShutterStill: CGImage?
-    /// Was the lens that produced `pendingLiveShutterStill` the FRONT camera? FROZEN AT THE PRESS, never read
-    /// back later. The still is `livePreview.displayImage` — the PREVIEW frame, which is deliberately MIRRORED
-    /// for the front camera (`CameraSession.orientation(for:position:)`), while the paired movie is written
-    /// un-mirrored. Sealing the mirrored still as the poster flips poster and playback relative to each other,
-    /// so `processVideoCapture` straightens it before sealing (#287) and needs to know which lens it came from.
+
+    /// The durable record of UNOBSCURED scratch movies on disk (ADR-0005, PROTOCOL §8.4). Registered before
+    /// the recorder writes, settled when the clip is sealed, and reconciled to empty at launch — so a crash
+    /// mid-capture defers cleanup instead of stranding an unobscured movie of whoever was in frame. Injectable
+    /// so tests can drive the register/destroy/reconcile cycle against a temp directory.
+    let scratchJournal: CaptureScratchJournal
+    /// The REAL full-resolution shutter still for the in-flight Live capture — the frame
+    /// `AVCapturePhotoOutput` produced at the press, held COMPRESSED (`CapturedFrame`, ~3-5MB) and decoded
+    /// once at seal time, exactly as the still path does. Nil until the photo output's completion lands.
     ///
-    /// WHY FROZEN, NOT READ LATER: the user can flip the camera during the ~1.5 s Live recording, so reading
-    /// `camera.resolvedPosition` at seal time would describe the WRONG lens — the cached-position-drift class
-    /// that commit 71242f28 fixed. Cleared everywhere `pendingLiveShutterStill` is cleared.
-    private var pendingLiveShutterStillWasFront = false
+    /// SOURCE MATTERS FOR HANDEDNESS. This is the PHOTO-OUTPUT lane, not the preview lane. The photo delegate
+    /// stamps it with `CameraSession.captureUprightOrientation()`, which resolves through
+    /// `captureOrientation(for:position:)` and is NEVER mirrored — the same function the movie's
+    /// `recordingTransform` consumes. Still and movie therefore share a handedness by construction and the
+    /// seal applies no flip. (The preview frame this slot used to hold WAS mirrored on the front camera and
+    /// needed un-mirroring; that is history now — see `captureLivePhoto`.)
+    private var liveShutterStill: CapturedFrame?
+    /// True once the photo-output completion for the in-flight Live capture has resolved — with a frame OR
+    /// with nil (a capture failure, or the seal-time wait timing out). Distinguishes "no still was produced"
+    /// from "the still has not arrived yet", which is the whole point of the seal-time wait: the recorder
+    /// stops on a fixed ~1.5 s timer that has no relationship to when the ISP finishes the still.
+    private var liveShutterStillResolved = false
+    /// Parked seal path, waiting for the photo output. Resumed EXACTLY ONCE by `resolveLiveShutterStill`.
+    private var liveShutterStillWaiter: CheckedContinuation<CapturedFrame?, Never>?
 
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
@@ -537,9 +549,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
          backendRoster: BackendRosterProvider? = nil,
          location: LocationResolving = Backend.location,
          shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback(),
-         rosterMembers: (() -> [(id: UUID, name: String)])? = nil) {
+         rosterMembers: (() -> [(id: UUID, name: String)])? = nil,
+         scratchJournal: CaptureScratchJournal = .shared) {
         self.store = store
         self.location = location
+        self.scratchJournal = scratchJournal
         // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source — the "Who is
         // this?" picker and the `FaceIdentityHydration` name→id heal. Defaults to the local store (the
         // historical behaviour); the app root passes `RosterAuthority.people` instead so CLOUD-ONLY
@@ -1084,12 +1098,37 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
-    /// Live Photo capture (#669): start a short clip immediately, seal the press-instant preview frame as
-    /// the key still (avoids `capturePhoto` contending with the in-flight recorder), auto-stop after
-    /// `CaptureModeRouting.livePhotoDuration`. A second press while recording stops early.
+    /// Live Photo capture (#669): take a REAL full-resolution still at the press, then start the ~1.5 s
+    /// paired clip, auto-stopping after `CaptureModeRouting.livePhotoDuration`. A second press while
+    /// recording stops early.
+    ///
+    /// ORDER IS DELIBERATE — still first, recorder second. PROTOCOL §8.21 defines the baseline as "captures
+    /// the full-resolution still at the shutter press" with the movie beginning "at or after that press", so
+    /// triggering the photo output first and the recorder immediately after is exactly the specified shape.
+    /// Zero-shutter-lag (`CameraSession.configureResponsiveCapture`) means the still is pulled from the
+    /// rolling buffer at the press instant regardless of when `capturePhoto` is serviced, so the pair stays
+    /// temporally honest. Taking the still first also keeps iOS's own shutter sound ahead of the clip rather
+    /// than inside it.
+    ///
+    /// WHY THIS IS SAFE ALONGSIDE THE RECORDER (the corrected comment). This used to seal
+    /// `livePreview.displayImage` — the obscured, preview-sized frame — on the stated grounds that
+    /// `capturePhoto` must not be called while the `AVAssetWriter` recorder is live. That was an untested
+    /// assumption, and it contradicted three things at once: `EncryptedPocketStore.setLivePhotoShutterStill`
+    /// documents this slot as "the full-resolution UNOBSCURED shutter still", the persisted field is named
+    /// `keyPhotoIsFullResShutter`, and PROTOCOL §8.18 calls the default key photo the full-resolution shutter
+    /// frame. Apple's own `AVCapturePhotoOutput.h` names the conflict precisely: "Simultaneous Live Photo
+    /// capture and MovieFileOutput capture is not supported... Note that simultaneous Live Photo capture and
+    /// AVCaptureVideoDataOutput is supported." This session has NO `AVCaptureMovieFileOutput` at all (it
+    /// cannot coexist with our `AVCaptureVideoDataOutput` — `CameraSession.configure`); the recorder is an
+    /// `AVAssetWriter` fed from that data output, outside the session graph. UNMEASURED RESIDUAL, stated
+    /// honestly: the photo output's ISP work overlaps the first ~100-200 ms of the clip and may cost frames
+    /// there. Nobody has measured it on device.
+    ///
+    /// The still is held COMPRESSED and decoded once at seal time (`processVideoCapture`) — decoding a
+    /// full-res frame here would hitch the capture it is supposed to be part of.
     ///
     /// Live mirrors Photo's press-instant blink and haptic, but not Video's elapsed/stop chrome. The paired
-    /// movie currently starts at press; X11 pre-roll is deliberately outside this baseline.
+    /// movie starts at press; X11 pre-roll is deliberately outside this baseline.
     /// Fail-closed: if already recording, stop instead of stacking a second clip.
     @MainActor
     func captureLivePhoto() {
@@ -1100,20 +1139,73 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         ShutterEventLog.shared?.record(.shutterPressed)
         fireImmediateShutterFeedback()
-        // Key still = press-instant display frame (PROTOCOL §8.18 default). Optional — render falls back
-        // to a movie frame when nil. Do NOT call `capturePhoto` while the AVAssetWriter recorder is live
-        // (same sensor stream — contention / hitch).
-        //
-        // The display frame is the PREVIEW frame, so on the FRONT camera it is MIRRORED on purpose (selfie
-        // feel) while the paired movie is written un-mirrored. `processVideoCapture` straightens it before
-        // sealing (#287) — the poster must share the movie's handedness or poster and playback flip relative
-        // to each other. Freeze WHICH LENS here, at the press: the user can flip mid-recording, so reading
-        // the position at seal time would describe the wrong lens (cached-position drift, commit 71242f28).
-        pendingLiveShutterStill = livePreview.displayImage
-        pendingLiveShutterStillWasFront = (camera.resolvedPosition == .front)
+        // Arm BEFORE the trigger so a completion that lands immediately (the SimRig seeded path calls back
+        // synchronously on the capture queue) cannot be cleared by the arming that followed it.
+        armLiveShutterStill()
+        camera.capturePhoto { [weak self] frame in
+            Task { @MainActor in self?.resolveLiveShutterStill(frame) }
+        }
         recordVideo()
         scheduleLivePhotoAutoStop()
     }
+
+    /// Reset the press-instant still state for a new Live capture. One capture is in flight at a time (the
+    /// `isRecordingVideo` guard above), so there is never a live waiter to strand here.
+    @MainActor
+    private func armLiveShutterStill() {
+        liveShutterStill = nil
+        liveShutterStillResolved = false
+    }
+
+    /// Settle the in-flight Live capture's still — the photo output's completion, or the seal-time timeout.
+    /// FIRST RESOLUTION WINS and the parked seal path is resumed exactly once (resuming a `CheckedContinuation`
+    /// twice is a hard trap, so the `resolved` latch is load-bearing, not tidiness).
+    @MainActor
+    private func resolveLiveShutterStill(_ frame: CapturedFrame?) {
+        guard !liveShutterStillResolved else { return }
+        liveShutterStillResolved = true
+        liveShutterStill = frame
+        if let waiter = liveShutterStillWaiter {
+            liveShutterStillWaiter = nil
+            waiter.resume(returning: frame)
+        }
+    }
+
+    /// Wait (bounded) for the press-instant still before sealing the clip.
+    ///
+    /// The recorder stops on a fixed ~1.5 s timer; the photo output finishes whenever the ISP is done. In
+    /// practice the still lands first by a wide margin at `.speed` quality, but "in practice" is not a
+    /// guarantee — an early second press can stop the clip in well under 100 ms. So the seal waits, briefly.
+    /// FAIL-CLOSED on expiry: resolve to nil, which seals NO still and lets `VideoRenderWorker` fall back to
+    /// a movie-derived poster (correctly oriented, correctly obscured). Never hangs the seal — a hang would
+    /// strand the unobscured scratch movie, which is precisely what the capture-scratch journal exists to
+    /// prevent and not a hole worth opening here.
+    @MainActor
+    private func awaitLiveShutterStill() async -> CapturedFrame? {
+        if liveShutterStillResolved { return liveShutterStill }
+        let timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.liveShutterStillWaitSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, !self.liveShutterStillResolved else { return }
+            os_log("live photo: the press-instant still did not arrive within %{public}.1fs — sealing NO still; the render falls back to a movie-derived poster",
+                   log: .default, type: .error, Self.liveShutterStillWaitSeconds)
+            self.resolveLiveShutterStill(nil)
+        }
+        let frame = await withCheckedContinuation { (cont: CheckedContinuation<CapturedFrame?, Never>) in
+            // Re-check under the main actor: the completion can land between the check above and here.
+            if liveShutterStillResolved {
+                cont.resume(returning: liveShutterStill)
+            } else {
+                liveShutterStillWaiter = cont
+            }
+        }
+        timeout.cancel()
+        return frame
+    }
+
+    /// How long the seal waits for the photo output before giving up on the full-res key still. Generous
+    /// relative to a `.speed` capture (tens of ms) and still far short of anything a user would notice — the
+    /// clip is already recorded by the time this is reached.
+    private static let liveShutterStillWaitSeconds: Double = 2.0
 
     /// Schedule the Live Photo auto-stop (~1.5 s). Cancelled by `stopVideoRecording` / finish callback.
     @MainActor
@@ -1131,12 +1223,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Start recording a clip (Video toggle, or Live single-press). Suspends the background render worker
     /// for the duration, then records into an `NSFileProtectionComplete` temp file.
+    ///
+    /// REGISTERED BEFORE A SINGLE BYTE IS WRITTEN (ADR-0005, PROTOCOL §8.4). The file about to appear is the
+    /// UNOBSCURED movie; a crash between writing it and sealing it used to strand it with nothing recording
+    /// that it existed. `CaptureScratchJournal.register` commits that record first, and if the commit is not
+    /// durable we DO NOT RECORD — an unregistered clear file is precisely the unrecoverable state the journal
+    /// exists to prevent, and §8.4 puts it plainly: a capture mode that cannot satisfy pre-registration must
+    /// not ship. Fail loud, no silent fallback.
     @MainActor
     func recordVideo() {
         guard !isRecordingVideo else { return }
         guard captureMode != .photo else { return }
         guard let url = Self.makeRecordingTempURL() else {
             lastError = "Couldn't start recording — no temporary space available."
+            return
+        }
+        guard scratchJournal.register(path: url) else {
+            lastError = "Couldn't start recording — the safety record for the unprocessed clip couldn't be saved."
             return
         }
         isRecordingVideo = true
@@ -1176,14 +1279,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// worker (video/Live-Photo spine). Mirrors `persistToPocket` / `ModeBImporter.persist`: the UNOBSCURED
     /// original movie is sealed as ciphertext (never developed), a content-free placeholder frame is appended to
     /// the open Light Table, and the worker produces the obscured render off the main actor. The temp recording
-    /// file is deleted once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
+    /// file is destroyed once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
     /// unobscured is ever written to Photos). Live mode also seals the press-time shutter still when present.
+    ///
+    /// THE CLEAR FILE'S DESTRUCTION IS JOURNALED, not best-effort. `CaptureScratchJournal.destroy` moves the
+    /// record to `unlinkPending`, unlinks, and VERIFIES the path is absent before dropping the record — so an
+    /// unlink that silently failed, or a crash inside this very `defer`, leaves work on file for the next
+    /// launch's reconciliation instead of leaving an unobscured movie nobody is looking for. It is the delete,
+    /// not a substitute for it: the file still goes away on the normal path exactly as before. (Platform
+    /// UNLINK, never a crypto-shred — the clear handoff has no app-held key; PROTOCOL §8.4/§8.5.)
     @MainActor
     private func processVideoCapture(url: URL) async {
-        defer { try? FileManager.default.removeItem(at: url) }
+        defer { destroyScratchRecording(at: url) }
         guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
-            pendingLiveShutterStill = nil
-            pendingLiveShutterStillWasFront = false
+            armLiveShutterStill()
             return
         }
         let movie: Data
@@ -1192,8 +1301,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         } catch {
             os_log("video capture: could not read the recorded movie — dropping it: %{public}@",
                    log: .default, type: .error, String(describing: error))
-            pendingLiveShutterStill = nil
-            pendingLiveShutterStillWasFront = false
+            armLiveShutterStill()
             return
         }
         // The content-free placeholder tile shown while the render is in flight (never a scene frame — no
@@ -1201,14 +1309,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let placeholder = Self.neutralVideoPlaceholder()
         let clickIDs = contributingClicks.map(\.clickID)
         let asLivePhoto = CaptureModeRouting.sealsAsLivePhoto(modeRawValue: captureMode.rawValue)
-        let shutterStill = asLivePhoto ? pendingLiveShutterStill : nil
-        let shutterStillWasFront = pendingLiveShutterStillWasFront
-        pendingLiveShutterStill = nil
-        pendingLiveShutterStillWasFront = false
+        // The press-instant full-res still, still COMPRESSED. Bounded wait — see `awaitLiveShutterStill`.
+        let shutterFrame = asLivePhoto ? await awaitLiveShutterStill() : nil
+        armLiveShutterStill()
         // Seal the original movie (off the main actor — AES + file write), then append the placeholder + enqueue.
-        // The front-camera un-mirror rides along in the SAME detached task: `horizontallyFlipped()` allocates a
-        // CGContext and redraws the full-res frame, which would hitch the capture if it ran on the main actor at
-        // the shutter instant.
+        // The full-res still's DECODE rides along in the SAME detached task: decoding a ~12MP frame on the main
+        // actor would hitch the viewfinder, and by holding the compressed bytes until here we never carry a
+        // ~48MB decode across the recording (the `CapturedFrame` compressed-hold contract).
         let id: UUID? = await Task.detached(priority: .userInitiated) {
             do {
                 let sealed = try store.putRenderingVideo(originalMovie: movie,
@@ -1216,16 +1323,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                          mode: ProvenanceStamp.Mode.capture.rawValue,
                                                          clickRefs: clickIDs,
                                                          isLivePhoto: asLivePhoto)
-                if asLivePhoto, let shutterStill {
-                    // FAIL-CLOSED on a nil flip: skip sealing the still entirely rather than seal a MIRRORED
-                    // one. `VideoRenderWorker.renderOne` then falls through to `uprightPoster(fromRenderMovieAt:)`
-                    // — a movie-derived poster that is correctly oriented, correctly obscured and un-mirrored.
-                    // Sealing the un-flipped still would BE the bug; dropping the whole clip would be too harsh.
-                    if let straightened = Self.straightenedLivePhotoShutterStill(
-                        shutterStill, wasFrontCamera: shutterStillWasFront) {
-                        try store.setLivePhotoShutterStill(id: sealed, shutterStill: straightened)
+                if asLivePhoto, let shutterFrame {
+                    // NO MIRROR TERM HERE, BY CONSTRUCTION. `CapturedFrame.decode()` applies the orientation the
+                    // photo delegate stamped — `CameraSession.captureUprightOrientation()`, which resolves through
+                    // `captureOrientation(for:position:)` and is never a `...Mirrored` value — the SAME function
+                    // the movie's `recordingTransform` consumes. So poster and playback already share a handedness
+                    // and straightening would BE the bug. (Until this changed, the still was the mirrored PREVIEW
+                    // frame and did need un-mirroring; `CameraOrientationTests` pins the property this now rests on.)
+                    //
+                    // FAIL-CLOSED on a nil decode (corrupt/empty representation): seal NO still rather than a
+                    // broken one. `VideoRenderWorker.renderOne` then falls through to
+                    // `uprightPoster(fromRenderMovieAt:)` — a movie-derived poster, correctly oriented and
+                    // correctly obscured. Dropping the whole clip would be too harsh.
+                    if let still = shutterFrame.decode() {
+                        try store.setLivePhotoShutterStill(id: sealed, shutterStill: still)
                     } else {
-                        os_log("live photo: could not un-mirror the front-camera shutter still — sealing NO still; the render falls back to a movie-derived poster",
+                        os_log("live photo: the press-instant still could not be decoded — sealing NO still; the render falls back to a movie-derived poster",
                                log: .default, type: .error)
                     }
                 }
@@ -1242,31 +1355,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
         worker.enqueue(id)
     }
 
-    /// The Live Photo shutter still AS IT MUST BE SEALED — un-mirrored, in the paired movie's handedness (#287).
-    ///
-    /// The still handed in is `livePreview.displayImage`, the PREVIEW frame. On the front camera the preview is
-    /// deliberately mirrored (`CameraSession.orientation(for:position:)` returns a `...Mirrored` value so a selfie
-    /// reads like a mirror), but the movie the recorder writes is NOT: `recordingTransform` consumes the
-    /// un-mirrored `captureOrientation`. Sealing the preview frame verbatim therefore gives a Live Photo whose
-    /// poster and playback are horizontal flips of each other, and — because the poster's blur boxes come from
-    /// the movie's timeline — puts correctly-computed obscuring on the wrong half of every face.
-    ///
-    /// `CGImage.horizontallyFlipped()` (RecognitionKit) is the same instrument `EnrolmentModel.commitWindow` uses
-    /// for the same reason: pure CoreGraphics, `interpolationQuality = .none`, so flipping is pixel-exact and its
-    /// own inverse. NOT `CameraSession.unmirrored(_:)` — that maps orientation ENUMS, and by this point the
-    /// orientation is already baked into the pixels.
-    ///
-    /// ORDER IS FORCED — flip at the SEAL, obscure at the RENDER, never the other way round. #287 requires
-    /// anything STORED to be un-mirrored and this still is stored (`originalBlob`); and `PocketRecord` carries no
-    /// camera-position field, so an obscure-then-flip render would need a new persisted field plus a migration.
-    ///
-    /// Rear camera: returned unchanged (the preview was never mirrored). Front: nil when the flip's CGContext
-    /// cannot be built, which the caller treats fail-closed by sealing NO still at all.
-    ///
-    /// Exposed (not private) so the poster-handedness regression test can drive it without a camera.
-    static func straightenedLivePhotoShutterStill(_ still: CGImage, wasFrontCamera: Bool) -> CGImage? {
-        wasFrontCamera ? still.horizontallyFlipped() : still
-    }
+    // THE LIVE PHOTO KEY STILL IS NOT STRAIGHTENED ANY MORE — and that is a fix, not an omission.
+    //
+    // `straightenedLivePhotoShutterStill(_:wasFrontCamera:)` used to live here and un-mirror the still with
+    // `CGImage.horizontallyFlipped()` before sealing. It existed because the still was
+    // `livePreview.displayImage` — the PREVIEW frame, which `CameraSession.orientation(for:position:)`
+    // deliberately mirrors on the front camera (selfie feel) while the paired movie is written un-mirrored.
+    // Sealed verbatim, poster and playback were horizontal flips of each other and the poster's blur — mapped
+    // from the movie's timeline — landed on the wrong half of every face.
+    //
+    // The still now comes from the PHOTO OUTPUT (`captureLivePhoto`), whose frames the delegate stamps with
+    // `CameraSession.captureUprightOrientation()`. That resolves through `captureOrientation(for:position:)`,
+    // which is never a `...Mirrored` value for either lens — the SAME function the movie's `recordingTransform`
+    // consumes. The two lanes therefore agree by construction and a flip would REINTRODUCE the bug.
+    //
+    // The property this rests on is pinned, not assumed: `CameraOrientationTests`
+    // `test_captureOrientation_isNeverMirrored_eitherLens_everyOrientation` is the tripwire for the day someone
+    // makes the capture lane mirror, and `VideoRenderWorkerTests` pins the pixel consequence both ways.
 
     /// A small, content-free neutral grey tile — the `.rendering` video placeholder shown on the strip while the
     /// obscured render is produced in the background (NEVER a scene frame). A 256x256 solid, downscaled to the
@@ -1283,11 +1388,29 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return Self.tinyPlaceholderPixel   // unreachable on supported devices; never force-unwrap on this path
     }
 
+    /// Destroy a scratch recording through the journal — unlink, verify absent, then clear the record.
+    ///
+    /// FAIL-LOUD AND LEAVE THE WORK ON FILE. A throw here means the clear file could not be proven gone, so the
+    /// record deliberately survives and the next launch's reconciliation retries it. Never swallowed silently:
+    /// this is the one file the whole Mode A guarantee says must not survive.
+    @MainActor
+    private func destroyScratchRecording(at url: URL) {
+        do {
+            try scratchJournal.destroy(path: url)
+        } catch {
+            os_log("video capture: could NOT destroy the unobscured scratch movie — the journal record is kept and the next launch will retry: %{public}@",
+                   log: .default, type: .fault, String(describing: error))
+        }
+    }
+
     /// A temp `.mov` URL inside an `NSFileProtectionComplete` directory (video/Live-Photo spine). The directory's
     /// complete-protection default is inherited by the movie file the OS writes into it, so the unobscured
-    /// recording is encrypted at rest for the brief window before it is sealed into the pocket and deleted.
+    /// recording is encrypted at rest for the brief window before it is sealed into the pocket and destroyed.
+    ///
+    /// The directory comes from `CaptureScratchJournal.productionScratchDirectory` — ONE definition, so the
+    /// journal's orphan sweep can never end up looking at a different directory from the one we record into.
     private static func makeRecordingTempURL() -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("video-capture", isDirectory: true)
+        let dir = CaptureScratchJournal.productionScratchDirectory
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                     attributes: [.protectionKey: FileProtectionType.complete])
@@ -2509,9 +2632,10 @@ extension ViewfinderModel: CameraSessionDelegate {
             self.recordingUsesAudioCues = false
             self.videoRenderWorker?.setRecording(false)
             guard usable else {
-                self.pendingLiveShutterStill = nil
-                self.pendingLiveShutterStillWasFront = false
-                try? FileManager.default.removeItem(at: url)
+                self.armLiveShutterStill()
+                // Through the journal, not a bare remove: the registration exists whether or not the recorder
+                // produced a usable file, so it must be settled here too or it lingers as phantom work.
+                self.destroyScratchRecording(at: url)
                 if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
                 return
             }
