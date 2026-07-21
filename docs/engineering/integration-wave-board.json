@@ -2335,7 +2335,7 @@
             }
           ],
           "stack": {
-            "count": 0,
+            "count": 5,
             "building": 0
           },
           "notes": "Photos string + OCD61 wiring tests. Ahead of wave: 1131284a + 9cbf12a7. Merge package also includes loupe-keyphoto-prompt + stream-bucket-axis (clean auto-merge).",
@@ -2358,7 +2358,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "472720d7",
+      "tip": "962129de",
       "deviceBuild": null
     }
   ],
