@@ -2342,6 +2342,11 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Pending"
+            },
+            {
+              "id": "AN-T5",
+              "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2368,7 +2373,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6eb154c7",
+      "tip": "8de512e1",
       "deviceBuild": null
     }
   ],
