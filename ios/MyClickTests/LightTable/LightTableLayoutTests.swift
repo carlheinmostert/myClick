@@ -1058,6 +1058,69 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(s.bottom, region.maxY)
     }
 
+    // MARK: - the transport row fits its reserve (the device-confirmed overflow, 2026-07-21)
+
+    /// THE DEFECT THESE GUARD. `LoupeChromeStack` seats the transport row by its BOTTOM edge into a hardcoded
+    /// 65pt reserve, and nothing constrains the row to that height. `EmbeddedVideoPlaybackControls` is exactly
+    /// 65pt, so a plain video never floated. `LivePhotoKeyPhotoScrub` grew a SECOND stacked child — a permanent
+    /// "Use shutter still" button — taking the row to ~84pt. Seated by the bottom, that surplus extended UP over
+    /// the picture AND lifted the row's bottom off the Provenance band, widening the 8pt `rowGap`. Two reported
+    /// symptoms, one overflow. Carl confirmed it on device by tapping the button: with it gone the scrubber
+    /// snapped down flush. Deleting it is therefore the fix, and these pin that it stays deleted.
+    func test_transportRow_isExactlyTheReservedHeight() {
+        // The reserve and the row are now the same arithmetic, so they cannot drift apart silently: change the
+        // slider height or the padding and BOTH move. This is the assertion the button's return would break.
+        XCTAssertEqual(LoupeTransportRow.height, LoupeChromeStack.transportHeight, accuracy: 0.0001)
+        XCTAssertEqual(LoupeTransportRow.height, 65, accuracy: 0.0001,
+                       "65pt is the measured row: a 36pt slider + 4pt spacing + a 13pt caption inside 6pt padding")
+    }
+
+    func test_transportRow_composition_matchesTheCapsuleItDescribes() {
+        // Spelled out so a change to any one term is visible here rather than only as a magic total.
+        XCTAssertEqual(LoupeTransportRow.sliderHeight
+                        + LoupeTransportRow.rowSpacing
+                        + LoupeTransportRow.captionRowHeight
+                        + LoupeTransportRow.verticalPadding * 2,
+                       LoupeTransportRow.height, accuracy: 0.0001)
+    }
+
+    func test_transportRow_withNoStackedChildren_isTheReserve() {
+        // Production passes nothing — the row is the capsule and nothing else.
+        XCTAssertEqual(LoupeTransportRow.height(extraStackedChildren: []),
+                       LoupeChromeStack.transportHeight, accuracy: 0.0001)
+    }
+
+    func test_aStackedChild_overflowsTheReserve_whichIsWhyThePromptIsASibling() {
+        // The defect, expressed. A ~19pt button plus the 6pt stack spacing put the row 25pt past the reserve —
+        // the measured ~84-90pt. This is precisely why the replacement prompt mounts as a POSITIONED SIBLING of
+        // the row instead of a child of it: it sits above the slider and over the picture without touching the
+        // row's height. Re-parent it into the row and this test states what breaks.
+        let withButton = LoupeTransportRow.height(extraStackedChildren: [19])
+        XCTAssertGreaterThan(withButton, LoupeChromeStack.transportHeight)
+        XCTAssertEqual(withButton, 90, accuracy: 0.0001)
+    }
+
+    func test_anOverflowingRow_liftsItselfOffTheBandBelow() throws {
+        // WHY THE SECOND SYMPTOM FOLLOWS FROM THE FIRST, which is the part that made the bug read as two bugs.
+        // The clamp reserves 65 regardless, so an overflowing row seated by its bottom edge still has its bottom
+        // at `transportBottomY` — but its TOP is higher by the surplus, i.e. picture the stack never accounted
+        // for. Feed the placement the row's REAL height and the whole stack grows by exactly that surplus, which
+        // is the gap widening Carl measured against a nominal 8pt.
+        let region = chromeRegionPortrait
+        let bottom = photoBottomY(imageSize: CGSize(width: 1080, height: 1920), region: region)
+        let reserved = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                                hasTransport: true, hasBand: true))
+        let overflowing = try XCTUnwrap(LoupeChromeStack.placement(
+            photoBottomY: bottom, region: region, hasTransport: true, hasBand: true,
+            transportHeight: LoupeTransportRow.height(extraStackedChildren: [19])))
+        // The reserve's own gap between the two rows is the honest one.
+        XCTAssertEqual(reserved.bandBottomY - LoupeChromeStack.bandHeight - reserved.transportBottomY,
+                       LoupeChromeStack.rowGap, accuracy: 0.0001)
+        // The overflowing row's stack is taller by exactly the surplus.
+        XCTAssertEqual(overflowing.bottom - overflowing.top,
+                       (reserved.bottom - reserved.top) + 25, accuracy: 0.0001)
+    }
+
     // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)
 
     func test_interFrameBandInset_reachesPerforations_butStopsFlushAgainstHoles() {

@@ -525,14 +525,66 @@ enum LoupeFrame {
 /// it would move the pinch anchor, the pan clamp and the marker projection, all of which read the same aperture.
 /// So we move the CHROME, never the PICTURE.
 ///
+/// THE TRANSPORT ROW'S COMPOSITION — the arithmetic behind `LoupeChromeStack.transportHeight`.
+///
+/// The loupe mounts exactly two rows into the transport slot, and they are the SAME capsule: a play/scrub line
+/// over a caption line (`EmbeddedVideoPlaybackControls` for a plain video, `LivePhotoKeyPhotoScrub` for a Live
+/// Photo). Spelling the terms out here — rather than writing `65` and describing it in prose — is what lets a
+/// test prove the reserve still matches the thing being reserved for, and what makes a future change to the
+/// slider height or padding move the reserve WITH it instead of silently overflowing it.
+///
+/// `captionRowHeight` is the one term no `.frame` imposes: it is the measured line height of the `.caption2`
+/// monospaced-digit caption. It is stated as a constant and pinned by test rather than left implicit.
+enum LoupeTransportRow {
+    /// The scrub slider's explicit frame height, in both rows. The play/pause button beside it is 34pt, so the
+    /// slider is what sets the line's height.
+    static let sliderHeight: CGFloat = 36
+    /// The capsule's internal `VStack` spacing between the scrub line and the caption line.
+    static let rowSpacing: CGFloat = 4
+    /// Measured line height of the `.caption2` monospaced-digit caption line.
+    static let captionRowHeight: CGFloat = 13
+    /// The capsule's `.padding(.vertical, _)`, applied top and bottom.
+    static let verticalPadding: CGFloat = 6
+
+    /// The row's total height. Must equal `LoupeChromeStack.transportHeight` — that is the invariant.
+    static var height: CGFloat {
+        sliderHeight + rowSpacing + captionRowHeight + verticalPadding * 2
+    }
+
+    /// The height the row WOULD render at if it stacked extra children beneath the capsule, the way the Live
+    /// scrubber's retired "Use shutter still" button did.
+    ///
+    /// Exists so the defect is expressible as a test rather than only as prose: with an empty list this is
+    /// `height`, and any non-empty list exceeds the reserve. Production passes nothing — there is no call site
+    /// that stacks a child, and there must not be one.
+    static func height(extraStackedChildren: [CGFloat], stackSpacing: CGFloat = 6) -> CGFloat {
+        height + extraStackedChildren.reduce(0) { $0 + stackSpacing + $1 }
+    }
+}
+
 /// Pure so the ORDER and the CLAMP are regression-checkable without a device — the geometry needs no view.
 enum LoupeChromeStack {
-    /// The play/scrub transport row's height: `EmbeddedVideoPlaybackControls` is a 36pt slider + 4pt spacing +
-    /// a ~13pt caption row inside 6pt vertical padding. This is the height the CLAMP RESERVES, not a height
-    /// imposed on the row — the row keeps its own intrinsic size and is seated by its BOTTOM edge, so a taller
-    /// row (the Live scrub grows an extra "Use shutter still" button) simply extends further UP over the picture
-    /// and can never push past the clamped bottom.
-    static let transportHeight: CGFloat = 65
+    /// The play/scrub transport row's height — derived from the row's real composition
+    /// (`LoupeTransportRow`), not a magic number.
+    ///
+    /// THIS RESERVE IS A CONSTANT, AND THE ROW MUST NOT EXCEED IT. The clamp seats the row by its BOTTOM edge,
+    /// so nothing structurally stops a taller row — it just extends further UP over the picture. That was once
+    /// documented here as accepted behaviour. IT IS NOT. Carl rejected it on device (2026-07-21): the Live
+    /// scrubber used to grow a second stacked child (a permanent "Use shutter still" button, ~19pt + spacing),
+    /// which pushed the row to ~84pt. The visible result was BOTH reported symptoms at once — the scrubber
+    /// riding up over the photo, and its bottom lifting ~19pt off the Provenance band, widening the 8pt
+    /// `rowGap` to ~27. Tapping the button (which removed it) snapped the scrubber back down flush, which is
+    /// what identified the cause.
+    ///
+    /// SO: every transport row mounted into this slot must measure exactly `LoupeTransportRow.height`. Both do
+    /// — `EmbeddedVideoPlaybackControls` and `LivePhotoKeyPhotoScrub` are the same capsule and nothing else.
+    /// Anything a row needs to show ABOVE itself (the Live key-photo prompt) mounts as its own positioned
+    /// SIBLING, never as an extra child of the row. `LoupeChromeStackTests` pins the arithmetic; adding a
+    /// stacked child is the mutation that breaks it.
+    ///
+    /// This reserve is deliberately NOT dynamic. Threading a measured row height through the clamp would make
+    /// the overflow invisible again rather than impossible — the constraint is the point.
+    static let transportHeight: CGFloat = LoupeTransportRow.height
     /// The Lens/Provenance band's height. The loupe mounts the control band with `.none` playback (it drives its
     /// own transport, so the band never duplicates one), which is exactly the base row.
     static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
@@ -584,6 +636,124 @@ enum LoupeChromeStack {
                          top: top,
                          bottom: bottom,
                          pictureOverlap: max(0, photoBottomY - top))
+    }
+}
+
+// MARK: - the Live key-photo prompt (the transient offer that replaced a permanent button)
+
+/// THE LIVE KEY-PHOTO PROMPT — scrub to look, tap to commit.
+///
+/// WHAT THIS REPLACED, AND WHY. The Live scrubber used to COMMIT on every scrub-end (`setKeyPhoto` fired the
+/// moment the finger lifted) and carried a permanent "Use shutter still" button to undo that. Two problems, one
+/// cause. The commit was silent and automatic, so merely LOOKING through the movie rewrote the stored key photo;
+/// and because `setKeyPhoto` persists `keyPhotoIsFullResShutter`, one scrub turned that button on permanently —
+/// growing the transport row past its reserve and producing the layout defect `LoupeChromeStack.transportHeight`
+/// now documents.
+///
+/// THE MODEL Carl settled on (2026-07-21). Scrubbing is LOOKING; committing is a separate deliberate act. A
+/// scrub-end raises a transient two-option prompt above the slider — "Make Key Photo" commits the frame under
+/// the play-head, "Reset" goes back to the full-res shutter still (the only route back, now that the permanent
+/// button is gone). A tap anywhere else dismisses the prompt AND LEAVES THE PICTURE ON THE SCRUBBED FRAME.
+///
+/// THAT LAST RULE IS THE EASY ONE TO GET BACKWARDS, so it is stated plainly: dismissing is not cancelling. The
+/// displayed frame and the STORED key photo are allowed to diverge, deliberately — you can scrub away, look, and
+/// walk off without changing what is saved. `dismissKeepingFrame` is the case that encodes it, and it carries no
+/// session call at all.
+///
+/// Pure, and lifted out of the view body for the same reason `TrackMarkerTapRouter` is: the surface it governs is
+/// a real Live Photo scrub, which a simulator cannot produce. Everything decidable is decided here so it can be
+/// proven off-device; the view is left holding wiring.
+enum LoupeKeyPhotoPrompt {
+    /// A live offer to commit the frame the user scrubbed to. `nil` (no offer) is the resting state.
+    struct Offer: Equatable {
+        /// Movie-timeline seconds under the play-head at scrub-end — what `Choice.makeKeyPhoto` would commit.
+        let seconds: Double
+    }
+
+    /// The two options, side by side. Neither is destructive: `reset` restores a default, it does not delete.
+    /// (House rule — red means delete and green means verified; neither belongs on this prompt.)
+    enum Choice: Equatable { case makeKeyPhoto, reset }
+
+    /// What the caller must DO. The view performs these; this enum decides them.
+    enum Effect: Equatable {
+        /// `session.setKeyPhoto(id:timeSeconds:)` with these seconds, then dismiss. Persisting + its own
+        /// fail-loud copy already live in the session — this only says WHEN.
+        case commitKeyPhoto(Double)
+        /// `session.setKeyPhoto(id:timeSeconds: nil)` — back to the full-res shutter still — then dismiss.
+        case restoreShutterStill
+        /// Dismiss and change NOTHING. The picture stays where the user scrubbed it.
+        case dismissKeepingFrame
+        /// No offer was up; the event is not ours.
+        case none
+    }
+
+    /// How a loupe tap resolves while the prompt is up. Returned to `LightTableInspectEditor.handleCatcherTap`,
+    /// which is the loupe's SOLE tap authority — face markers, mask handles and place/select all route through
+    /// it, so this decision has to be made there rather than by a new hit-testing layer.
+    enum TapRoute: Equatable {
+        /// No prompt — the loupe's normal tap routing runs, untouched. This is the case that keeps the change
+        /// from swallowing the loupe's existing gestures: with no offer up, nothing about tap handling changes.
+        case passThrough
+        /// The tap landed on the prompt. The loupe must IGNORE it and let the prompt's own SwiftUI buttons take
+        /// it — deciding "inside" here (instead of dismissing on any tap) is what stops the window-level
+        /// recogniser from tearing the prompt down in the same beat a button was pressed, which would eat the
+        /// commit silently.
+        case insidePrompt
+        /// The tap landed outside the prompt: dismiss it, keep the displayed frame, and SWALLOW the tap so it
+        /// does not also place a mask / open an identity menu / deselect underneath.
+        case dismiss
+    }
+
+    /// The prompt's fixed size. Fixed, like `RemovalFlowController.confirmFrame`'s card, so the rect used to
+    /// POSITION it and the rect used to HIT-TEST it come from one exact number instead of a measured label
+    /// width that hit-testing would have to chase.
+    static let size = CGSize(width: 248, height: 44)
+
+    /// Clearance between the prompt's bottom edge and the transport capsule's top edge.
+    static let gapAboveTransport: CGFloat = 8
+
+    /// A scrub ended: offer the frame under the play-head. Negative input clamps to 0 — the caller's slider is
+    /// already range-bound, so a negative here would be a bug, and starting the offer below the movie's origin
+    /// would commit a time that cannot be seeked back to.
+    static func offer(scrubEndedAt seconds: Double) -> Offer {
+        Offer(seconds: max(0, seconds))
+    }
+
+    /// What one of the two buttons does. `nil` offer -> `.none`: a button that is not on screen cannot be
+    /// pressed, and returning an effect for one would let a stale tap commit.
+    static func effect(of choice: Choice, offer: Offer?) -> Effect {
+        guard let offer else { return .none }
+        switch choice {
+        case .makeKeyPhoto: return .commitKeyPhoto(offer.seconds)
+        case .reset: return .restoreShutterStill
+        }
+    }
+
+    /// Route a loupe tap. `promptRect` is the rect `frame(transportBottomY:screenWidth:)` returned for the
+    /// currently-shown prompt, or `nil` when the prompt is showing but has not been placed yet.
+    ///
+    /// UNPLACED IS TREATED AS INSIDE, deliberately. The two ways to be wrong are not symmetric: guessing
+    /// "outside" during that sub-frame window could dismiss the prompt out from under a press on "Make Key
+    /// Photo" and lose the commit with no sign it happened, whereas guessing "inside" merely means one tap does
+    /// nothing and the user taps again. Silent loss is the worse failure, so we take the benign one.
+    static func route(tapAt point: CGPoint, offer: Offer?, promptRect: CGRect?) -> TapRoute {
+        guard offer != nil else { return .passThrough }
+        guard let rect = promptRect, !rect.isNull, rect.width > 0, rect.height > 0 else { return .insidePrompt }
+        return rect.contains(point) ? .insidePrompt : .dismiss
+    }
+
+    /// Where the prompt sits, in the same true-glass screen space `LoupeChromeStack` places the chrome rows in:
+    /// horizontally centred, its BOTTOM edge `gapAboveTransport` above the transport capsule's TOP edge.
+    ///
+    /// It is positioned from `transportBottomY` — the transport row's own seat — but mounted as a SIBLING of
+    /// that row, never as a child of it. That is the whole point: the prompt sits over the picture, above the
+    /// slider, WITHOUT adding height to the row and re-creating the overflow it exists to replace.
+    static func frame(transportBottomY: CGFloat, screenWidth: CGFloat) -> CGRect {
+        let bottom = transportBottomY - LoupeTransportRow.height - gapAboveTransport
+        return CGRect(x: (screenWidth - size.width) / 2,
+                      y: bottom - size.height,
+                      width: size.width,
+                      height: size.height)
     }
 }
 
