@@ -1,4 +1,4 @@
--- 0090_world_singleton.sql
+-- 0091_world_singleton.sql
 --
 -- The world -- the cryptographic security domain this deployment IS.
 -- PROTOCOL.md §2 (canonical model) / §2.1 (the world in practice); ADR-0051.
@@ -130,7 +130,7 @@ create table if not exists public.world (
 );
 
 comment on table public.world is
-    'PROTOCOL.md §2 / §2.1, ADR-0051 -- the cryptographic security domain this deployment IS. Exactly one row, enforced by the is_singleton CHECK + UNIQUE pair. Its id is the OUTERMOST field of all seven protocol context bindings (§6.2 device-key proof and ledger envelope, §6.2.2 Stream-epoch wrap, §6.2.3 group-key recipient wrap, §6.9 all three symmetric wrap records) and of the Stream envelope salts and AAD_base (§11.2 / §11.2.1). Minted once at deployment bootstrap and IMMUTABLE thereafter: changing it orphans every key, wrap and publication in the deployment, so a "rotation" and a total destructive rebootstrap are the same event. Migration 0090.';
+    'PROTOCOL.md §2 / §2.1, ADR-0051 -- the cryptographic security domain this deployment IS. Exactly one row, enforced by the is_singleton CHECK + UNIQUE pair. Its id is the OUTERMOST field of all seven protocol context bindings (§6.2 device-key proof and ledger envelope, §6.2.2 Stream-epoch wrap, §6.2.3 group-key recipient wrap, §6.9 all three symmetric wrap records) and of the Stream envelope salts and AAD_base (§11.2 / §11.2.1). Minted once at deployment bootstrap and IMMUTABLE thereafter: changing it orphans every key, wrap and publication in the deployment, so a "rotation" and a total destructive rebootstrap are the same event. Migration 0091.';
 
 comment on column public.world.id is
     'The world_id. A CSPRNG UUIDv4 (§11.2.1). Public, not secret -- it is bound into AAD in the clear and appears in the §11.18 metadata inventory. It requires integrity and consistency, never confidentiality.';
@@ -175,7 +175,7 @@ end;
 $$;
 
 comment on function public.world_is_immutable() is
-    'PROTOCOL.md §2.1 / ADR-0051 -- refuses any UPDATE or DELETE on public.world. Guards the invariant against a later migration or a hand edit running as owner, which RLS does not constrain. Migration 0090.';
+    'PROTOCOL.md §2.1 / ADR-0051 -- refuses any UPDATE or DELETE on public.world. Guards the invariant against a later migration or a hand edit running as owner, which RLS does not constrain. Migration 0091.';
 
 create or replace trigger world_no_update
     before update on public.world
@@ -240,7 +240,7 @@ begin
 
     if v_world_id is null then
         raise exception
-            'get_world_id: this deployment has no world row. It was not bootstrapped by migration 0090, or the row was removed. Every protocol context binding needs this value, so no cryptographic operation can proceed without it.';
+            'get_world_id: this deployment has no world row. It was not bootstrapped by migration 0091, or the row was removed. Every protocol context binding needs this value, so no cryptographic operation can proceed without it.';
     end if;
 
     return v_world_id;
@@ -248,7 +248,7 @@ end;
 $$;
 
 comment on function public.get_world_id() is
-    'PROTOCOL.md §2 / §2.1, ADR-0051 -- returns this deployment''s world_id, the outermost field of all seven protocol context bindings and of the Stream envelope AAD. Authenticated callers only. Raises rather than returning null on an unbootstrapped deployment: a null world would derive well-formed, permanently unopenable artifacts. Clients call this ONCE and pin the result; it is not a per-call lookup. Migration 0090.';
+    'PROTOCOL.md §2 / §2.1, ADR-0051 -- returns this deployment''s world_id, the outermost field of all seven protocol context bindings and of the Stream envelope AAD. Authenticated callers only. Raises rather than returning null on an unbootstrapped deployment: a null world would derive well-formed, permanently unopenable artifacts. Clients call this ONCE and pin the result; it is not a per-call lookup. Migration 0091.';
 
 -- ===========================================================================
 -- 5. EXECUTE grants -- authenticated only; revoke public + anon

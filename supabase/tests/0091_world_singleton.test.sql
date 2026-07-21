@@ -1,6 +1,6 @@
--- 0090_world_singleton.test.sql
+-- 0091_world_singleton.test.sql
 --
--- Tests migration 0090 -- public.world, its immutability triggers, and
+-- Tests migration 0091 -- public.world, its immutability triggers, and
 -- get_world_id(). PROTOCOL.md §2 / §2.1; ADR-0051.
 --
 -- WHAT IS ACTUALLY WORTH TESTING HERE. The world id is the outermost field of
@@ -18,7 +18,7 @@
 -- would be undetectable until much later, somewhere else.
 --
 -- RUN:
---   psql "$LOCAL_DB_URL" -f supabase/tests/0090_world_singleton.test.sql
+--   psql "$LOCAL_DB_URL" -f supabase/tests/0091_world_singleton.test.sql
 --
 -- NOTE ON WHEN THIS ACTUALLY RUNS: as recorded in 0089's header, CI does not
 -- currently execute supabase/tests/ at all. The workflow that does exists on the
@@ -178,7 +178,7 @@ begin
             end if;
     end;
 
-    raise notice 'PASS 0090: world singleton, immutability and get_world_id assertions passed (world_id = %)', v_world_id;
+    raise notice 'PASS 0091: world singleton, immutability and get_world_id assertions passed (world_id = %)', v_world_id;
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -219,7 +219,7 @@ begin
         before delete on public.world
         for each row execute function public.world_is_immutable();
 
-    raise notice 'PASS 0090: an unbootstrapped deployment fails loud rather than resolving to null';
+    raise notice 'PASS 0091: an unbootstrapped deployment fails loud rather than resolving to null';
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -258,7 +258,7 @@ begin
         raise exception 'FAIL G3: authenticated can execute world_is_immutable; it should be granted to nobody';
     end if;
 
-    raise notice 'PASS 0090: ACL assertions passed (public + anon revoked on both, authenticated granted on the read only)';
+    raise notice 'PASS 0091: ACL assertions passed (public + anon revoked on both, authenticated granted on the read only)';
 end $$;
 
 rollback;

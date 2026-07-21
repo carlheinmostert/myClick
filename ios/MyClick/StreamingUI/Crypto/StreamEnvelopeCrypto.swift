@@ -35,7 +35,7 @@ enum StreamEnvelopeCrypto {
     /// is also a hand-typed value carrying essentially none of the 122 CSPRNG bits §11.2.1 requires,
     /// though that is the smaller problem.
     ///
-    /// **Why it is still here.** The real value now exists server-side (migration 0090) and is
+    /// **Why it is still here.** The real value now exists server-side (migration 0091) and is
     /// resolved and pinned by `WorldResolver`. Repointing this constant at the resolver changes
     /// `AAD_base` for every publication and therefore makes every publication sealed under the old
     /// value permanently unopenable — that is exactly the destructive pre-production break §11.2.1

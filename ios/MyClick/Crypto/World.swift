@@ -47,7 +47,7 @@ import os
 // MARK: - WorldApi seam
 
 /// The narrow read surface the world resolver depends on — exactly the one RPC (`get_world_id`,
-/// migration 0090) — so the resolver is unit-testable with a fake instead of a live
+/// migration 0091) — so the resolver is unit-testable with a fake instead of a live
 /// `SupabaseClient` (mirrors `ClicksReadApi` / `KeyDistributionApi`). `ApiClient` already
 /// implements `getWorldID`, so the conformance adds nothing to its behaviour.
 protocol WorldApi: Sendable {

@@ -32,7 +32,7 @@ final class ApiClient {
         self.client = client
     }
 
-    // MARK: - Family 0: The world (PROTOCOL.md §2 / §2.1, ADR-0051, migration 0090)
+    // MARK: - Family 0: The world (PROTOCOL.md §2 / §2.1, ADR-0051, migration 0091)
 
     /// This deployment's `world_id` — the outermost field of every protocol context binding
     /// (§6.2, §6.2.2, §6.2.3, §6.9) and of the Stream envelope AAD (§11.2 / §11.2.1).
