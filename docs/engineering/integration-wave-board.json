@@ -2280,7 +2280,7 @@
             "count": 9,
             "building": 0
           },
-          "notes": "Build 2020 installed on iPhone CHM 2026-07-21 from wave tip 8bd98b46. 3162 tests, 2 failures both pre-existing (FloatingToolPillHitTests glassPadding, StreamViewModelCacheTests videoPayload). Six stack items merged: AK2 location-blame + CHECKING state, AK4 stale AASA comment, AK7 co-guardian inbox at top of My Family, AK8 person-delete arm-then-confirm both paths + try? removed, AK9 retract consequence cue on PillNode (covers Apply brush + Shred all), AK11 join_click receive_scope. Plus neutral delete copy, 3 repaired consent tests (20/20 from cold replay, mutation-proven), migration 0089 revoke-public-anon, and two CI checks (ordinal collision, function redefinition diff). APPLIED TO STAGING: 0088 (receive scope, 3 rows backfilled) and 0089 (revoke, 8 functions closed, zero left exposed). Prod enumerated read-only: ONE exposure (get_my_clicks_hub_revision via direct anon grant); prod is cleaner only because it is 4 weeks behind and will inherit the rest on promotion unless 0089 travels with it. OPEN: 0071 was silently reverted on staging by 0068/0069 applying late (ledger version column has two incompatible formats so number != apply order) - Live Activity photoCount tile does NOT update while locked during a burst; fix being written as 0090. Protocol branch pushed public with 6.2.3 + 6.9 (three relocation records); world_id foundation slice in progress. Canonical-function-files branch HELD, 3 decisions owed.",
+          "notes": "BASELINE 2026-07-21 (Cursor): wave tip now a3bdd6cb — chore/canonical-function-files MERGED. AK2/4/7/8/9/11 code on wave. Device build 2020 never launched (locked). Ready-for-device tests: AK hub CHECKING, co-guardian inbox, delete confirm, retract warning, new peer join receive_scope=all. Staging still missing apply of 0085+0091 (needs Carl). Prod still has get_my_clicks_hub_revision anon exposure. Stacked: AK6/AK15. Protocol branch unmerged pending Carl review.",
           "onDeviceBuild": "Not merged",
           "build": "2034",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-a-to-b-testing.md"
@@ -2353,7 +2353,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bdf26af3",
+      "tip": "af04d236",
       "deviceBuild": null
     }
   ],
