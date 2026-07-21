@@ -131,6 +131,15 @@ The `reset --hard` is **not optional**. `git worktree add` can resolve a stale *
 instead of the remote one. This has bitten this project before. Always confirm with
 `git log --oneline -1` that you are where you think you are.
 
+**The shared local checkout is roughly 400 commits stale** — its local `staging` sits in early
+July. Always `git fetch` and read from `origin/<branch>`, never from a local ref. An agent this
+session got materially wrong answers by reading a local copy of a file that was 241 lines behind.
+
+**Video and Live Photo capture do not exist on `staging` at all** — no asset writer, no Live
+Photo output. All of it lives on the integration wave and has not reached `staging` yet. If you
+investigate video behaviour against `staging` or `main` you will conclude, wrongly, that the
+feature is absent. Read the wave.
+
 The good news, established this session: the untouched original of every photo, clip and import
 is sealed encrypted in the on-device "pocket" and kept until the photo is published or discarded.
 So the app can always re-derive a corrected render from a true source. That is the foundation the
@@ -221,25 +230,28 @@ written — see §6.
   founding brief and copy guide (`0a57eb0c`), ADR-0005 and ADR-0026 (`5651fc2c`), and the
   disk-lifecycle diagram (`1a160f77`).
 
-### In flight when this was written — CHECK THESE FIRST
+### The document corpus is now corrected — all of it landed
 
-Three background jobs had not returned. Verify their outcome before assuming anything:
+Every correction completed. The claim is retired across the whole document set:
 
-1. **The public `PROTOCOL.md` correction** in `/Users/chm/dev/myclick-protocol` — the spec still
-   told a school's data officer that imported originals are never copied, in four places.
-   Check: `git -C /Users/chm/dev/myclick-protocol log --oneline -5` and grep `PROTOCOL.md` for
-   "in place", "no imported-original", "never touched disk".
-2. **Five remaining private-repo documents**: `docs/v1-ux-spec.md` (five hits, two of which sit
-   in an acceptance table asserting a code-level invariant the build violates),
-   `docs/adr/0026` lines ~70 and ~95, `docs/diagrams/myclick-streaming-lifecycle.html`,
-   `docs/implementation-plan.md` ~44, `docs/diagrams/myclick-build-roadmap.html` ~417.
-   Check: `git -C /Users/chm/dev/myClick log --oneline -8 origin/main`.
-3. Verify with a corpus sweep once both land:
-   ```bash
-   cd /Users/chm/dev/myClick && git fetch origin main
-   git grep -n -i -E "never touch|never a file|never keeps|never retained|never persists" \
-     origin/main -- '*.md' '*.html'
-   ```
+| Commit | Repo | What |
+|---|---|---|
+| `0964737` | **`myclick-protocol`** | The **public normative spec**. Retention is now documented as uniform across ingest paths; the Mode B "no copy" claim is withdrawn by name in a dated note. Thirteen further occurrences found and fixed beyond the four briefed. |
+| `047c5edc` | `myClick` | `v1-ux-spec.md` (including two acceptance criteria that asserted an invariant the build violates), ADR-0026's remaining sentences, two Library diagrams, `implementation-plan.md`, and the ADR-0026 Library card. |
+| `1a160f77`, `0a57eb0c`, `5651fc2c`, `935a6c96`, `d0d6171f` | `myClick` | `CLAUDE.md`, the founding brief, the copy guide, ADR-0005, ADR-0026's top-of-file note, the disk-lifecycle diagram. |
+
+If you want to re-verify:
+```bash
+cd /Users/chm/dev/myClick && git fetch origin main
+git grep -n -i -E "never touch|never a file|never keeps|never retained|never persists" \
+  origin/main -- '*.md' '*.html'
+```
+
+**Everything that survives that grep was classified and deliberately left.** Two categories: claims
+about **biometrics or the roster**, which are genuinely memory-only and true — stranger embeddings
+(this one underpins the POPIA s.11 argument), enrolment frames and quality snapshots, the decrypted
+roster — and **dated historical records**, where correcting them would falsify the record. Do not
+"finish the job" by editing those.
 
 **Critical when sweeping:** some memory-only claims are **TRUE and must not be "corrected"** —
 stranger embeddings (this one underpins the POPIA s.11 legal argument), enrolment frames and
@@ -276,6 +288,39 @@ Full text via `stack-list` (§2). Summary, most urgent first:
 | **OCD57** | — | A second, **unmeasured** coverage leak. The poster is obscured twice (live preview + timeline), the movie only once. Where they disagree, scrubbing can reduce coverage with no user edit at all. Needs a measurement before a severity can be assigned. |
 | **OCD59** | — | The capture-doctrine reconciliation. Carl's decision 8. Largely executed; verify the in-flight work landed. |
 | **OCD53** | — | House style for deep-link approval cards, modelled on Apple's passkey sheet — white card over the dimmed black app. Carl wants one reusable component for every inbound deep-link approval. |
+| **OCD62** | — | **Two false iOS permission strings, shipped and Apple-reviewed.** See below — this is the only instance of the retired claim with a real user in front of it. |
+
+### OCD62 — the permission strings. Read this one properly.
+
+Found by the corpus sweep, then verified by direct inspection on `origin/staging`,
+`origin/integ/light-table-wave-july` **and** `origin/main`. In `ios/project.yml`:
+
+```
+NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library.
+                                    The original is never written to disk."
+NSMicrophoneUsageDescription:      "MyClick uses the microphone only when you switch the mic
+                                    on to record sound with a video. ..."
+```
+
+The first is the retired claim, live in the system dialog a user reads at the exact moment they
+grant Photos access. Every document has now been corrected; this string has not.
+
+The second is false in a different way: **the app adds no audio input to the recorder at all** —
+a single video-only `AVAssetWriterInput`. So myClick requests microphone permission for a
+capability that does not exist, and the shipped mic toggle claims a record-capable audio session
+that interrupts the user's music and captures nothing. Requesting an unused permission is also an
+App Store review exposure.
+
+Suggested replacement for the first, in the founder voice and consistent with the copy guide's
+adopted line: *"MyClick saves the obscured photo to your library. The original is never readable
+on disk, and never leaves your phone."* The second needs Carl's decision — the honest fix is
+either to remove the microphone permission and its toggle, or to build the audio capture the copy
+already promises.
+
+This is **code, not docs** — it needs a `fix/` branch off the integration wave, not `main`.
+Traceable origin: the string was first written in
+`docs/superpowers/specs/2026-05-28-recognition-spike.md:1118` and propagated from there into
+shipped code.
 
 ### Two findings with no stack item, raised to Carl and not yet actioned
 
@@ -290,8 +335,10 @@ Full text via `stack-list` (§2). Summary, most urgent first:
 
 ## 8. Next steps, in order
 
-1. **Confirm the three in-flight jobs landed** (§6). The public spec correction is the important
-   one — it is the auditable document and it carries the school-facing claim.
+1. **Fix the two permission strings (OCD62).** Smallest item here and the only one with a real
+   user in front of it. The Photos string needs the wording above; the microphone one needs
+   Carl's call first, because the honest fix is either removing a permission and its toggle or
+   building the feature the copy promises.
 2. **Ask Carl for a device build.** The wave is green and safe to test, but two things in the
    merge have **zero** device evidence and only he can close them:
    - **Front-camera Live Photo capture.** The merge deleted a function that flipped the mirrored
