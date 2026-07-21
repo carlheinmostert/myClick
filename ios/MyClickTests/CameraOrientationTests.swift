@@ -117,7 +117,29 @@ final class CameraOrientationTests: XCTestCase {
         }
     }
 
-    // MARK: The PREMISE the Live Photo poster's un-mirror rests on
+    // MARK: The PREMISE the Live Photo poster's handedness rests on
+
+    /// THE CAPTURE LANE IS NEVER MIRRORED — for either lens, in every orientation.
+    ///
+    /// THIS IS THE TRIPWIRE FOR THE LIVE PHOTO POSTER. The Live Photo's key still is the
+    /// `AVCapturePhotoOutput` frame, which `CameraSession.photoOutput(_:didFinishProcessingPhoto:)` stamps with
+    /// `captureUprightOrientation()`; the paired movie is written with `recordingTransform(for:)` fed from the
+    /// SAME call. Both therefore resolve through `captureOrientation(for:position:)`, and because that function
+    /// never returns a `...Mirrored` value the poster and the playback share a handedness AT SOURCE — which is
+    /// exactly why `ViewfinderModel` seals the still with no flip (`captureLivePhoto`).
+    ///
+    /// Make this function mirror for the front camera and that seal silently becomes wrong: the poster's blur,
+    /// mapped from the movie's timeline with no mirror term, lands on the wrong half of every face while still
+    /// looking plausible. That is the failure this test exists to catch, one edit earlier than the pixels.
+    func test_captureOrientation_isNeverMirrored_eitherLens_everyOrientation() {
+        for io in [UIInterfaceOrientation.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight] {
+            for position in [AVCaptureDevice.Position.front, .back] {
+                let captured = CameraSession.captureOrientation(for: io, position: position)
+                XCTAssertEqual(CameraSession.unmirrored(captured), captured,
+                               "the capture lane must never be mirrored (\(position.rawValue), \(io.rawValue)) — the Live Photo poster is sealed with no flip on exactly this guarantee")
+            }
+        }
+    }
 
     /// CAPTURE IS EXACTLY THE PREVIEW WITH THE MIRROR STRIPPED — no rotation difference hiding underneath.
     ///
@@ -127,12 +149,10 @@ final class CameraOrientationTests: XCTestCase {
     /// preview row on device, both files' own tests still pass, and nothing notices that preview and capture no
     /// longer differ by a pure horizontal flip.
     ///
-    /// That relationship is load-bearing for the Live Photo poster. The shutter still is the PREVIEW frame, so
-    /// `ViewfinderModel.straightenedLivePhotoShutterStill` un-mirrors it with a plain pixel flip
-    /// (`CGImage.horizontallyFlipped()`) and the poster's blur boxes are then mapped with NO mirror term. That is
-    /// only sound while a pixel flip is the whole difference between the two lanes: if some orientation ever
-    /// differed by a rotation as well, the flip would leave the poster rotated against its movie and the boxes
-    /// would silently follow it. This test is the tripwire for that day.
+    /// It no longer underwrites the Live Photo poster (the still stopped being a preview frame — see the test
+    /// above), but it still underwrites every other place the two lanes are reasoned about together, including
+    /// the enrolment crop's un-mirror. Keep it: the day preview and capture differ by a rotation as well as a
+    /// mirror is a day someone wants to know about.
     func test_capture_isPreviewWithTheMirrorStripped_front_everyOrientation() {
         for io in [UIInterfaceOrientation.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight] {
             XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),

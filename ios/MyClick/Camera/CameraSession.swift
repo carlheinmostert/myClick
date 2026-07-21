@@ -203,10 +203,12 @@ final class CameraSession: NSObject {
     /// `-CameraFlipProbe` device harness (issue #153 item 55 revert), which reads it to confirm a flip to front
     /// really attached the front camera — numbers only, no pixels.
     ///
-    /// NO LONGER OBSERVABILITY-ONLY. `ViewfinderModel.captureLivePhoto` reads it to decide whether the Live
-    /// shutter still needs un-mirroring before it is sealed. READ IT AT THE MOMENT THE FRAME IS TAKEN and freeze
-    /// the answer: it tracks the LIVE input, so a flip mid-recording changes what it returns, and a later read
-    /// would describe the wrong lens (the cached-position-drift class commit 71242f28 fixed).
+    /// OBSERVABILITY-ONLY AGAIN. `ViewfinderModel.captureLivePhoto` briefly read it to decide whether the Live
+    /// shutter still needed un-mirroring before it was sealed; that still now comes from `photoOutput` already
+    /// un-mirrored, so no capture path branches on the lens any more. If a future caller does need it: it tracks
+    /// the LIVE input, so read it AT THE MOMENT THE FRAME IS TAKEN and freeze the answer — a flip mid-recording
+    /// changes what it returns and a later read would describe the wrong lens (the cached-position-drift class
+    /// commit 71242f28 fixed).
     var resolvedPosition: AVCaptureDevice.Position { videoInput?.device.position ?? position }
 
     /// Whether the underlying capture session is currently running. Read by the `-CameraFlipProbe` device harness
@@ -1028,9 +1030,13 @@ final class CameraSession: NSObject {
     /// rotation that makes the movie upright on playback. Portrait -> `.right` -> 90deg CW; the two landscapes map to
     /// `.up`/`.down` (0deg / 180deg). Its only caller feeds it `captureUprightOrientation()`, which resolves
     /// through `captureOrientation(for:position:)` and therefore never yields a `...Mirrored` value — so no
-    /// mirrored case arises AT THIS CALL SITE. That is a property of the caller, not a pipeline-wide guarantee
-    /// (the Live Photo shutter still, for one, reaches the pocket carrying the preview's mirror in its pixels);
+    /// mirrored case arises AT THIS CALL SITE. That is a property of the caller, not a pipeline-wide guarantee;
     /// the `default` below stays as the fail-safe for any future caller that hands one in.
+    ///
+    /// The Live Photo shutter still shares that property rather than contradicting it: it comes off
+    /// `photoOutput` stamped with the SAME `captureUprightOrientation()`, so poster and movie are un-mirrored
+    /// together. (It used to be the mirrored PREVIEW frame and did reach the pocket carrying that mirror in its
+    /// pixels — see `ViewfinderModel.captureLivePhoto`.)
     static func recordingTransform(for orientation: CGImagePropertyOrientation) -> CGAffineTransform {
         switch orientation {
         case .up:    return .identity
@@ -1136,9 +1142,14 @@ final class CameraSession: NSObject {
     /// flipped face and silently halves recall), so use `captureOrientation(for:position:)` everywhere the
     /// pixels are kept. Connection-level mirroring is pinned OFF on `videoOutput` ONLY
     /// (`pinConnectionMirroringOff`), so for the sample-buffer stream — the live preview and the recorder — the
-    /// enum here is the only mirror. It is NOT a whole-pipeline guarantee: `photoOutput`'s connection is never
-    /// touched, and anything that carries a preview frame onward inherits this mirror in its PIXELS (the Live
-    /// Photo shutter still is exactly that case — see `ViewfinderModel.straightenedLivePhotoShutterStill`).
+    /// enum here is the only mirror. It is NOT a whole-pipeline guarantee: anything that carries a PREVIEW frame
+    /// onward inherits this mirror in its PIXELS. Nothing does, today: the Live Photo shutter still used to and
+    /// no longer does (it is the photo-output frame now — `ViewfinderModel.captureLivePhoto`).
+    ///
+    /// `photoOutput`'s connection is deliberately left alone, and that is the un-mirrored default: every frame
+    /// it delivers is stamped with `captureOrientation(for:position:)` in the `didFinishProcessingPhoto`
+    /// delegate, so the stored still is straight for both lenses. This is the property #287 fixed and shipped,
+    /// and the Live Photo key still now rests on it too.
     static func orientation(for interfaceOrientation: UIInterfaceOrientation,
                             position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
         let front = (position == .front)
