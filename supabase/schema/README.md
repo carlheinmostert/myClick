@@ -8,7 +8,8 @@
 4. [How these get applied](#how-these-get-applied)
 5. [Apply order is generated, not hand-sorted](#apply-order-is-generated-not-hand-sorted)
 6. [Verifying against a live database](#verifying-against-a-live-database)
-7. [Known gaps](#known-gaps)
+7. [The live-activity incident — why this directory exists](#the-live-activity-incident--why-this-directory-exists)
+8. [Known gaps](#known-gaps)
 
 ---
 
@@ -87,7 +88,7 @@ Two rules, and the second is not optional:
 
 1. **`plpgsql` bodies are not resolved at creation time.** With `check_function_bodies = on`
    Postgres syntax-checks the body but does not resolve the tables or functions it references, so
-   these can be created in any order. 117 of 141 functions are `plpgsql`.
+   these can be created in any order. 122 of 146 functions are `plpgsql`.
 2. **`language sql` bodies ARE resolved at creation time.** The parser resolves every referenced
    relation and function, so one whose callee does not exist yet fails outright. These 24 are
    topologically sorted by the calls they make.
@@ -95,6 +96,10 @@ Two rules, and the second is not optional:
 **Alphabetical is not sufficient** — `fetch_rotation_reseal_inputs` calls `is_admin` and sorts
 before it, so a naive alphabetical apply fails on a fresh database. The `sql_paths` list in
 `config.toml` is generated from this command; regenerate it when adding or removing a function.
+
+`apply-order` reads the **directory**, so a hand-authored file that no migration defines is still
+deployed. `extract` reads the **migrations**, so it never overwrites such a file. That pairing is
+deliberate — see the provenance note under [Verifying against a live database](#verifying-against-a-live-database).
 
 ## Verifying against a live database
 
@@ -114,21 +119,116 @@ and anything in `DRIFT` is quarantined for a human. See ADR-0050 §2.6.
 
 Never point this at production (`wmfunnzchykqkkeuqmev`). Staging is `gjwsgizrruxhviuffhqj`.
 
+**What `verify` does not cover.** It resolves each definition out of the *migration history* and
+compares that to live. For the 145 files `extract` writes, the file and the resolved text are the
+same bytes, so the check covers them. It does **not** cover a **hand-authored** file — one whose
+function no migration defines as literal text. There is exactly one
+(`_stream_notification_recipient_eligible`, below); `verify` reports it `UNRESOLVED` rather than
+passing it, which is the honest outcome, but it means the standing gate does not re-check it on
+later runs. It was checked once, by hand, by hashing the body out of the file and comparing to
+`pg_proc.prosrc` — `EXACT`, md5 `b0700536f34d9f93b49f619fbec2259f`. **Closing this properly means
+teaching `verify` to hash bodies out of the canonical files as well as out of the migrations**,
+which is also what the long-term gate needs: once functions are edited in place, the migrations
+stop being the thing worth comparing.
+
+## The live-activity incident — why this directory exists
+
+This one is kept in full, because it is the sharpest evidence for the whole ADR-0050 change and
+the argument gets weaker every time someone summarises it.
+
+**What was seen.** Migration `0071_live_activity_token_burst_hygiene.sql` was recorded as applied
+in `schema_migrations`, and staging was not running it. `list_live_activity_tokens_for_recipient`
+was missing its `order by last_seen_at` entirely. Three RPCs were affected. The conversion
+quarantined them rather than adopting either side.
+
+**What actually happened.** `0068` and `0069` were applied *after* `0071`, and both carry the
+original pre-hygiene bodies. Their `create or replace` silently reverted it. Nothing failed,
+nothing was logged, and `schema_migrations` went on truthfully reporting that `0071` had been
+applied — because it had. Applying a migration and having its effect survive are two different
+facts, and only the first one was being tracked.
+
+**Read that again, because it is the entire thesis.** Every individual step was correct. `0071`
+was correct. `0068` and `0069` were correct when written. Applying them was reasonable. The defect
+lived only in the *order*, it was invisible in git (three separate all-green diffs, nothing red
+anywhere), and it was invisible in the migration ledger. It cost real behaviour for weeks and was
+found only by diffing text against `pg_proc.prosrc`. An append-only migration directory cannot
+express "this is the current definition" — it can only express "this happened", and those diverge
+the moment two branches touch one function.
+
+**How it was closed.** `0090_restore_live_activity_token_burst_hygiene.sql` was written, applied
+to staging, and merged. Re-verified against live `pg_proc.prosrc`: all three now resolve from
+`0090` and match **`EXACT`**.
+
+| RPC | tier | resolved from |
+| --- | --- | --- |
+| `list_live_activity_tokens_for_recipient` | `EXACT` | `0090` |
+| `resolve_live_activity_push_event` | `EXACT` | `0090` |
+| `upsert_live_activity_push_token` | `EXACT` | `0090` |
+
+Under the rule at the top of this file the reversion could not have happened: there is one file
+per function, `0068` and `0069` would have been edits to it, and git would have painted the lost
+`order by` red in review.
+
 ## Known gaps
 
-Recorded rather than papered over. All three are owed follow-ups from the ADR-0050 conversion:
+Recorded rather than papered over.
 
-- **`_stream_notification_recipient_eligible` has no file.** It is live on staging but migration
-  `0065` defines it through conditional dynamic SQL inside a `DO` block that branches between two
-  bodies at apply time, so a canonical file cannot be derived mechanically from text that does not
-  exist as a literal. It needs hand-authoring from the live definition.
-- **Schema `private` is created by no migration**, but
-  `private.drain_stream_blob_r2_deletions_from_cron.sql` is in the apply list. A from-zero
-  `supabase db reset` will therefore fail on it until the missing `create schema private` is
-  homed into a migration — the same out-of-band class ADR-0043 dealt with for the streaming
-  batch. Two further `private` cron dispatchers are live on staging and absent from git entirely.
-- **Three live-activity RPCs are quarantined for real drift.** `0071` is recorded as applied in
-  `schema_migrations`, but staging is not running what it says — `list_live_activity_tokens_for_recipient`
-  is missing its `order by` on `last_seen_at` entirely. The files here carry the git (intended)
-  definition; applying them is what would actually deploy `0071`'s burst-hygiene behaviour. That
-  is a deliberate decision for a human, not something this conversion should have made silently.
+### 1. `_stream_notification_recipient_eligible` is hand-authored, not extracted — CLOSED, with a caveat
+
+It now has a file, and the file's body is byte-identical to live (`EXACT`). But it was written
+**from the live database**, not from a migration, and that is a weaker claim than every other file
+here. `0065` defines the function inside a `DO` block holding two complete bodies as string
+literals, choosing between them with `execute` at apply time. There is no literal text to extract,
+so which body a database runs depends on *when* it was migrated. Full reasoning is in the file's
+own header; the short version is that this file records **what staging runs**, where the others
+prove **that git's intent matches what staging runs**. `verify` reports it `UNRESOLVED` rather than
+green — see [What `verify` does not cover](#verifying-against-a-live-database).
+
+### 2. Schema `private` and the orphan cron dispatchers — HOMED, but the from-zero replay is still broken
+
+**The orphans are closed.** The real count was **two**, not three. Enumerating the live `private`
+schema finds three functions, but `drain_stream_blob_r2_deletions_from_cron` was already defined by
+`0075` and was never an orphan. The two that existed nowhere in git —
+`dispatch_approval_notifications_from_cron` (absent entirely) and
+`dispatch_stream_notifications_from_cron` (named only in a comment in `0075` and a revoke in
+`0089`) — are homed by `0092_home_private_schema_and_cron_dispatchers.sql`, along with
+`create schema if not exists private` and the schema's ACL. Bodies were transcribed byte-for-byte
+from `pg_proc.prosrc`; `verify` now reports **0** functions on staging but not in git.
+
+**The replay is still broken, and `0092` cannot fix it.** A from-zero `supabase db reset` fails
+*earlier* than `0092`, at two points. Measured on `postgres:15`, not assumed:
+
+| migration | statement | error |
+| --- | --- | --- |
+| `0075:60` | `create or replace function private.drain_...` | `schema "private" does not exist` |
+| `0089:207` | `revoke execute on function private.dispatch_stream_notifications_from_cron()...` | `function ... does not exist` |
+
+Both need their prerequisite to exist *before* they run, and anything at ordinal `0092` runs after
+both. Fixing it means **editing `0075` and `0089` in place** — rewriting migrations that have
+already been reviewed and applied. That is a judgement call about rewriting applied history, so it
+is left for a human rather than taken silently. A letter-suffixed ordinal (`0074a`) is not an
+escape hatch: the Supabase CLI derives the version from the leading digits and silently *skips* a
+non-conforming name, which `scripts/check-migration-ordinals.py` exists to prevent.
+
+Note that the replay is already blocked before either point by the known `0065` ordinal collision
+(#757), so this is one of several things standing between here and a working from-zero rebuild.
+
+### 3. `0085` and `0091` are in git but not applied to staging — not a conversion defect
+
+The gate reports 2 `DRIFT` and 3 `NOT-ON-STAGING`. All five trace to two unapplied migrations, and
+the diagnosis is confirmed rather than inferred — staging matches the definition immediately
+*preceding* `0085` in both cases:
+
+| function | gate result | what staging is actually running |
+| --- | --- | --- |
+| `create_account` | `DRIFT` | `EXACT` match with `0018` — the definition before `0085` |
+| `publish_identity_key` | `DRIFT` | `COSMETIC` match with `0006` — the definition before `0085` |
+| `claim_identity_key` | `NOT-ON-STAGING` | new in `0085`, never applied |
+| `get_world_id` | `NOT-ON-STAGING` | new in `0091`, never applied |
+| `world_is_immutable` | `NOT-ON-STAGING` | new in `0091`, never applied |
+
+So the files here are correct and staging is behind them. This is the same shape the live-activity
+incident had before `0090` landed, with one important difference: there, git and the ledger
+disagreed about what was deployed; here they agree, and staging is simply not caught up. Applying
+`0085` and `0091` clears all five. Until then this is **git ahead of staging**, which is a deploy
+state, not drift.

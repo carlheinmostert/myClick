@@ -7,7 +7,7 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 1 time(s) across 0070_get_my_clicks_hub_revision.sql.
+-- Resolved from migration history: defined 1 time(s) across 0070_get_my_clicks_hub_revision.sql, 0089_revoke_public_anon_execute.sql.
 -- True-latest definition taken from 0070_get_my_clicks_hub_revision.sql.
 
 create or replace function public.get_my_clicks_hub_revision()
@@ -93,3 +93,7 @@ comment on function public.get_my_clicks_hub_revision() is
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public.get_my_clicks_hub_revision() from public;
 grant execute on function public.get_my_clicks_hub_revision() to authenticated;
+-- Mechanism 3, anon side. Observed: no PUBLIC entry (0070:97 removed it),
+-- `anon=X/postgres` still present. The `from anon` below is the operative half.
+revoke execute on function public.get_my_clicks_hub_revision() from public, anon;
+grant  execute on function public.get_my_clicks_hub_revision() to authenticated;

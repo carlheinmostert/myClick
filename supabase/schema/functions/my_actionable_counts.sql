@@ -7,7 +7,7 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 1 time(s) across 0067_inviter_pending_visibility.sql.
+-- Resolved from migration history: defined 1 time(s) across 0067_inviter_pending_visibility.sql, 0089_revoke_public_anon_execute.sql.
 -- True-latest definition taken from 0067_inviter_pending_visibility.sql.
 
 create or replace function public.my_actionable_counts()
@@ -60,3 +60,8 @@ $$;
 
 comment on function public.my_actionable_counts() is
     'Server-blind owed-approval counts per Click: admins get pending_admits + pending_approvals; invite creators with a redeemed invite get pending_admits only on that Click.';
+
+-- EXECUTE posture, replayed in migration order. Never widen these.
+-- Mechanism 2. Observed: `=X/postgres | anon=X/postgres` both present.
+revoke execute on function public.my_actionable_counts() from public, anon;
+grant  execute on function public.my_actionable_counts() to authenticated;

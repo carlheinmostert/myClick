@@ -7,7 +7,7 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 1 time(s) across 0075_shred_reroute_to_r2.sql.
+-- Resolved from migration history: defined 1 time(s) across 0075_shred_reroute_to_r2.sql, 0089_revoke_public_anon_execute.sql.
 -- True-latest definition taken from 0075_shred_reroute_to_r2.sql.
 
 -- ---------------------------------------------------------------------------------------------------------
@@ -73,3 +73,6 @@ begin
   return v_count;
 end;
 $function$;
+
+-- EXECUTE posture, replayed in migration order. Never widen these.
+revoke execute on function private.drain_stream_blob_r2_deletions_from_cron() from public, anon;

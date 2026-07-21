@@ -7,9 +7,17 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 2 time(s) across 0068_live_activity_push_tokens.sql, 0071_live_activity_token_burst_hygiene.sql.
--- True-latest definition taken from 0071_live_activity_token_burst_hygiene.sql.
+-- Resolved from migration history: defined 3 time(s) across 0068_live_activity_push_tokens.sql, 0071_live_activity_token_burst_hygiene.sql, 0090_restore_live_activity_token_burst_hygiene.sql.
+-- True-latest definition taken from 0090_restore_live_activity_token_burst_hygiene.sql.
 
+-- ---------------------------------------------------------------------------
+-- 2 of 3 -- upsert_live_activity_push_token
+-- ---------------------------------------------------------------------------
+-- Restores the one-update-token-per-Click rule that 0068 removed. When a device
+-- registers an update token for a Click, every OTHER update token this account
+-- holds for that Click is deleted -- they belong to activities that have been
+-- superseded. The `token_hex <> v_token` guard is what makes this safe to
+-- re-run for the same token: the row being upserted is never its own victim.
 create or replace function public.upsert_live_activity_push_token(
     p_token_hex    text,
     p_environment  text,
@@ -80,9 +88,37 @@ begin
 end;
 $$;
 
+-- The two comments below are the one deliberate deviation from 0071's text.
+-- 0071 left 0068's comments in place, but both functions now carry behaviour
+-- those comments do not mention -- the one-update-token-per-Click purge and the
+-- recency ordering. Per the house rule that comments track the code, they are
+-- extended here. This is additive documentation only; no behaviour rides on it.
 comment on function public.upsert_live_activity_push_token(text, text, text, text, uuid, text, text) is
-    'Stores the caller''s ActivityKit push token. Self-scoped via auth.uid(); routing only.';
+    'Stores the caller''s ActivityKit push token. Self-scoped via auth.uid(); routing only. An update-role token evicts this account''s other update tokens for the same Click.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.upsert_live_activity_push_token(text, text, text, text, uuid, text, text) from public, anon;
 grant execute on function public.upsert_live_activity_push_token(text, text, text, text, uuid, text, text) to authenticated;
+-- ---------------------------------------------------------------------------
+-- ACL -- restated, not changed
+-- ---------------------------------------------------------------------------
+-- `create or replace` preserves the ACL, so these statements are not required
+-- for correctness. They are restated so the intended end state is readable
+-- alongside the definitions, following 0089's precedent.
+--
+-- These restatements were checked against the live ACL on staging BEFORE being
+-- written, and each is a verified no-op there:
+--
+--   upsert_live_activity_push_token          {postgres=X, authenticated=X, service_role=X}
+--   list_live_activity_tokens_for_recipient  {postgres=X, service_role=X}
+--   resolve_live_activity_push_event         {postgres=X, service_role=X}
+--
+-- Nothing below widens or narrows any function. Every revoke names BOTH `public`
+-- and `anon`: Supabase's bootstrap default privileges grant EXECUTE to anon
+-- explicitly AND PostgreSQL defaults to EXECUTE TO PUBLIC, so these are two
+-- independent routes and closing one leaves the other standing. See 0089's
+-- header, mechanisms 0 and 3.
+
+-- Called from the app by the token's own owner; self-scoped via auth.uid().
+revoke execute on function public.upsert_live_activity_push_token(text, text, text, text, uuid, text, text) from public, anon;
+grant  execute on function public.upsert_live_activity_push_token(text, text, text, text, uuid, text, text) to authenticated;

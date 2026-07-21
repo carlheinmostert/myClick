@@ -7,7 +7,7 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 1 time(s) across 0044_stream_publish_and_delivery_gate.sql.
+-- Resolved from migration history: defined 1 time(s) across 0044_stream_publish_and_delivery_gate.sql, 0089_revoke_public_anon_execute.sql.
 -- True-latest definition taken from 0044_stream_publish_and_delivery_gate.sql.
 
 -- ===========================================================================
@@ -60,3 +60,7 @@ $function$;
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public.list_my_published_stream(uuid) from anon;
 grant execute on function public.list_my_published_stream(uuid) to authenticated;
+-- Mechanism 3, PUBLIC side. Observed: no anon entry (0044:542 removed it),
+-- `=X/postgres` still present. The `from public` below is the operative half.
+revoke execute on function public.list_my_published_stream(uuid) from public, anon;
+grant  execute on function public.list_my_published_stream(uuid) to authenticated;
