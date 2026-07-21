@@ -9,7 +9,9 @@ import XCTest
 /// 2. **The sweep's matching rule.** Unique paths accumulate with nothing reaping them, so the launch
 ///    sweep is not optional. It must remove OUR orphans, must not remove anything else in
 ///    `temporaryDirectory` (which is shared with system and framework machinery), and must not remove
-///    a file young enough to still be in use.
+///    a file young enough to still be in use. Since AN3/OCD60 "ours" spans a prefix LIST
+///    (`sweptPrefixes`): the playback temps minted here, plus Mode B's claimed Files-picker copies
+///    (`ModeBImportTemp`) — cleartext picked originals whose crash backstop is this same one reaper.
 final class LightTablePlaybackTempTests: XCTestCase {
     private var dir: URL!
 
@@ -106,27 +108,33 @@ final class LightTablePlaybackTempTests: XCTestCase {
     }
 
     /// `temporaryDirectory` is shared with system and framework machinery. The sweep matches on OUR
-    /// prefix and must never blindly empty the directory, however old the other files are.
+    /// prefixes and must never blindly empty the directory, however old the other files are.
     func test_sweep_leavesNonMatchingFilesAloneHoweverOld() throws {
         let foreign = try write("com.apple.something.cache", age: 86_400)
         let alsoForeign = try write("roster.json", age: 86_400)
         // The pre-fix name, which the sweep is deliberately NOT taught: it is not ours to recognise any
         // more, and matching a bare `play-` prefix in a shared directory would be reckless.
         let legacy = try write("play-\(UUID()).mov", age: 86_400)
+        // A near-miss of the Mode B prefix (no trailing separator) is not ours either.
+        let nearMiss = try write("myclick-modeb-importx.jpg", age: 86_400)
 
         let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
 
         XCTAssertTrue(exists(foreign))
         XCTAssertTrue(exists(alsoForeign))
         XCTAssertTrue(exists(legacy))
+        XCTAssertTrue(exists(nearMiss))
         XCTAssertTrue(report.reaped.isEmpty)
         XCTAssertEqual(report.spared, 0, "a non-matching file was even considered")
     }
 
-    /// All three rules at once, which is the state a real launch meets.
+    /// All three rules at once, across BOTH owned namespaces — the state a real launch meets.
     func test_sweep_reapsOnlyOurOldFiles() throws {
         let oldOurs = try write(
             LightTablePlaybackTemp.url(for: .keyStill, frameID: UUID(), pathExtension: "mov", in: dir).lastPathComponent,
+            age: 3600)
+        let oldModeB = try write(
+            ModeBImportTemp.url(pathExtension: "jpg", in: dir).lastPathComponent,
             age: 3600)
         let freshOurs = try write(
             LightTablePlaybackTemp.url(for: .livePair, frameID: UUID(), pathExtension: "heic", in: dir).lastPathComponent,
@@ -136,9 +144,38 @@ final class LightTablePlaybackTempTests: XCTestCase {
         let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
 
         XCTAssertFalse(exists(oldOurs))
+        XCTAssertFalse(exists(oldModeB))
         XCTAssertTrue(exists(freshOurs))
         XCTAssertTrue(exists(oldForeign))
-        XCTAssertEqual(report.reaped, [oldOurs.lastPathComponent])
+        XCTAssertEqual(Set(report.reaped), [oldOurs.lastPathComponent, oldModeB.lastPathComponent])
+        XCTAssertEqual(report.spared, 1)
+    }
+
+    // MARK: - 3. The sweep also backstops Mode B's claimed picker copies (AN3/OCD60)
+
+    /// A Mode B picker copy stranded by a crash between pick and decode is CLEARTEXT of a picked
+    /// original. The one launch reaper must recognise and remove it.
+    func test_sweep_reapsAnOldModeBImportCopy() throws {
+        let orphan = try write(ModeBImportTemp.url(pathExtension: "jpg", in: dir).lastPathComponent,
+                               age: 3600)
+
+        let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
+
+        XCTAssertFalse(exists(orphan), "a stranded cleartext picked copy was left on disk")
+        XCTAssertEqual(report.reaped, [orphan.lastPathComponent])
+        XCTAssertTrue(report.failed.isEmpty)
+    }
+
+    /// The same safety pin as the playback temps: a fresh Mode B copy may belong to an import in
+    /// flight RIGHT NOW and must be spared.
+    func test_sweep_sparesAFreshModeBImportCopy() throws {
+        let live = try write(ModeBImportTemp.url(pathExtension: "jpg", in: dir).lastPathComponent,
+                             age: 0)
+
+        let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
+
+        XCTAssertTrue(exists(live), "the sweep deleted a copy young enough to belong to a pick in progress")
+        XCTAssertTrue(report.reaped.isEmpty)
         XCTAssertEqual(report.spared, 1)
     }
 

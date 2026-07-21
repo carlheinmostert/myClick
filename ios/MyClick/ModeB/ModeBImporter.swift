@@ -168,6 +168,12 @@ final class ModeBImporter {
                       onProgress: @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
                       onTick: @MainActor (_ tick: ProgressTick) -> Void = { _ in }) async -> Result {
         let total = batch.count
+        // RELEASE THE SOURCE COPIES on every exit path (AN3/OCD60). The Files picker's batch still holds
+        // tracked temp copies of any photo not yet decoded — cleartext originals on disk (see
+        // `ModeBImportBatch.cleanup`). A `defer` covers a `.blocked` gate, a cancel during any warm-up
+        // stage, a mid-batch cancel, and the clean `.imported` finish alike. A no-op for sources with
+        // nothing on disk (the Photos picker's item providers, the in-memory convenience overload).
+        defer { batch.cleanup() }
         // PRE-PROGRESS (warm-up): surface the cold-start work that used to hide inside photo 1 — roster,
         // face-model load, Vision/obscure compile — before the attended grid appears. Cancel during warm-up
         // stops cleanly with nothing sealed (no photo has started yet).

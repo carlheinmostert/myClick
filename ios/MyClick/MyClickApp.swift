@@ -15,11 +15,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        // Reap decrypted Light Table playback temps that a crash / force-quit orphaned in the last run
-        // (the holder's own eager delete is the primary mechanism; this is the backstop). Dispatched off
-        // the main thread, so it never stalls launch. Deliberately the FIRST app-owned work here: it must
-        // run before any Light Table surface exists to mint one — that ordering, plus the sweep's own
-        // minimum age, is what makes reaping a LIVE file impossible. See `LightTablePlaybackTemp`.
+        // Reap owned temp files a crash / force-quit orphaned in the last run: decrypted Light Table
+        // playback temps AND Mode B's claimed Files-picker copies (each holder's own eager delete is the
+        // primary mechanism; this is the backstop for both). Dispatched off the main thread, so it never
+        // stalls launch. Deliberately the FIRST app-owned work here: it must run before any Light Table
+        // surface or Mode B picker exists to mint one — that ordering, plus the sweep's own minimum age,
+        // is what makes reaping a LIVE file impossible. See `LightTablePlaybackTemp`.
         LightTablePlaybackTemp.sweepAtLaunch()
         LiveActivityBrandIconCache.syncFromMainAppBundle()
         Task { @MainActor in

@@ -325,4 +325,93 @@ final class ModeBImporterTests: XCTestCase {
         XCTAssertEqual(try s.loadAll().count, 0)
         XCTAssertEqual(session.negativeFrames.count, 0)
     }
+
+    // MARK: - Source-copy release (AN3/OCD60): batch cleanup fires on EVERY importer exit
+
+    /// Plant `count` files and wrap them in a batch whose `cleanup` deletes whatever still exists — the
+    /// contract `FilesImportPicker` builds over its claimed temp copies. `decode` deliberately does NOT
+    /// delete here: these tests pin the IMPORTER's obligation (invoke `cleanup` on every exit path), so
+    /// every planted file's fate rides on the `defer { batch.cleanup() }` alone and a dropped defer fails
+    /// ALL of them. The picker's own eager per-photo delete is pinned separately in `ImagePickerTempTests`.
+    private func plantedBatch(count: Int) throws -> (batch: ModeBImportBatch, files: [URL]) {
+        let picked = dir.appendingPathComponent("picked")
+        try FileManager.default.createDirectory(at: picked, withIntermediateDirectories: true)
+        var files: [URL] = []
+        for i in 0..<count {
+            let url = picked.appendingPathComponent("planted-\(i).jpg")
+            try Data("x".utf8).write(to: url)
+            files.append(url)
+        }
+        let image = img()
+        let tracked = files
+        let batch = ModeBImportBatch(count: tracked.count, decode: { index in
+            tracked.indices.contains(index) ? image : nil
+        }, cleanup: {
+            for url in tracked where FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        })
+        return (batch, files)
+    }
+
+    private func allGone(_ files: [URL]) -> Bool {
+        files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func test_batchCleanup_releasesSourceCopies_onImported() async throws {
+        let (importer, _, _) = try makeImporter(.ready(contributing: []),
+                                                roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
+        let (batch, files) = try plantedBatch(count: 3)
+        let result = await importer.importImages(batch)
+        if case .imported(let count, _) = result { XCTAssertEqual(count, 3) } else { XCTFail("expected imported") }
+        XCTAssertTrue(allGone(files), "a clean finish left picked source copies on disk")
+    }
+
+    func test_batchCleanup_releasesSourceCopies_onBlocked() async throws {
+        let (importer, s, _) = try makeImporter(.outOfPremises)
+        let (batch, files) = try plantedBatch(count: 2)
+        let result = await importer.importImages(batch)
+        if case .blocked = result {} else { XCTFail("expected blocked") }
+        XCTAssertEqual(try s.loadAll().count, 0)
+        XCTAssertTrue(allGone(files),
+                      "a blocked gate left picked source copies on disk — the exact stranding this fix closes")
+    }
+
+    func test_batchCleanup_releasesSourceCopies_onCancelledMidBatch() async throws {
+        let (importer, _, _) = try makeImporter(.ready(contributing: []),
+                                                roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
+        let (batch, files) = try plantedBatch(count: 3)
+        let gate = CancelGate()
+        let task = Task {
+            await importer.importImages(batch, onProgress: { _, _ in }) { tick in
+                if tick.phase == .importing {
+                    gate.signal()
+                }
+            }
+        }
+        await gate.wait()
+        task.cancel()
+        let result = await task.value
+        guard case .cancelled = result else { return XCTFail("expected cancelled") }
+        XCTAssertTrue(allGone(files), "a mid-batch cancel left the remaining picked source copies on disk")
+    }
+
+    func test_batchCleanup_releasesSourceCopies_onCancelledDuringWarmUp() async throws {
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(
+            roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+            outcome: .ready(contributing: []))
+        let importer = ModeBImporter(context: SlowContext(snap: snap, delayNanoseconds: 200_000_000),
+                                     recognizer: OneFaceRecognizer(),
+                                     obscurer: PassThroughObscurer(),
+                                     store: s, session: session)
+        let (batch, files) = try plantedBatch(count: 2)
+        let task = Task { await importer.importImages(batch) }
+        try await Task.sleep(nanoseconds: 30_000_000)   // let the roster stage start
+        task.cancel()
+        let result = await task.value
+        guard case .cancelled = result else { return XCTFail("expected cancelled") }
+        XCTAssertTrue(allGone(files), "a warm-up cancel left every picked source copy on disk")
+    }
 }
