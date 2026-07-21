@@ -1,6 +1,6 @@
 # myClick — v1.0 UX Specification
 
-*Consolidated from the front-end design grilling · v1.4, 2026-07-10 · Author: Carl-Hein Mostert*
+*Consolidated from the front-end design grilling · v1.4, 2026-07-10 · Author: Carl-Hein Mostert · §2.5, §9.4 and §9.6 corrected 2026-07-21: every media type seals an encrypted original into the pocket, so "the original is never written" is retired in favour of "no recoverable cleartext original ever persists" (see [ADR-0005](adr/0005-capture-on-disk-posture.md)).*
 
 This document is the durable engineering reference for myClick v1.0's user-facing surfaces. It captures every locked design decision from the 2026-05-27 evening grilling session, organised surface-by-surface rather than branch-by-branch. The companion documents are:
 
@@ -233,7 +233,7 @@ The obscuring motion is **live-preview-only**. It never gates the shutter.
 | Shutter latency | Same as Apple Camera (sub-100ms from tap to capture). The full-resolution frame is captured to memory the instant the shutter fires. |
 | Mid-animation shutter | The recognition decision for each detected face is already resolved when the shutter event arrives — the live-preview animation reflects that decision but doesn't gate it. |
 | Output frame | The captured frame is processed at full resolution against the resolved recognition decision. The user never sees a mid-transition frame in their committed output. |
-| Memory hygiene | The unobscured full-resolution frame exists in memory only during processing; zeroed the instant the obscured output is written. (Brief §6.) |
+| Memory hygiene | The unobscured full-resolution frame is obscured in memory and the working buffer zeroed the instant the obscured output is written. An encrypted copy of the original is sealed into the pocket at the same moment — ciphertext under a device-only key, kept for the Light-Table dwell so a missed face can be re-rendered, crypto-shredded on publish or discard. (Brief §6; [ADR-0005](adr/0005-capture-on-disk-posture.md).) |
 
 This rule is the price of admission. If the obscuring animation ever blocks the shutter, the camera fails its primary value-comparison against Apple Camera, and the brand promise about responsiveness collapses.
 
@@ -976,8 +976,8 @@ The chip shows the **union** of all currently-active Clicks the user has `can_ca
 
 | Concern | Spec |
 |---|---|
-| Mode A original frame | In-memory only; zeroed immediately after obscured output written |
-| Mode B imported original | Stays at source location (Files, Photos, etc.); myClick processes in-memory only |
+| Mode A original frame | Obscured in memory, working buffer zeroed; an encrypted copy of the original is sealed into the pocket for the Light-Table dwell (unbounded — no age expiry) and crypto-shredded on publish or discard |
+| Mode B imported original | The source file stays where it is (Files, Photos, etc.); myClick obscures in memory and seals its own encrypted copy of the original into the same pocket a capture uses, on the identical seal path, crypto-shredded on publish or discard |
 | Output files | Per §6.6 destinations |
 | Face embeddings | Encrypted in Secure Enclave-derived keys; synced via E2EE to server as opaque ciphertext |
 | Audit log | Encrypted on device; synced to server for Organisation Clicks (per retention table §5.4) |
@@ -999,8 +999,8 @@ These are not UI affordances — they are invariants the codebase has to enforce
 
 | Guarantee | Enforcement |
 |---|---|
-| Mode A original frame never persisted | Single code path from AVCapturePhotoOutput → in-memory processing → encrypted write of obscured output; no file write of the unobscured frame anywhere in the call graph |
-| Mode B imported original never persisted by myClick | We hold a file handle to the source; we read frames into memory, process, write output; we never copy the source file into our sandbox |
+| No recoverable cleartext original ever persists (Mode A) | Single code path from AVCapturePhotoOutput → in-memory obscuring → encrypted write of the obscured output. The unobscured original is written only through the pocket's seal path — AES-GCM under a per-item key wrapped by a non-syncing, device-only Keychain key, `NSFileProtectionComplete`, excluded from backup. No unencrypted write of the unobscured frame anywhere in the call graph; it is never handed to a caching system service and never reaches Photos; crypto-shredded on publish or discard ([ADR-0005](adr/0005-capture-on-disk-posture.md)) |
+| No recoverable cleartext original ever persists (Mode B) | The importer calls the *identical* seal function the camera calls — there is no separate Mode B persistence path to audit. We never write a cleartext copy of the source into our sandbox; the sealed original never leaves the device, never reaches Photos, and is crypto-shredded on publish or discard |
 | No persistent biometric for unconsented faces | Embedding computation for a face is in-memory; if no match in active rosters, the embedding buffer is zeroed before the function returns |
 | Server cannot decrypt embeddings | Per-account Secure Enclave key; per-Click ratchet for group keys; server never sees plaintext |
 
