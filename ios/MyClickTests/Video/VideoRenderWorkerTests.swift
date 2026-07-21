@@ -131,9 +131,21 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// `blurBoxes(onFrame: 0)` verbatim, which is exactly that mistake.
     ///
     /// The fake obscurer records the box set it is handed per call; the poster call is identified by the image
-    /// it receives being the shutter still's size, not the movie's. Deliberately NON-UNIFORM scale (2x across,
-    /// 3x down) so an implementation that scaled both axes by one ratio — or swapped them — fails here too; a
-    /// square fixture or a uniform scale would pass under either error and guard nothing.
+    /// it receives being the shutter still's size, not the movie's.
+    ///
+    /// THE FIXTURE USED TO USE A NON-UNIFORM SCALE (2x across, 3x down) to catch an implementation that scaled
+    /// both axes by one ratio or swapped them. It cannot any more, and that is deliberate rather than a
+    /// weakening: a non-uniform scale means the two images have DIFFERENT ASPECT RATIOS, which means different
+    /// fields of view, which means no scale can place the boxes correctly at all. `renderMovie` now measures
+    /// that and fails closed to the movie-derived poster
+    /// (`VideoRenderWorker.posterFramingMatches`, pinned in
+    /// `test_posterFramingMatches_acceptsSameShape_rejectsDifferentShape`), so the non-uniform case can no
+    /// longer reach this arithmetic — and with framing guaranteed to match, an axis swap is a sub-1% rounding
+    /// difference rather than a geometry error. What this test still guards is the headline: raw native-space
+    /// boxes must never be handed to the poster, and the still/movie SCALE must be applied.
+    ///
+    /// The fixture is non-square (4:3, and a 2x scale) so a mapping that dropped one axis, or transposed the
+    /// rect's width and height, still fails here.
     func test_renderMovie_livePhotoPoster_blursInPosterSpace_notRawNativeSpace() throws {
         let tmp = FileManager.default.temporaryDirectory
         let inURL = tmp.appendingPathComponent("poster-space-in-\(UUID().uuidString).mov")
@@ -146,8 +158,9 @@ final class VideoRenderWorkerTests: XCTestCase {
         // upright DISPLAY extent is also 128x96 and the only correction left is the still/movie scale.
         let native = CGSize(width: 128, height: 96)
         try Self.makeSyntheticClip(frames: 3, size: native).write(to: inURL)
-        // Poster: 256x288 — 2x the movie across, 3x down.
-        let shutterStill = rectImage(width: 256, height: 288, gray: 200)
+        // Poster: 256x192 — 2x the movie, SAME 4:3 framing. A full-res sensor still against a movie-res clip
+        // is exactly this shape in production; a differently-shaped still is refused upstream, not scaled.
+        let shutterStill = rectImage(width: 256, height: 192, gray: 200)
 
         // One asymmetric observation, verdict `.obscure` (so it is hidden and therefore blurred).
         let nativeBox = CGRect(x: 10, y: 20, width: 30, height: 40)
@@ -169,15 +182,15 @@ final class VideoRenderWorkerTests: XCTestCase {
             shutterStill: shutterStill)
 
         // The poster call is the one that received an image the size of the shutter still.
-        let posterCall = try XCTUnwrap(obscurer.calls.first { $0.size == CGSize(width: 256, height: 288) },
+        let posterCall = try XCTUnwrap(obscurer.calls.first { $0.size == CGSize(width: 256, height: 192) },
                                        "the shutter still must be obscured as the poster")
         let posterBox = try XCTUnwrap(posterCall.boxes.first, "the obscure track must produce a poster box")
 
-        // Native (10,20,30,40) -> movie display (identity) -> poster (x2 across, x3 down).
+        // Native (10,20,30,40) -> movie display (identity) -> poster (x2).
         XCTAssertEqual(posterBox.minX, 20, accuracy: 0.001)
-        XCTAssertEqual(posterBox.minY, 60, accuracy: 0.001)
+        XCTAssertEqual(posterBox.minY, 40, accuracy: 0.001)
         XCTAssertEqual(posterBox.width, 60, accuracy: 0.001)
-        XCTAssertEqual(posterBox.height, 120, accuracy: 0.001)
+        XCTAssertEqual(posterBox.height, 80, accuracy: 0.001)
         XCTAssertNotEqual(posterBox, nativeBox,
                           "handing the poster raw native-space boxes is the bug this test exists for")
 
@@ -188,36 +201,59 @@ final class VideoRenderWorkerTests: XCTestCase {
                        "Pass 2 pairs native frames with native boxes — that path must not change")
     }
 
-    // MARK: - Live Photo poster handedness: the front-camera still is straightened before it is sealed
+    // MARK: - Live Photo poster handedness: the photo-output still needs no straightening
 
-    /// THE POSTER MUST BE SEALED IN THE MOVIE'S HANDEDNESS.
+    /// THE POSTER MUST BE SEALED IN THE MOVIE'S HANDEDNESS — and now it is, at source.
     ///
-    /// The Live shutter still is `livePreview.displayImage` — the PREVIEW frame, which the front camera
-    /// deliberately mirrors (selfie feel) while the paired movie is written un-mirrored. Sealed verbatim, poster
-    /// and playback are horizontal flips of each other, and the poster's blur — computed from the movie's
-    /// timeline — lands on the WRONG HALF OF THE FACE while still looking plausible. `ViewfinderModel`
-    /// straightens the still at the seal; this pins that, then pins that the straightened still blurs where the
-    /// box says.
+    /// The Live key still is the `AVCapturePhotoOutput` frame. `CameraSession.photoOutput(_:didFinish…)` stamps
+    /// it with `captureUprightOrientation()`, and `CapturedFrame.decode()` applies that stamp — the same
+    /// un-mirrored function the paired movie's `recordingTransform` consumes. So `ViewfinderModel` seals it with
+    /// NO flip, and the poster's blur — mapped from the movie's timeline with no mirror term — lands where the
+    /// box says. (Until this changed the still was the front camera's MIRRORED preview frame and had to be
+    /// un-mirrored at the seal; sealed verbatim, poster and playback were flips of each other and correctly
+    /// computed blur landed on the WRONG HALF of every face while still looking plausible.)
+    ///
+    /// This pins the decode half of the chain FROM BOTH DIRECTIONS: an un-mirrored stamp — which is what capture
+    /// always produces, pinned purely in
+    /// `CameraOrientationTests.test_captureOrientation_isNeverMirrored_eitherLens_everyOrientation` — yields the
+    /// truth, and a mirrored stamp yields its flip. The second assertion is not decoration: it is what makes the
+    /// first a GUARANTEE rather than a coincidence. A `decode()` that ignored the mirror entirely would satisfy
+    /// the first assertion while proving nothing.
     ///
     /// THE FIXTURE IS ASYMMETRIC IN BOTH AXES ON PURPOSE — a tall 100x200 frame with its marker patch near the
     /// TOP-LEFT. A fixture symmetric in either axis round-trips through a mirror error unchanged and would pass
     /// while the bug shipped. The patch is striped, not flat: a block-sampling fill (the factory mosaic) over a
     /// FLAT patch can return byte-identical pixels and look like "no blur applied" — the same trap
     /// `EllipseObscurerTests` documents.
-    func test_livePhotoShutterStill_frontCamera_isStraightenedBeforeItsBoxesAreApplied() throws {
-        let truth = markedFixture()                                  // un-mirrored ground truth
-        let asPreviewed = try XCTUnwrap(truth.horizontallyFlipped()) // what the FRONT preview hands the shutter
+    ///
+    /// TOLERANCE: the still now travels as JPEG (the compressed-hold `CapturedFrame`), so the round trip is
+    /// lossy. `changedFraction` counts pixels differing by more than its own small threshold, and the accuracy
+    /// here absorbs codec ringing at the patch edges. It is nowhere near the ~50% a genuine mirror error moves.
+    func test_livePhotoShutterStill_fromPhotoOutput_decodesUnMirrored_andWouldMirrorIfTheStampDid() throws {
+        let truth = markedFixture()
+        let jpeg = try ImageCodec.encodeJPEG(truth)
+        let whole = CGRect(x: 0, y: 0, width: 100, height: 200)
+
+        // `.up` stands in for the whole un-mirrored capture family: it isolates the MIRROR term from the
+        // rotation term, so a pixel comparison against the fixture is meaningful. WHICH values capture actually
+        // produces is pinned separately, and purely, in `CameraOrientationTests`.
         let sealed = try XCTUnwrap(
-            ViewfinderModel.straightenedLivePhotoShutterStill(asPreviewed, wasFrontCamera: true),
-            "a front-camera still must be straightened, not dropped")
+            CapturedFrame.compressed(data: jpeg, orientation: .up, depthPayload: nil).decode(),
+            "a photo-output frame must decode, not drop")
+        XCTAssertEqual(changedFraction(sealed, truth, in: whole), 0, accuracy: 0.05,
+                       "an un-mirrored stamp must seal the truth — the movie it pairs with is un-mirrored too")
 
-        // 1. The sealed still is the truth again, pixel for pixel. This is the assertion that fails loudly and
-        //    unambiguously if the un-mirror is ever removed.
-        XCTAssertEqual(changedFraction(sealed, truth, in: CGRect(x: 0, y: 0, width: 100, height: 200)), 0,
-                       accuracy: 0.0001,
-                       "the sealed still must be un-mirrored — the movie it pairs with is")
+        // The counterfactual: a mirrored stamp WOULD flip the pixels. This is why the capture lane's
+        // never-mirrored property is load-bearing rather than incidental.
+        let mirrored = try XCTUnwrap(
+            CapturedFrame.compressed(data: jpeg, orientation: .upMirrored, depthPayload: nil).decode())
+        let flippedTruth = try XCTUnwrap(truth.horizontallyFlipped())
+        XCTAssertEqual(changedFraction(mirrored, flippedTruth, in: whole), 0, accuracy: 0.05,
+                       "decode() must honour the stamp's mirror — otherwise the un-mirrored guarantee proves nothing")
+        XCTAssertGreaterThan(changedFraction(mirrored, sealed, in: whole), 0.05,
+                             "the two stamps must produce visibly different images, or neither assertion above means anything")
 
-        // 2. The blur lands on the patch...
+        // And the consequence the whole chain exists for: blur lands on the patch...
         let patch = CGRect(x: 10, y: 10, width: 20, height: 20)
         let box = CGRect(x: 5, y: 5, width: 30, height: 30)   // the inscribed ellipse covers the patch
         // Style pinned explicitly (the factory default) rather than read from `AppSettings` — this test is about
@@ -226,20 +262,44 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertGreaterThan(changedFraction(out, sealed, in: patch), 0.3,
                              "the patch the box covers must be visibly rewritten")
 
-        // 3. ...and NOT on its mirror image. x in [10,30] mirrors about the 100-wide centreline to x in [70,90];
-        //    the same y band, so only the handedness differs between this region and the one above.
+        // ...and NOT on its mirror image. x in [10,30] mirrors about the 100-wide centreline to x in [70,90];
+        // the same y band, so only the handedness differs between this region and the one above.
         XCTAssertEqual(changedFraction(out, sealed, in: CGRect(x: 70, y: 10, width: 20, height: 20)), 0,
                        accuracy: 0.0001,
                        "the mirrored quadrant is outside the box and must be untouched")
     }
 
-    /// A rear-camera still was never mirrored, so it is passed through byte-identical (no needless redraw).
-    func test_livePhotoShutterStill_rearCamera_isPassedThroughUnchanged() throws {
-        let truth = markedFixture()
-        let out = try XCTUnwrap(ViewfinderModel.straightenedLivePhotoShutterStill(truth, wasFrontCamera: false))
-        XCTAssertEqual(changedFraction(out, truth, in: CGRect(x: 0, y: 0, width: 100, height: 200)), 0,
-                       accuracy: 0.0001,
-                       "the rear preview is not mirrored — straightening must be a no-op")
+    // MARK: - Poster framing guard: a still that does not share the movie's shape is not scaled into place
+
+    /// THE PER-AXIS SCALE IS SOUND ONLY WHILE THE TWO EXTENTS SHOW THE SAME FRAMING.
+    ///
+    /// The poster path carries movie-space blur boxes onto the full-res still with a plain scale. That assumes
+    /// the two images are the same field of view at different resolutions — true while both lanes run off the
+    /// `.photo` session preset at 4:3. If they ever disagreed in SHAPE, one would be cropped or padded relative
+    /// to the other and no scale could place the boxes: the blur would sit plausibly but wrongly, which is the
+    /// exact failure this whole path guards against. So the worker MEASURES and falls back to the
+    /// movie-derived poster.
+    ///
+    /// This became a real risk rather than a theoretical one when the key still stopped being a preview-sized
+    /// copy of the movie's own lane and became the independent photo-output frame.
+    func test_posterFramingMatches_acceptsSameShape_rejectsDifferentShape() {
+        // 4:3 still against a 4:3 movie extent, wildly different resolutions — the ordinary Live Photo case.
+        XCTAssertTrue(VideoRenderWorker.posterFramingMatches(
+            stillWidth: 4032, stillHeight: 3024, movieExtent: CGSize(width: 1440, height: 1080)))
+        // The portrait orientation of the same pair (a portrait clip's display extent is the rotated one).
+        XCTAssertTrue(VideoRenderWorker.posterFramingMatches(
+            stillWidth: 3024, stillHeight: 4032, movieExtent: CGSize(width: 1080, height: 1440)))
+        // Rounding of integer pixel dimensions must not trip it (~3e-4 out).
+        XCTAssertTrue(VideoRenderWorker.posterFramingMatches(
+            stillWidth: 4032, stillHeight: 3023, movieExtent: CGSize(width: 1440, height: 1080)))
+        // 4:3 still against a 16:9 movie — 33% out. THE case this guard exists for.
+        XCTAssertFalse(VideoRenderWorker.posterFramingMatches(
+            stillWidth: 4032, stillHeight: 3024, movieExtent: CGSize(width: 1920, height: 1080)))
+        // Degenerate geometry is never "matching".
+        XCTAssertFalse(VideoRenderWorker.posterFramingMatches(
+            stillWidth: 4032, stillHeight: 3024, movieExtent: CGSize(width: 0, height: 1080)))
+        XCTAssertFalse(VideoRenderWorker.posterFramingMatches(
+            stillWidth: 0, stillHeight: 3024, movieExtent: CGSize(width: 1440, height: 1080)))
     }
 
     // MARK: - Pixel fixtures + comparison (EllipseObscurerTests / ImageCodecTests idiom)
