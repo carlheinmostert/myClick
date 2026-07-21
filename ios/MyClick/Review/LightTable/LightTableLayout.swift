@@ -792,6 +792,114 @@ enum TrackMarkerTapRouter {
     }
 }
 
+// MARK: - the FILM STRIP's playing-frame face markers
+
+/// THE FACES THE FILM STRIP PLATE DRAWS — per-frame track boxes while a render movie drives the plate picture,
+/// the static poster set at every other moment. The strip's counterpart to the loupe's `displayFaces`, and the
+/// fix for the device report "they don't track on the filmstrip level, but if I zoom in to the loupe level,
+/// they do track": the loupe was wired to the playing clock and the strip never was, so a strip marker sat
+/// frozen at its poster position while the baked-in blur moved underneath it.
+///
+/// WHY THIS IS A NAMESPACE AND NOT A VIEW METHOD. It is the same reason `TrackMarkerTapRouter` exists: the
+/// surface this governs is a REAL Live Photo / render movie playing on a plate, which a simulator cannot
+/// produce. Lifting the decision out of the SwiftUI body is what makes it provable at all off-device — the
+/// residual view wiring is two call sites that pass the driving surface in.
+///
+/// TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL. This is the whole subtlety, and getting it wrong LOOKS
+/// fixed on a plain video. `timeline.faces(onFrame:)` returns boxes in the MOVIE's upright extent
+/// (`VideoTrackTimeline.displaySize`), while `StripMarkerLayer` projects against the POSTER's pixels — the
+/// `displayRender` the plate actually draws. For a plain video the two coincide, because the poster is
+/// generated from the render movie with `appliesPreferredTrackTransform`. For a LIVE PHOTO they genuinely do
+/// not: `VideoRenderWorker.renderMovie` seals the full-res obscured shutter still as the poster while the
+/// timeline it seals alongside stays in movie space. Treating them as one space shrinks every Live Photo's
+/// markers by the still/movie ratio and piles them into the top-left corner. So both extents are read from
+/// their own authority and the boxes are scaled between them.
+///
+/// WE SCALE INTO POSTER SPACE rather than re-pointing the marker layer at movie space (the alternative shape
+/// this could take). `StripPicture` derives ONE `imageSize` from the image it draws and shares it between the
+/// fit-or-fill choice, the marker projection, and the lens sheen — its own comment calls that out as "ONE
+/// decision, shared with the marker projection". Handing the marker layer a different extent would split that
+/// decision in two and let the projection disagree with the drawn picture. Scaling into poster space also
+/// leaves the whole result in a SINGLE space, which is what makes the `extras` below safe to concatenate.
+///
+/// VANISH, NOT FREEZE. `faces(onFrame:)` is empty for a frame no track was observed on, so a marker disappears
+/// when its subject is occluded and returns when the tracker re-acquires it — no freeze, no interpolation (a
+/// marker that lags its own blur defeats the purpose).
+///
+/// DISPLAY ONLY. A track face is a per-frame PROJECTION of the sealed Pass-1 timeline, recomputed every tick;
+/// the strip markers are `.allowsHitTesting(false)` and nothing here is ever written back to the persisted
+/// face set. Mutating the working copy with a rect that was only true for one frame would corrupt it.
+enum StripTrackMarkers {
+
+    /// The movie-clock + geometry state the resolver reads, lifted off `EmbeddedRenderMovieController` so the
+    /// decision is provable without an AVPlayer. The controller assigns duration, native size and transform in
+    /// ONE main-actor hop, which is why the zero-extent guard below also covers the clock: a valid
+    /// `nativeVideoSize` proves `durationSeconds` is the movie's real duration and not the 1-second placeholder
+    /// the time -> frame mapping would otherwise divide by.
+    struct Surface: Equatable {
+        var nativeVideoSize: CGSize
+        var preferredTransform: CGAffineTransform
+        var currentSeconds: Double
+        var durationSeconds: Double
+
+        init(nativeVideoSize: CGSize, preferredTransform: CGAffineTransform,
+             currentSeconds: Double, durationSeconds: Double) {
+            self.nativeVideoSize = nativeVideoSize
+            self.preferredTransform = preferredTransform
+            self.currentSeconds = currentSeconds
+            self.durationSeconds = durationSeconds
+        }
+    }
+
+    /// - Parameters:
+    ///   - posterFaces: the frame's persisted face set (`frame.faces`) — poster pixel space.
+    ///   - timeline: the sealed Pass-1 track timeline, nil for a still or a legacy clip sealed before it existed.
+    ///   - surface: the render-movie surface DRIVING this plate's picture, or nil when the static poster is what
+    ///     is drawn. The caller mirrors the loupe's `trackingSurface` ladder to pick it.
+    ///   - posterPixelSize: the pixel size of the image the plate draws (`frame.displayRender`) — the space
+    ///     `StripMarkerLayer` projects against.
+    /// - Returns: the faces to draw, ALL in poster pixel space.
+    static func faces(posterFaces: [FaceRecord],
+                      timeline: VideoTrackTimeline?,
+                      surface: Surface?,
+                      posterPixelSize: CGSize) -> [FaceRecord] {
+        // FALLS BACK TO THE POSTER SET, NEVER TO A GUESS, in the honest gaps: a still or a legacy clip sealed
+        // before the timeline existed, the static-poster moments, and the handful of ticks before the
+        // controller's async track load lands (`nativeVideoSize` still zero). All draw today's poster markers
+        // rather than invent geometry, and the last resolves itself within a frame or two of going ready.
+        guard let timeline, let surface else { return posterFaces }
+        let movieExtent = VideoTrackTimeline.displaySize(nativeSize: surface.nativeVideoSize,
+                                                        transform: surface.preferredTransform)
+        guard movieExtent.width > 0, movieExtent.height > 0,
+              posterPixelSize.width > 0, posterPixelSize.height > 0 else { return posterFaces }
+        // Proportional time -> frame mapping (no persisted fps, no migration): the timeline derives its own
+        // frame count from its highest observation index. nil means the timeline holds no observations at all,
+        // in which case `tracked` would be empty and `extras` would be the whole poster set anyway.
+        guard let frameIndex = timeline.nearestFrameIndex(timeSeconds: surface.currentSeconds,
+                                                          durationSeconds: surface.durationSeconds)
+        else { return posterFaces }
+        let sx = posterPixelSize.width / movieExtent.width
+        let sy = posterPixelSize.height / movieExtent.height
+        let tracked = timeline.faces(onFrame: frameIndex,
+                                     nativeSize: surface.nativeVideoSize,
+                                     transform: surface.preferredTransform)
+            .map { record -> FaceRecord in
+                var face = record
+                // `record.rect` is already upright MOVIE space; carry it the rest of the way into POSTER space.
+                face.rect = CGRect(x: record.rect.minX * sx, y: record.rect.minY * sy,
+                                   width: record.rect.width * sx, height: record.rect.height * sy)
+                return face
+            }
+        // KEEP THE NON-TRACK FACES. A manual mask is a static box the user placed, burned into every frame of
+        // the render at a fixed position — dropping it during playback would make a user's own mask blink out
+        // of existence while the movie runs. Poster-space already, so it is concatenated UNSCALED; that is only
+        // sound because `tracked` was scaled into the same space above.
+        let trackIDs = Set(timeline.tracks.map(\.id))
+        let extras = posterFaces.filter { $0.id.map { !trackIDs.contains($0) } ?? true }
+        return tracked + extras
+    }
+}
+
 // MARK: - the face-fix marker drag (item 14 — real move/resize handles under live zoom)
 
 /// The manual-blur marker's MOVE + RESIZE drag math (issue #153 item 14 — Carl: "the resize and drag icons are
