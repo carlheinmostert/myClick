@@ -2331,7 +2331,7 @@
             {
               "id": "AN-T2",
               "text": "Simulator only — CaptureScratchJournalWiringTests (3) pass: register-before-record, fail-closed, destroy-after-seal. [OCD61]",
-              "status": "Pending"
+              "status": "Pass"
             }
           ],
           "stack": {
@@ -2358,7 +2358,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "45537f3f",
+      "tip": "472720d7",
       "deviceBuild": null
     }
   ],
