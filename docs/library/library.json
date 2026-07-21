@@ -567,7 +567,7 @@
         {
           "file": "docs/adr/0038-stream-envelope-preproduction-bridges.md",
           "title": "Stream envelope pre-production bridges",
-          "desc": "Named interim bridges for Stream-epoch bootstrap and transport binding until §6.2.2 recipient wraps and delivery-record-v1; stills+video share envelope plane."
+          "desc": "Three named interim bridges until §6.2.2 recipient wraps and delivery-record-v1: Stream-epoch bootstrap, transport binding, and the membership join window (admitted_at, migration 0086) — a GATE not a LOCK; stills+video share envelope plane."
         },
         {
           "file": "docs/adr/0039-refine-two-way-brush-per-person-face-only-obscure-override.md",
