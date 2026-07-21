@@ -20,7 +20,28 @@ import Foundation
 /// for Stream; receive may still open pre-break BlobCrypto stills until the destructive §11.2.1 wipe.
 enum StreamEnvelopeCrypto {
 
-    /// Deployment world id (public, immutable). Pre-production constant until multi-world exists.
+    /// Deployment world id (public, immutable) — PROTOCOL.md §2 / §2.1.
+    ///
+    /// **This is a third pre-production bridge, and it is a non-conformance.** ADR-0038 names two
+    /// bridges in this file (the epoch bootstrap and the transport binding); this constant is a
+    /// third that it did not name, and ADR-0051 names it now. The previous comment here said
+    /// "pre-production constant until multi-world exists", which deferred to a condition that can
+    /// never be met: the protocol has no multi-world construction and is not getting one. One
+    /// deployment is exactly one world (§2.1).
+    ///
+    /// **What is wrong with it.** Being a compile-time constant, it is identical in every build of
+    /// every deployment — so staging and production are cryptographically one world, and the
+    /// separation that all seven protocol context bindings depend on does not currently exist. It
+    /// is also a hand-typed value carrying essentially none of the 122 CSPRNG bits §11.2.1 requires,
+    /// though that is the smaller problem.
+    ///
+    /// **Why it is still here.** The real value now exists server-side (migration 0090) and is
+    /// resolved and pinned by `WorldResolver`. Repointing this constant at the resolver changes
+    /// `AAD_base` for every publication and therefore makes every publication sealed under the old
+    /// value permanently unopenable — that is exactly the destructive pre-production break §11.2.1
+    /// prescribes, and it belongs in a slice that performs the whole break deliberately (server-side
+    /// wipe, version floor, client migration marker), not as a side effect of adding the resolver.
+    /// See ADR-0051 §6.
     static let worldID = UUID(uuidString: "a1b2c3d4-e5f6-4789-a012-3456789abcde")!
 
     static let wireVersion: UInt32 = 1

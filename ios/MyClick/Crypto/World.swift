@@ -1,0 +1,239 @@
+import Foundation
+import os
+
+/// The deployment's world — the cryptographic security domain this install belongs to.
+///
+/// PROTOCOL.md §2 (canonical model) / §2.1 (the world in practice); ADR-0051.
+///
+/// ## Why this exists
+///
+/// `world_id` is the **outermost** field of every cryptographic context binding the protocol
+/// defines — the device-key proof and sealed ledger envelope (§6.2), the Stream-epoch recipient
+/// wrap (§6.2.2), the biometric group-key recipient wrap (§6.2.3), all three symmetric wrap
+/// records (§6.9), and the Stream envelope salts and `AAD_base` (§11.2 / §11.2.1). Nothing in the
+/// protocol derives a wrapping key without it.
+///
+/// It exists so that a key, row, publication or wrap minted in one deployment cannot authenticate
+/// in another **even when the ids inside it collide** — and that collision case is the point, not
+/// an edge case: restore a production dump into staging and every id collides by construction, so
+/// id equality proves nothing and only the world separates them.
+///
+/// ## The two rules that matter
+///
+/// **Pin once, never re-pin.** The relay serves this value, and the relay is precisely the party
+/// these bindings exist to distrust. The client reads it once at first successful bootstrap and
+/// pins it. From then on a *different* answer is refused, never adopted. That bounds a malicious
+/// or misconfigured relay to denial of service: it can stop this client working, it cannot silently
+/// migrate it into another world. Silently re-pinning would be exactly that migration, which is why
+/// ``resolve()`` throws ``WorldError/changed(pinned:served:)`` instead of overwriting.
+///
+/// **No world, no cryptography.** Because `world_id` is the first field of every context, a client
+/// without one can encode no context and derive no wrapping key — so it can perform *no* protocol
+/// cryptography at all, not a reduced subset. There is deliberately no default, no fallback
+/// constant, no nil UUID and no zero sentinel here: a guessed world produces artifacts that are
+/// individually well-formed and permanently unopenable, which is strictly worse than stopping.
+/// ``requireCurrent()`` throws rather than substituting anything.
+///
+/// ## What this does NOT yet do
+///
+/// This is the foundation slice. It makes the value exist, obtainable and pinned. It does **not**
+/// wire it into the seven bindings (those records are unmerged and unreviewed), and it does **not**
+/// repoint `StreamEnvelopeCrypto.worldID`, which still carries a hardcoded constant. Repointing
+/// that constant changes `AAD_base` for every Stream publication and so makes every publication
+/// sealed under the old value permanently unopenable — that is the destructive pre-production break
+/// §11.2.1 prescribes, and it belongs in a slice that performs the whole break deliberately. See
+/// ADR-0051 §6.
+
+// MARK: - WorldApi seam
+
+/// The narrow read surface the world resolver depends on — exactly the one RPC (`get_world_id`,
+/// migration 0090) — so the resolver is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi` / `KeyDistributionApi`). `ApiClient` already
+/// implements `getWorldID`, so the conformance adds nothing to its behaviour.
+protocol WorldApi: Sendable {
+    func getWorldID() async throws -> UUID
+}
+
+// MARK: - Errors
+
+enum WorldError: Error, Equatable, CustomStringConvertible {
+    /// No world has been pinned yet, so no context can be encoded and no wrapping key derived.
+    /// Every protocol crypto path must refuse to proceed on this rather than substitute a value.
+    case notResolved
+
+    /// The relay served a world that differs from the pinned one. Three causes are possible and
+    /// the client cannot tell them apart — the deployment was destructively rebootstrapped into a
+    /// fresh world, this client is pointed at a different deployment than it bootstrapped against,
+    /// or the relay is lying. They share one response, which is why the ambiguity is tolerable:
+    /// stop, treat all local world-bound material as unreadable, and recover only by an explicit
+    /// destructive reset. Never by re-pinning.
+    case changed(pinned: UUID, served: UUID)
+
+    var description: String {
+        switch self {
+        case .notResolved:
+            return """
+                World not resolved: this client has not pinned a world_id, so it cannot encode any \
+                protocol context or derive any wrapping key. No cryptographic operation may proceed \
+                (PROTOCOL.md §2.1, ADR-0051 §3.3).
+                """
+        case let .changed(pinned, served):
+            return """
+                World changed: pinned \(pinned) but the relay served \(served). Refusing to re-pin. \
+                Every locally held key, wrap and cached publication belongs to the pinned world and \
+                is now unreadable. Recovery is a destructive local reset and fresh bootstrap, never \
+                a silent re-pin (PROTOCOL.md §2.1, ADR-0051 §3.3).
+                """
+        }
+    }
+}
+
+// MARK: - Pin storage
+
+/// Where the pinned world id lives across launches.
+///
+/// The value is **public, not secret** — it is bound into AAD in the clear and appears in the
+/// §11.18 relay-visible metadata inventory — so it belongs in the non-sensitive store per the house
+/// rule recorded in `PendingInviteStore` ("`AppSettings` uses `UserDefaults` for small non-sensitive
+/// preferences; the Keychain is for anything sensitive"). It needs integrity and consistency, never
+/// confidentiality.
+protocol WorldPinStore: AnyObject, Sendable {
+    func loadPin() -> UUID?
+    func savePin(_ worldID: UUID)
+    /// Clears the pin. Deliberately explicit and separately named — see
+    /// ``WorldResolver/resetForDestructiveRebootstrap()``.
+    func clearPin()
+}
+
+/// `UserDefaults`-backed pin, keyed by deployment.
+///
+/// **The key carries the deployment host on purpose.** `SupabaseConfig` selects staging or
+/// production at compile time, so one build points at exactly one deployment and a single key would
+/// work today. Keying by host anyway means that if a build ever *could* point at two deployments,
+/// the two pins cannot share a slot and be mistaken for a world change. This is the cheap version of
+/// a mistake that would otherwise present as ``WorldError/changed(pinned:served:)`` on every flip.
+///
+/// **The pin survives sign-out, deliberately.** It is scoped to the *deployment*, not to the
+/// account: a device that signs into a different account on the same backend is still in the same
+/// world, so clearing on sign-out would force a needless re-resolve and, worse, would make the pin
+/// look account-derived to the next reader. ADR-0051 §7 records this as the explicit answer to the
+/// sign-out question that the `PendingInviteStore` cross-account-leak lesson requires be answered
+/// rather than defaulted.
+final class UserDefaultsWorldPinStore: WorldPinStore, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(defaults: UserDefaults = .standard, deploymentHost: String = SupabaseConfig.url.host ?? "unknown") {
+        self.defaults = defaults
+        self.key = "world.pinnedID.\(deploymentHost)"
+    }
+
+    func loadPin() -> UUID? {
+        guard let raw = defaults.string(forKey: key) else { return nil }
+        // A malformed stored value is treated as absent rather than repaired or defaulted: the
+        // caller then fails closed on `.notResolved` and re-resolves from the relay, which is the
+        // correct outcome. Silently coercing it would be inventing a world.
+        return UUID(uuidString: raw)
+    }
+
+    func savePin(_ worldID: UUID) {
+        defaults.set(worldID.uuidString, forKey: key)
+    }
+
+    func clearPin() {
+        defaults.removeObject(forKey: key)
+    }
+}
+
+// MARK: - Resolver
+
+/// Resolves this deployment's world id once and pins it.
+///
+/// Thread-safe. ``requireCurrent()`` is deliberately **synchronous** so it can be called from the
+/// synchronous context-derivation paths the seven bindings will use; only ``resolve()``, which
+/// touches the network, is async.
+final class WorldResolver: @unchecked Sendable {
+
+    private let api: WorldApi
+    private let store: WorldPinStore
+
+    private let lock = NSLock()
+    private var cached: UUID?
+
+    private static let log = Logger(subsystem: "backend.myclick", category: "World")
+
+    init(api: WorldApi, store: WorldPinStore = UserDefaultsWorldPinStore()) {
+        self.api = api
+        self.store = store
+        self.cached = store.loadPin()
+    }
+
+    /// The pinned world, or `nil` if this client has not resolved one yet.
+    ///
+    /// Prefer ``requireCurrent()`` at crypto call sites — an optional invites a `?? someDefault`,
+    /// and there is no correct default for this value.
+    var current: UUID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cached
+    }
+
+    /// The pinned world, or throws.
+    ///
+    /// This is what every protocol crypto path calls. It fails loud by design: a client that cannot
+    /// determine its world must perform no cryptography at all rather than guess one
+    /// (PROTOCOL.md §2.1, ADR-0051 §3.3).
+    func requireCurrent() throws -> UUID {
+        guard let id = current else { throw WorldError.notResolved }
+        return id
+    }
+
+    /// Fetches the deployment's world from the relay and reconciles it with the pin.
+    ///
+    /// - First resolve: pins the served value and returns it.
+    /// - Subsequent resolves: returns the pinned value when the relay agrees.
+    /// - Disagreement: throws ``WorldError/changed(pinned:served:)`` and **leaves the pin intact**.
+    ///
+    /// Safe to call on every launch; it is idempotent when the relay is consistent.
+    @discardableResult
+    func resolve() async throws -> UUID {
+        let served = try await api.getWorldID()
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard let pinned = cached else {
+            store.savePin(served)
+            cached = served
+            Self.log.info("World pinned on first bootstrap: \(served.uuidString, privacy: .public)")
+            return served
+        }
+
+        guard pinned == served else {
+            // Deliberately not re-pinned. Adopting the new value here would be the silent
+            // relay-driven world migration the pin exists to prevent (ADR-0051 §5).
+            Self.log.error(
+                "World mismatch: pinned \(pinned.uuidString, privacy: .public), relay served \(served.uuidString, privacy: .public). Refusing to re-pin."
+            )
+            throw WorldError.changed(pinned: pinned, served: served)
+        }
+
+        return pinned
+    }
+
+    /// Drops the pin so the next ``resolve()`` adopts whatever the relay serves.
+    ///
+    /// **This is the destructive path and it is named to be hard to reach by accident.** It is
+    /// correct only as one step of the §11.2.1 rebootstrap, which first erases every world-bound
+    /// artifact this client holds — cached keys, wraps, roster material, display caches, outbound
+    /// records. Calling it without that erasure leaves material from the old world in place while
+    /// the client adopts a new one, which is the corruption the pin exists to prevent, merely
+    /// self-inflicted.
+    func resetForDestructiveRebootstrap() {
+        lock.lock()
+        defer { lock.unlock() }
+        store.clearPin()
+        cached = nil
+        Self.log.error("World pin cleared for destructive rebootstrap (PROTOCOL.md §11.2.1).")
+    }
+}
