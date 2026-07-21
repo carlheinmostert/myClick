@@ -2347,6 +2347,11 @@
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
               "status": "Pending"
+            },
+            {
+              "id": "AN-T6",
+              "text": "In the Light Table film strip (not the loupe), scrub along a Live Photo row and lift your finger, then develop the photo. The key photo did NOT silently change — develop uses the shutter still unless you explicitly chose a frame via the loupe's Make Key Photo. [AN12]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2373,7 +2378,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8de512e1",
+      "tip": "2d110062",
       "deviceBuild": null
     }
   ],
