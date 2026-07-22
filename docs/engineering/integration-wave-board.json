@@ -2481,6 +2481,13 @@
               "mergeTarget": "integ/light-table-wave-july",
               "status": "open",
               "stackId": "AN-T5"
+            },
+            {
+              "branch": "fix/filmstrip-live-longpress-only",
+              "role": "spawn",
+              "mergeTarget": "integ/light-table-wave-july",
+              "status": "open",
+              "stackId": "AN12"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
@@ -2538,7 +2545,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8c119979",
+      "tip": "4fa2d1f8",
       "deviceBuild": null
     }
   ],
