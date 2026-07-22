@@ -2344,7 +2344,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "build 2060 @7ad9af1c — Step2 FAIL: play/scrub containing box spills into Live Photo frame (not snug above Lens/Provenance; top edge cuts hoodie). Steps 3–4 PASS: scrub parks + Make Key Photo/Reset prompt; tap elsewhere dismisses, stays parked, key unchanged. Step5 FAIL: Reset (or key-photo flow) parks at end (1.6s/1.6s) but green face marker way off top-left (window), name pill clipped (“· very strong”); subject face center has no box."
+              "notes": "build 2060 @7ad9af1c — Step2 FAIL: play/scrub containing box spills into Live Photo frame (not snug above Lens/Provenance; top edge cuts hoodie). Steps 3–4 PASS: scrub parks + Make Key Photo/Reset prompt; tap elsewhere dismisses, stays parked, key unchanged. Step5 FAIL: Reset (or key-photo flow) parks at end (1.6s/1.6s) but green face marker way off top-left (window), name pill clipped (“· very strong”); subject face center has no box. Fixes in flight: #905 chrome reserve, #906 poster-space faces + key-photo sync — need merge + rebuild."
             },
             {
               "id": "AN-T5",
@@ -2460,7 +2460,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "82767bcd",
+      "tip": "6f944919",
       "deviceBuild": null
     }
   ],
