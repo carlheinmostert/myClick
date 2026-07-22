@@ -197,6 +197,50 @@ enum LaserFeed {
     }
 }
 
+// MARK: - laser curtain placement (DI-anchored beam in the strip's centred frame)
+
+/// Pure placement for the shred-laser row. The curtain view is framed to the FULL glass and then offset by the
+/// same `centreOffset` as the filmstrip; `beamYLocal` therefore subtracts that offset so the dots sit at a fixed
+/// screen-y just below the Dynamic Island. Render and gesture paths must feed the SAME live `(glassHeight,
+/// centreOffset)` pair — a deferred snapshot of `geo.size` paired with a newer strip lift is what parked the
+/// idle lasers on the sprocket row (build 2070 filmstrip regression).
+enum LaserCurtainGeometry {
+    /// Pre-measure fallback: a fixed gap above the resting plate top, so a cut that fires before first layout
+    /// still has a real beam.
+    static func fallbackBeamYLocal(plateHeight: CGFloat) -> CGFloat {
+        -plateHeight / 2 - 90
+    }
+
+    /// Dynamic Island bottom in full-glass screen-y, floored at 5.5% of the glass when the top inset is missing.
+    static func dynamicIslandBottomY(glassHeight: CGFloat, safeTop: CGFloat, beamBelow: CGFloat) -> CGFloat {
+        max(safeTop, glassHeight * 0.055) + beamBelow
+    }
+
+    /// Beam y in the strip's LOCAL (centred) frame. `glassHeight` and `centreOffset` must be the same values the
+    /// `LaserCurtain` frame / `.offset(y:)` use on that body pass.
+    static func beamYLocal(glassHeight: CGFloat,
+                           centreOffset: CGFloat,
+                           safeTop: CGFloat,
+                           beamBelow: CGFloat,
+                           plateHeight: CGFloat) -> CGFloat {
+        guard glassHeight > 0 else { return fallbackBeamYLocal(plateHeight: plateHeight) }
+        let diBottom = dynamicIslandBottomY(glassHeight: glassHeight, safeTop: safeTop, beamBelow: beamBelow)
+        return diBottom - glassHeight / 2 - centreOffset
+    }
+
+    /// Where the beam lands on the glass after the curtain's centreOffset is applied. When `glassHeight` /
+    /// `centreOffset` match the curtain's frame + offset, this equals the DI bottom (the idle laser table).
+    static func beamScreenY(glassHeight: CGFloat,
+                            centreOffset: CGFloat,
+                            safeTop: CGFloat,
+                            beamBelow: CGFloat,
+                            plateHeight: CGFloat) -> CGFloat {
+        let local = beamYLocal(glassHeight: glassHeight, centreOffset: centreOffset, safeTop: safeTop,
+                               beamBelow: beamBelow, plateHeight: plateHeight)
+        return glassHeight / 2 + centreOffset + local
+    }
+}
+
 // MARK: - the laser kerf (12 edge-inset beams cut 13 narrower shreds; issue #153 item 24)
 
 /// THE LASER KERF GEOMETRY (issue #153 item 24, Carl 2026-06-11 — supersedes the old fixed 16-column split).

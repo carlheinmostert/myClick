@@ -257,6 +257,11 @@ struct RingNavShell: View {
     /// Freeze the overlay frame to the last GOOD glass size on LT open so a collapsing
     /// Viewfinder cannot rewrite `model.deviceScreenSize` into a feedback loop with `.frame(width:)`.
     @State private var frozenRingScreenSize: CGSize = .zero
+    /// Matching safe-area freeze for LT open. After the deferred camera `stop()`, the viewfinder root can
+    /// briefly report zero insets; lasers + LT→camera bean clamp both need the glass-true top/bottom captured
+    /// at bean tap, not a post-stop zero.
+    @State private var frozenRingSafeArea: EdgeInsets = EdgeInsets()
+    @State private var hasFrozenRingSafeArea = false
 
     /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
     /// measures the device-true glass at its own full-bleed root and mirrors it to `model.deviceScreenSize`;
@@ -270,6 +275,11 @@ struct RingNavShell: View {
         }
         let s = model.deviceScreenSize
         return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
+    }
+
+    /// Safe-area insets for LT layout + bean clamp while the Light Table owns the glass.
+    private var ringSafeArea: EdgeInsets {
+        hasFrozenRingSafeArea ? frozenRingSafeArea : model.deviceSafeArea
     }
 
     /// PERMANENTLY 0 SINCE D4 — the cross-drag it tracked no longer exists. Its only writer was
@@ -435,6 +445,8 @@ struct RingNavShell: View {
                     lightTableStopTask?.cancel()
                     lightTableStopTask = nil
                     frozenRingScreenSize = .zero
+                    hasFrozenRingSafeArea = false
+                    frozenRingSafeArea = EdgeInsets()
                     applyOrientationGate(for: newSurface)
                     // Restart the camera when leaving LT (stopped on open so AVFoundation
                     // cannot contend with LT first paint / preference loops).
@@ -726,7 +738,7 @@ struct RingNavShell: View {
                                    liveFamilyClick: { id in model.familyClickIDs.contains(id) },
                                    pocket: model.pocketStore),
                                streamingClickIDs: model.streamingClickIDs,
-                               deviceSafeArea: model.deviceSafeArea,
+                               deviceSafeArea: ringSafeArea,
                                deviceScreenSize: ringScreenSize.width > 1 ? ringScreenSize : model.deviceScreenSize,
                                processingCount: model.processingCount,
                                micEnabled: settings.micEnabled,
@@ -934,8 +946,10 @@ struct RingNavShell: View {
     private func beanClampCenterY(_ centreFromTop: CGFloat, height: CGFloat) -> CGFloat {
         let halfHandle = PeanutHandle.R * PeanutHandle.heightFactor / 2
         let margin: CGFloat = 8
-        let lo = model.deviceSafeArea.top + halfHandle + margin
-        let hi = height - model.deviceSafeArea.bottom - halfHandle - margin
+        // Prefer the LT-open freeze so a post-stop zero inset cannot shove the camera bean off-glass.
+        let safe = ringSafeArea
+        let lo = safe.top + halfHandle + margin
+        let hi = height - safe.bottom - halfHandle - margin
         guard lo < hi else { return height / 2 }
         return min(max(centreFromTop, lo), hi)
     }
@@ -1036,9 +1050,11 @@ struct RingNavShell: View {
     /// that is needed for a prompt, freeze-free open.
     private func openLightTable(reason: String) {
         LightTableOpenTrace.begin(reason)
-        // Freeze BEFORE remount so a collapsing Viewfinder cannot rewrite the overlay frame.
+        // Freeze BEFORE remount so a collapsing Viewfinder cannot rewrite the overlay frame / safe area.
         let glass = ringScreenSize
         frozenRingScreenSize = glass
+        frozenRingSafeArea = model.deviceSafeArea
+        hasFrozenRingSafeArea = true
         LightTableOpenTrace.checkpoint("glass.frozen.\(Int(glass.width))x\(Int(glass.height))")
         // Stop feeding the live-preview store on this turn (no AV teardown yet).
         model.pausePreviewPublishing()
