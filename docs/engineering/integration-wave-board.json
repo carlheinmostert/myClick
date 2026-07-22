@@ -2320,7 +2320,7 @@
           "featureBranch": "fix/photos-permission-string",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm",
           "tests": [
             {
@@ -2529,7 +2529,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "85ad77c2",
+      "tip": "6d06d273",
       "deviceBuild": null
     }
   ],
