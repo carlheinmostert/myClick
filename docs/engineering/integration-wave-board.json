@@ -2368,7 +2368,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "AN-T5 2026-07-22: Fail reframed to skip-over-photos on build 2074 (dim/straddle OK).",
+          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail reframed to skip-over-photos on build 2074 (dim/straddle OK).",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2529,7 +2529,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2f0efca7",
+      "tip": "fabdde51",
       "deviceBuild": null
     }
   ],
