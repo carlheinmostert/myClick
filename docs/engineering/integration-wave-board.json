@@ -2349,7 +2349,8 @@
             {
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "Design approved (build 2060): active bucket = most visible pixel area; hysteresis keep until challenger leads ~10% area or ≥1 row; update while scrolling; caption locked to same key. Fix PR #907 fix/stream-bucket-area-dominance — Pending until device retest after merge."
             },
             {
               "id": "AN-T6",
@@ -2462,7 +2463,11 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
-          "build": "2060"
+          "build": "2060",
+          "pr": 907,
+          "prs": [
+            907
+          ]
         }
       ]
     },
@@ -2481,7 +2486,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "db21a687",
+      "tip": "99b81c52",
       "deviceBuild": null
     }
   ],
