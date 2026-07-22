@@ -501,7 +501,9 @@ final class VideoRenderWorker: @unchecked Sendable {
         // Both lanes run off the `.photo` session preset and so should agree at 4:3, but "should" is not a
         // guarantee across devices and formats, so we MEASURE rather than trust.
         let poster: CGImage
+        let faces: [FaceRecord]
         let movieExtent = VideoTrackTimeline.displaySize(nativeSize: naturalSize, transform: transform)
+        let movieFaces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
         if let shutterStill, movieExtent.width > 0, movieExtent.height > 0,
            Self.posterFramingMatches(stillWidth: shutterStill.width, stillHeight: shutterStill.height,
                                      movieExtent: movieExtent) {
@@ -511,21 +513,33 @@ final class VideoRenderWorker: @unchecked Sendable {
                 .map { $0.applying(toPoster) }
             if let obscured = obscurer.obscure(shutterStill, blurring: blur, style: style, quality: .develop) {
                 poster = obscured
+                // THE FACE SET MUST LIVE IN THE POSTER'S PIXEL SPACE — the same `toPoster` the blur path just
+                // applied. Before this, blur was scaled onto the full-res shutter still but `faces` stayed in
+                // movie extent: loupe markers at rest (and after Reset / Make Key Photo dropped the scrub
+                // surface) projected movie-space boxes through full-res `displayedImageSize` and piled into
+                // the top-left (AN-T4 Step 5 / OCD1 family). Timeline scrubbing masked it by re-scaling each
+                // tick; the still path could not.
+                faces = movieFaces.map { record in
+                    var scaled = record
+                    scaled.rect = record.rect.applying(toPoster)
+                    return scaled
+                }
             } else {
                 poster = try uprightPoster(fromRenderMovieAt: outURL)
+                faces = movieFaces
             }
         } else {
             // No still, degenerate movie geometry, or a still whose framing does not match the movie's. In every
             // case FAIL-CLOSED: take the poster from the already-obscured render movie rather than obscure the
-            // still with boxes we cannot place.
+            // still with boxes we cannot place. Poster and movieFaces then share movie extent — no scale.
             if let shutterStill, movieExtent.width > 0, movieExtent.height > 0 {
                 os_log("live photo: the shutter still (%{public}dx%{public}d) does not share the movie's framing (%{public}.0fx%{public}.0f) — falling back to a movie-derived poster rather than placing blur by an unsound scale",
                        log: .default, type: .error,
                        shutterStill.width, shutterStill.height, movieExtent.width, movieExtent.height)
             }
             poster = try uprightPoster(fromRenderMovieAt: outURL)
+            faces = movieFaces
         }
-        let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
         return (poster, faces, timeline)
     }
 
