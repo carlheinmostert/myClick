@@ -2538,7 +2538,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "build 2068 same as pre-fix — chrome spill + Reset face-marker offset; #905/#906 ineffective"
+              "notes": "build 2068 same as pre-fix — chrome spill + Reset face-marker offset; #905/#906 ineffective; SERIAL: diagnostic dump A on build 2070 @ 5a79fec9 (#908) — chrome+faces JSON via -LoupeDiagnostic → Documents/loupe-device-truth.json"
             },
             {
               "id": "AN-T5",
@@ -2556,7 +2556,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2068 from integ/light-table-wave-july @ 5ac7dfc6 (merges #904/#905/#906/#907) on iPhone CHM Debug .dev — retest AN-T1, AN-T4 (steps 2+5), AN-T5 dominance, AN-T6 first-time",
+          "notes": "DEVICE 2026-07-22: build 2070 from integ/light-table-wave-july @ 5a79fec9 (includes #908 LoupeDiagnostic dump A) on iPhone CHM Debug .dev — AN-T4 dump A ready: enable -LoupeDiagnostic, capture Live loupe scrub + Reset/Make Key Photo",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2695,7 +2695,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "91e3455a",
+      "tip": "7d4dec26",
       "deviceBuild": null
     }
   ],
