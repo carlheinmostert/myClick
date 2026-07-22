@@ -315,11 +315,17 @@ struct ViewfinderView: View {
     //
     // Preference: `settings.showZoomPill` (Settings › Viewfinder › Show zoom pill, default On).
     // Capsule / shutter observe `model.zoom` (owned by ViewfinderModel; shared Photo/Video/Live).
-    // Capsule tap → `showZoomCoach = true` (coach agent owns the overlay).
+    // Zoom-mode capsule tap → optical preset expand (not modal coach).
+    // EV-mode capsule tap → exposure coach.
 
-    /// Zoom coach overlay (tap capsule). Discovery: each capsule tap may present again.
+    /// Exposure coach overlay (EV-mode pull tap). Discovery: each pull tap may present again.
     @State private var showZoomCoach = false
-    /// Capsule frame in `ViewfinderZoomCoordinateSpace` — gesture overlay ignores this rect.
+    /// Optical preset chips expanded from the pull (zoom mode). Stay until chip / outside tap.
+    @State private var pullPresetsExpanded = false
+    /// Pull-expand tip — same EV coach card (icon/title/body), no Got it; ~1s.
+    @State private var showPullDragHint = false
+    @State private var pullDragHintTask: Task<Void, Never>?
+    /// Capsule (+ expanded presets) frame in `ViewfinderZoomCoordinateSpace` — gesture ignore rect.
     @State private var zoomCapsuleFrame: CGRect = .zero
 
     /// The server-blind owed-approval counts (drill-down notifications design §5). Drives the SUMMED badge
@@ -409,10 +415,37 @@ struct ViewfinderView: View {
                                    cameraState: model.cameraState).showsCaptureChrome
     }
 
-    /// Padded capsule hit rect for the zoom gesture ignore list (spec: drag/double-tap skip capsule).
+    /// Padded pull-wrap hit rect for the zoom gesture ignore list (capsule + expanded presets).
     private var zoomCapsuleIgnoredRects: [CGRect] {
         guard zoomCapsuleFrame.width > 1, zoomCapsuleFrame.height > 1 else { return [] }
         return [zoomCapsuleFrame.insetBy(dx: -12, dy: -10)]
+    }
+
+    /// Brief coach-card tip after zoom-mode pull expand (~1s; clears on any touch).
+    private func flashPullDragHint() {
+        pullDragHintTask?.cancel()
+        showPullDragHint = true
+        pullDragHintTask = Task { @MainActor in
+            try? await Task.sleep(
+                nanoseconds: UInt64(PullExpandDragTipTiming.visibleSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            showPullDragHint = false
+        }
+    }
+
+    private func clearPullDragHint() {
+        pullDragHintTask?.cancel()
+        pullDragHintTask = nil
+        if showPullDragHint { showPullDragHint = false }
+    }
+
+    private func collapsePullPresets(clearHint: Bool) {
+        if pullPresetsExpanded {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                pullPresetsExpanded = false
+            }
+        }
+        if clearHint { clearPullDragHint() }
     }
 
     /// The bottom control CLUSTER — flip, shutter, and a neutral balancer in one line — laid out so the shutter
@@ -486,13 +519,10 @@ struct ViewfinderView: View {
         Button {
             model.shutterPressed()
         } label: {
-            // Zoom factor lives only on the viewfinder shutter (pill miniatures stay factor-free).
-            ZStack {
-                ShutterModeIcon(mode: model.captureMode,
-                                size: 72,
-                                isRecording: showStopChrome)
-                ViewfinderZoomShutterFactorHost(source: model.zoom)
-            }
+            // Mode icon only — zoom readout is pull-capsule (not on shutter).
+            ShutterModeIcon(mode: model.captureMode,
+                            size: 72,
+                            isRecording: showStopChrome)
         }
         .buttonStyle(.plain)
         .contentShape(Circle())
@@ -841,12 +871,13 @@ struct ViewfinderView: View {
             // itself was render-neutral; the no-frame branch changed later, when the camera-state message
             // replaced the unconditional spinner.
             LivePreviewLayer(store: model.livePreview, cameraState: model.cameraState)
-            // Variant G zoom gestures — above the preview, UNDER shutter / capsule / pill so chrome keeps
-            // first hit rights. Peanuts + FloatingToolPill sit in RingNavShell above this view.
-            // Single taps are not consumed (future tap-to-focus). Ignore band follows physical-bottom edge.
+            // Zoom + tap-to-focus / EV gestures — above the preview, UNDER shutter / capsule / pill so
+            // chrome keeps first hit rights. Peanuts + FloatingToolPill sit in RingNavShell above this view.
+            // Ignore band follows physical-bottom edge.
             if captureChromeVisible {
                 ViewfinderZoomGestureLayer(
                     zoom: model.zoom,
+                    focus: model.focus,
                     chromeEdge: {
                         switch physicalBottomEdge {
                         case .bottom: return .bottom
@@ -855,9 +886,39 @@ struct ViewfinderView: View {
                         }
                     }(),
                     extraIgnoredRects: zoomCapsuleIgnoredRects,
-                    onIdleTap: showZoomCoach
-                        ? { showZoomCoach = false }
-                        : nil)
+                    previewImageSize: {
+                        if let img = model.livePreview.displayImage {
+                            return CGSize(width: img.width, height: img.height)
+                        }
+                        return .zero
+                    }(),
+                    isFrontCamera: model.camera.resolvedPosition == .front,
+                    onSingleTap: { point, displaySize in
+                        if showZoomCoach {
+                            showZoomCoach = false
+                            clearPullDragHint()
+                            return
+                        }
+                        // Any focus tap clears a lingering pull-expand tip.
+                        clearPullDragHint()
+                        guard let img = model.livePreview.displayImage else { return }
+                        model.focus.handleTap(
+                            at: point,
+                            imageSize: CGSize(width: img.width, height: img.height),
+                            displaySize: displaySize,
+                            isFrontCamera: model.camera.resolvedPosition == .front)
+                    },
+                    pullPresetsExpanded: pullPresetsExpanded,
+                    onDismissPullExpand: {
+                        collapsePullPresets(clearHint: true)
+                    })
+                // Yellow reticle + AE/AF LOCK chip (overlay only — never in saved media).
+                FocusReticleOverlay(focus: model.focus)
+                // Temporary Zoom / Exposure glass pill (option A) — leaf host (AF99c).
+                // Pull-expand tip uses coach-card chrome in a separate overlay (not this pill).
+                AdjustmentBannerOverlay(
+                    zoom: model.zoom,
+                    focus: model.focus)
             }
             // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
             // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
@@ -1331,31 +1392,50 @@ struct ViewfinderView: View {
         // Shared space so the capsule can publish its frame for the gesture ignore list.
         .coordinateSpace(name: ViewfinderZoomCoordinateSpace.name)
         .onPreferenceChange(ZoomCapsuleFrameKey.self) { zoomCapsuleFrame = $0 }
-        // Zoom capsule (variant G) — top-leading, above the mode row / below the island.
-        // Visibility: Settings › Show zoom pill, or while a zoom gesture is active.
-        // Mounted ABOVE the gesture layer (overlay vs ZStack sibling) so taps open the coach;
-        // the published frame is also ignored by drag/double-tap as belt-and-braces.
-        .overlay(alignment: .topLeading) {
+        // Zoom/EV pull — ONE shared control (content swaps zoom ↔ EV in place).
+        // Pin to the topmost usable region under Apple chrome: ignore the parent's safe-area
+        // inset so we do not double-count `deviceSafeArea.top` (that dropped the pull to the
+        // letterbox / image-top band). Leading + small gutter only.
+        // Mounted ABOVE the gesture layer so capsule / preset chips keep first hit rights;
+        // the published wrap frame is ignored by drag/double-tap as belt-and-braces.
+        // Full-glass pin so expand / zoom↔EV size changes cannot shift the top-leading origin.
+        .overlay {
             if !model.showReview, captureChromeVisible {
                 ViewfinderZoomCapsuleHost(
-                    source: model.zoom,
+                    zoom: model.zoom,
+                    focus: model.focus,
                     showZoomPill: settings.showZoomPill,
-                    onCapsuleTap: { showZoomCoach = true })
-                .padding(.leading, 16)
-                .padding(.top, max(deviceSafeArea.top, 12) + 56)
+                    isPullExpanded: $pullPresetsExpanded,
+                    onFlashDragHint: { flashPullDragHint() },
+                    onClearDragHint: { clearPullDragHint() },
+                    onShowExposureCoach: { showZoomCoach = true })
+                .padding(.leading, 14)
+                .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .ignoresSafeArea(edges: .top)
             }
         }
-        // Zoom coach (variant G). Capsule tap flips `showZoomCoach`.
-        // Drag/pinch dismiss: `ZoomCoachGestureDismiss` observes `model.zoom.isGestureActive`
-        // (AF99c leaf — do not read gesture-active in this body). Tap-outside: idle-tap on the
-        // gesture layer while coach is up (scrim is visual-only so drag still zooms).
-        // Preference flows in as `showZoomPill` (from `settings.showZoomPill`).
+        // Pull-expand tip: same EV coach card (no Got it), non-modal — below pull + chips.
+        .overlay {
+            if !model.showReview, captureChromeVisible {
+                PullExpandDragTipOverlay(
+                    isActive: showPullDragHint,
+                    safeTop: deviceSafeArea.top,
+                    pullBottomY: zoomCapsuleFrame.maxY)
+            }
+        }
+        // Exposure coach only (EV-mode pull tap). Non-modal Focus Mode coach card (no scrim).
+        // Drag dismiss: `ZoomCoachGestureDismiss`. Tap-outside: gesture-layer single-tap.
         .modifier(ViewfinderZoomCoachChrome(
             showZoomPill: settings.showZoomPill,
             showCoach: $showZoomCoach,
-            showReview: model.showReview))
+            showReview: model.showReview,
+            isExposureMode: true))
         .background {
-            ZoomCoachGestureDismiss(zoom: model.zoom, showCoach: $showZoomCoach)
+            ZoomCoachGestureDismiss(zoom: model.zoom, focus: model.focus, showCoach: $showZoomCoach)
+        }
+        .onChange(of: model.showReview) { _, reviewing in
+            if reviewing { collapsePullPresets(clearHint: true) }
         }
         // THE FLOATING TOOL PILL on the viewfinder — redesign: L1 Capture mode + Misc (Mic promotes on
         // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.

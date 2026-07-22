@@ -135,6 +135,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// object (AF99c: do not relay factor ticks onto `ViewfinderModel.objectWillChange`). Exposes
     /// `factor`, `isDigital`, `isOnOpticalStop`, `isGestureActive`.
     let zoom = ZoomController()
+    /// Tap-to-focus / EV / AE-AF Lock (#26 / #32). Reticle + pull EV mode observe **this** object
+    /// (AF99c — same rule as zoom). Do not relay onto `ViewfinderModel.objectWillChange` except the
+    /// low-frequency `focusChromeActive` flag RingNavShell needs for bean hide.
+    let focus = FocusController()
+    /// True while focus chrome (unlocked reticle or AE/AF Lock) is up. Ring peanuts hide when true.
+    /// Updated only on mode transitions — not per-frame.
+    @Published private(set) var focusChromeActive: Bool = false
     /// THE single source of the shutter's TACTILE press cue (issue #153 item 55 revert). Fired SYNCHRONOUSLY
     /// from the press path in `shutter()`, exactly once per press, so the cue lands with the finger and never
     /// trails the burst. Production uses `SystemShutterFeedback` (medium impact, HAPTIC-ONLY); tests and the rig
@@ -689,8 +696,33 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self?.camera.setVideoZoomFactor(factor)
             }
         }
-        camera.onZoomHardwareChanged = { [weak self] caps, _ in
-            self?.zoom.adoptCapabilities(caps, deviceFactor: nil)
+        // Light tick when drag/pinch crosses or lands on an optical stop (debounced in ZoomMath).
+        zoom.fireOpticalStopHaptic = {
+            Haptics.tap()
+        }
+        camera.onZoomHardwareChanged = { [weak self] caps, deviceFactor in
+            // `deviceFactor` is raw `videoZoomFactor`; ZoomController converts via display multiplier.
+            self?.zoom.adoptCapabilities(caps, deviceFactor: deviceFactor)
+        }
+        // Tap-to-focus / EV / AE-AF Lock — bind engine ↔ hardware. Flip clears via `flipCamera()`.
+        focus.applyPointOfInterest = { [weak self] point in
+            self?.camera.setFocusAndExposurePointOfInterest(point)
+        }
+        focus.applyExposureBias = { [weak self] bias in
+            self?.camera.setExposureTargetBias(bias)
+        }
+        focus.applyLock = { [weak self] in
+            self?.camera.lockFocusAndExposure()
+        }
+        focus.applyUnlockContinuous = { [weak self] in
+            self?.camera.unlockFocusAndExposureToContinuous()
+        }
+        // Low-frequency bean-hide signal for RingNavShell (not per-frame).
+        focus.onChromeVisibilityChanged = { [weak self] visible in
+            DispatchQueue.main.async {
+                guard let self, self.focusChromeActive != visible else { return }
+                self.focusChromeActive = visible
+            }
         }
         // Seed the recognition roster from the decrypted backend roster (Slice 3) off the init path. On a
         // cold launch the auth session + crypto are bootstrapped asynchronously (MyClickApp's launch task),
@@ -1125,7 +1157,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// Flip between the rear (photograph others) and front (selfie) cameras.
-    func flipCamera() { camera.switchCamera() }
+    /// Clears tap-to-focus chrome, AE/AF Lock, and EV bias (spec: flip resets focus state).
+    func flipCamera() {
+        focus.clearForFlip()
+        camera.switchCamera()
+    }
 
     // MARK: - Video / Live Photo capture (mode-routed via #666 + #669)
     //
@@ -2546,7 +2582,14 @@ extension ViewfinderModel: CameraSessionDelegate {
                                                        dt: dt,
                                                        params: self.stabilizeParams,
                                                        maxMisses: self.stabilizeMaxMisses)
-                self.livePreview.publishRecognisedFaces(self.stabilized.map(\.recognised))
+                let faces = self.stabilized.map(\.recognised)
+                self.livePreview.publishRecognisedFaces(faces)
+                // Silent face-follow AF (no yellow reticle) while idle — recognised faces only.
+                let imgSize = CGSize(width: frame.width, height: frame.height)
+                self.focus.tickFaceFollow(
+                    faces: faces,
+                    imageSize: imgSize,
+                    isFrontCamera: currentPosition == .front)
             }
         } else {
             // PREVIEW-ONLY frame: NO detection. Obscure the new frame with the cached blur boxes (the SAME

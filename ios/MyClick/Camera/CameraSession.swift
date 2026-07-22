@@ -771,6 +771,103 @@ final class CameraSession: NSObject {
         }
     }
 
+    // MARK: - Focus / exposure (tap-to-focus + EV + AE/AF Lock)
+
+    /// Set focus + exposure points of interest together (Apple pairing). Uses `.autoFocus` /
+    /// `.continuousAutoExposure` so a short tap can settle then keep tracking light; lock path
+    /// follows with `lockFocusAndExposure()`. No-op when camera-less / unsupported.
+    func setFocusAndExposurePointOfInterest(_ devicePoint: CGPoint) {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            let nx = min(1, max(0, devicePoint.x))
+            let ny = min(1, max(0, devicePoint.y))
+            let point = CGPoint(x: nx, y: ny)
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = point
+                    if device.isFocusModeSupported(.autoFocus) {
+                        device.focusMode = .autoFocus
+                    } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = point
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    } else if device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    }
+                }
+                device.unlockForConfiguration()
+            } catch {
+                self.log.error("camera: setFocusAndExposurePointOfInterest failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Exposure target bias (EV). Clamped to the device's supported range.
+    func setExposureTargetBias(_ bias: Float) {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            let clamped = max(device.minExposureTargetBias,
+                              min(device.maxExposureTargetBias, bias))
+            do {
+                try device.lockForConfiguration()
+                device.setExposureTargetBias(clamped, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {
+                self.log.error("camera: setExposureTargetBias failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Lock focus + exposure at the current POI / bias (AE/AF Lock).
+    func lockFocusAndExposure() {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusModeSupported(.locked) {
+                    device.focusMode = .locked
+                }
+                if device.isExposureModeSupported(.locked) {
+                    device.exposureMode = .locked
+                }
+                device.unlockForConfiguration()
+            } catch {
+                self.log.error("camera: lockFocusAndExposure failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Unlock AE/AF Lock — continuous AF/AE + neutral bias. Used on flip / unlocked reticle fade.
+    func unlockFocusAndExposureToContinuous() {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                let zero = max(device.minExposureTargetBias,
+                               min(device.maxExposureTargetBias, 0))
+                device.setExposureTargetBias(zero, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {
+                self.log.error("camera: unlockFocusAndExposureToContinuous failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     /// Read current zoom capabilities from the attached device (or single-lens fallback).
     /// Call from the session queue, or accept a brief race on flip (owner re-queries via callback).
     func currentZoomCapabilities() -> ZoomCapabilities {
@@ -784,10 +881,27 @@ final class CameraSession: NSObject {
         let switchOvers = device.virtualDeviceSwitchOverVideoZoomFactors.map {
             CGFloat(truncating: $0)
         }
+        // On `AVCaptureDevice.Format` (iOS 16+), not the device — e.g. 2× / 8× display stops on 17 Pro.
+        let secondaryNative: [CGFloat]
+        if #available(iOS 16.0, *) {
+            secondaryNative = device.activeFormat.secondaryNativeResolutionZoomFactors
+        } else {
+            secondaryNative = []
+        }
+        // iPhone 17 Pro triple-cam: hardware min is 1.0 (ultra-wide) while
+        // `displayVideoZoomFactorMultiplier` is 0.5 — UI must show 0.5× / 1× / 2× / 4×…
+        let displayMultiplier: CGFloat
+        if #available(iOS 18.0, *) {
+            displayMultiplier = device.displayVideoZoomFactorMultiplier
+        } else {
+            displayMultiplier = 1
+        }
         return ZoomCapabilities.from(
             deviceMin: device.minAvailableVideoZoomFactor,
             deviceMax: device.maxAvailableVideoZoomFactor,
-            switchOverFactors: switchOvers)
+            switchOverFactors: switchOvers,
+            secondaryNativeFactors: secondaryNative,
+            displayMultiplier: displayMultiplier)
     }
 
     /// Publish zoom hardware to the owner on the main thread. Call after attach / flip / recovery,

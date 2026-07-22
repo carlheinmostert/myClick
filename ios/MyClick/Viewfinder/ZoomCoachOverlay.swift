@@ -1,61 +1,42 @@
 import SwiftUI
 
-/// Viewfinder zoom coach (variant G) — shown when the user taps the zoom capsule.
+/// Viewfinder exposure coach (EV-mode pull tap).
 ///
-/// Discovery, not a one-time tip: each capsule tap can present it again. Dismiss with Got it,
-/// tap outside the card, or when a real zoom drag/pinch starts (host clears `isPresented`).
+/// Zoom-mode pull expands optical presets instead (see `ViewfinderZoomCapsuleHost`). Discovery,
+/// not a one-time tip: each EV-mode pull tap can present this again.
 ///
-/// The dimming scrim is **visual only** (`allowsHitTesting(false)`) so vertical drag / pinch on
-/// the viewfinder still reach `ZoomGestureOverlay` under the coach. Tap-outside dismiss is owned
-/// by that gesture layer’s idle-tap callback; only the card (Got it) claims hits here.
+/// **Non-modal** Focus Mode coach **card** chrome — same material / radius / type / icon as
+/// `PullExpandDragTipOverlay`. No dimming scrim, not accessibility-modal, does not block
+/// the viewfinder. Dismiss with Got it, tap outside the card (gesture layer), or when a
+/// real EV / zoom drag starts (host clears `isPresented`). Only the card (Got it) claims hits.
 struct ZoomCoachOverlay: View {
     @Binding var isPresented: Bool
+    /// When true, show exposure coach copy; otherwise legacy zoom copy (unused by pull tap now).
+    var isExposureMode: Bool = false
+    /// EV coach keeps Got it; tip variant uses `FocusModeCoachCardContent(showsDismissButton: false)`.
+    var showsDismissButton: Bool = true
 
     var body: some View {
         if isPresented {
             ZStack {
-                Color.black.opacity(0.45)
+                // Pass-through — no scrim; taps / drags reach the viewfinder underneath.
+                Color.clear
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
 
-                VStack(spacing: 16) {
-                    ZoomSwipeVerticalIcon()
-                        .frame(width: 72, height: 72)
-                        .foregroundStyle(.white)
-                        .accessibilityHidden(true)
-
-                    Text("Drag to zoom")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-
-                    Text("Slide up to zoom in, down to zoom out — anywhere on the viewfinder. Double-tap steps through the lenses.")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.88))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Got it") { dismiss() }
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 10)
-                        .background(Color.accentColor, in: Capsule())
-                        .buttonStyle(.plain)
-                        .padding(.top, 4)
-                        .accessibilityIdentifier("zoom-coach-got-it")
-                }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 24)
-                .frame(maxWidth: 300)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(.white.opacity(0.22), lineWidth: 1))
-                .padding(.horizontal, 28)
+                FocusModeCoachCardContent(
+                    title: isExposureMode ? "Drag to adjust exposure" : "Drag to zoom",
+                    bodyText: isExposureMode
+                        ? "Slide up to brighten, down to darken — anywhere on the viewfinder."
+                        : "Slide up to zoom in, down to zoom out — anywhere on the viewfinder. Double-tap steps through the lenses.",
+                    showsDismissButton: showsDismissButton,
+                    onDismiss: { dismiss() },
+                    dismissAccessibilityIdentifier: "zoom-coach-got-it")
+                .padding(.horizontal, FocusModeCoachCard.outerGutter)
+                // Got it claims hits; tip / no-button variant is pass-through.
+                .allowsHitTesting(showsDismissButton)
             }
             .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(.isModal)
             .accessibilityIdentifier("zoom-coach-overlay")
             .transition(.opacity)
         }
@@ -68,26 +49,26 @@ struct ZoomCoachOverlay: View {
     }
 }
 
-/// Soft host for the zoom coach on the viewfinder. Capsule chrome flips `showCoach` on
-/// tap. Real drag/pinch dismiss is owned by `ZoomCoachGestureDismiss` (observes
-/// `ZoomController.isGestureActive` in a zero-size leaf — AF99c-safe). Tap-outside dismiss
-/// is owned by `ZoomGestureOverlay`’s idle-tap callback while the coach is up.
-///
-/// `showZoomPill` is the Settings preference threaded into camera UI under that name so chrome can
-/// read the same bool the Settings toggle writes (`AppSettings.showZoomPill`). Combine with
-/// gesture-active via `ZoomPillVisibility.isVisible` when drawing the capsule.
+/// Soft host for the exposure coach on the viewfinder. EV-mode pull tap flips `showCoach`.
+/// Real drag dismiss is owned by `ZoomCoachGestureDismiss`. Tap-outside dismiss is owned by
+/// `ZoomGestureOverlay`’s single-tap callback while the coach is up.
 struct ViewfinderZoomCoachChrome: ViewModifier {
     /// Settings › Viewfinder › Show zoom pill — wired through for chrome / visibility helpers.
     let showZoomPill: Bool
     @Binding var showCoach: Bool
     /// True while the Light Table / review covers the camera — coach stays down.
     let showReview: Bool
+    /// Exposure coach copy (zoom-mode pull no longer opens this overlay).
+    var isExposureMode: Bool = true
 
     func body(content: Content) -> some View {
         content
             .overlay {
                 if !showReview {
-                    ZoomCoachOverlay(isPresented: $showCoach)
+                    ZoomCoachOverlay(
+                        isPresented: $showCoach,
+                        isExposureMode: isExposureMode,
+                        showsDismissButton: true)
                 }
             }
             .onChange(of: showReview) { _, reviewing in

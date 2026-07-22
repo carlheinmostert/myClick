@@ -1,6 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
+import UIKit
 
 /// Variant G zoom engine — one continuous factor shared by drag, pinch, and double-tap.
 ///
@@ -24,8 +25,9 @@ final class ZoomController: ObservableObject {
     private(set) var capabilities: ZoomCapabilities = .singleLensFallback
 
     /// Hardware sink — `ViewfinderModel` binds this to `CameraSession.set` / `ramp`.
+    /// Receives a **raw** `videoZoomFactor` (already converted from display space).
     /// `animated == true` is for discrete jumps (double-tap); drag/pinch always pass `false`.
-    var applyToHardware: ((_ factor: CGFloat, _ animated: Bool) -> Void)?
+    var applyToHardware: ((_ hardwareFactor: CGFloat, _ animated: Bool) -> Void)?
 
     // MARK: - Gesture anchors
 
@@ -33,6 +35,10 @@ final class ZoomController: ObservableObject {
     private var dragOriginLog: CGFloat = 0
     private var pinchOriginFactor: CGFloat = 1
     private var gestureSource: GestureSource?
+    /// Debounces optical-stop haptic ticks for the active drag/pinch.
+    private var opticalStopHapticState = ZoomMath.OpticalStopHapticState()
+    /// Optional override for unit tests (defaults to `Haptics.selectionTick`).
+    var fireOpticalStopHaptic: (() -> Void)?
 
     private enum GestureSource {
         case drag
@@ -41,14 +47,15 @@ final class ZoomController: ObservableObject {
 
     // MARK: - Capabilities / hardware
 
-    /// Re-query after cold start or flip. Clamps the live factor into the new range; prefers 1× when
-    /// adopting for the first time from the single-lens fallback at identity.
+    /// Re-query after cold start or flip. Clamps the live factor into the new range; prefers 1×
+    /// display when adopting for the first time from the single-lens fallback at identity.
+    /// - Parameter deviceFactor: raw `videoZoomFactor` from the device (converted via the caps multiplier).
     func adoptCapabilities(_ caps: ZoomCapabilities, deviceFactor: CGFloat? = nil) {
         capabilities = caps
         opticalStops = caps.opticalStops
         let preferred: CGFloat
         if let deviceFactor {
-            preferred = caps.clamp(deviceFactor)
+            preferred = caps.clamp(caps.toDisplay(deviceFactor))
         } else if caps.minFactor <= 1 && 1 <= caps.maxFactor {
             preferred = factor == 1 || abs(factor - 1) < ZoomMath.lensEpsilon
                 ? 1
@@ -72,11 +79,14 @@ final class ZoomController: ObservableObject {
         isGestureActive = true
         dragOriginY = y
         dragOriginLog = log(max(factor, capabilities.minFactor))
+        opticalStopHapticState = ZoomMath.initialOpticalStopHapticState(
+            factor: factor, stops: capabilities.opticalStops)
     }
 
     /// Distance-based log zoom. `y` is the current finger Y (up = smaller y = zoom in).
     func updateDrag(atY y: CGFloat) {
         guard gestureSource == .drag else { return }
+        let previous = factor
         let dist = dragOriginY - y
         let raw = ZoomMath.factorFromDrag(
             originLog: dragOriginLog,
@@ -85,6 +95,7 @@ final class ZoomController: ObservableObject {
             max: capabilities.maxFactor)
         let magnetized = ZoomMath.softMagnet(raw, stops: capabilities.opticalStops)
         setFactor(magnetized, magnetize: false, publishHardware: true, animated: false)
+        noteOpticalStopHaptic(from: previous, to: factor)
     }
 
     func endDrag() {
@@ -92,9 +103,7 @@ final class ZoomController: ObservableObject {
             clearGesture()
             return
         }
-        let snapped = ZoomMath.snapOnRelease(factor, stops: capabilities.opticalStops)
-        setFactor(snapped, magnetize: false, publishHardware: true, animated: false)
-        clearGesture()
+        finishGestureWithReleaseSnap()
     }
 
     // MARK: - Pinch
@@ -103,11 +112,14 @@ final class ZoomController: ObservableObject {
         gestureSource = .pinch
         isGestureActive = true
         pinchOriginFactor = factor
+        opticalStopHapticState = ZoomMath.initialOpticalStopHapticState(
+            factor: factor, stops: capabilities.opticalStops)
     }
 
     /// `magnification` is the cumulative pinch scale from gesture begin (1 = unchanged).
     func updatePinch(magnification: CGFloat) {
         guard gestureSource == .pinch else { return }
+        let previous = factor
         let raw = ZoomMath.factorFromPinch(
             originFactor: pinchOriginFactor,
             magnification: magnification,
@@ -115,6 +127,7 @@ final class ZoomController: ObservableObject {
             max: capabilities.maxFactor)
         let magnetized = ZoomMath.softMagnet(raw, stops: capabilities.opticalStops)
         setFactor(magnetized, magnetize: false, publishHardware: true, animated: false)
+        noteOpticalStopHaptic(from: previous, to: factor)
     }
 
     func endPinch() {
@@ -122,9 +135,7 @@ final class ZoomController: ObservableObject {
             clearGesture()
             return
         }
-        let snapped = ZoomMath.snapOnRelease(factor, stops: capabilities.opticalStops)
-        setFactor(snapped, magnetize: false, publishHardware: true, animated: false)
-        clearGesture()
+        finishGestureWithReleaseSnap()
     }
 
     // MARK: - Double-tap
@@ -137,9 +148,36 @@ final class ZoomController: ObservableObject {
 
     // MARK: - Internals
 
+    private func finishGestureWithReleaseSnap() {
+        let previous = factor
+        let snapped = ZoomMath.snapOnRelease(factor, stops: capabilities.opticalStops)
+        setFactor(snapped, magnetize: false, publishHardware: true, animated: false)
+        // Tick when release snap actually moved onto a stop (optional polish).
+        if abs(previous - factor) > 0.000_5 {
+            noteOpticalStopHaptic(from: previous, to: factor)
+        }
+        clearGesture()
+    }
+
     private func clearGesture() {
         gestureSource = nil
+        opticalStopHapticState = ZoomMath.OpticalStopHapticState()
         if isGestureActive { isGestureActive = false }
+    }
+
+    private func noteOpticalStopHaptic(from previous: CGFloat, to next: CGFloat) {
+        let result = ZoomMath.opticalStopHapticTick(
+            from: previous,
+            to: next,
+            stops: capabilities.opticalStops,
+            state: opticalStopHapticState)
+        opticalStopHapticState = result.state
+        guard result.shouldTick else { return }
+        if let fireOpticalStopHaptic {
+            fireOpticalStopHaptic()
+        } else {
+            Haptics.selectionTick()
+        }
     }
 
     private func setFactor(_ z: CGFloat, magnetize: Bool, publishHardware: Bool, animated: Bool) {
@@ -154,7 +192,7 @@ final class ZoomController: ObservableObject {
         if isDigital != digital { isDigital = digital }
         if isOnOpticalStop != onStop { isOnOpticalStop = onStop }
         if publishHardware, factorChanged {
-            applyToHardware?(next, animated)
+            applyToHardware?(capabilities.toHardware(next), animated)
         }
     }
 }

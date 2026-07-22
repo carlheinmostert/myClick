@@ -17,4 +17,9 @@ final class ZoomPillVisibilityTests: XCTestCase {
     func test_visibleWhenPreferenceOnAndGesturing() {
         XCTAssertTrue(ZoomPillVisibility.isVisible(showZoomPill: true, isZoomGesturing: true))
     }
+
+    func test_visibleDuringFocusChromeEvenWhenPreferenceOff() {
+        XCTAssertTrue(ZoomPillVisibility.isVisible(
+            showZoomPill: false, isZoomGesturing: false, focusChromeVisible: true))
+    }
 }

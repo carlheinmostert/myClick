@@ -149,9 +149,9 @@
           "desc": "Companion mock for style-family and variant previews inside the canonical floating-toolbar shell."
         },
         {
-          "file": "docs/engineering/camera-zoom-control-variant-g.md",
-          "title": "Camera zoom control — Variant G (locked)",
-          "desc": "Locked viewfinder zoom: vertical drag anywhere (log-ish, distance-based), pinch, double-tap optical stops, gold/white/red factor colors, zoom capsule (Touch trail icon + factor only), Show zoom pill setting, always-on shutter readout, and coach copy. Implement against this; mockup is the gesture reference.",
+          "file": "docs/engineering/camera-viewfinder-zoom-and-focus.md",
+          "title": "Camera viewfinder — zoom + tap-to-focus (locked)",
+          "desc": "Locked viewfinder zoom (Variant G) and tap-to-focus/EV: shared pull + vertical drag (zoom idle, EV after focus tap), AE/AF lock, silent recognised-face AF, gold/white/red zoom tones, coaches, Show zoom pill, shutter zoom readout. Implement against this; integrated mockup is the gesture reference.",
           "badge": "locked"
         }
       ]

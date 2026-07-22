@@ -48,6 +48,15 @@ enum ZoomFactorChrome {
         return String(format: "%.1f×", rounded)
     }
 
+    /// Pull-expand optical preset chip — compact, no × (mock: `0.5` / `1` / `2`).
+    static func formatPresetChip(_ factor: CGFloat) -> String {
+        let rounded = (factor * 10).rounded() / 10
+        if rounded == floor(rounded) {
+            return String(format: "%.0f", rounded)
+        }
+        return String(format: "%.1f", rounded)
+    }
+
     /// Shutter disc: compact, e.g. `1×`, `2.4×`, `10×`.
     static func formatShutter(_ factor: CGFloat) -> String {
         let rounded = (factor * 10).rounded() / 10

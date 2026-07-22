@@ -1,33 +1,97 @@
 import SwiftUI
 
-/// Viewfinder zoom capsule (variant G) — Touch-trail icon F + factor only.
+/// Viewfinder pull capsule — Touch-trail icon F + zoom factor **or** EV figure.
 ///
-/// Tap → `onCapsuleTap` (host presents the coach). Visibility is owned by the
-/// host via `ZoomPillVisibility` + Settings › Show zoom pill.
+/// Idle / zoom ownership: swipe icon + zoom factor (lens tone colors).
+/// Focus chrome: same icon (stand-in) + `EV ±x.x` in fixed gold.
+///
+/// Zoom-mode tap expands optical presets trailing (not a modal coach). EV-mode tap
+/// still opens the exposure coach via `onCapsuleTap`.
+///
+/// Metrics match mock **Mid** (Carl 2026-07-22): row 33 / type 14 / icon 21
+/// (~halfway Compact→Comfort). Compact (28/12/18) felt too small on device;
+/// rejected ~2× (56/24/36) was too large.
 struct ZoomCapsuleView: View {
-    let factor: CGFloat
-    let tone: ZoomFactorTone
-    /// Slight bloom while a zoom drag/pinch is active (mock “mode-active”).
+    enum Content: Equatable {
+        case zoom(factor: CGFloat, tone: ZoomFactorTone)
+        case exposure(bias: Float)
+    }
+
+    /// Fixed pull-row height so expand / zoom↔EV never change vertical metrics (mock Mid).
+    static let rowHeight: CGFloat = 33
+    /// Fixed figure slot — fits `EV -2.0` and zoom factors without growing the capsule.
+    /// Scaled ~halfway Compact (58) → Comfort (~79) with the Mid row ratio.
+    static let figureWidth: CGFloat = 68
+    static let iconSide: CGFloat = 21
+    static let figureFontSize: CGFloat = 14
+    static let iconFigureSpacing: CGFloat = 6
+    static let capsuleHorizontalPadding: CGFloat = 10
+    static let chipSpacing: CGFloat = 5
+    static let chipHorizontalPadding: CGFloat = 11
+    static let chipVerticalPadding: CGFloat = 6
+    static let presetsExpandedMaxWidth: CGFloat = 560
+    static let presetsLeadingGap: CGFloat = 9
+
+    let content: Content
+    /// Slight bloom while a zoom or EV drag is active (mock “mode-active”).
     var isGestureActive: Bool = false
+    /// Optical preset row expanded (zoom mode only).
+    var isExpanded: Bool = false
+    var opticalStops: [CGFloat] = []
+    var currentZoomFactor: CGFloat = 1
     var onCapsuleTap: () -> Void
+    var onSelectOpticalStop: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        let ink = ZoomFactorChrome.capsuleForeground(tone)
-        Button(action: onCapsuleTap) {
-            HStack(spacing: 5) {
+        HStack(alignment: .center, spacing: 0) {
+            capsuleButton
+
+            // Always keep the trailing slot in the tree (zero width when collapsed / EV)
+            // so content swaps and expand only grow trailing — never reflow the capsule origin.
+            presetRow
+                .frame(maxWidth: presetsVisible ? Self.presetsExpandedMaxWidth : 0, alignment: .leading)
+                .opacity(presetsVisible ? 1 : 0)
+                .padding(.leading, presetsVisible ? Self.presetsLeadingGap : 0)
+                .frame(height: Self.rowHeight)
+                .clipped()
+                .allowsHitTesting(presetsVisible)
+                .accessibilityHidden(!presetsVisible)
+                .animation(.spring(response: 0.28, dampingFraction: 0.86), value: presetsVisible)
+        }
+        .frame(height: Self.rowHeight, alignment: .leading)
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: ZoomCapsuleFrameKey.self,
+                    value: geo.frame(in: .named(ViewfinderZoomCoordinateSpace.name)))
+            }
+        }
+    }
+
+    private var presetsVisible: Bool {
+        if case .zoom = content { return isExpanded }
+        return false
+    }
+
+    private var capsuleButton: some View {
+        let ink = inkColor
+        return Button(action: onCapsuleTap) {
+            HStack(spacing: Self.iconFigureSpacing) {
                 ZoomSwipeVerticalIcon()
-                    .frame(width: 18, height: 18)
+                    .frame(width: Self.iconSide, height: Self.iconSide)
                     .foregroundStyle(ink)
                     .accessibilityHidden(true)
 
-                Text(ZoomFactorChrome.formatCapsule(factor))
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                Text(figureText)
+                    .font(.system(size: Self.figureFontSize, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(ink)
                     .lineLimit(1)
+                    // Fixed width across zoom ↔ EV so the shared pull does not jump in X.
+                    .frame(width: Self.figureWidth, alignment: .leading)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, Self.capsuleHorizontalPadding)
+            .frame(height: Self.rowHeight)
             .background(
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isGestureActive ? 0.62 : 0.45))
@@ -43,16 +107,89 @@ struct ZoomCapsuleView: View {
             )
         }
         .buttonStyle(.plain)
-        .background {
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: ZoomCapsuleFrameKey.self,
-                    value: geo.frame(in: .named(ViewfinderZoomCoordinateSpace.name)))
+        .accessibilityIdentifier("viewfinder.zoom-capsule")
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityHint(accessibilityHintText)
+        .accessibilityAddTraits(isExpanded ? .isSelected : [])
+    }
+
+    private var presetRow: some View {
+        HStack(spacing: Self.chipSpacing) {
+            ForEach(opticalStops, id: \.self) { stop in
+                let isCurrent = abs(stop - currentZoomFactor) < ZoomMath.lensEpsilon
+                Button {
+                    onSelectOpticalStop(stop)
+                } label: {
+                    Text(ZoomFactorChrome.formatPresetChip(stop))
+                        .font(.system(size: Self.figureFontSize, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(ZoomFactorChrome.opticalStopColor)
+                        .padding(.horizontal, Self.chipHorizontalPadding)
+                        .padding(.vertical, Self.chipVerticalPadding)
+                        .frame(minHeight: Self.rowHeight)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    isCurrent
+                                        ? ZoomFactorChrome.opticalStopColor.opacity(0.22)
+                                        : Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255)
+                                            .opacity(0.55)
+                                )
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(
+                                    isCurrent
+                                        ? ZoomFactorChrome.opticalStopColor.opacity(0.55)
+                                        : Color.white.opacity(0.18),
+                                    lineWidth: 1
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("viewfinder.zoom-preset.\(ZoomFactorChrome.formatPresetChip(stop))")
+                .accessibilityLabel("Zoom \(ZoomFactorChrome.formatCapsule(stop))")
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
             }
         }
-        .accessibilityIdentifier("viewfinder.zoom-capsule")
-        .accessibilityLabel("Zoom \(ZoomFactorChrome.formatCapsule(factor))")
-        .accessibilityHint("Shows how to drag to zoom")
+    }
+
+    private var inkColor: Color {
+        switch content {
+        case .zoom(_, let tone):
+            return ZoomFactorChrome.capsuleForeground(tone)
+        case .exposure:
+            return ZoomFactorChrome.opticalStopColor
+        }
+    }
+
+    private var figureText: String {
+        switch content {
+        case .zoom(let factor, _):
+            return ZoomFactorChrome.formatCapsule(factor)
+        case .exposure(let bias):
+            return FocusMath.formatEV(bias)
+        }
+    }
+
+    private var accessibilityLabelText: String {
+        switch content {
+        case .zoom(let factor, _):
+            return "Zoom \(ZoomFactorChrome.formatCapsule(factor))"
+        case .exposure(let bias):
+            return "Exposure \(FocusMath.formatEV(bias))"
+        }
+    }
+
+    private var accessibilityHintText: String {
+        switch content {
+        case .zoom:
+            return isExpanded
+                ? "Collapses optical zoom presets"
+                : "Expands optical zoom presets"
+        case .exposure:
+            return "Shows how to drag to adjust exposure"
+        }
     }
 }
 
@@ -87,26 +224,35 @@ struct ZoomShutterFactorLabel: View {
     }
 }
 
-/// Observes a zoom chrome source and draws the capsule when Settings / gesture say so.
-/// Leaf observation so factor ticks do not need to be read in `ViewfinderView`’s body (AF99c).
-struct ViewfinderZoomCapsuleHost<Source: ObservableObject & ZoomChromeSource>: View {
-    @ObservedObject var source: Source
+/// Observes zoom + focus chrome and draws the pull when Settings / gesture / focus chrome say so.
+/// Leaf observation so factor / EV ticks do not need to be read in `ViewfinderView`’s body (AF99c).
+///
+/// Zoom-mode capsule tap expands optical presets (chips stay until chip / outside tap).
+/// Focus / EV mode capsule tap still opens the exposure coach.
+struct ViewfinderZoomCapsuleHost: View {
+    @ObservedObject var zoom: ZoomController
+    @ObservedObject var focus: FocusController
     let showZoomPill: Bool
-    var onCapsuleTap: () -> Void
+    @Binding var isPullExpanded: Bool
+    var onFlashDragHint: () -> Void
+    var onClearDragHint: () -> Void
+    var onShowExposureCoach: () -> Void
 
     var body: some View {
         Group {
             if ZoomPillVisibility.isVisible(
                 showZoomPill: showZoomPill,
-                isZoomGesturing: source.isGestureActive)
+                isZoomGesturing: zoom.isGestureActive,
+                focusChromeVisible: focus.isChromeVisible)
             {
                 ZoomCapsuleView(
-                    factor: source.factor,
-                    tone: ZoomFactorChrome.tone(
-                        isDigital: source.isDigital,
-                        isOnOpticalStop: source.isOnOpticalStop),
-                    isGestureActive: source.isGestureActive,
-                    onCapsuleTap: onCapsuleTap)
+                    content: capsuleContent,
+                    isGestureActive: zoom.isGestureActive || focus.isEVGestureActive,
+                    isExpanded: isPullExpanded && !focus.isChromeVisible,
+                    opticalStops: zoom.opticalStops,
+                    currentZoomFactor: zoom.factor,
+                    onCapsuleTap: handleCapsuleTap,
+                    onSelectOpticalStop: selectOpticalStop)
             } else {
                 // Clear stale ignore rect so a hidden capsule cannot keep eating drag hits.
                 Color.clear
@@ -114,6 +260,53 @@ struct ViewfinderZoomCapsuleHost<Source: ObservableObject & ZoomChromeSource>: V
                     .preference(key: ZoomCapsuleFrameKey.self, value: .zero)
             }
         }
+        .onChange(of: focus.isChromeVisible) { _, chrome in
+            if chrome { collapsePull(clearHint: true) }
+        }
+    }
+
+    private var capsuleContent: ZoomCapsuleView.Content {
+        if focus.isChromeVisible {
+            return .exposure(bias: focus.exposureBias)
+        }
+        return .zoom(
+            factor: zoom.factor,
+            tone: ZoomFactorChrome.tone(
+                isDigital: zoom.isDigital,
+                isOnOpticalStop: zoom.isOnOpticalStop))
+    }
+
+    private func handleCapsuleTap() {
+        if focus.isChromeVisible {
+            collapsePull(clearHint: true)
+            onShowExposureCoach()
+            return
+        }
+        // Zoom mode: expand / collapse optical presets — not the modal coach.
+        if isPullExpanded {
+            collapsePull(clearHint: true)
+            return
+        }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            isPullExpanded = true
+        }
+        onFlashDragHint()
+        Haptics.selectionTick()
+    }
+
+    private func selectOpticalStop(_ stop: CGFloat) {
+        zoom.setFactor(stop, animated: true)
+        Haptics.selectionTick()
+        collapsePull(clearHint: true)
+    }
+
+    private func collapsePull(clearHint: Bool) {
+        if isPullExpanded {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                isPullExpanded = false
+            }
+        }
+        if clearHint { onClearDragHint() }
     }
 }
 

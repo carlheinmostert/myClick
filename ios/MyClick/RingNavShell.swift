@@ -143,9 +143,12 @@ final class StreamHolder: ObservableObject {
 
 /// Camera edge peanuts are only useful while the camera occupies a portrait-oriented screen. Keeping this
 /// predicate separate from the shell makes the visibility contract testable and lets hidden glyph clocks stop.
+/// Spec (tap-to-focus): bean handles also hide while focus chrome (reticle / AE-AF Lock) is up.
 enum RingCameraPeanutVisibility {
-    static func isVisible(onCamera: Bool, orientation: ViewfinderPhysicalOrientation) -> Bool {
-        onCamera && orientation == .portrait
+    static func isVisible(onCamera: Bool,
+                          orientation: ViewfinderPhysicalOrientation,
+                          focusChromeActive: Bool = false) -> Bool {
+        onCamera && orientation == .portrait && !focusChromeActive
     }
 }
 
@@ -333,7 +336,8 @@ struct RingNavShell: View {
     private var cameraPeanutHandlesVisible: Bool {
         RingCameraPeanutVisibility.isVisible(
             onCamera: surface == .camera,
-            orientation: model.physicalOrientation)
+            orientation: model.physicalOrientation,
+            focusChromeActive: model.focusChromeActive)
     }
 
     var body: some View {
