@@ -2358,7 +2358,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2060 from integ/light-table-wave-july @ 7ad9af1c (AN merges #901/#903/#900/#902) on iPhone CHM Debug .dev — retest AN-T1,T3,T4,T5,T6",
+          "notes": "STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied (history 20260721130105/20260721130152); 0092 newly applied + history recorded; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 now live on staging via that canonical re-apply. | DEVICE 2026-07-22: build 2060 from integ/light-table-wave-july @ 7ad9af1c (AN merges #901/#903/#900/#902) on iPhone CHM Debug .dev — retest AN-T1,T3,T4,T5,T6",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2450,7 +2450,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6ff0ac35",
+      "tip": "d0f5e040",
       "deviceBuild": null
     }
   ],
