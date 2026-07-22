@@ -372,6 +372,9 @@ struct LightTableInspectEditor: View {
     /// One-shot guard so the dump writes exactly once per loupe open (after decrypt + first layout), not on
     /// every layout pass. Cleared after Reset / Make Key Photo so that path can overwrite the JSON.
     @State private var diagWritten = false
+    /// When the first write happened before the transport row reported a measured height, allow exactly one
+    /// upgrade rewrite once that preference lands (never hard-block the first write on transport).
+    @State private var diagTransportUpgraded = false
     /// Set when a key-photo prompt choice just ran — becomes `faces.keyPhotoBranch` / `trigger` on the next write.
     @State private var diagKeyPhotoBranch: String? = nil
     #endif
@@ -788,6 +791,21 @@ struct LightTableInspectEditor: View {
                         .frame(width: screen.width, height: screen.height)
                 }
             }
+            #if DEBUG
+            // DEVICE-TRUTH DUMP prefs must be collected HERE (outer ZStack), not on `trueGlass` alone.
+            // `LoupeTransportFrameReporter` mounts on the Live/video transport — a SIBLING of `trueGlass` —
+            // so a collector on `trueGlass` never sees `.transport`. Build 2070 waited forever for that key
+            // and wrote nothing on Carl's Live Photo capture attempts.
+            .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
+                if LoupeDiagnostic.enabled {
+                    diagChromeFrames = frames
+                    writeDiagnosticIfReady(geo: geo, region: region)
+                }
+            }
+            .onChange(of: original != nil) { _, _ in
+                if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
+            }
+            #endif
         }
         .ignoresSafeArea()
         .onAppear {
@@ -800,6 +818,13 @@ struct LightTableInspectEditor: View {
             // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame. Subsequent
             // zoom changes flow through `.onChange(of: zoom)` below.
             loupeZoomBinding?.wrappedValue = zoom
+            #if DEBUG
+            if LoupeDiagnostic.enabled {
+                LoupeTapDiag.log(
+                    "device-truth loupe-open live=\(frame.isLivePhoto) video=\(isEmbeddedVideo) hasTransport=\(hasBottomTransport)"
+                )
+            }
+            #endif
         }
         .onDisappear {
             videoSurface.tearDown()
@@ -978,21 +1003,11 @@ struct LightTableInspectEditor: View {
         }
         #if DEBUG
         // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN safe-area
-        // reading (the hypothesis: it diverges from the threaded `safeArea` on device), collect the chrome element
-        // frames the loupe reports IN THE TRUE-GLASS SPACE, and write the one-shot JSON dump after the original
-        // decrypts + the first layout settles. All gated on the launch arg inside the helpers — no-op in normal
-        // builds.
+        // reading (the hypothesis: it diverges from the threaded `safeArea` on device). Chrome preference
+        // collection + dump write live on the OUTER ZStack (parent of this container AND the transport sibling)
+        // — see body — so Live/video transport height is not invisible to the dump.
         .onAppear { if LoupeDiagnostic.enabled { diagNestedSafeArea = geo.safeAreaInsets } }
         .onChange(of: geo.safeAreaInsets) { _, new in if LoupeDiagnostic.enabled { diagNestedSafeArea = new } }
-        .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
-            if LoupeDiagnostic.enabled {
-                diagChromeFrames = frames
-                writeDiagnosticIfReady(geo: geo, region: region)
-            }
-        }
-        .onChange(of: original != nil) { _, _ in
-            if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
-        }
         #endif
         // GESTURE EXCLUSIVITY. A full-screen hit shape under a high-priority gesture set means the container owns
         // EVERY touch — nothing leaks to the strip's pan/hit-band underneath while the loupe is up. The host also
@@ -2701,6 +2716,7 @@ struct LightTableInspectEditor: View {
         guard LoupeDiagnostic.enabled else { return }
         diagKeyPhotoBranch = branch
         diagWritten = false
+        diagTransportUpgraded = false
     }
     #endif
 
@@ -3516,14 +3532,27 @@ struct LightTableInspectEditor: View {
     ///
     /// AN-T4: also records bottom chrome stack placement + Live face spaces. After Reset / Make Key Photo,
     /// `scheduleKeyPhotoDiagnosticRewrite` clears `diagWritten` so this overwrites the JSON with that branch.
+    ///
+    /// NEVER hard-wait on transport prefs. Build 2070's wait (`hasBottomTransport && transport == nil`) silently
+    /// no-op'd the dump on Live Photos while tap-diag still wrote — Carl's attempts 1–2 produced no JSON.
+    /// Write as soon as the photo layer reports; upgrade once if measured transport height arrives later.
     private func writeDiagnosticIfReady(geo: GeometryProxy, region: CGRect) {
-        guard !diagWritten else { return }
-        // Wait until the photo layer has reported a frame (proof the picture has laid out) so the dump captures a
-        // settled geometry, not a pre-layout zero state. When a transport row is mounted, wait for its measured
-        // height too — it is a sibling of trueGlass and can land a layout pass later than the photo.
-        guard diagChromeFrames[.photo] != nil else { return }
-        if hasBottomTransport, diagChromeFrames[.transport] == nil { return }
-        diagWritten = true
+        guard diagChromeFrames[.photo] != nil else {
+            LoupeTapDiag.log(
+                "device-truth wait photoPrefs missing keys=\(diagChromeFrames.keys.map(\.rawValue).sorted()) hasTransport=\(hasBottomTransport)"
+            )
+            return
+        }
+        let transportMeasured = diagChromeFrames[.transport] != nil
+        if diagWritten {
+            // One upgrade rewrite when transport measure lands after the first write.
+            guard !diagTransportUpgraded, hasBottomTransport, transportMeasured else { return }
+            diagTransportUpgraded = true
+        } else {
+            diagWritten = true
+            // If transport is not mounted, or already measured, no upgrade pass is needed.
+            diagTransportUpgraded = !(hasBottomTransport && !transportMeasured)
+        }
 
         let aperture = apertureSize(in: region.size)
         let fit = aspectFitRect(imageSize: displayedImageSize, in: aperture)
@@ -3619,7 +3648,10 @@ struct LightTableInspectEditor: View {
             chrome: chrome,
             faces: faces
         )
-        LoupeDiagnostic.write(snapshot)
+        let url = LoupeDiagnostic.write(snapshot)
+        LoupeTapDiag.log(
+            "device-truth \(url != nil ? "wrote" : "FAILED") trigger=\(trigger) live=\(frame.isLivePhoto) transportMeasured=\(transportMeasured) measuredH=\(measuredTransport.map { LoupeTapDiag.f($0) } ?? "nil") photoBottomY=\(LoupeTapDiag.f(photoBottomY)) reserve=\(LoupeTapDiag.f(chromeBottomReserve)) facesEdit=\(faces.editFaces.count) facesDisplay=\(faces.displayFaces.count) sx=\(faces.sx.map { LoupeTapDiag.f($0) } ?? "nil")"
+        )
     }
     #endif
 }
