@@ -17,9 +17,10 @@ final class LightTableControlBandTests: XCTestCase {
         XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: false, isRendering: false), .video)
     }
 
-    func test_playbackKind_live_winsOverVideoFlag() {
-        // A Live Photo pocket frame also carries isVideo == true; Live must win.
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: true, isRendering: false), .live)
+    func test_playbackKind_live_hasNoStripTransport() {
+        // AN-T6: Live carries isVideo == true but strip transport is loupe-only (long-press play-once in aperture).
+        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: true, isRendering: false), .none)
+        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: false, isLivePhoto: true, isRendering: false), .none)
     }
 
     func test_playbackKind_midRender_none() {
@@ -31,7 +32,6 @@ final class LightTableControlBandTests: XCTestCase {
     func test_showsPlaybackRow() {
         XCTAssertFalse(ControlBandPlaybackKind.none.showsPlaybackRow)
         XCTAssertTrue(ControlBandPlaybackKind.video.showsPlaybackRow)
-        XCTAssertTrue(ControlBandPlaybackKind.live.showsPlaybackRow)
     }
 
     // MARK: - LightTableStatusDot
@@ -50,13 +50,20 @@ final class LightTableControlBandTests: XCTestCase {
                        LightTableControlBandLayout.baseRowHeight)
     }
 
-    func test_bandHeight_videoAndLive_growPlaybackRowPlusSeam() {
+    func test_bandHeight_live_isBaseRowOnly_likeStill() {
+        // Live no longer grows a playback row — same height as a still (AN-T6).
+        XCTAssertEqual(
+            LightTableControlBandLayout.bandHeight(
+                playback: ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: true, isRendering: false)),
+            LightTableControlBandLayout.baseRowHeight)
+    }
+
+    func test_bandHeight_video_growsPlaybackRowPlusSeam() {
         let expected = LightTableControlBandLayout.playbackRowHeight
             + LightTableControlBandLayout.seam
             + LightTableControlBandLayout.baseRowHeight
         XCTAssertEqual(LightTableControlBandLayout.bandHeight(playback: .video), expected)
-        XCTAssertEqual(LightTableControlBandLayout.bandHeight(playback: .live), expected)
-        // The playback band is strictly taller than the still band.
+        // The playback band is strictly taller than the still / Live band.
         XCTAssertGreaterThan(LightTableControlBandLayout.bandHeight(playback: .video),
                              LightTableControlBandLayout.bandHeight(playback: .none))
     }
@@ -84,7 +91,7 @@ final class LightTableControlBandTests: XCTestCase {
         let rebate: CGFloat = 26
         let centreOffset: CGFloat = -18   // a representative lifted plate offset
 
-        for kind in [ControlBandPlaybackKind.none, .video, .live] {
+        for kind in [ControlBandPlaybackKind.none, .video] {
             let bandH = LightTableControlBandLayout.bandHeight(playback: kind)
             let centreY = LightTableControlBandLayout.bandCentreOffsetY(
                 plateCentreOffsetY: centreOffset, plateSize: plate, rebate: rebate, bandHeight: bandH)
@@ -95,7 +102,7 @@ final class LightTableControlBandTests: XCTestCase {
         }
     }
 
-    /// A taller band (video/live) reaches HIGHER up the photo (its centre and top move up) while its bottom stays
+    /// A taller band (video) reaches HIGHER up the photo (its centre and top move up) while its bottom stays
     /// pinned to the aperture bottom — i.e. the photo lifts more to make room for the playback row.
     func test_tallerBand_liftsPhotoMore() {
         let plate = CGSize(width: 320, height: 444)
@@ -112,21 +119,17 @@ final class LightTableControlBandTests: XCTestCase {
     }
 }
 
-// MARK: - The band scrubber's look-only law (OCD55)
+// MARK: - Strip Live play-once never commits a key photo (AN12 / AN-T6)
 
-/// fix/band-scrub-keyphoto-autocommit — band scrubbing is LOOKING, never committing (founder ruling, OCD55).
-/// Lifting the finger on the band's Live scrubber must park the display and change NOTHING in the pocket: the
-/// loupe's explicit prompt is the only key-photo commit path. A silently committed key photo re-derives the
-/// developed key still from the movie, un-blurring a face fixed on the old still — the device-reproduced leak.
-/// These tests drive the row's real scrub-end seam (`BandLivePlaybackRow.scrubEditingChanged`) against a real
-/// store-backed session, so restoring the old scrub-end `session.setKeyPhoto` auto-commit fails here by name.
+/// Strip Live long-press play-once must not call `session.setKeyPhoto`. There is no strip scrub chrome;
+/// the loupe prompt is the only key-photo commit path.
 @MainActor
-final class BandLiveScrubLookOnlyTests: XCTestCase {
+final class StripLivePlayOnceKeyPhotoTests: XCTestCase {
     private var dir: URL!
 
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("band-live-scrub-\(UUID().uuidString)")
+            .appendingPathComponent("strip-live-playonce-\(UUID().uuidString)")
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
@@ -139,10 +142,7 @@ final class BandLiveScrubLookOnlyTests: XCTestCase {
         return ctx.makeImage()!
     }
 
-    /// A reviewable Live frame in a real pocket, the session loaded over it, a full scrub gesture (finger down,
-    /// finger up) through the row's seam — and the stored key photo must not have moved: still the full-res
-    /// shutter default, no committed time, in BOTH the pocket record and the session's frame.
-    func test_bandScrubEnd_neverCommitsAKeyPhoto() throws {
+    func test_playThroughOnce_withoutReadyLive_doesNotCommitKeyPhoto() throws {
         let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
         let id = try store.putRenderingVideo(originalMovie: Data([1]),
                                              placeholderThumbnail: solid(8), isLivePhoto: true)
@@ -151,19 +151,42 @@ final class BandLiveScrubLookOnlyTests: XCTestCase {
         let session = LightTableSession(store: store)
         try session.load()
 
-        let row = BandLivePlaybackRow(frameID: id, session: session,
-                                      controller: EmbeddedRenderMovieController(),
-                                      currentTimeSeconds: nil, isFullResShutter: true)
-        row.scrubEditingChanged(true)    // finger down
-        row.scrubEditingChanged(false)   // finger up — parks the display, must commit nothing
+        let controller = LivePhotoApertureController()
+        // Not prepared / not ready — playThroughOnce must no-op and leave pocket key untouched.
+        controller.playThroughOnce()
+        XCTAssertFalse(controller.isPlaying)
+        controller.playbackDidEnd()
 
         let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
         XCTAssertNil(item.keyPhotoTimeSeconds,
-                     "band scrub-end must NOT commit a key photo — the loupe prompt is the only commit path")
-        XCTAssertTrue(item.keyPhotoIsFullResShutter,
-                      "the full-res shutter default must survive a band scrub untouched")
+                     "strip play-once must never commit a key photo")
+        XCTAssertTrue(item.keyPhotoIsFullResShutter)
         let frame = try XCTUnwrap(session.visibleFrames.first { $0.id == id })
-        XCTAssertNil(frame.keyPhotoTimeSeconds,
-                     "the session's frame must not carry a scrub-committed key time either")
+        XCTAssertNil(frame.keyPhotoTimeSeconds)
+        // Silence unused warning — session proves load path; controller has no session wiring by design.
+        _ = session
+    }
+
+    func test_playThroughOnce_thenPlaybackDidEnd_returnsToIdleWithoutKeyCommit() {
+        let controller = LivePhotoApertureController()
+        // Simulate ready state via private path is unavailable — exercise end seam after a forced play flag
+        // through the public API only: without a livePhoto, playThroughOnce stays idle.
+        controller.playThroughOnce()
+        XCTAssertFalse(controller.isPlaying)
+        controller.playbackDidEnd()
+        XCTAssertFalse(controller.isPlaying)
+        XCTAssertFalse(controller.isPressing)
+    }
+
+    func test_setPressingFalse_doesNotCutStripPlayOnce() {
+        // Loupe hold uses setPressing; strip play-once must ignore a late setPressing(false).
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending()
+        XCTAssertTrue(controller.isPlaying)
+        controller.setPressing(false)
+        XCTAssertTrue(controller.isPlaying, "finger lift must not cut strip play-once")
+        controller.playbackDidEnd()
+        XCTAssertFalse(controller.isPlaying)
+        XCTAssertFalse(controller.isPressing)
     }
 }

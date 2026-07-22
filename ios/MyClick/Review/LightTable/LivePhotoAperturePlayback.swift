@@ -5,6 +5,10 @@
 // temps (same LivePhotoPairing spine as develop), plays via PHLivePhotoView
 // in-aperture, and crypto-shreds the temps on stop / leave centre / dismiss.
 //
+// STRIP (AN12 / AN-T6 redesign, Carl 2026-07-22): long-press starts a play-through-
+// once, then returns to the key photo. Finger lift does NOT stop playback and does
+// NOT commit a key photo. Loupe keeps press-and-hold via `setPressing`.
+//
 // NEVER SwiftUI VideoPlayer / AVPlayerViewController — same lesson as X8 video
 // and LivePhotoStripPeek (ORTU 1542 / 1565). NEVER the sealed original.
 
@@ -49,8 +53,10 @@ enum LivePhotoApertureChrome {
 
 // MARK: - Controller
 
-/// Owns paired HEIC+MOV temps + a requested `PHLivePhoto` for in-aperture long-press playback.
-/// Prefetch while centred; `setPressing(true)` starts `.full` playback; release / tearDown shreds temps.
+/// Owns paired HEIC+MOV temps + a requested `PHLivePhoto` for in-aperture playback.
+/// Prefetch while centred.
+/// - Strip: `playThroughOnce()` — plays full motion once, returns to key photo; never commits key.
+/// - Loupe: `setPressing(true/false)` — classic press-and-hold continuous preview.
 @MainActor
 final class LivePhotoApertureController: ObservableObject {
     @Published private(set) var livePhoto: PHLivePhoto?
@@ -68,6 +74,8 @@ final class LivePhotoApertureController: ObservableObject {
     private var requestID: PHLivePhotoRequestID = PHInvalidImageRequestID
     private var prepareTask: Task<Void, Never>?
     private var placeholder: UIImage?
+    /// Strip play-once: keep `isPlaying` true until `PHLivePhotoView` reports end (or tearDown).
+    private var playOncePendingEnd = false
 
     /// Prefetch paired resources for `frameID`. No-op if already loaded for that id.
     func prepare(frameID: UUID, session: LightTableSession, placeholderImage: CGImage?,
@@ -108,15 +116,45 @@ final class LivePhotoApertureController: ObservableObject {
         }
     }
 
+    /// Strip (AN-T6): long-press recognized → play the full Live motion once, then idle on the key photo.
+    /// Does not commit a key photo. No-op while already playing or not ready.
+    func playThroughOnce() {
+        guard isReady, livePhoto != nil, !isPlaying else { return }
+        playOncePendingEnd = true
+        isPressing = false
+        isPlaying = true
+    }
+
+    /// Called when `PHLivePhotoView` finishes a play-once (or any playback end while play-once is pending).
+    func playbackDidEnd() {
+        guard playOncePendingEnd || isPlaying else { return }
+        playOncePendingEnd = false
+        isPlaying = false
+        isPressing = false
+    }
+
+    #if DEBUG
+    /// Unit-test seam: enter strip play-once without a real `PHLivePhoto` asset.
+    func debugBeginPlayOncePending() {
+        playOncePendingEnd = true
+        isPlaying = true
+        isPressing = false
+    }
+    #endif
+
     /// Finger-down after long-press duration (`true`) / release or cancel (`false`).
+    /// Loupe press-and-hold only — strip uses `playThroughOnce()`.
     func setPressing(_ pressing: Bool) {
         // X38 — ignore a redundant release when already fully idle (defense-in-depth against the
         // @Published false->false republish storm). Never short-circuits a real press or a release
         // that still needs to stop playback.
         if !pressing && !isPressing && !isPlaying { return }
+        // Strip play-once owns `isPlaying` until natural end — a late setPressing(false) must not cut it.
+        if !pressing && playOncePendingEnd { return }
         isPressing = pressing
         if pressing {
             guard isReady, livePhoto != nil else { return }
+            playOncePendingEnd = false
             isPlaying = true
         } else {
             isPlaying = false
@@ -130,6 +168,7 @@ final class LivePhotoApertureController: ObservableObject {
             PHLivePhoto.cancelRequest(withRequestID: requestID)
             requestID = PHInvalidImageRequestID
         }
+        playOncePendingEnd = false
         isPlaying = false
         isPressing = false
         isReady = false
@@ -180,7 +219,7 @@ final class LivePhotoApertureController: ObservableObject {
                 let degraded = (info[PHLivePhotoInfoIsDegradedKey] as? NSNumber)?.boolValue ?? false
                 if !degraded {
                     self.isReady = true
-                    // If the finger is already held, start as soon as the full Live is ready.
+                    // If the finger is already held (loupe), start as soon as the full Live is ready.
                     if self.isPressing { self.isPlaying = true }
                 }
             }
@@ -197,6 +236,7 @@ struct LivePhotoApertureView: UIViewRepresentable {
     var isPlaying: Bool
     var surface: LivePhotoApertureChrome.Surface = .strip
     var videoGravityFill: Bool = true
+    var onPlaybackEnded: (() -> Void)?
 
     func makeUIView(context: Context) -> PHLivePhotoView {
         let view = PHLivePhotoView()
@@ -206,12 +246,15 @@ struct LivePhotoApertureView: UIViewRepresentable {
         view.isMuted = false
         view.isUserInteractionEnabled = false
         view.playbackGestureRecognizer.isEnabled = false
+        view.delegate = context.coordinator
         view.accessibilityIdentifier = LivePhotoApertureChrome.accessibilityIdentifier(
             surface: surface, isPlaying: false)
         return view
     }
 
     func updateUIView(_ uiView: PHLivePhotoView, context: Context) {
+        context.coordinator.onPlaybackEnded = onPlaybackEnded
+        uiView.delegate = context.coordinator
         uiView.contentMode = videoGravityFill ? .scaleAspectFill : .scaleAspectFit
         uiView.clipsToBounds = true
         if uiView.livePhoto !== livePhoto {
@@ -231,22 +274,30 @@ struct LivePhotoApertureView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: PHLivePhotoView, coordinator: Coordinator) {
         uiView.stopPlayback()
+        uiView.delegate = nil
         uiView.livePhoto = nil
         coordinator.wasPlaying = false
+        coordinator.onPlaybackEnded = nil
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator {
+    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
         var wasPlaying = false
+        var onPlaybackEnded: (() -> Void)?
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView,
+                           didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            onPlaybackEnded?()
+        }
     }
 }
 
 // MARK: - Long-press host
 
 /// Visual overlay for in-aperture Live playback. Hit-testing is OFF — the strip's
-/// `StripLivePressCatcher` and the loupe's `LoupeTapCatcher` long-press drive
-/// `controller.setPressing`. A hit-testable host here would starve strip page-drag / loupe pan
+/// `StripLivePressCatcher` and the loupe's `LoupeTapCatcher` long-press drive the controller.
+/// A hit-testable host here would starve strip page-drag / loupe pan
 /// (same class of bug as the old loupe tap overlay).
 struct LivePhotoAperturePressHost: View {
     @ObservedObject var controller: LivePhotoApertureController
@@ -259,7 +310,8 @@ struct LivePhotoAperturePressHost: View {
                 LivePhotoApertureView(livePhoto: live,
                                       isPlaying: true,
                                       surface: surface,
-                                      videoGravityFill: videoGravityFill)
+                                      videoGravityFill: videoGravityFill,
+                                      onPlaybackEnded: { controller.playbackDidEnd() })
             }
         }
         .allowsHitTesting(false)
@@ -268,23 +320,29 @@ struct LivePhotoAperturePressHost: View {
             LivePhotoApertureChrome.accessibilityIdentifier(
                 surface: surface, isPlaying: controller.isPlaying))
         .onDisappear {
-            controller.setPressing(false)
+            if surface == .loupe {
+                controller.setPressing(false)
+            } else if controller.isPlaying {
+                // Strip host unmounted mid play-once (page away) — clear flags; dismantle stops the view.
+                controller.playbackDidEnd()
+            }
         }
     }
 }
 
 // MARK: - Strip long-press catcher (UIKit, pass-through)
 
-/// X37 — film-strip Live long-press that does NOT starve horizontal page-drag.
+/// X37 / AN-T6 — film-strip Live long-press that does NOT starve horizontal page-drag.
+///
+/// On recognition (`.began`) fires `onPlayOnce` once — play-through-once, not press-and-hold.
+/// Finger lift does not stop playback. Drag past `allowableMovement` cancels recognition so
+/// paging is never starved (Apple Photos style).
 ///
 /// SwiftUI `LongPressGesture.sequenced(before: DragGesture(minimumDistance: 0))` as a
 /// `.simultaneousGesture` on the strip claimed the touch and blocked paging (build 1616).
-/// Same cure as loupe `LoupeTapCatcher`: a window-level `UILongPressGestureRecognizer` on a
-/// hit-transparent view, simultaneous with SwiftUI's pan, `allowableMovement` so a real drag
-/// cancels the hold (Apple Photos style).
 struct StripLivePressCatcher: UIViewRepresentable {
     var enabled: Bool
-    var onPressChanged: (Bool) -> Void
+    var onPlayOnce: () -> Void
 
     func makeUIView(context: Context) -> PassThroughView {
         let view = PassThroughView()
@@ -296,21 +354,13 @@ struct StripLivePressCatcher: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PassThroughView, context: Context) {
-        let wasEnabled = context.coordinator.enabled
         context.coordinator.enabled = enabled
-        context.coordinator.onPressChanged = onPressChanged
+        context.coordinator.onPlayOnce = onPlayOnce
         context.coordinator.longPress?.isEnabled = enabled
-        // X38 — only cancel an in-progress press on the actual enabled->disabled EDGE, not on every
-        // representable update. Firing onPressChanged(false) every pass drove a @Published false->false
-        // republish storm (setPressing -> objectWillChange -> body -> updateUIView -> ...) that wedged
-        // the main thread on Light Table open for non-Live-Photo (still) centred frames.
-        if !enabled && wasEnabled {
-            context.coordinator.onPressChanged(false)
-        }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(enabled: enabled, onPressChanged: onPressChanged)
+        Coordinator(enabled: enabled, onPlayOnce: onPlayOnce)
     }
 
     final class PassThroughView: UIView {
@@ -324,14 +374,14 @@ struct StripLivePressCatcher: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var enabled: Bool
-        var onPressChanged: (Bool) -> Void
+        var onPlayOnce: () -> Void
         weak var trackedView: PassThroughView?
         private weak var attachedWindow: UIWindow?
         var longPress: UILongPressGestureRecognizer?
 
-        init(enabled: Bool, onPressChanged: @escaping (Bool) -> Void) {
+        init(enabled: Bool, onPlayOnce: @escaping () -> Void) {
             self.enabled = enabled
-            self.onPressChanged = onPressChanged
+            self.onPlayOnce = onPlayOnce
         }
 
         func attach(to window: UIWindow?) {
@@ -355,13 +405,9 @@ struct StripLivePressCatcher: UIViewRepresentable {
 
         @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
             guard enabled else { return }
-            switch gr.state {
-            case .began:
-                onPressChanged(true)
-            case .ended, .cancelled, .failed:
-                onPressChanged(false)
-            default:
-                break
+            // Play-once: only `.began` matters. Lift / cancel must not stop the in-flight play.
+            if gr.state == .began {
+                onPlayOnce()
             }
         }
 

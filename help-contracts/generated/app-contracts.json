@@ -373,6 +373,19 @@
           "statement": "A reviewed photo can be saved to Apple Photos through the explicit save destination."
         },
         {
+          "hash": "51210792540c8169243ae809d1b5d4187208de48ef61d5cedfcb9faf28b4413d",
+          "id": "filmstrip-live-long-press",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns to the key photo. The strip has no play button or scrubber. Changing which frame is the key photo happens only in the loupe, via Make Key Photo after scrubbing there."
+        },
+        {
           "hash": "32939d4926715accf9ae6a9429a9657caeddfba43c0822b6cad8f01a5274be67",
           "id": "glazed-band-behind-the-toolbar",
           "load_bearing": false,
