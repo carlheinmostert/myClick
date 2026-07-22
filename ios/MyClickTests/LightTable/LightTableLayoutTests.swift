@@ -272,6 +272,48 @@ final class LightTableLayoutTests: XCTestCase {
                        0, accuracy: 0.0001)
     }
 
+    // MARK: - laser curtain glass placement (build 2070 sprocket-row regression)
+
+    func test_laserCurtain_matchedGlassAndOffset_sitsAtDynamicIslandBottom() {
+        // Idle lasers must hug the DI, not the filmstrip. When the curtain frame height and the beam math
+        // share one glass height — and centreOffset cancels the strip lift — screen-y == DI bottom.
+        let glassH: CGFloat = 874
+        let safeTop: CGFloat = 59
+        let beamBelow: CGFloat = 4
+        let centreOffset: CGFloat = -93   // typical X55 strip lift on this glass
+        let diBottom = LaserCurtainGeometry.dynamicIslandBottomY(glassHeight: glassH, safeTop: safeTop,
+                                                                 beamBelow: beamBelow)
+        let screenY = LaserCurtainGeometry.beamScreenY(glassHeight: glassH, centreOffset: centreOffset,
+                                                       safeTop: safeTop, beamBelow: beamBelow,
+                                                       plateHeight: plateHeight)
+        XCTAssertEqual(screenY, diBottom, accuracy: 0.0001)
+        XCTAssertEqual(diBottom, safeTop + beamBelow, accuracy: 0.0001)
+    }
+
+    func test_laserCurtain_staleShorterSnapshot_shiftsBeamDownOntoStripTop() {
+        // The 2070 miss: deferred `@State` kept a shorter height while the curtain framed to the full glass +
+        // live strip lift. Screen-y drops from the DI onto the X55 strip top / sprocket row.
+        let glassH: CGFloat = 874
+        // Chosen so glassH/2 - staleH/2 + diBottom == stripTop (No Man's Land 7% + B1 7%).
+        let staleH: CGFloat = 756
+        let safeTop: CGFloat = 59
+        let beamBelow: CGFloat = 4
+        let centreOffset: CGFloat = -93
+        let stripTop = glassH * 0.14
+        let liveY = LaserCurtainGeometry.beamScreenY(glassHeight: glassH, centreOffset: centreOffset,
+                                                     safeTop: safeTop, beamBelow: beamBelow,
+                                                     plateHeight: plateHeight)
+        // Emulate the broken pairing: Canvas uses glassH/2 + live centreOffset, beamYLocal used staleH.
+        let staleLocal = LaserCurtainGeometry.beamYLocal(glassHeight: staleH, centreOffset: centreOffset,
+                                                         safeTop: safeTop, beamBelow: beamBelow,
+                                                         plateHeight: plateHeight)
+        let brokenScreenY = glassH / 2 + centreOffset + staleLocal
+        XCTAssertEqual(liveY, safeTop + beamBelow, accuracy: 0.0001)
+        XCTAssertGreaterThan(brokenScreenY, liveY + 40, "stale shorter height must push the beam down")
+        XCTAssertEqual(brokenScreenY, stripTop, accuracy: 0.5,
+                       "broken pairing lands on the filmstrip top (sprocket row)")
+    }
+
     // MARK: - aperture-passed cutoff (the empty-band fix, issue #153 item 2)
 
     // The shipped plate rebate band — `NegativeTrimGeometry.rebate`, the single source (NegativeTrimFrame.swift;

@@ -816,19 +816,15 @@ struct LightTableView: View {
     private let beamBelowDynamicIsland: CGFloat = 4
 
     /// The laser curtain's y in the strip's LOCAL (centred) coordinate frame — where the plates and strips
-    /// are positioned. SPEC CHANGE: the beam no longer sits at the plate-top ↔ screen-top MIDPOINT; it is
-    /// anchored just BELOW the Dynamic Island. The DI bottom in screen-y is `max(deviceSafeArea.top, 0.055·H)`;
-    /// the local frame maps screen-y to local via `screen_y - screenHeight/2 - stripCentreOffset` (the screen
-    /// top is at local `-screenHeight/2 - stripCentreOffset`), so the beam's local y is that DI-relative screen-y
-    /// pushed through the same mapping. Falls back to a sensible fixed gap above the plate top before the first
-    /// layout measures the screen (so a cut that somehow fires pre-measure still has a real beam).
+    /// are positioned. Anchored just BELOW the Dynamic Island. `screenHeight` / `stripCentreOffset` must be
+    /// the same full-glass pair the curtain `.frame` and strip lift use (see appear / geo.size sync) — a
+    /// nested-reader height paired with a device-true centreOffset was the build-2070 sprocket-row miss.
     private var beamYLocal: CGFloat {
-        let plateTopRest = -plateSize.height / 2
-        guard screenHeight > 0 else { return plateTopRest - 90 }
-        // The DI bottom in the surface's screen-y (its top aligns with the glass top on device). Floored at
-        // 5.5% of the glass so a zero/under-reported top inset still clears the island.
-        let diBottom = max(deviceSafeArea.top, screenHeight * 0.055) + beamBelowDynamicIsland
-        return diBottom - screenHeight / 2 - stripCentreOffset
+        LaserCurtainGeometry.beamYLocal(glassHeight: screenHeight,
+                                        centreOffset: stripCentreOffset,
+                                        safeTop: deviceSafeArea.top,
+                                        beamBelow: beamBelowDynamicIsland,
+                                        plateHeight: plateSize.height)
     }
 
     /// The drying-line slot's y in the strip's LOCAL (centred) frame — where the take-back rise overlay
@@ -1289,7 +1285,10 @@ var body: some View {
                              sparkShowerGravity: sparkShowerGravity,
                              feed: shred?.progress ?? 0,
                              reduceMotion: reduceMotion)
-                    .frame(width: geo.size.width, height: geo.size.height)
+                    // Full-glass frame (same `refH` the strip lift uses). Nested `geo.size` + device-true
+                    // centreOffset was the build-2070 sprocket-row miss — Canvas mid-Y drifted from beamYLocal.
+                    .frame(width: deviceScreenSize.width > 1 ? deviceScreenSize.width : geo.size.width,
+                           height: refH)
                     .offset(y: centreOffset)
                     .opacity(inspecting == nil && importProgress == nil ? 1 : 0)
                     .allowsHitTesting(false)
@@ -1473,7 +1472,9 @@ var body: some View {
                 // `publishHost.configure` assigns `@Published model` (objectWillChange during view update);
                 // `playActivation` sets `roomLit` and remounts blur/filmstrip/LaserCurtain/Streams;
                 // sync `@State` geometry writes here also trip the runtime-issue. First paint stays empty black.
-                let appearHeight = geo.size.height
+                // Snapshot the SAME full-glass height the strip / curtain frame use — never the nested
+                // reader height that can race the orientation-gate and desync beamYLocal from the strip.
+                let appearHeight = refH
                 let appearCentre = centreOffset
                 Task { @MainActor in
                     await Task.yield()
@@ -1643,12 +1644,14 @@ var body: some View {
             .onChange(of: streamingClickIDs) { _, ids in
                 publishHost.syncStreamingDestinations(ids)
             }
-            // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
+            // Re-measure on a size change (rotation / split view) so gesture feedFraction stays placed correctly.
+            // Recompute centre against the NEW size + current device glass — do not capture the previous
+            // body's `centreOffset` (that pairing parked idle lasers on the sprocket row).
             .onChange(of: geo.size) { _, size in
-                // X38 — keep geometry sync off the synchronous update path (same class as preference writes).
-                let newCentre = centreOffset
+                let newRefH = referenceScreenHeight(geoHeight: size.height)
+                let newCentre = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2 - stripLift(for: newRefH)
                 DispatchQueue.main.async {
-                    screenHeight = size.height
+                    screenHeight = newRefH
                     stripCentreOffset = newCentre
                 }
             }
