@@ -9,12 +9,23 @@
 --
 -- Resolved from migration history: defined 2 time(s) across 0044_stream_publish_and_delivery_gate.sql, 0086_membership_admitted_at_join_window.sql.
 -- True-latest definition taken from 0086_membership_admitted_at_join_window.sql.
+-- Amended in place (SB1, fix/gate-school-narrowing-recipient-principal): the school-Click
+-- 'all'-narrowing now reads is_admin off the RECIPIENT's own membership row instead of calling
+-- public.is_admin(), which resolves auth.uid() — the SESSION identity. Every other clause
+-- already evaluated p_account_id; on the notification enqueue path (publish_stream_blob ->
+-- _enqueue_stream_notifications -> _stream_notification_recipient_eligible) auth.uid() is the
+-- PUBLISHER while p_account_id iterates recipients, so an admin publisher let every ordinary
+-- school parent with receive_scope='all' pass the narrowing (over-delivery), and a non-admin
+-- publisher symmetrically stripped pokes from genuinely entitled school admins. This file
+-- supersedes the 0086 body; 0044/0086 are inert history (ADR-0050).
 
 -- ===========================================================================
 -- 3. _stream_blob_deliverable_to — the SIXTH clause.
 --    Base: 0044_stream_publish_and_delivery_gate.sql, its only definition. Clause 5
 --    (standing withdrawal) and clause 3 (receive_scope, incl. the asymmetric school-Click
 --    narrowing) are reproduced verbatim. The only addition is clause 6.
+--    (The school-Click narrowing has since been corrected to the recipient principal —
+--    see the amendment note above.)
 -- ===========================================================================
 
 create or replace function public._stream_blob_deliverable_to(
@@ -33,6 +44,7 @@ declare
   v_uploaded_by   uuid;
   v_admitted_at   timestamptz;
   v_scope         public.receive_scope;
+  v_is_admin      boolean;
   v_category      public.click_category;
 begin
   select sb.click_id, sb.consent_epoch, sb.uploaded_at, sb.uploaded_by
@@ -58,10 +70,13 @@ begin
     return false;
   end if;
 
-  -- Clause 3 (receive_scope): the caller's per-Click scope. Clause 6 needs the admission
-  -- timestamp off the same row, so both come out of one lookup.
-  select m.receive_scope, m.admitted_at
-    into v_scope, v_admitted_at
+  -- Clause 3 (receive_scope): the RECIPIENT's per-Click scope. Clause 6 needs the admission
+  -- timestamp off the same row, and the school-Click narrowing below needs the recipient's
+  -- is_admin flag (NOT the session's — see the amendment note in the header), so all three
+  -- come out of one lookup. is_admin is boolean NOT NULL DEFAULT false (0001), so v_is_admin
+  -- is never null once this row is found.
+  select m.receive_scope, m.admitted_at, m.is_admin
+    into v_scope, v_admitted_at, v_is_admin
   from public.membership m
   where m.click_id = v_click_id
     and m.account_id = p_account_id
@@ -103,8 +118,12 @@ begin
   else -- v_scope = 'all'
     -- 'all' subject to the Click-shape gate: in an asymmetric (school) Click,
     -- 'all' is staff/admin only; an ordinary member is held to just-mine.
+    -- The narrowing consults the RECIPIENT's own membership row (v_is_admin, fetched with
+    -- clause 3 above) — every clause of this gate is evaluated for p_account_id, and
+    -- public.is_admin() would instead resolve auth.uid(), the session identity, which on the
+    -- notification enqueue path is the PUBLISHER, not the recipient being gated.
     select c.category into v_category from public.click c where c.id = v_click_id;
-    if v_category = 'school' and not public.is_admin(p_click_id := v_click_id) then
+    if v_category = 'school' and not v_is_admin then
       -- ordinary school member with scope 'all' -> behaves as 'mine'
       return exists (
         select 1
@@ -121,7 +140,7 @@ end;
 $$;
 
 comment on function public._stream_blob_deliverable_to(uuid, uuid) is
-    'Internal delivery-gate helper (PROTOCOL.md §11.4). Evaluates clause 3 (receive_scope, incl. the asymmetric school-Click narrowing), clause 5 (standing withdrawal) and clause 6 (the JOIN WINDOW: stream_blob.uploaded_at >= membership.admitted_at, the caller''s own publishes exempt). Clause 1 (membership) and clause 4 (liveness) are checked by callers. Server-only, no EXECUTE grant. Clause 6 is server-enforced AUTHORIZATION and NOT cryptographic exclusion — PROTOCOL.md §6.2.2 requires per-recipient Stream-epoch wraps for the cryptographic form; until those ship this is a named interim bridge (ADR-0038).';
+    'Internal delivery-gate helper (PROTOCOL.md §11.4). Every clause is evaluated for p_account_id, the RECIPIENT being gated — including the asymmetric school-Click narrowing, which consults the recipient''s own membership row (is_admin), never the session identity. Evaluates clause 3 (receive_scope, incl. that narrowing), clause 5 (standing withdrawal) and clause 6 (the JOIN WINDOW: stream_blob.uploaded_at >= membership.admitted_at, the recipient''s own publishes exempt). Clause 1 (membership) and clause 4 (liveness) are checked by callers. Server-only, no EXECUTE grant. Clause 6 is server-enforced AUTHORIZATION and NOT cryptographic exclusion — PROTOCOL.md §6.2.2 requires per-recipient Stream-epoch wraps for the cryptographic form; until those ship this is a named interim bridge (ADR-0038).';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public._stream_blob_deliverable_to(uuid,uuid) from public, anon, authenticated;
