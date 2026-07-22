@@ -1913,7 +1913,7 @@
           "featureBranch": "fix/video-face-marker-tracking",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Handover",
+          "intoInteg": "Closed",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff",
           "tests": [
             {
@@ -2238,7 +2238,7 @@
             "count": 36,
             "building": 0
           },
-          "notes": "CONTINUATION 2026-07-21: both 2026-07-21 handovers (this one + AK) picked up by the AN session (fix/photos-permission-string) — validation done, OCD59 verified, OCD61/62 built on AN awaiting merge, OCD60 core fix building as fix/mode-b-picker-residue, ADR-0038 + PROTOCOL §8 corrected on their mains. Registered worktree elated-maxwell-133bff still on the STALE branch — do not build there (Carl never answered the refresh question). | PREVIOUS: BUILD 1996 ON BOTH DEVICES. Wave carries twelve branches incl. fix/camera-permission-denied-assert, fix/loupe-chrome-layout, fix/filmstrip-play-controls-enable, fix/render-temp-path-and-sweep. Verified on the merged wave: compile clean incl. test targets, 3103 tests / 1 skipped / 2 failures = known baseline pair by name. OWED ON DEVICE: (1) revoke camera permission, app opens into Open-Settings state (unblocks T14/T15/T16); (2) Light Table straight onto a video: play button + slider live without paging away; (3) loupe open/close keeps strip transport live; (4) loupe chrome ordering portrait/landscape/rotation; (5) REGRESSION camera works normally with permission granted. Known flake #894 did not appear.",
+          "notes": "CLOSED 2026-07-22 — absorbed into AN (fix/photos-permission-string). Live continuation already ran on AN (OCD46/48/60/61/62 merges). Do not resume this row; use AN. OCD stack kept as archive under this branch name. Worktree elated-maxwell-133bff remains STALE — do not build. | PREV: CONTINUATION 2026-07-21: both 2026-07-21 handovers picked up by AN — OCD59 verified; device owed items live in AN handover §7.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_video-face-marker-tracking.md"
         },
@@ -2421,7 +2421,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "082ce3c1",
+      "tip": "a62d4211",
       "deviceBuild": null
     }
   ],
