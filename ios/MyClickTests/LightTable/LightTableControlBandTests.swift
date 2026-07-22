@@ -111,3 +111,59 @@ final class LightTableControlBandTests: XCTestCase {
         XCTAssertLessThan(videoTop, stillTop, "the video band's top must sit higher (photo lifts more)")
     }
 }
+
+// MARK: - The band scrubber's look-only law (OCD55)
+
+/// fix/band-scrub-keyphoto-autocommit — band scrubbing is LOOKING, never committing (founder ruling, OCD55).
+/// Lifting the finger on the band's Live scrubber must park the display and change NOTHING in the pocket: the
+/// loupe's explicit prompt is the only key-photo commit path. A silently committed key photo re-derives the
+/// developed key still from the movie, un-blurring a face fixed on the old still — the device-reproduced leak.
+/// These tests drive the row's real scrub-end seam (`BandLivePlaybackRow.scrubEditingChanged`) against a real
+/// store-backed session, so restoring the old scrub-end `session.setKeyPhoto` auto-commit fails here by name.
+@MainActor
+final class BandLiveScrubLookOnlyTests: XCTestCase {
+    private var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("band-live-scrub-\(UUID().uuidString)")
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    private func solid(_ side: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                            bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                            bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.setFillColor(gray: 0.5, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return ctx.makeImage()!
+    }
+
+    /// A reviewable Live frame in a real pocket, the session loaded over it, a full scrub gesture (finger down,
+    /// finger up) through the row's seam — and the stored key photo must not have moved: still the full-res
+    /// shutter default, no committed time, in BOTH the pocket record and the session's frame.
+    func test_bandScrubEnd_neverCommitsAKeyPhoto() throws {
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let id = try store.putRenderingVideo(originalMovie: Data([1]),
+                                             placeholderThumbnail: solid(8), isLivePhoto: true)
+        try store.setVideoRender(id: id, renderMovie: Data([9, 8, 7]),
+                                 posterRender: solid(16), faces: [])
+        let session = LightTableSession(store: store)
+        try session.load()
+
+        let row = BandLivePlaybackRow(frameID: id, session: session,
+                                      controller: EmbeddedRenderMovieController(),
+                                      currentTimeSeconds: nil, isFullResShutter: true)
+        row.scrubEditingChanged(true)    // finger down
+        row.scrubEditingChanged(false)   // finger up — parks the display, must commit nothing
+
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertNil(item.keyPhotoTimeSeconds,
+                     "band scrub-end must NOT commit a key photo — the loupe prompt is the only commit path")
+        XCTAssertTrue(item.keyPhotoIsFullResShutter,
+                      "the full-res shutter default must survive a band scrub untouched")
+        let frame = try XCTUnwrap(session.visibleFrames.first { $0.id == id })
+        XCTAssertNil(frame.keyPhotoTimeSeconds,
+                     "the session's frame must not carry a scrub-committed key time either")
+    }
+}

@@ -23,7 +23,7 @@ import SwiftUI
 enum ControlBandPlaybackKind: Equatable {
     case none      // still photo — no playback row
     case video     // plain video — play/pause + a seek scrubber
-    case live      // Live Photo — play/pause (motion preview) + a key-photo scrubber
+    case live      // Live Photo — play/pause + a look-only scrubber (key-photo commits live in the loupe prompt)
 
     static func resolve(isVideo: Bool, isLivePhoto: Bool, isRendering: Bool) -> ControlBandPlaybackKind {
         guard !isRendering else { return .none }   // mid-render: not yet playable, no transport
@@ -301,12 +301,26 @@ struct BandVideoPlaybackRow: View {
 /// Live-Photo playback row (X34): backed by a REAL `EmbeddedRenderMovieController` (an `AVPlayer` over the
 /// decrypted obscured render movie), EXACTLY like `BandVideoPlaybackRow`. The bar range is the movie's TRUE
 /// duration and the play/pause button drives the same controller, so pressing play SWEEPS the bar across the real
-/// ~1.5s timeline (no more `@State duration = 1` placeholder with a silent `try?` fallback). The full-width
-/// scrubber still picks the KEY PHOTO time on the obscured render movie (`session.setKeyPhoto`, on scrub-END) —
-/// never the sealed original. The X5 press-and-hold `PHLivePhotoView` motion preview stays a SEPARATE Apple-style
-/// tactile preview on `stripLiveAperture`; only this scrubber + its play button ride the AVPlayer controller.
+/// ~1.5s timeline (no more `@State duration = 1` placeholder with a silent `try?` fallback).
+///
+/// SCRUBBING IS LOOKING, NEVER COMMITTING (OCD55, founder ruling). The scrubber only moves the displayed frame
+/// on the obscured render movie — never the sealed original — and lifting the finger PARKS the display on that
+/// frame and writes NOTHING. The stored key photo is allowed to diverge from the parked frame; that divergence
+/// is the documented model, not drift to "fix". The ONLY key-photo commit path is the loupe's explicit prompt
+/// (`LoupeKeyPhotoPrompt`: Make Key Photo / Reset). This row used to call `session.setKeyPhoto` on scrub-END,
+/// which silently swapped the developed key still out from under a face blurred on the old still — the
+/// zero-intent arm of the OCD55 leak. Whether the band grows its own prompt is a question deliberately parked
+/// with the founder; until answered the band stays look-only. `scrubEditingChanged` is the seam
+/// `BandLiveScrubLookOnlyTests` drives to pin the absence.
+///
+/// The X5 press-and-hold `PHLivePhotoView` motion preview stays a SEPARATE Apple-style tactile preview on
+/// `stripLiveAperture`; only this scrubber + its play button ride the AVPlayer controller.
 /// Disabled until the render movie is loaded (honest — never a fake transport).
 struct BandLivePlaybackRow: View {
+    /// Frame identity + session stay on the row for two reasons: the guard test drives `scrubEditingChanged`
+    /// against a real store-backed session to prove scrub-end commits nothing, and a future founder-approved
+    /// band prompt (the parked question above) would commit through exactly these. They must NOT be wired back
+    /// into the scrub path itself.
     let frameID: UUID
     let session: LightTableSession
     @ObservedObject var controller: EmbeddedRenderMovieController
@@ -325,12 +339,7 @@ struct BandLivePlaybackRow: View {
             ExclusiveScrubSlider(
                 value: $scrub,
                 range: 0...max(controller.durationSeconds, 0.01),
-                onEditingChanged: { editing in
-                    isScrubbing = editing
-                    controller.setScrubbing(editing)
-                    // Live addition: commit the picked movie time as the key photo on scrub-END only.
-                    if !editing { _ = session.setKeyPhoto(id: frameID, timeSeconds: scrub) }
-                },
+                onEditingChanged: { scrubEditingChanged($0) },
                 onValueChanged: { controller.seek(to: $0) })
                 .frame(height: 30)
                 .accessibilityIdentifier("lt-band-live-scrub")
@@ -340,10 +349,21 @@ struct BandLivePlaybackRow: View {
         .onChange(of: controller.currentSeconds) { _, s in if !isScrubbing { scrub = s } }
         // A fresh render movie loaded (paged to a new Live frame): snap the bar to that frame's key.
         .onChange(of: controller.loadedFrameID) { _, _ in scrub = currentTimeSeconds ?? 0 }
-        // Reflect an external pick change (shutter restore) while idle; never mid-scrub / mid-play.
+        // Reflect an external key-photo pick, made through the loupe's explicit prompt (the only commit path),
+        // while idle; never mid-scrub / mid-play.
         .onChange(of: currentTimeSeconds) { _, new in
             if !isScrubbing, !controller.isPlaying { scrub = new ?? 0 }
         }
+    }
+
+    /// The scrub lifecycle, extracted as the testable seam for the look-only law (OCD55). Scrub-END
+    /// (`editing == false`) parks the display on the frame under the finger and deliberately performs NO
+    /// session call — restoring the old scrub-end `session.setKeyPhoto(id:timeSeconds:)` auto-commit here is
+    /// the leak trigger, and `BandLiveScrubLookOnlyTests` fails by name if it comes back.
+    @MainActor
+    func scrubEditingChanged(_ editing: Bool) {
+        isScrubbing = editing
+        controller.setScrubbing(editing)
     }
 }
 
