@@ -2544,7 +2544,7 @@
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
               "status": "Fail",
-              "notes": "build 2074 @ abcdfa9a — refined Fail: grid spotlight missing. Spine lit segment + handle and scrub caption (e.g. Sun 19 · Afternoon · 9 photos) update, but no grid photo shows the lit/recede treatment (Carl: no selection border / never lit; used to work better on earlier binary). Screenshots: image-7594489d-bb8a-4a30-8b93-75301a16683c.png (top caption + spine lit, no photo highlight); image-5c5b5996-10f7-489f-872b-d07adf5d89ad.png (bottom chrome glow + spine lit, still no grid highlight). Investigation: AN-T5 highlight is bucket dim/desaturate (StreamGroupSpotlight), NOT the tap selectedID white border. #907 merged on tip — area-dominance selects currentTopGroupKey; caption can still update via fraction fallback when key is nil (fail-open = all cells full). Also softened earlier (0.30→0.60 dim, AF20 dropped scale). Fix PR skipped pending ≥95% root cause."
+              "notes": "build 2074 @ abcdfa9a — Fail reframed (skip-over-photos): dim/straddle CONFIRMED working (non-active periods do dim/desaturate). Real defect: when moving between sections, the lit/spotlight bucket SKIPS over one or more photos — those photos are never treated as part of a lit bucket; spotlight jumps past them and lands on the next lit bucket. NOT selection border / tap selectedID. NOT 'all dim' / nil-key fail-open. NOT lag of the same bucket. Prior mono-bucket and missing-white-border trails retired. Retarget: photo→bucket membership + area-dominance hysteresis that can skip small/intervening periods."
             },
             {
               "id": "AN-T6",
@@ -2562,7 +2562,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera",
+          "notes": "AN-T5 2026-07-22: Fail reframed to skip-over-photos on build 2074 (dim/straddle OK).",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2723,7 +2723,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0fe4251c",
+      "tip": "2f0efca7",
       "deviceBuild": null
     }
   ],
