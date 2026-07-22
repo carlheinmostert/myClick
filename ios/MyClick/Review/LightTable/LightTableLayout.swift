@@ -613,26 +613,17 @@ enum LoupeTransportRow {
 
 /// Pure so the ORDER and the CLAMP are regression-checkable without a device — the geometry needs no view.
 enum LoupeChromeStack {
-    /// The play/scrub transport row's height — derived from the row's real composition
-    /// (`LoupeTransportRow`), not a magic number.
+    /// The play/scrub transport row's COMPOSED floor — derived from `LoupeTransportRow`, not a magic number.
     ///
-    /// THIS RESERVE IS A CONSTANT, AND THE ROW MUST NOT EXCEED IT. The clamp seats the row by its BOTTOM edge,
-    /// so nothing structurally stops a taller row — it just extends further UP over the picture. That was once
-    /// documented here as accepted behaviour. IT IS NOT. Carl rejected it on device (2026-07-21): the Live
-    /// scrubber used to grow a second stacked child (a permanent "Use shutter still" button, ~19pt + spacing),
-    /// which pushed the row to ~84pt. The visible result was BOTH reported symptoms at once — the scrubber
-    /// riding up over the photo, and its bottom lifting ~19pt off the Provenance band, widening the 8pt
-    /// `rowGap` to ~27. Tapping the button (which removed it) snapped the scrubber back down flush, which is
-    /// what identified the cause.
+    /// The clamp seats the row by its BOTTOM edge, so a taller rendered row extends UP over the picture unless
+    /// the reserve matches. Carl rejected that on device (2026-07-21): a stacked "Use shutter still" button
+    /// (~19pt) pushed the row to ~84pt; later (2026-07-22) Dynamic Type grew the caption alone to ~20.33pt and
+    /// the same seat produced a measured 72.33 against this 65 floor (7.33pt ride-up).
     ///
-    /// SO: every transport row mounted into this slot must measure exactly `LoupeTransportRow.height`. Both do
-    /// — `EmbeddedVideoPlaybackControls` and `LivePhotoKeyPhotoScrub` are the same capsule and nothing else.
-    /// Anything a row needs to show ABOVE itself (the Live key-photo prompt) mounts as its own positioned
-    /// SIBLING, never as an extra child of the row. `LoupeChromeStackTests` pins the arithmetic; adding a
-    /// stacked child is the mutation that breaks it.
-    ///
-    /// This reserve is deliberately NOT dynamic. Threading a measured row height through the clamp would make
-    /// the overflow invisible again rather than impossible — the constraint is the point.
+    /// SO: do not stack children into the transport row (the Live key-photo prompt is a positioned SIBLING).
+    /// AND: when the mounted row still measures above this floor, `effectiveTransportHeight(measured:)` widens
+    /// the reserve and the prompt hang — the floor stays the composition check; the measured height is the
+    /// seat. Prefer measuring over guessing a bigger caption constant for every Dynamic Type size.
     static let transportHeight: CGFloat = LoupeTransportRow.height
     /// The Lens/Provenance band's height. The loupe mounts the control band with `.none` playback (it drives its
     /// own transport, so the band never duplicates one), which is exactly the base row.
@@ -640,6 +631,13 @@ enum LoupeChromeStack {
     /// The breathing gap between the transport row and the band below it. The two are separate floating rows in
     /// the loupe (unlike the filmstrip, where one composite band joins them with a hairline seam).
     static let rowGap: CGFloat = 8
+
+    /// Seat height for the transport slot: the composed floor, or the mounted row's measured height when it is
+    /// taller. Never shrinks below the floor (a missing/zero measure must not collapse the reserve).
+    static func effectiveTransportHeight(measured: CGFloat?) -> CGFloat {
+        guard let measured, measured.isFinite, measured > 0 else { return transportHeight }
+        return max(transportHeight, measured)
+    }
 
     /// Total height the loupe photo aperture must reserve at its bottom so this stack sits clear of the picture.
     /// Same numbers `placement` uses — one arithmetic for the reserve and the overlay, so they cannot drift.
@@ -811,8 +809,12 @@ enum LoupeKeyPhotoPrompt {
     /// It is positioned from `transportBottomY` — the transport row's own seat — but mounted as a SIBLING of
     /// that row, never as a child of it. That is the whole point: the prompt sits over the picture, above the
     /// slider, WITHOUT adding height to the row and re-creating the overflow it exists to replace.
-    static func frame(transportBottomY: CGFloat, screenWidth: CGFloat) -> CGRect {
-        let bottom = transportBottomY - LoupeTransportRow.height - gapAboveTransport
+    /// - Parameter transportHeight: the seated transport row's height (composed floor, or measured when taller).
+    ///   Must match what `LoupeChromeStack` reserved — otherwise the prompt overlaps the capsule by the surplus.
+    static func frame(transportBottomY: CGFloat,
+                      screenWidth: CGFloat,
+                      transportHeight: CGFloat = LoupeTransportRow.height) -> CGRect {
+        let bottom = transportBottomY - transportHeight - gapAboveTransport
         return CGRect(x: (screenWidth - size.width) / 2,
                       y: bottom - size.height,
                       width: size.width,
