@@ -926,8 +926,13 @@ struct StreamGridView: UIViewRepresentable {
             // FIX 3 — the spine handle + white viewport box now derive from the on-screen item INDEX range, read
             // exactly from `indexPathsForVisibleItems`, not the scroll offset in points.
             let vis = visibleIndexRange(for: scrollView)
+            // AN-T5 — live per-cell visible-area shares drive the spotlight (and, via `currentTopGroupKey`, the
+            // scrub caption). Same geometry ViewTime accrual reads; feedWidth sizes the one-row hysteresis bar.
+            let feedWidth = max(0, scrollView.bounds.width - StreamView.contentHPadding * 2)
             model.gridPublishScroll(offsetMinY: -offsetFromTop, viewport: viewport, content: content,
-                                    firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total)
+                                    firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total,
+                                    visibleShares: currentOnScreenPhotoShares(),
+                                    feedWidth: feedWidth)
         }
 
         private func flushScrollPublish(_ scrollView: UIScrollView) {
@@ -935,8 +940,11 @@ struct StreamGridView: UIViewRepresentable {
             let content = scrollView.contentSize.height
             let offsetFromTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
             let vis = visibleIndexRange(for: scrollView)
+            let feedWidth = max(0, scrollView.bounds.width - StreamView.contentHPadding * 2)
             model.gridFlushScrollPublish(offsetMinY: -offsetFromTop, viewport: viewport, content: content,
-                                         firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total)
+                                         firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total,
+                                         visibleShares: currentOnScreenPhotoShares(),
+                                         feedWidth: feedWidth)
         }
 
         /// FIX 3 — the on-screen item range for the spine handle + white viewport box: the SMALLEST visible flat
