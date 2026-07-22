@@ -753,35 +753,4 @@ final class ViewfinderModelTests: XCTestCase {
         return ctx.makeImage()!
     }
 
-    /// The Light Table button shows a thumbnail of the LAST capture. That thumbnail now comes from
-    /// `makeThumbnail(from:render:)`, which DOWNSCALES the capture's already-obscured render (computed once
-    /// per shot in `processCapture` — ADR-0008 follow-on a) rather than re-obscuring here. For a fully-decided
-    /// (`.ready`) item it must return a non-nil thumbnail — a nil here is the regression where the pill falls
-    /// back to the neutral glyph. We stand in a pre-rendered "obscured" image (the obscure itself is tested
-    /// against the obscurers; this test owns only the downscale + fail-closed gate).
-    @MainActor
-    func test_makeThumbnail_readyItem_downscalesRender() {
-        let model = ViewfinderModel(store: tempStore())
-        let item = ReviewItem(
-            id: UUID(),
-            original: solidImage(240),
-            faces: [ReviewFace(rect: CGRect(x: 40, y: 40, width: 80, height: 80),
-                               isMatch: false, isHidden: true)],
-            status: .ready)
-        // The render is the obscured image produced once upstream; makeThumbnail just downscales it.
-        let render = solidImage(240)
-        XCTAssertNotNil(model.makeThumbnail(from: item, render: render),
-                        "a .ready item must yield a (downscaled) thumbnail of its obscured render")
-    }
-
-    /// Fail-closed: a still-processing placeholder has no decided face set, so `makeThumbnail` must refuse
-    /// (returning nil) EVEN IF handed a render — never surface anything on the camera screen for an
-    /// un-resolved capture.
-    @MainActor
-    func test_makeThumbnail_processingPlaceholder_returnsNil() {
-        let model = ViewfinderModel(store: tempStore())
-        let item = ReviewItem.placeholder(id: UUID(), original: solidImage(240))
-        XCTAssertNil(model.makeThumbnail(from: item, render: solidImage(240)),
-                     "a .processing placeholder must not produce a thumbnail (fail-closed)")
-    }
 }

@@ -66,8 +66,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
-    /// press. Drives the round light box button's determinate progress ring (ready out of
-    /// ready+processing) — the only place the in-flight count appears; there is no separate banner.
+    /// press. Feeds `onTableCount` (the ring's right-edge PeanutHandle badge and the Light Table's
+    /// `/ total`) and is threaded into `LightTableView`, so in-flight shots count on the table the
+    /// instant they are fired. There is no separate banner.
     @Published var processingCount: Int = 0 {
         // Mirror the burst state into the lock-guarded suspend controller the camera queue reads
         // (wave-suspend-detect). A burst is "in flight" whenever one or more captures are being obscured;
@@ -76,13 +77,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // always main-thread; the controller's own lock makes the camera-queue read safe.
         didSet { liveDetectionSuspend.setBurstInFlight(processingCount > 0) }
     }
-    /// A small, ALREADY-OBSCURED thumbnail of the most recently finished capture — the background of
-    /// the round light box button. Built off the main thread by DOWNSCALING the capture's obscured render
-    /// — the same render the pocket stores, computed once per shot with the segmentation obscurer (ADR-0008
-    /// follow-on a); it is no longer re-obscured here. FAIL-CLOSED: this is only ever the obscured render,
-    /// never the raw original, so no unblurred stranger can appear on the live camera screen. `nil` until
-    /// the first capture resolves (the button shows a glyph until then).
-    @Published private(set) var lastThumbnail: CGImage?
     /// Bumped at the INSTANT the shutter is pressed (issue #40) — before any processing — so the view
     /// can fire an immediate shutter blink the moment of the press. Decoupled from `processingCount`,
     /// which tracks the deferred pass. A monotonic token so each press triggers exactly one blink.
@@ -2046,16 +2040,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
             // OBSCURE ONCE PER SHOT (ADR-0008 follow-on a). The pipeline returns a decided face set
             // (`blurRects`) but NO rendered image. Render the obscured image HERE, exactly once, with the
-            // real saved/review-path segmentation obscurer (`captureObscurer`) — then reuse that single
-            // render for BOTH the thumbnail (downscaled) AND the pocket blob (stored as-is). This replaces
-            // the old two-obscures-per-shot waste: `makeThumbnail`'s ellipse obscure + `PocketWriter`'s
-            // segmentation obscure both ran full-res on the same original. The render is a value local to
-            // this scope: it flows into the thumbnail and the persist below and goes out of scope as this
-            // method returns, so no EXTRA long-lived full-res copy is retained (it is NOT stored on the
-            // ReviewItem — that would re-introduce the burst-memory accumulation the cap-of-1 just fixed).
-            // `item.original` is non-nil for a freshly-run capture (the pipeline always builds the item
-            // with the input frame as its original), but we guard rather than force-unwrap so a contract
-            // change can only ever fail CLOSED (mark failed), never crash on a privacy-critical path.
+            // real saved/review-path segmentation obscurer (`captureObscurer`) — then persist that single
+            // render to the pocket. This replaces the old two-obscures-per-shot waste (ellipse +
+            // segmentation). The render is a value local to this scope: it flows into persist below and
+            // goes out of scope as this method returns, so no EXTRA long-lived full-res copy is retained
+            // (it is NOT stored on the ReviewItem — that would re-introduce the burst-memory accumulation
+            // the cap-of-1 just fixed). `item.original` is non-nil for a freshly-run capture (the pipeline
+            // always builds the item with the input frame as its original), but we guard rather than
+            // force-unwrap so a contract change can only ever fail CLOSED (mark failed), never crash on a
+            // privacy-critical path.
             //
             // FAIL-CLOSED: if there is no original, or the obscure returns nil, the capture FAILS — we mark
             // the card failed and persist/display NOTHING, exactly as the old `PocketWriter.persist` did when
@@ -2074,11 +2067,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 await self.failAndRelease(id: captureID)
                 return
             }
-            // Build the light box thumbnail off the main thread (we are on the Task here, not main) by
-            // DOWNSCALING the render we just computed — it is already the OBSCURED image, never the raw
-            // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
-            let thumb = self.makeThumbnail(from: item, render: render)
-            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render, thumb: thumb,
+            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render,
                                          styleToken: captureStyle.token, depthPayload: depthPayload)
         } catch {
             // One generic, calm signal in the tray (the failed card carries the user-facing copy);
@@ -2132,18 +2121,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `persistToPocket` only after the write SUCCEEDS; if the pocket is unavailable or the write fails it does
     /// NOT release, so the fallback can still render/save the original.
     private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage,
-                                   thumb: CGImage?, styleToken: String, depthPayload: Data?) async {
+                                   styleToken: String, depthPayload: Data?) async {
         await MainActor.run {
             // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
             // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
             // Table count only goes UP later, inside `persistToPocket`'s `appendPersisted`. If we
             // decremented the in-flight count HERE — before the on-table count had risen — the combined
             // badge would dip by 1 and snap back up on every shot, reading as jitter across a burst.
-            // We keep the resolve / thumbnail / timing here (they are safe to land early — they do not
-            // feed the badge sum) and move the in-flight decrement to AFTER the persist appends, so the
+            // We keep the resolve / timing here (they are safe to land early — they do not feed the
+            // badge sum) and move the in-flight decrement to AFTER the persist appends, so the
             // hand-off is on-table +1 THEN processing -1 = a steady, monotone badge (see below).
             self.lastCaptureMs = ms
-            if let thumb { self.lastThumbnail = thumb }
             self.reviewQueue.resolve(id: captureID, with: item)
             #if DEBUG
             RetentionProbe.log("resolved", liveOriginals: self.reviewQueue.liveOriginalCount,
@@ -2375,51 +2363,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let task = Task { await importer.importImages(batch, onProgress: onProgress, onTick: onTick) }
         importTask = task
         let result = await task.value
-        // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
-        // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
-        // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw
-        // original, so the always-visible icon can never surface an unblurred face. Downscaled off no critical
-        // path (the importer already finished); nil (an empty / all-skipped batch) leaves the previous thumbnail.
-        if let render = importer.lastSealedRender, let thumb = Self.downscaled(render, maxDimension: 180) {
-            lastThumbnail = thumb
-        }
         return result
-    }
-
-    /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
-    ///
-    /// OBSCURE ONCE (ADR-0008 follow-on a): `render` is the capture's obscured image, already computed
-    /// exactly once in `processCapture` with the real segmentation obscurer. This method no longer obscures
-    /// — it simply DOWNSCALES that render to a thumbnail. The old version ran a SECOND (ellipse) obscure of
-    /// the original here; that duplicate work is gone.
-    ///
-    /// Privacy is fail-closed here on two counts: (1) the input `render` is ALREADY the obscured image —
-    /// `processCapture` aborts the whole capture if the obscure returned nil, so a non-obscured original
-    /// never reaches this method; (2) we still gate on `.ready`, so a `.processing`/`.failed` placeholder
-    /// (which has no decided faces) yields nil and the pill keeps its previous safe thumbnail rather than
-    /// surfacing anything. The raw `item.original` is never used here. Runs off the main thread.
-    func makeThumbnail(from item: ReviewItem, render: CGImage) -> CGImage? {
-        // Only a resolved item is safe to thumbnail. A placeholder/failed item has no decided face set, so
-        // its (non-existent) render must never reach the pill — keep the previous safe thumbnail instead.
-        guard item.status == .ready else { return nil }
-        // `render` is the obscured image; downscale it directly (no second obscure pass).
-        return Self.downscaled(render, maxDimension: 180)
-    }
-
-    /// Downscale a CGImage so its longer side is at most `maxDimension` px (a no-op if already smaller).
-    /// Plain CoreGraphics so it can run off the main thread with no CIContext.
-    private static func downscaled(_ image: CGImage, maxDimension: Int) -> CGImage? {
-        let w = image.width, h = image.height
-        let longest = max(w, h)
-        guard longest > maxDimension else { return image }
-        let scale = Double(maxDimension) / Double(longest)
-        let tw = max(1, Int(Double(w) * scale)), th = max(1, Int(Double(h) * scale))
-        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
-        return ctx.makeImage()
     }
 
 }

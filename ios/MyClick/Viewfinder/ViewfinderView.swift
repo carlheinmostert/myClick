@@ -711,9 +711,10 @@ struct ViewfinderView: View {
     /// The viewfinder's pill tools — TOGGLES ONLY today (the card has no actions on this surface). The MIC
     /// toggle moved here off the old bottom-bar button: tapping the card's Mic tile flips `settings.micEnabled`
     /// exactly as the removed button did (the `onChange` below applies it live via `model.applyMicrophone`).
-    /// The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on — the card is the CONTROL,
-    /// the HUD is the always-on INDICATOR. Normal Mode (the only OTHER viewfinder tool on the roadmap) is a
-    /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
+    /// The always-on status strip is gone (item A) — the merged toolbar's mic glyph is both the live state
+    /// read and the one-tap control; the card's Mic tile is the same toggle. Normal Mode (the only OTHER
+    /// viewfinder tool on the roadmap) is a separate, not-yet-built feature, OUT OF SCOPE here — adding it
+    /// later is one more `PillTool` in this array.
     private func viewfinderTools() -> [PillTool] {
         [
             // The mic is CARD-ONLY (`showsBarChip: false`): it appears inside the tool card unchanged — tapping
@@ -1008,10 +1009,9 @@ struct ViewfinderView: View {
             flashOpacity = 0.85
             withAnimation(.easeOut(duration: 0.22)) { flashOpacity = 0 }
         }
-        // The in-flight processing count is now shown by the round light box button (bottom-right) as a
-        // determinate progress ring that fills as shots finish (issue #40 follow-up), so there is no
-        // separate "processing N" hint here — progress and the count live on the button, no banner
-        // competing for attention.
+        // The in-flight processing count has no dedicated viewfinder surface: it rides `onTableCount`
+        // (the ring's right-edge PeanutHandle badge) and the Light Table's `/ total` (threaded below) —
+        // no separate "processing N" hint or banner competing for attention.
         // The Light Table is NOT a bottom-up modal (issue #153 warm-up). It "warms up" in place over the
         // live viewfinder: a slow opacity cross-dissolve — the live feed dissolves into the review surface
         // like a light bulb coming up to temperature, and switch-off warms it back down. So it's a
