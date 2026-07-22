@@ -2337,7 +2337,8 @@
             {
               "id": "AN-T3",
               "text": "Import a few photos via Files (not Photos) into the Light Table and let the batch finish; then run a second Files import and cancel it mid-batch. Both behave normally — photos appear / the batch stops cleanly, no errors. The no-leftover-copies guarantee itself is pinned by sim tests (cleanup fires on every exit path; launch sweep reaps aged strays). [AN3]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2060 Files import finish + cancel mid-batch clean"
             },
             {
               "id": "AN-T4",
@@ -2451,7 +2452,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5242833c",
+      "tip": "ecb201ab",
       "deviceBuild": null
     }
   ],
