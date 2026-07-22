@@ -2544,7 +2544,7 @@
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
               "status": "Fail",
-              "notes": "build 2074 @ abcdfa9a — Fail: lit bucket skips 1–3 photo middle periods (A→C jump). dim/straddle CONFIRMED. Carl confirmed 2026-07-22: skipped photos typically small middle period 1–3 photos between two larger lit periods — hysteresis A→C hypothesis product-confirmed (≥95%). Fix shape: must-visit intervening visible buckets + stop one-row bar from blocking small middles. NOT selection border."
+              "notes": "build 2074 @ abcdfa9a — Fail: lit bucket skips 1–3 photo middle periods (A→C jump). dim/straddle CONFIRMED. Carl confirmed 2026-07-22: skipped photos typically small middle 1–3 photos — hysteresis A→C product-confirmed. Fix PR #911 (fix/stream-spotlight-no-skip-middle): must-visit intervening buckets + 10%-only hysteresis (drop one-row harden). Unit tests green. Needs new integ phone build before retest."
             },
             {
               "id": "AN-T6",
@@ -2562,7 +2562,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail — skip-over small middle (1–3 photos); Carl confirmed; fix in flight.",
+          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail — skip-over small middle confirmed; fix PR #911 awaiting merge + new phone build.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2730,7 +2730,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fb17462f",
+      "tip": "58a56081",
       "deviceBuild": null
     }
   ],
