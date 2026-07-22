@@ -1,0 +1,185 @@
+#if DEBUG
+import XCTest
+import CoreGraphics
+import SwiftUI
+import UIKit
+@testable import MyClick
+
+/// Pure builders for the `-LoupeDiagnostic` / `loupe-device-truth.json` dump (AN-T4 chrome + face numbers).
+/// The loupe view wiring stays on device; these pin the numbers the dump claims to record.
+final class LoupeDiagnosticTests: XCTestCase {
+
+    // MARK: - chrome dump
+
+    func test_chromeDump_recordsReservePlacementAndMeasuredHeight() {
+        let region = CGRect(x: 0, y: 59, width: 402, height: 781)
+        let photoBottomY: CGFloat = 650
+        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
+                                                   hasTransport: true, hasBand: true)
+        let reserve = LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true)
+        let dump = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: reserve,
+            photoBottomY: photoBottomY,
+            placement: placement,
+            hasTransport: true,
+            hasBand: true,
+            measuredTransportHeight: 65.333,
+            region: region,
+            interfaceOrientation: .portrait
+        )
+        XCTAssertEqual(dump.chromeBottomReserve, Double(reserve), accuracy: 0.0001)
+        XCTAssertEqual(dump.stackHeight, Double(reserve), accuracy: 0.0001)
+        XCTAssertEqual(dump.photoBottomY, Double(photoBottomY), accuracy: 0.0001)
+        XCTAssertEqual(dump.pictureOverlap, Double(placement?.pictureOverlap ?? -1), accuracy: 0.0001)
+        XCTAssertEqual(dump.transportBottomY ?? -1, Double(placement!.transportBottomY), accuracy: 0.0001)
+        XCTAssertEqual(dump.bandBottomY ?? -1, Double(placement!.bandBottomY), accuracy: 0.0001)
+        XCTAssertEqual(dump.reservedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
+        XCTAssertEqual(dump.measuredTransportHeight ?? -1, 65.333, accuracy: 0.0001)
+        XCTAssertEqual(dump.regionOrientation, "portrait")
+        XCTAssertEqual(dump.interfaceOrientation, "portrait")
+        XCTAssertEqual(dump.region["w"] ?? -1, 402, accuracy: 0.0001)
+        XCTAssertEqual(dump.region["h"] ?? -1, 781, accuracy: 0.0001)
+    }
+
+    func test_chromeDump_landscapeRegion_labelsOrientation() {
+        let region = CGRect(x: 0, y: 0, width: 800, height: 350)
+        let dump = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: 0,
+            photoBottomY: 300,
+            placement: nil,
+            hasTransport: false,
+            hasBand: false,
+            measuredTransportHeight: nil,
+            region: region,
+            interfaceOrientation: .landscapeLeft
+        )
+        XCTAssertEqual(dump.regionOrientation, "landscape")
+        XCTAssertEqual(dump.interfaceOrientation, "landscapeLeft")
+        XCTAssertNil(dump.transportBottomY)
+        XCTAssertNil(dump.measuredTransportHeight)
+        XCTAssertEqual(dump.pictureOverlap, 0, accuracy: 0.0001)
+    }
+
+    // MARK: - faces dump
+
+    func test_facesDump_scalesPosterVsMovieAndCapsAtTwoFaces() {
+        let poster = CGSize(width: 4032, height: 3024)
+        let movie = CGSize(width: 1440, height: 1080)
+        let id1 = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let id2 = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let id3 = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        let edit = [
+            (id: id1, rect: CGRect(x: 100, y: 200, width: 50, height: 60)),
+            (id: id2, rect: CGRect(x: 300, y: 400, width: 70, height: 80)),
+            (id: id3, rect: CGRect(x: 500, y: 600, width: 90, height: 100))
+        ]
+        let display = [
+            (id: id1, rect: CGRect(x: 10, y: 20, width: 5, height: 6)),
+            (id: id2, rect: CGRect(x: 30, y: 40, width: 7, height: 8))
+        ]
+        let dump = LoupeDiagnostic.facesDump(
+            posterPx: poster,
+            movieExtent: movie,
+            editFaces: edit,
+            displayFaces: display,
+            liveScrubParked: true,
+            keyPhotoBranch: LoupeDiagnostic.Trigger.reset.rawValue,
+            usingTrackProjection: true
+        )
+        XCTAssertEqual(dump.posterPx["w"] ?? -1, 4032, accuracy: 0.0001)
+        XCTAssertEqual(dump.posterPx["h"] ?? -1, 3024, accuracy: 0.0001)
+        XCTAssertEqual(dump.movieExtent?["w"] ?? -1, 1440, accuracy: 0.0001)
+        XCTAssertEqual(dump.sx ?? -1, Double(4032.0 / 1440.0), accuracy: 0.0001)
+        XCTAssertEqual(dump.sy ?? -1, Double(3024.0 / 1080.0), accuracy: 0.0001)
+        XCTAssertEqual(dump.editFaces.count, 2, "dump keeps 1–2 faces, not the whole set")
+        XCTAssertEqual(dump.displayFaces.count, 2)
+        XCTAssertEqual(dump.editFaces[0].id, id1.uuidString)
+        XCTAssertEqual(dump.editFaces[0].rect["x"] ?? -1, 100, accuracy: 0.0001)
+        XCTAssertTrue(dump.liveScrubParked)
+        XCTAssertEqual(dump.keyPhotoBranch, "reset")
+        XCTAssertTrue(dump.usingTrackProjection)
+    }
+
+    func test_facesDump_withoutMovieExtent_omitsScale() {
+        let dump = LoupeDiagnostic.facesDump(
+            posterPx: CGSize(width: 1000, height: 800),
+            movieExtent: nil,
+            editFaces: [],
+            displayFaces: [],
+            liveScrubParked: false,
+            keyPhotoBranch: LoupeDiagnostic.Trigger.makeKeyPhoto.rawValue,
+            usingTrackProjection: false
+        )
+        XCTAssertNil(dump.movieExtent)
+        XCTAssertNil(dump.sx)
+        XCTAssertNil(dump.sy)
+        XCTAssertEqual(dump.keyPhotoBranch, "makeKeyPhoto")
+        XCTAssertFalse(dump.usingTrackProjection)
+        XCTAssertFalse(dump.liveScrubParked)
+    }
+
+    func test_snapshot_roundTripsChromeAndFacesThroughJSON() throws {
+        let region = CGRect(x: 0, y: 59, width: 402, height: 781)
+        let chrome = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: 107,
+            photoBottomY: 650,
+            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region,
+                                                  hasTransport: true, hasBand: true),
+            hasTransport: true,
+            hasBand: true,
+            measuredTransportHeight: 65,
+            region: region,
+            interfaceOrientation: .portrait
+        )
+        let faces = LoupeDiagnostic.facesDump(
+            posterPx: CGSize(width: 4032, height: 3024),
+            movieExtent: CGSize(width: 1440, height: 1080),
+            editFaces: [(id: UUID(), rect: CGRect(x: 1, y: 2, width: 3, height: 4))],
+            displayFaces: [(id: UUID(), rect: CGRect(x: 5, y: 6, width: 7, height: 8))],
+            liveScrubParked: false,
+            keyPhotoBranch: nil,
+            usingTrackProjection: true
+        )
+        let snap = LoupeDiagnostic.Snapshot(
+            capturedAt: "2026-07-22T00:00:00Z",
+            trigger: LoupeDiagnostic.Trigger.loupeOpen.rawValue,
+            screen: LoupeDiagnostic.s(CGSize(width: 402, height: 874)),
+            resolvedScreen: LoupeDiagnostic.s(CGSize(width: 402, height: 874)),
+            threadedSafeArea: LoupeDiagnostic.i(EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)),
+            nestedSafeArea: LoupeDiagnostic.i(.init()),
+            frameRegion: LoupeDiagnostic.r(region),
+            aperture: LoupeDiagnostic.s(CGSize(width: 380, height: 600)),
+            displayedImageSource: "persisted-render",
+            displayedImagePixels: LoupeDiagnostic.s(CGSize(width: 4032, height: 3024)),
+            originalPixels: nil,
+            persistedRenderPixels: LoupeDiagnostic.s(CGSize(width: 4032, height: 3024)),
+            aspectFitRect: LoupeDiagnostic.r(CGRect(x: 0, y: 0, width: 380, height: 285)),
+            fitZoom: 1,
+            zoom: 1,
+            frameScale: 1,
+            exitButtonRect: LoupeDiagnostic.r(.zero),
+            exitButtonRectRegionLocal: LoupeDiagnostic.r(.zero),
+            frameChipRect: LoupeDiagnostic.r(.zero),
+            frameChipRectRegionLocal: LoupeDiagnostic.r(.zero),
+            photoLayerRect: LoupeDiagnostic.r(CGRect(x: 10, y: 20, width: 380, height: 285)),
+            photoLayerRectRegionLocal: LoupeDiagnostic.r(CGRect(x: 10, y: 20, width: 380, height: 285)),
+            frameNumber: "1",
+            positionLabel: "1 of 1",
+            negativeCount: 1,
+            currentIndex: 0,
+            constants: ["frameRebate": 26],
+            chrome: chrome,
+            faces: faces
+        )
+        // Same encoder policy as `LoupeDiagnostic.write` (pretty + sorted keys).
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(snap)
+        let decoded = try JSONDecoder().decode(LoupeDiagnostic.Snapshot.self, from: data)
+        XCTAssertEqual(decoded.trigger, "loupeOpen")
+        XCTAssertEqual(decoded.chrome.measuredTransportHeight ?? -1, 65, accuracy: 0.0001)
+        XCTAssertEqual(decoded.faces.sx ?? -1, Double(4032.0 / 1440.0), accuracy: 0.0001)
+        XCTAssertNil(decoded.faces.keyPhotoBranch)
+    }
+}
+#endif
