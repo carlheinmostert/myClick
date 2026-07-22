@@ -517,13 +517,14 @@ enum LoupeFrame {
 /// review surfaces read identically. The stack prefers to sit BELOW the picture, and is CLAMPED so its bottom
 /// never passes `region.maxY`, the same safe-inset floor the film region itself already respects.
 ///
-/// WHERE THERE IS NO ROOM, THE STACK OVERLAYS THE PICTURE, AND THAT IS INTENDED. A portrait video fills the
-/// region almost top to bottom, leaving ~29pt below the picture for a ~107pt stack; the clamp then lifts the
-/// stack up over the picture's bottom. The alternative — reserving chrome height inside the aperture — would
-/// mean shrinking the loupe photo, and the loupe renders FULL-BLEED by design (`frameRebate` and `frameGutter`
-/// are both 0: "the aperture IS the whole region and the photo fills the screen width edge to edge"). Shrinking
-/// it would move the pinch anchor, the pan clamp and the marker projection, all of which read the same aperture.
-/// So we move the CHROME, never the PICTURE.
+/// THE PICTURE MAKES ROOM — same law as the filmstrip band. A portrait Live Photo / video fills the glass, so
+/// there is not naturally ~107pt under the picture for the stack. The loupe therefore RESERVES
+/// `stackHeight(hasTransport:hasBand:)` at the bottom of the photo aperture (see
+/// `LightTableInspectEditor.apertureSize` / `centreFrame`) so the photo lifts/shrinks slightly and the stack
+/// sits snug above Lens/Provenance with `pictureOverlap == 0`. AN-T4 / OCD46 rejected the earlier "overlay the
+/// picture when there is no room" fork: Carl's device report was the play/scrub capsule cutting the hoodie.
+/// Pinch anchor, pan clamp and marker projection all read the SAME reserved aperture, so they stay coherent —
+/// the filmstrip already proved that shape when it reserved `LightTableControlBandLayout.bandHeight`.
 ///
 /// THE TRANSPORT ROW'S COMPOSITION — the arithmetic behind `LoupeChromeStack.transportHeight`.
 ///
@@ -596,6 +597,19 @@ enum LoupeChromeStack {
     /// the loupe (unlike the filmstrip, where one composite band joins them with a hairline seam).
     static let rowGap: CGFloat = 8
 
+    /// Total height the loupe photo aperture must reserve at its bottom so this stack sits clear of the picture.
+    /// Same numbers `placement` uses — one arithmetic for the reserve and the overlay, so they cannot drift.
+    static func stackHeight(hasTransport: Bool,
+                            hasBand: Bool,
+                            transportHeight: CGFloat = LoupeChromeStack.transportHeight,
+                            bandHeight: CGFloat = LoupeChromeStack.bandHeight,
+                            rowGap: CGFloat = LoupeChromeStack.rowGap) -> CGFloat {
+        guard hasTransport || hasBand else { return 0 }
+        return (hasTransport ? transportHeight : 0)
+            + (hasTransport && hasBand ? rowGap : 0)
+            + (hasBand ? bandHeight : 0)
+    }
+
     /// Where each bottom-chrome row's BOTTOM edge sits, in true-glass screen space.
     struct Placement: Equatable {
         /// Bottom edge of the play/scrub transport row. Only meaningful when `placement` was asked for one.
@@ -605,8 +619,9 @@ enum LoupeChromeStack {
         /// The whole stack's outer edges.
         let top: CGFloat
         let bottom: CGFloat
-        /// How far the stack rides UP over the picture because the clamp ran out of room below it. Zero whenever
-        /// the stack sits clear of the picture; positive on a tall (portrait-video) frame, which is accepted.
+        /// How far the stack rides UP over the picture because the clamp ran out of room below it. Zero when the
+        /// loupe reserved `stackHeight` in the photo aperture (the AN-T4 path). Non-zero only as a fail-safe if
+        /// a caller feeds a `photoBottomY` that still leaves no room — never the steady-state for Live/video.
         let pictureOverlap: CGFloat
     }
 
@@ -627,9 +642,9 @@ enum LoupeChromeStack {
                           bandHeight: CGFloat = LoupeChromeStack.bandHeight,
                           rowGap: CGFloat = LoupeChromeStack.rowGap) -> Placement? {
         guard hasTransport || hasBand else { return nil }
-        let stackHeight = (hasTransport ? transportHeight : 0)
-            + (hasTransport && hasBand ? rowGap : 0)
-            + (hasBand ? bandHeight : 0)
+        let stackHeight = Self.stackHeight(hasTransport: hasTransport, hasBand: hasBand,
+                                           transportHeight: transportHeight, bandHeight: bandHeight,
+                                           rowGap: rowGap)
         // Prefer to start at the picture's bottom edge (chrome BELOW the picture), then clamp the stack's bottom
         // to the region floor, then keep its top inside the region ceiling. `max` last so a stack taller than the
         // whole region degrades to "pinned at the top" rather than escaping upward off the glass.

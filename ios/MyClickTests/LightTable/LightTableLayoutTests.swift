@@ -997,21 +997,46 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(s.bottom, region.maxY, "and it still clears the safe-inset floor")
     }
 
-    func test_chromeStack_portraitVideo_clampsUpOverThePicture_ratherThanOffTheScreen() throws {
-        // NO ROOM: a portrait video nearly fills the region, leaving ~29pt under the picture for a ~107pt stack.
-        // FORK A — the stack is clamped to the region floor and therefore OVERLAYS the picture's bottom. That is
-        // the accepted, intended behaviour: the loupe is full-bleed, so the alternative would be shrinking the
-        // photo (moving the pinch anchor, the pan clamp and the marker projection with it).
+    func test_chromeStack_stackHeight_matchesPlacementArithmetic() {
+        // The aperture reserve and the overlay seat from ONE number — drift here is AN-T4 (hoodie cut by bar).
+        XCTAssertEqual(LoupeChromeStack.stackHeight(hasTransport: false, hasBand: false), 0)
+        XCTAssertEqual(LoupeChromeStack.stackHeight(hasTransport: true, hasBand: false),
+                       LoupeChromeStack.transportHeight, accuracy: 0.0001)
+        XCTAssertEqual(LoupeChromeStack.stackHeight(hasTransport: false, hasBand: true),
+                       LoupeChromeStack.bandHeight, accuracy: 0.0001)
+        let both = LoupeChromeStack.transportHeight + LoupeChromeStack.rowGap + LoupeChromeStack.bandHeight
+        XCTAssertEqual(LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true), both, accuracy: 0.0001)
+    }
+
+    func test_chromeStack_portraitVideo_withApertureReserve_sitsClearOfThePicture() throws {
+        // AN-T4 / OCD46: the loupe reserves `stackHeight` at the bottom of the photo aperture (same as the
+        // filmstrip reserves the control band), so a portrait Live/video no longer leaves the stack overlapping
+        // the hoodie. `photoBottomY` here is what `chromeStackPlacement` computes AFTER that reserve — the
+        // picture's bottom sits exactly `stackHeight` above the region floor.
+        let region = chromeRegionPortrait
+        let reserve = LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true)
+        let bottom = region.maxY - reserve
+        let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
+                                                          hasTransport: true, hasBand: true))
+
+        XCTAssertEqual(s.pictureOverlap, 0, accuracy: 0.0001,
+                       "with the aperture reserve, the stack must not ride up over the picture")
+        XCTAssertEqual(s.top, bottom, accuracy: 0.0001, "stack starts at the reserved picture bottom")
+        XCTAssertEqual(s.bottom, region.maxY, accuracy: 0.0001, "stack fills the reserved strip to the floor")
+        XCTAssertGreaterThanOrEqual(s.top, region.minY)
+        XCTAssertLessThanOrEqual(s.bottom, region.maxY)
+    }
+
+    func test_chromeStack_unreservedPortraitBottom_stillClampsRatherThanEscapingTheRegion() throws {
+        // FAIL-SAFE only: if a caller ever fed a full-bleed portrait `photoBottomY` without the aperture
+        // reserve, placement must still clamp inside the region rather than run past the home indicator. Steady
+        // state is the reserved path above — this pins the backstop.
         let region = chromeRegionPortrait
         let bottom = photoBottomY(imageSize: CGSize(width: 1080, height: 1920), region: region)
         let s = try XCTUnwrap(LoupeChromeStack.placement(photoBottomY: bottom, region: region,
                                                           hasTransport: true, hasBand: true))
 
-        XCTAssertGreaterThan(s.pictureOverlap, 0, "there is no room below the picture, so the stack rides up over it")
         XCTAssertEqual(s.bottom, region.maxY, accuracy: 0.0001, "clamped flush to the region floor")
-        XCTAssertLessThan(s.top, bottom, "the stack's top is lifted ABOVE the picture's bottom edge")
-        // THE PROMISE: even clamped, nothing escapes the region — the old screen-pinned transport is what put
-        // chrome at a fixed 776 regardless of where the picture ended.
         XCTAssertGreaterThanOrEqual(s.top, region.minY)
         XCTAssertLessThanOrEqual(s.bottom, region.maxY)
     }
