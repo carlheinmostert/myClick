@@ -5,9 +5,9 @@
 // send-approval-notifications — whereas stream-blob-url is verify_jwt=true because it forwards the caller's
 // JWT to the gating RPCs.
 //
-// DEPLOY: verify_jwt=false. Requires the edge-fn secret STREAM_SHRED_SECRET (also in Vault for the drain)
-// plus the R2 secrets. HELD until the reviewed cutover (with the v8 stream-blob-url deploy + the 0075
-// reroute migration).
+// DEPLOY: verify_jwt=false (pinned in supabase/config.toml). Requires the edge-fn secret
+// STREAM_SHRED_SECRET (also in Vault for the drain) plus the R2 secrets. Deployed with the v8
+// stream-blob-url R2 cutover (ADR-0041; 0075 reroute applied).
 //
 // Contract:
 //   POST { storage_path: string }

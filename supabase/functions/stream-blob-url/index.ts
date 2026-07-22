@@ -19,7 +19,7 @@
 //   deliver  body { path?: "deliver", blob_id: uuid }
 //     -> 200 { signed_url, wrapped_blob_key_b64, group_key_version_id, face_regions_ciphertext_b64?, expires_at }
 //   reblur   body { path: "reblur", blob_id: uuid }
-//     -> 200 { signed_url, wrapped_blob_key_b64, expires_at, face_regions_ciphertext_b64? }
+//     -> 200 { signed_url, wrapped_blob_key_b64, group_key_version_id, expires_at, face_regions_ciphertext_b64? }
 //   upload   body { path: "upload", click_id: uuid }
 //     -> 200 { storage_path, upload_url }   // device PUTs ciphertext DIRECTLY to upload_url (R2 pre-signed PUT)
 //
@@ -167,8 +167,11 @@ Deno.serve(async (req: Request) => {
   if (error) {
     // RPC raised: an authz denial (membership/entitlement/scope/liveness/withdrawal, or
     // member/guardian for reblur) is a 403; a missing blob is a 404; otherwise 400.
+    // PostgREST puts the SQLSTATE in error.code — `no_data_found` arrives as `P0002`, not the
+    // condition name. Comparing the name left the 404 branch dead and a missing blob returned
+    // 400 ("Couldn't decrypt" on the client). `42501` is already the literal SQLSTATE.
     const code = (error as { code?: string }).code;
-    if (code === "no_data_found") return json({ error: "blob_not_found" }, 404);
+    if (code === "P0002") return json({ error: "blob_not_found" }, 404);
     if (code === "42501") return json({ error: "not_authorized", detail: error.message }, 403);
     return json({ error: "rpc_error", detail: error.message }, 400);
   }
@@ -194,8 +197,8 @@ Deno.serve(async (req: Request) => {
     expires_at: row.expires_at,
   };
   // group_key_version_id lets the device pick the right group-key generation to unwrap the
-  // per-blob key. fetch_stream_blob_ciphertext already returns it; pass it through on the
-  // deliver path. (fetch_for_reblur does not return it; absent on reblur is expected.)
+  // per-blob key. Both RPCs return it (fetch_stream_blob_ciphertext and fetch_for_reblur);
+  // pass it through whenever present.
   if (row.group_key_version_id !== undefined && row.group_key_version_id !== null) {
     out.group_key_version_id = row.group_key_version_id;
   }

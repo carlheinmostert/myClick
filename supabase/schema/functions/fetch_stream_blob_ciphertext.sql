@@ -20,7 +20,7 @@
 --
 -- IT IS NOT A DECRYPT FAILURE. The client never gets far enough to decrypt. The
 -- delivery RPC raises, the `stream-blob-url` edge function maps any error that is
--- neither `no_data_found` (404) nor `42501` (403) to a **400**, and the iOS client
+-- neither SQLSTATE `P0002` (404, from `no_data_found`) nor `42501` (403) to a **400**, and the iOS client
 -- maps an unrecognised status through its `default:` arm to `StreamRelayError`
 -- `.notLive` — which the Stream UI words as "Couldn't decrypt". Three layers of
 -- honest-but-lossy mapping turned an ambiguous SQL identifier into a crypto
