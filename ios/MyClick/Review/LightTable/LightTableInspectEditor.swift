@@ -1138,9 +1138,15 @@ struct LightTableInspectEditor: View {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
+                // AN-T4: reserve the chrome stack at the bottom of the well (same height `apertureSize` /
+                // `chromeStackPlacement` use) so the photo lifts instead of the play/scrub capsule riding up
+                // over it. The GeometryReader still fills the NegativeTrimFrame well; the photo aperture is
+                // the top slice.
+                let reserve = chromeBottomReserve
+                let photoAp = CGSize(width: ap.size.width, height: max(0, ap.size.height - reserve))
                 // The aspect-fit rect of the photo inside the aperture at fit — the marker basis and the
                 // pan-clamp basis. Measured against the ONE honest size (`displayedImageSize`).
-                let fit = aspectFitRect(imageSize: displayedImageSize, in: ap.size)
+                let fit = aspectFitRect(imageSize: displayedImageSize, in: photoAp)
                 ZStack {
                     // ASPECT-FIT (not fill): the whole photo must be inspectable, and the marker basis is
                     // `aspectFitRect`, so the displayed geometry MUST match it.
@@ -1229,14 +1235,16 @@ struct LightTableInspectEditor: View {
                 // and the tap un-projection are exact inverses at any zoom — the tap lands on the real pixel and
                 // the detected branch fires at fit AND zoomed. The fit-sized `markerLayer` stays centred inside
                 // this aperture box (`aspectFitRect` already centres the photo there), so markers are unmoved.
-                .frame(width: ap.size.width, height: ap.size.height)
+                //
+                // APERTURE = photo well minus chrome reserve (AN-T4), not the full NegativeTrimFrame well.
+                .frame(width: photoAp.width, height: photoAp.height)
                 // THE PHOTO ZOOM/PAN. Anchored at the pinch point so the zoom grows AROUND it; the offset
                 // pans the zoomed photo. The FRAME does not carry this — only the aperture content does.
                 .scaleEffect(zoom, anchor: pinchAnchor)
                 .offset(pan)
                 // Clip to the aperture so the zoomed photo never spills onto the film rebate / gutter — the
                 // picture zooms INSIDE the static frame's window, exactly as a real loupe over a negative.
-                .frame(width: ap.size.width, height: ap.size.height)
+                .frame(width: photoAp.width, height: photoAp.height)
                 .clipped()
                 // K16 — the face-fix single tap is NO LONGER a descendant `.onTapGesture` here. A descendant tap
                 // sits UNDER the container's `.highPriorityGesture(dragAndPinchGesture)`, whose pan/slide
@@ -1249,6 +1257,8 @@ struct LightTableInspectEditor: View {
                 // routed through `routeSingleTap`. The `.contentShape` stays so the aperture is the hit region
                 // (a rebate tap adds no face).
                 .contentShape(Rectangle())
+                // Top-align the reserved photo aperture so the chrome stack owns the bottom strip.
+                .frame(width: ap.size.width, height: ap.size.height, alignment: .top)
             }
         }
         // The frame fills the REGION: full region width, and a region height that puts the perforation rows
@@ -2575,9 +2585,19 @@ struct LightTableInspectEditor: View {
     private var interFrameBandInset: CGFloat {
         LoupeFrame.interFrameBandInset(rebate: frameRebate, holeHeight: frameHoleHeight)
     }
+    /// Bottom strip reserved for the loupe chrome stack (transport + Lens/Provenance), matching
+    /// `LoupeChromeStack.stackHeight`. Same numbers the overlay seats with — photo and chrome cannot drift.
+    private var chromeBottomReserve: CGFloat {
+        LoupeChromeStack.stackHeight(hasTransport: hasBottomTransport, hasBand: showsBottomBand)
+    }
+
+    /// Photo aperture inside the film region — FULL width (minus gutter), height SHORTENED by the chrome
+    /// reserve so a portrait Live Photo / video lifts to leave the play/scrub + Lens/Provenance stack snug
+    /// below the picture (AN-T4). Pinch, pan, markers and `chromeStackPlacement` all read this size.
     private func apertureSize(in regionSize: CGSize) -> CGSize {
-        CGSize(width: max(0, regionSize.width - frameGutter * 2),
-               height: max(0, regionSize.height - frameRebate * 2))
+        let fullHeight = max(0, regionSize.height - frameRebate * 2)
+        return CGSize(width: max(0, regionSize.width - frameGutter * 2),
+                      height: max(0, fullHeight - chromeBottomReserve))
     }
     /// The aperture's origin ON THE FULL SCREEN (top-left): the region's own origin plus the per-frame
     /// rebate/gutter inset. A screen-space touch maps into aperture-local space by subtracting this.
