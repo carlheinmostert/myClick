@@ -70,32 +70,9 @@ $function$;
 comment on function public.create_click(text, public.click_category, public.click_purpose_kind[]) is
     'data-model.md §7.4 — mints a Click, the creator''s active admin Membership, GroupKeyVersion 1, and (migration 0078) the Click''s IMMUTABLE purpose set from p_purposes (consent-purposes-spec §5.3; EMPTY array = no purposes, the family / pre-#817 default). The name arrives as BASE64 CIPHERTEXT sealed under the group key (E2EE at rest, migration 0023); receive_scope follows the category (migration 0055). Purposes are opaque, server-blind enum tokens.';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
-revoke execute on function public.create_click(text, public.click_category)    from public, anon;
-grant execute on function public.create_click(text, public.click_category)     to authenticated;
--- ===========================================================================
--- 5. EXECUTE grants — authenticated only; revoke public + anon (match 0007/0016/0020 style).
--- ===========================================================================
-revoke execute on function public.create_click(text, public.click_category)    from public, anon;
-grant  execute on function public.create_click(text, public.click_category)     to authenticated;
+-- EXECUTE posture. The 2-arg signature was dropped by 0078 — do not revoke/grant it here
+-- (REVOKE has no IF EXISTS and aborts a canonical re-apply on any post-0078 database).
 -- NOTE: school memberships are deliberately left untouched (their admins already got can_capture
 -- = true at create_click time; other admitted school members stay false until proposed/accepted).
-
--- ===========================================================================
--- 4. EXECUTE grants — authenticated only; revoke public + anon (re-stated for the redefined
---    functions, matching 0007/0017/0023 style). The signatures are unchanged, so create or
---    replace preserves the prior grants; re-stating them is idempotent and explicit.
--- ===========================================================================
-revoke execute on function public.create_click(text, public.click_category) from public, anon;
-grant  execute on function public.create_click(text, public.click_category)  to authenticated;
--- ===========================================================================
--- 4. EXECUTE grants — authenticated only; revoke public + anon (0052 style).
---    (CREATE OR REPLACE preserves privileges; re-issued here for explicitness.)
--- ===========================================================================
-revoke execute on function public.create_click(text, public.click_category) from public, anon;
-grant  execute on function public.create_click(text, public.click_category)  to authenticated;
--- ===========================================================================
--- 6. EXECUTE grants — authenticated only; revoke public + anon (0052/0055 style).
--- ===========================================================================
 revoke execute on function public.create_click(text, public.click_category, public.click_purpose_kind[]) from public, anon;
 grant  execute on function public.create_click(text, public.click_category, public.click_purpose_kind[])  to authenticated;

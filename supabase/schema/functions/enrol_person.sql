@@ -184,11 +184,7 @@ $$;
 comment on function public.enrol_person(uuid, text, text, boolean, uuid, uuid, jsonb, text, text, text, text, text) is
     'data-model.md §7.3/§7.5/§7.7 — ATOMIC self-family enrolment: ONE transaction inserting the person + the caller''s primary guardianship + every embedding + the vault content-key wrap + an APPROVED opt-in + the group content-key wrap. All-or-nothing, idempotent + resumable on the client-owned person id, auth-gated (guardian of the person AND admin of the target Click). THIS IS THE FAMILY CAPTURE POINT for the structured name (0079): the first name + surname arrive as BASE64 CIPHERTEXT sealed under the SAME content key, at the same instant, as the templates + display name + age band, so the audience is identical; every Click the child later joins INHERITS this one person row and never re-captures. The structured params are trailing + defaulted (a pre-0079 10-arg caller is unaffected), and on a RESUME they are COALESCED so a biometrics-only re-sync can never wipe a captured surname. E2EE/server-blind throughout.';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
--- ---------------------------------------------------------------------------
--- EXECUTE grants — authenticated only; revoke public + anon (match 0006 style).
--- ---------------------------------------------------------------------------
-revoke execute on function public.enrol_person(uuid, text, text, boolean, uuid, uuid, jsonb, text, text, text) from public, anon;
-grant  execute on function public.enrol_person(uuid, text, text, boolean, uuid, uuid, jsonb, text, text, text) to authenticated;
+-- EXECUTE posture. The pre-0079 10-arg signature was dropped — do not revoke/grant it here
+-- (REVOKE has no IF EXISTS and aborts a canonical re-apply).
 revoke execute on function public.enrol_person(uuid, text, text, boolean, uuid, uuid, jsonb, text, text, text, text, text) from public, anon;
 grant  execute on function public.enrol_person(uuid, text, text, boolean, uuid, uuid, jsonb, text, text, text, text, text)  to authenticated;

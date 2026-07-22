@@ -51,9 +51,5 @@ comment on function public.create_invite(uuid, timestamptz, text) is
     'data-model.md §7.4 / §9.6 — mints a durable, revocable invite (is_member-gated: any active member may share; admin still gates admission via admit_member); returns the invite id as the shareable token. Stores inviter_name_ciphertext (base64, group-key-sealed) when provided.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
-revoke execute on function public.create_invite(uuid, timestamptz)             from public, anon;
-grant execute on function public.create_invite(uuid, timestamptz)              to authenticated;
-revoke execute on function public.create_invite(uuid, timestamptz) from public, anon;
-grant  execute on function public.create_invite(uuid, timestamptz) to authenticated;
 revoke execute on function public.create_invite(uuid, timestamptz, text)          from public, anon;
 grant  execute on function public.create_invite(uuid, timestamptz, text)           to authenticated;
