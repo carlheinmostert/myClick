@@ -292,12 +292,9 @@ struct LightTableView: View {
     @State private var scoreExplanation: (title: String, message: String)?
     /// In-place obscured-movie player for the centred plain-video plate. The loupe owns a separate controller.
     @StateObject private var stripVideoSurface = EmbeddedRenderMovieController()
-    /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the centred Live plate.
+    /// X5 / AN-T6 — in-aperture Live Photo long-press play-once (`PHLivePhotoView`) for the centred Live plate.
+    /// Strip has no slider/play chrome; key-photo commits only via the loupe Make Key Photo prompt.
     @StateObject private var stripLiveAperture = LivePhotoApertureController()
-    /// X34 — the band Live key-photo SCRUBBER's real player (an `AVPlayer` over the decrypted obscured render
-    /// movie), mirroring `stripVideoSurface`. Backs the band scrubber's true duration + play-head + play button.
-    /// Separate from `stripLiveAperture` (which stays the X5 press-and-hold motion preview).
-    @StateObject private var stripLiveScrubSurface = EmbeddedRenderMovieController()
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1161,15 +1158,15 @@ var body: some View {
                                 // X23/X29 — while Import / identity / host modals are up, disable the
                                 // strip pan AND plate taps (`.none`). `.subviews` would still let plate
                                 // `onTapGesture` fire under a confirmationDialog.
-                                // X5 — while Live long-press is held, freeze strip pan so playback stays in-aperture.
+                                // AN-T6 — while Live play-once is in flight, freeze strip pan so playback stays in-aperture.
                                 .highPriorityGesture(
                                     dragGesture,
-                                    including: overlayBlocksUnderlyingHits || stripLiveAperture.isPressing
+                                    including: overlayBlocksUnderlyingHits || stripLiveAperture.isPlaying
                                         ? .none
                                         : (session.editToolArmed ? .subviews : .all))
-                                // X37 — UIKit pass-through long-press (not SwiftUI sequenced LongPress+Drag).
+                                // X37 / AN-T6 — UIKit pass-through long-press → play-through-once (not press-and-hold).
                                 // Window observer recognizes simultaneously with strip pan; drag past
-                                // allowableMovement cancels the hold so paging is never starved.
+                                // allowableMovement cancels recognition so paging is never starved.
                                 .overlay {
                                     StripLivePressCatcher(
                                         enabled: LivePhotoApertureChrome.stripPressEnabled(
@@ -1179,18 +1176,15 @@ var body: some View {
                                             isRendering: centredLivePhotoFrame?.isRendering ?? false)
                                             && !overlayBlocksUnderlyingHits
                                             && !session.editToolArmed,
-                                        onPressChanged: { pressing in
+                                        onPlayOnce: {
                                             guard LivePhotoApertureChrome.stripPressEnabled(
                                                 roomLit: roomLit,
                                                 inspecting: inspecting != nil,
                                                 isLivePhoto: centredLivePhotoFrame != nil,
                                                 isRendering: centredLivePhotoFrame?.isRendering ?? false),
                                                   !overlayBlocksUnderlyingHits,
-                                                  !session.editToolArmed else {
-                                                stripLiveAperture.setPressing(false)
-                                                return
-                                            }
-                                            stripLiveAperture.setPressing(pressing)
+                                                  !session.editToolArmed else { return }
+                                            stripLiveAperture.playThroughOnce()
                                         }
                                     )
                                 }
@@ -1579,7 +1573,6 @@ var body: some View {
                 session.setSurfaceActive(false)
                 stripVideoSurface.tearDown()
                 stripLiveAperture.tearDown()
-                stripLiveScrubSurface.tearDown()
             }
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
@@ -2529,8 +2522,9 @@ var body: some View {
         current != nil && inspecting == nil && importProgress == nil && roomLit
     }
 
-    /// The playback transport the band grows for the centred frame (still → none; plain video → video; Live →
-    /// live). Gated on `localMotionPlaybackAllowed` so a stricter destination lens (no honest local movie) shows
+    /// The playback transport the band grows for the centred frame (still/Live → none; plain video → video).
+    /// Live strip transport was removed (AN-T6) — long-press play-once in the aperture; loupe keeps scrub + Make Key.
+    /// Gated on `localMotionPlaybackAllowed` so a stricter destination lens (no honest local movie) shows
     /// no transport; resolved purely from media flags so band height is stable per frame.
     private var centreBandPlaybackKind: ControlBandPlaybackKind {
         guard let frame = current, localMotionPlaybackAllowed else { return .none }
@@ -2553,9 +2547,9 @@ var body: some View {
     }
 
     /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
-    /// Status chip (right), and the video / live playback row grown on top. The band is a ROOT overlay (mounted
-    /// below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot starve its
-    /// controls — the same discipline as the in-aperture play/pause (build 1594).
+    /// Status chip (right), and the plain-video playback row grown on top when applicable. The band is a ROOT
+    /// overlay (mounted below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot
+    /// starve its controls — the same discipline as the in-aperture play/pause (build 1594).
     @ViewBuilder
     private func controlBand(for frame: LightTableFrame, kind: ControlBandPlaybackKind) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
@@ -2575,10 +2569,6 @@ var body: some View {
                 EmptyView()
             case .video:
                 BandVideoPlaybackRow(controller: stripVideoSurface)
-            case .live:
-                BandLivePlaybackRow(frameID: frame.id, session: session, controller: stripLiveScrubSurface,
-                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                                    isFullResShutter: frame.keyPhotoIsFullResShutter)
             }
         }
     }
@@ -2615,9 +2605,8 @@ var body: some View {
     /// movie played underneath it.
     ///
     /// `drivenBy` is the caller's half of the loupe's `trackingSurface` ladder — the surface whose pixels are
-    /// actually on the plate, or nil when the static poster is drawn. The two playback branches in `plate` pass
-    /// their own surface (embedded video / Live key-photo scrub), which is what keeps the marker source from
-    /// ever disagreeing with the picture underneath it. The X5 press-and-hold `PHLivePhotoView` preview is
+    /// actually on the plate, or nil when the static poster is drawn. The plain-video branch in `plate` passes
+    /// its embedded surface so markers track the movie; Live strip play-once (`PHLivePhotoView`) is
     /// deliberately NOT a tracking surface: it exposes no playback time, so there is no frame to track to.
     ///
     /// The clock arrives for free. Both surfaces are `@StateObject`s on this view and publish `currentSeconds`
@@ -2637,36 +2626,15 @@ var body: some View {
             posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
     }
 
-    /// Prefetch paired Live resources for the centred Live plate (X5) AND load the band key-photo scrubber's real
-    /// player (X34). Both torn down when paging / loupe / leave.
+    /// Prefetch paired Live resources for the centred Live plate (X5 / AN-T6 play-once). Torn down when paging /
+    /// loupe / leave. No strip scrub AVPlayer — strip Live chrome was removed.
     private func syncStripLiveAperture() {
         guard inspecting == nil, let frame = centredLivePhotoFrame else {
             stripLiveAperture.tearDown()
-            stripLiveScrubSurface.tearDown()
             return
         }
         stripLiveAperture.prepare(frameID: frame.id, session: session,
                                   placeholderImage: frame.displayRender)
-        // X34 — back the band Live scrubber with a real `EmbeddedRenderMovieController` over the obscured render
-        // movie (same off-main decrypt as `syncStripEmbeddedVideo`), so the bar spans the movie's true duration
-        // and the play button sweeps a real play-head. Restored at the frame's current key time. Loud on failure.
-        if stripLiveScrubSurface.loadedFrameID != frame.id || !stripLiveScrubSurface.isReady {
-            let id = frame.id
-            let restore = frame.keyPhotoTimeSeconds ?? 0
-            Task { @MainActor in
-                do {
-                    let url = try await session.renderMovieTempFileURLOffMain(for: id)
-                    guard inspecting == nil, centredLivePhotoFrame?.id == id else {
-                        try? FileManager.default.removeItem(at: url)
-                        return
-                    }
-                    stripLiveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
-                } catch {
-                    stripLiveScrubSurface.tearDown()
-                    print("[LightTable] band live scrub: could not decrypt render movie for \(id): \(error)")
-                }
-            }
-        }
     }
 
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
@@ -2728,16 +2696,6 @@ var body: some View {
             && !frame.isRendering
             && stripVideoSurface.loadedFrameID == frame.id
             && stripVideoSurface.isReady
-        // X34 — the centred Live plate tracks the band key-photo scrubber's real player while it is PLAYING or
-        // being DRAGGED, so the picture animates with the bar (play) and shows the frame at the scrub position
-        // (drag = WYSIWYG key pick). Idle → the static poster shows and X5 long-press owns motion.
-        let showStripLiveScrub = index == session.currentIndex
-            && inspecting == nil
-            && frame.isLivePhoto
-            && !frame.isRendering
-            && stripLiveScrubSurface.loadedFrameID == frame.id
-            && stripLiveScrubSurface.isReady
-            && (stripLiveScrubSurface.isPlaying || stripLiveScrubSurface.isScrubbing)
         // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
         // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
         // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
@@ -2775,22 +2733,16 @@ var body: some View {
                 if frame.isLivePhoto, !frame.isRendering,
                    index == session.currentIndex, localMotionPlaybackAllowed {
                     // X37 — static poster by default (no idle muted auto-peek / auto-loop).
-                    // X34 — while the band scrubber plays / is dragged, `StripPicture` swaps its still for the
-                    // scrub surface's render-movie layer, so the picture tracks the bar (WYSIWYG key pick).
-                    // X5 long-press overlays PHLivePhotoView in-aperture (press driven by StripLivePressCatcher) —
-                    // never a sheet; gated OFF while the scrub surface is playing so motion layers don't collide.
+                    // AN-T6 — long-press play-once overlays PHLivePhotoView in-aperture; no strip slider/play.
+                    // Key photo unchanged by strip play — loupe Make Key Photo is the only commit path.
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
-                                         faces: stripFaces(for: frame,
-                                                           drivenBy: showStripLiveScrub ? stripLiveScrubSurface : nil),
-                                         showMarkers: session.showMarkers,
-                                         embeddedPlayer: showStripLiveScrub ? stripLiveScrubSurface.player : nil)
-                            if !stripLiveScrubSurface.isPlaying {
-                                LivePhotoAperturePressHost(controller: stripLiveAperture,
-                                                           surface: .strip,
-                                                           videoGravityFill: true)
-                            }
+                                         faces: stripFaces(for: frame, drivenBy: nil),
+                                         showMarkers: session.showMarkers)
+                            LivePhotoAperturePressHost(controller: stripLiveAperture,
+                                                       surface: .strip,
+                                                       videoGravityFill: true)
                         }
                     )
                 }
@@ -3335,7 +3287,6 @@ var body: some View {
         commitPendingShred()
         stripVideoSurface.tearDown()
         stripLiveAperture.tearDown()
-        stripLiveScrubSurface.tearDown()
         inspecting = frame
     }
 
@@ -3850,7 +3801,7 @@ var body: some View {
     private var dragGesture: some Gesture {
         DragGesture()
             .onChanged { value in
-                guard !stripLiveAperture.isPressing else { return }
+                guard !stripLiveAperture.isPlaying else { return }
                 dragActive = true            // the hand is on the table — the verdict hint may show
                 let t = value.translation
                 // Lock the axis the first time the finger has moved enough to disambiguate.
@@ -3879,7 +3830,7 @@ var body: some View {
                 if dragAxis == .vertical { updateCutBuzz(dy: drag.height) }
             }
             .onEnded { value in
-                if stripLiveAperture.isPressing {
+                if stripLiveAperture.isPlaying {
                     dragActive = false
                     drag = .zero
                     dragAxis = .none
