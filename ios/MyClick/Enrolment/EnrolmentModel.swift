@@ -244,6 +244,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// fill a slot. 0.5 is the working starting point — too high never captures off-axis looks, too low
     /// captures soft frames. The LIVE value (see `captureThreshold` below) is what the loop actually reads
     /// each frame; this constant only seeds it and is the fallback when no settings value is supplied.
+    /// THE SINGLE DEFINITION SITE of the 0.5 quality gate (DUPC-5): `AppSettings.captureThresholdDefault`
+    /// forwards to this constant, and `RosterStore.correctionQualityGate` (deliberately declared there, not
+    /// imported — layering) is held in lockstep by `AppSettingsTests`. Change the number here only.
     static let defaultCaptureThreshold: Double = 0.5
 
     /// Three-quarter turn threshold for the left/right slots. The harvest wants a clearly off-axis view

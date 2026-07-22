@@ -42,12 +42,24 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(b.showCameraDiagnostic)
     }
 
-    // The capture threshold seeds from its 0.5 default on first run (an absent key must NOT read back as
+    // The capture threshold seeds from its default on first run (an absent key must NOT read back as
     // 0.0, which would mean "capture every frame"). Not dev-gated: EnrolmentModel reads it in all builds.
+    // DUPC-5: the default is IN LOCKSTEP with `EnrolmentModel.defaultCaptureThreshold` — the single
+    // definition site of the quality-gate number — not a second literal pinned here.
     func test_captureThresholdDefaultsToConstant() {
         let s = AppSettings(defaults: suite())
         XCTAssertEqual(s.captureThreshold, AppSettings.captureThresholdDefault, accuracy: 1e-9)
-        XCTAssertEqual(AppSettings.captureThresholdDefault, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.captureThresholdDefault, EnrolmentModel.defaultCaptureThreshold,
+                       accuracy: 1e-9)
+    }
+
+    // DUPC-5: `RosterStore.correctionQualityGate` deliberately re-declares the enrolment quality gate
+    // rather than importing it (the at-rest store must not depend on the enrolment UI layer — its own
+    // layering note says so). THIS TEST is the synchroniser: if either side moves alone, it fails here.
+    func test_correctionQualityGate_lockstepWithEnrolmentDefault() {
+        XCTAssertEqual(RosterStore.correctionQualityGate, EnrolmentModel.defaultCaptureThreshold,
+                       accuracy: 1e-9,
+                       "PROTOCOL §4.7 step 2: the correction gate must equal the enrolment accept threshold")
     }
 
     func test_captureThresholdPersistsAcrossInstances() {
@@ -224,6 +236,42 @@ final class AppSettingsTests: XCTestCase {
     func test_storedEffectiveMinFaceRatioDefaultsToConstantWhenUnset() {
         XCTAssertEqual(AppSettings.storedEffectiveMinFaceRatio(defaults: suite()),
                        TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
+    }
+
+    // DUPC-7: `operatingMatchThreshold` is THE one resolution site for the operating match threshold —
+    // the former per-call-site flag branches (ViewfinderModel.currentThreshold, ViewfinderView.
+    // rosterMatchThreshold, RingNavShell.ringRosterMatchThreshold) all route through it now. Dev-flag
+    // branch parity: it must agree with the construction-time reader for a seeded suite (override set)
+    // and an unset suite (the canonical seed), and the instance delegate the SwiftUI consumers read must
+    // agree with both it and the dev-gated `effectiveMatchThreshold` the views used to read directly.
+    func test_operatingMatchThreshold_parityWithStoredResolver() {
+        // Seeded override: the resolver returns the persisted slider value.
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.matchThresholdOverride = 0.61
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: d),
+                       AppSettings.storedEffectiveMatchThreshold(defaults: d), accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: d), 0.61, accuracy: 1e-9)
+        // The instance delegate reads the SAME suite the static resolver does, and stays value-equal to
+        // the dev-gated `effectiveMatchThreshold` (AF87: one live number, wherever it is read from).
+        XCTAssertEqual(a.operatingMatchThreshold, AppSettings.operatingMatchThreshold(defaults: d),
+                       accuracy: 1e-9)
+        XCTAssertEqual(a.operatingMatchThreshold, a.effectiveMatchThreshold, accuracy: 1e-9)
+        // Unset suite: the resolver seeds the single canonical operating point, never 0.0.
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: suite()),
+                       AppSettings.matchThresholdDevSeed, accuracy: 1e-9)
+    }
+    #endif
+
+    #if !MYCLICK_DEVELOPER
+    // DUPC-7 (flagless builds): the resolver symbol exists in EVERY build; without MYCLICK_DEVELOPER it
+    // must collapse to the calibrated constant unconditionally. KNOWN LIMIT: no current build config
+    // compiles without the flag (both app configs and the test target define it), so this branch is owed
+    // a run when a flagless App Store config first exists — it is written now so that config inherits
+    // coverage for free.
+    func test_operatingMatchThreshold_isTheCalibratedConstant_withoutDevFlag() {
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: suite()),
+                       RecognitionConfig.default.matchThreshold, accuracy: 1e-9)
     }
     #endif
 

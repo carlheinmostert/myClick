@@ -2544,11 +2544,12 @@ struct LightTableInspectEditor: View {
     /// values.) `region.size` is the screen-shaped frame, NOT the whole screen.
     private let frameRebate: CGFloat = 0
     private let frameGutter: CGFloat = 0
-    /// One sprocket-hole's height — mirrors `NegativeTrimFrame.holeSize.height` (private to that view). The
-    /// perforation row is centred in the rebate, so its INNER edge (the edge nearest the picture) sits
-    /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
-    /// black band up to that inner edge — matching the external strip, where the black runs to the perforations.
-    private let frameHoleHeight: CGFloat = 14
+    /// One sprocket-hole's height — `NegativeTrimGeometry.holeSize.height`, the single source
+    /// (NegativeTrimFrame.swift). The perforation row is centred in the rebate, so its INNER edge (the edge
+    /// nearest the picture) sits `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13
+    /// extends the inter-frame black band up to that inner edge — matching the external strip, where the
+    /// black runs to the perforations.
+    private let frameHoleHeight: CGFloat = NegativeTrimGeometry.holeSize.height
     /// THE LOUPE FRAME-NUMBER CHIP top inset (issue #153, rig S1 + item 25). The chip rides TOP-TRAILING in the
     /// loupe just as it does in the strip (Carl item 25: "the photo number is top right in the strip mode" — the
     /// loupe must match), so the only loupe-specific adjustment is to DROP it below the 46pt top chrome ROW so it

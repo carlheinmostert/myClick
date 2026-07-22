@@ -1,5 +1,25 @@
 import SwiftUI
 
+/// THE SINGLE SOURCE of the 35mm plate aperture geometry (DUPC-3). These three numbers define where a
+/// plate's PICTURE area sits inside its plate: the rebate band height, the sprocket-hole size, and the
+/// horizontal gutter. `NegativeTrimFrame` draws from them, and every other holder of the numbers —
+/// `LightTableView.plateRebate`/`plateGutter`, `LightTableInspectEditor.frameHoleHeight`, and the
+/// `LightTableLayoutTests` mirrors — forwards to these symbols rather than re-typing the literals, so the
+/// geometry can never drift between the strip render, the laser cut, the tap un-projection, the loupe's
+/// inter-frame band, and the tests. (`holePitch` stays private to `NegativeTrimFrame`: nothing outside
+/// the view depends on it.)
+enum NegativeTrimGeometry {
+    /// Height of each black rebate band (top + bottom). The perforation row lives inside it.
+    static let rebate: CGFloat = 26
+    /// One sprocket hole, sized to read like 35mm perforations: small rounded rectangles, taller than wide.
+    static let holeSize = CGSize(width: 11, height: 14)
+    /// The horizontal inset of the negative image inside its plate — the black GUTTER on each side. Two
+    /// butted plates show 2x this as the black frame-line between pictures: a real negative is NOT edge-to-
+    /// edge, there is film between frames (Carl). The perforation rebates stay full-width, so the holes run
+    /// continuous across the strip while only the IMAGES are separated. Device-tunable.
+    static let gutter: CGFloat = 6
+}
+
 /// One film frame on the continuous 35mm strip: the negative IMAGE area, with a black film rebate band
 /// above and below, each band carrying a continuous row of TRANSPARENT sprocket perforations running the
 /// full width of the frame. The image is inset horizontally by a black GUTTER — the frame-line a real
@@ -48,19 +68,17 @@ struct NegativeTrimFrame<Content: View>: View {
     var chipTopInset: CGFloat = 0
     @ViewBuilder var content: () -> Content
 
-    /// Height of each black rebate band (top + bottom). The perforation row lives inside it.
-    private let rebate: CGFloat = 26
-    /// One sprocket hole, sized to read like 35mm perforations: small rounded rectangles, taller than wide.
-    private let holeSize = CGSize(width: 11, height: 14)
+    /// Height of each black rebate band (top + bottom) — `NegativeTrimGeometry.rebate`, the single source.
+    private let rebate: CGFloat = NegativeTrimGeometry.rebate
+    /// One sprocket hole — `NegativeTrimGeometry.holeSize`, the single source.
+    private let holeSize = NegativeTrimGeometry.holeSize
     /// Centre-to-centre spacing of the perforations. Chosen so a whole number of holes tiles the plate
     /// width edge-to-edge and — crucially — so the pitch is identical on every plate, letting the rows line
     /// up seamlessly across the flush plate boundaries (one continuous run of holes across the whole strip).
+    /// Private to this view (not in `NegativeTrimGeometry`): nothing outside the render depends on it.
     private let holePitch: CGFloat = 22
-    /// The horizontal inset of the negative image inside its plate — the black GUTTER on each side. Two
-    /// butted plates show 2x this as the black frame-line between pictures: a real negative is NOT edge-to-
-    /// edge, there is film between frames (Carl). The perforation rebates stay full-width, so the holes run
-    /// continuous across the strip while only the IMAGES are separated. Device-tunable.
-    private let gutter: CGFloat = 6
+    /// The horizontal image inset (the black GUTTER) — `NegativeTrimGeometry.gutter`, the single source.
+    private let gutter: CGFloat = NegativeTrimGeometry.gutter
 
     var body: some View {
         if trimHidden {

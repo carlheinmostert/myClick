@@ -559,16 +559,16 @@ struct LightTableView: View {
         Kerf.shredRects(plateWidth: plateSize.width, plateHeight: plateSize.height,
                         beamCount: laserDotCount, edgeInset: laserBeamEdgeInset, kerfWidth: laserKerfWidth)
     }
-    /// The film rebate band height (top AND bottom) of a plate — mirrors `NegativeTrimFrame.rebate` (which is
-    /// private to that view). Threaded into the laser cut so it knows where the picture aperture ends and the
-    /// bare black sprocket band begins, for the empty-band cutoff (issue #153 item 2). A geometry constant.
-    private let plateRebate: CGFloat = 26
-    /// The horizontal black GUTTER of a plate (each side) — mirrors `NegativeTrimFrame.gutter` (private to that
-    /// view). With `plateRebate` it bounds the plate's PICTURE area: the image content sits inset by `plateGutter`
-    /// left/right and `plateRebate` top/bottom, so its size is `plateSize - (2·gutter, 2·rebate)`. The strip-tap
-    /// un-projection (AH32) needs this to convert a plate-space tap into the SAME picture space the marker layer
-    /// projects into, so the placed mask lands exactly under the finger. A geometry constant.
-    private let plateGutter: CGFloat = 6
+    /// The film rebate band height (top AND bottom) of a plate — `NegativeTrimGeometry.rebate`, the single
+    /// source (NegativeTrimFrame.swift). Threaded into the laser cut so it knows where the picture aperture
+    /// ends and the bare black sprocket band begins, for the empty-band cutoff (issue #153 item 2).
+    private let plateRebate: CGFloat = NegativeTrimGeometry.rebate
+    /// The horizontal black GUTTER of a plate (each side) — `NegativeTrimGeometry.gutter`, the single source
+    /// (NegativeTrimFrame.swift). With `plateRebate` it bounds the plate's PICTURE area: the image content sits
+    /// inset by `plateGutter` left/right and `plateRebate` top/bottom, so its size is `plateSize - (2·gutter,
+    /// 2·rebate)`. The strip-tap un-projection (AH32) needs this to convert a plate-space tap into the SAME
+    /// picture space the marker layer projects into, so the placed mask lands exactly under the finger.
+    private let plateGutter: CGFloat = NegativeTrimGeometry.gutter
 
     /// Vertical travel (pt) over which a keep/cut drag reaches full progress (0 → 1). The plate is fully
     /// transformed-toward-verdict by this distance; the commit THRESHOLD (`commitTravel`) is shorter, so a
