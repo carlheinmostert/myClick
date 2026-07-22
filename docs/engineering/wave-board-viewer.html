@@ -206,8 +206,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "2072",
-        "integTip": "2524b207",
+        "number": "2074",
+        "integTip": "abcdfa9a",
         "installedAt": "2026-07-22"
       },
       "tier2PR": null,
@@ -1038,7 +1038,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "L",
@@ -2562,7 +2562,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "SERIAL 2026-07-22 build 2070 regression (higher priority than LoupeDiagnostic dump): filmstrip-level red lasers parked on sprocket holes + LT→camera bean missing. Cause: laser curtain framed to nested GeometryReader height while strip lift/beam used full-glass; post-stop safe-area zero collapsed bean clamp. Fix PR #910 (fix/filmstrip-laser-bean-geometry) into integ — do not merge without Carl. Retest filmstrip lasers under DI + left camera bean. | STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE 2026-07-22: build 2072 @ 2524b207 (#909 dump-always-write) installed + launched with -LoupeDiagnostic. Prior 2070 dump silent no-op on Live (transport wait).",
+          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2723,7 +2723,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1e266522",
+      "tip": "e4540762",
       "deviceBuild": null
     }
   ],
