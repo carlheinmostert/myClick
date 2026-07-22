@@ -2543,8 +2543,8 @@
             {
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
-              "status": "Pending",
-              "notes": "Design approved (build 2060): active bucket = most visible pixel area; hysteresis keep until challenger leads ~10% area or ≥1 row; update while scrolling; caption locked to same key. Fix PR #907 fix/stream-bucket-area-dominance — Pending until device retest after merge."
+              "status": "Fail",
+              "notes": "build 2074 @ abcdfa9a — refined Fail: grid spotlight missing. Spine lit segment + handle and scrub caption (e.g. Sun 19 · Afternoon · 9 photos) update, but no grid photo shows the lit/recede treatment (Carl: no selection border / never lit; used to work better on earlier binary). Screenshots: image-7594489d-bb8a-4a30-8b93-75301a16683c.png (top caption + spine lit, no photo highlight); image-5c5b5996-10f7-489f-872b-d07adf5d89ad.png (bottom chrome glow + spine lit, still no grid highlight). Investigation: AN-T5 highlight is bucket dim/desaturate (StreamGroupSpotlight), NOT the tap selectedID white border. #907 merged on tip — area-dominance selects currentTopGroupKey; caption can still update via fraction fallback when key is nil (fail-open = all cells full). Also softened earlier (0.30→0.60 dim, AF20 dropped scale). Fix PR skipped pending ≥95% root cause."
             },
             {
               "id": "AN-T6",
@@ -2658,7 +2658,7 @@
               "branch": "fix/stream-bucket-area-dominance",
               "role": "spawn",
               "mergeTarget": "integ/light-table-wave-july",
-              "status": "open",
+              "status": "merged",
               "stackId": "AN-T5"
             },
             {
@@ -2723,7 +2723,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b0a8e20a",
+      "tip": "85ad77c2",
       "deviceBuild": null
     }
   ],
