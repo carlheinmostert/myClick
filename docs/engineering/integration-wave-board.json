@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "59909826",
+      "tip": "7e6fab89",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2358,7 +2358,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "ROUND ONE MERGED 2026-07-22: wave a3bdd6cb -> 59909826, seven branches — fix/photos-permission-string (Photos string + OCD61 wiring tests), fix/loupe-keyphoto-prompt (OCD46 explicit key-photo prompt), fix/stream-bucket-axis (OCD48 index-axis spotlight), fix/mode-b-picker-residue (AN3/OCD60 picker-copy lifecycle; PROTOCOL §8 corrected first at 74d223e), fix/render-temp-reaper-coverage (review DUPC-1/2 decrypted-temp reaper registration), fix/band-scrub-keyphoto-autocommit (review UI2S-1 / AN12 look-only band scrub), fix/gate-school-narrowing-recipient-principal (review SB1 recipient-principal gate, red/green-proven on local stack). Full suite on the assembled tip: 3224 executed / 2 baseline failures / 1 isolated-pass load flake (retry-chain family, #894 class). ROUND TWO pending: fix/review-constants-consolidation (DUPC-3/5/7/8, building). Then full-corpus comment audit. Review report: docs/reviews/2026-07-21-duplicate-access-path-review.md (439596b2). Board deviceBuild field still shows 1566 — stale; Carl was last on ~2020.",
+          "notes": "BOTH ROUNDS MERGED 2026-07-22: wave a3bdd6cb -> 59909826 (round one, seven branches) -> 7e6fab89 (round two, fix/review-constants-consolidation DUPC-3/5/7/8). Round-two full suite baseline-clean: 3228 executed / 2 known failures. Branches: photos-permission-string (Photos string + OCD61 wiring tests), loupe-keyphoto-prompt (OCD46), stream-bucket-axis (OCD48), mode-b-picker-residue (AN3/OCD60; PROTOCOL 74d223e first), render-temp-reaper-coverage (DUPC-1/2), band-scrub-keyphoto-autocommit (UI2S-1/AN12), gate-school-narrowing-recipient-principal (SB1, red/green local stack), review-constants-consolidation. Review report: docs/reviews/2026-07-21-duplicate-access-path-review.md. COMMENT AUDIT INTERRUPTED by the weekly API limit (resets Jul 24 06:00 SAST) — 8 auditors dispatched, at least 4 killed mid-audit; resume per stack item. Board deviceBuild field stale (1566); fresh build owed from 7e6fab89 pending Carl's install permission.",
           "onDeviceBuild": "Unknown",
           "branches": [
             {
@@ -2420,7 +2420,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "932a130c",
+      "tip": "961d2beb",
       "deviceBuild": null
     }
   ],
