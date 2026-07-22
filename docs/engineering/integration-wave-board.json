@@ -2356,7 +2356,7 @@
               "id": "AN-T6",
               "text": "In the Light Table film strip (not the loupe), scrub along a Live Photo row and lift your finger, then develop the photo. The key photo did NOT silently change — develop uses the shutter still unless you explicitly chose a frame via the loupe's Make Key Photo. [AN12]",
               "status": "Fail",
-              "notes": "build 2074 Fail: after filmstrip Live scrub + develop, still was scrubbed frame (silent key-photo change; should stay shutter key). On lift: frame reset to key but slider did not — mismatch. Redesign intent (not built): remove strip slider+play; Live plays via long-press on strip; slider+play+Make Key Photo only in Loupe."
+              "notes": "build 2074 Fail (scrub→silent key). Redesign built on fix/filmstrip-live-longpress-only PR #912 — strip chrome removed; long-press play-once; loupe-only transport+Make Key Photo. Needs new integ phone build + retest under new UX."
             },
             {
               "id": "AN-T7",
@@ -2369,7 +2369,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail — skip-over small middle confirmed; fix PR #911 awaiting merge + new phone build.\nAN-T6 2026-07-22: Fail on 2074 — strip scrub silently changed key photo on develop; redesign intent: strip chrome out (long-press play); loupe-only transport+Make Key Photo.",
+          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail — skip-over small middle confirmed; fix PR #911 awaiting merge + new phone build.\nAN-T6 2026-07-22: Fail on 2074 — strip scrub silently changed key photo on develop. Redesign: PR #912 fix/filmstrip-live-longpress-only (play-once long press; strip chrome removed; double-tap loupe). Do not merge without Carl.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2545,7 +2545,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0e148fd0",
+      "tip": "49c60339",
       "deviceBuild": null
     }
   ],
