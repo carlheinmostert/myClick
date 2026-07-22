@@ -54,12 +54,7 @@ $$;
 comment on function public.update_person(uuid, text, text, text, text) is
     'data-model.md §7.3 — renames / re-seals a guarded person''s display name, age band, and (0079) STRUCTURED first name + surname (is_guardian-gated). Every field arrives as BASE64 CIPHERTEXT sealed under the person''s content key, decoded in-SQL; a NULL ciphertext for any field leaves that field unchanged. THIS IS THE PROPAGATION SEAM for the family-captured surname: one person row is read by every inheriting Click through its `.group` wrap, so an edit on the family record IS what every school/peer Click reads — nothing fans out, nothing drifts. Doubles as the client-driven lazy backfill write for the structured name (the client seals from its LOCAL roster; the server never ships the plaintext down).';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
-revoke execute on function public.update_person(uuid, text, public.age_band)   from public, anon;
-grant execute on function public.update_person(uuid, text, public.age_band)    to authenticated;
-revoke execute on function public.update_person(uuid, text, public.age_band)          from public, anon;
-grant  execute on function public.update_person(uuid, text, public.age_band)          to authenticated;
-revoke execute on function public.update_person(uuid, text, text)          from public, anon;
-grant  execute on function public.update_person(uuid, text, text)          to authenticated;
+-- EXECUTE posture. Older arities were dropped by later migrations — do not revoke/grant them
+-- here (REVOKE has no IF EXISTS and aborts a canonical re-apply).
 revoke execute on function public.update_person(uuid, text, text, text, text)           from public, anon;
 grant  execute on function public.update_person(uuid, text, text, text, text)            to authenticated;

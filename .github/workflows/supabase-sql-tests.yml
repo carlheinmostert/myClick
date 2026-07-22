@@ -138,13 +138,20 @@ jobs:
           cd supabase/migrations
           stale=0
 
-          # Deviation A precondition — schema `private` created by no migration (#826 blocker 3).
-          if grep -rqiE '^[[:space:]]*create[[:space:]]+schema' . ; then
-            echo "STALE deviation A: a migration now creates a schema. #826 blocker 3 looks FIXED."
+          # Deviation A precondition — schema `private` must exist BEFORE 0075 runs. 0092 homes
+          # `create schema private`, but 0092 sorts AFTER 0075, so a from-zero replay still needs the
+          # early bootstrap (0092's own header documents this). The bootstrap is obsolete only when a
+          # migration that sorts BEFORE 0075 creates the schema (rewriting applied history — human call).
+          early_schema="$(ls -1 *.sql | sort | awk '$0 < "0075"' | xargs -r grep -l -iE '^[[:space:]]*create[[:space:]]+schema' || true)"
+          if [ -n "$early_schema" ]; then
+            echo "STALE deviation A: $early_schema creates a schema before 0075."
             echo "      Delete the 'create schema private' bootstrap below."
             stale=1
+          elif ! ls -1 0075*.sql >/dev/null 2>&1; then
+            echo "STALE deviation A: 0075 is gone; re-evaluate the private-schema bootstrap."
+            stale=1
           else
-            echo "OK   deviation A still required: no migration creates schema private (#826)."
+            echo "OK   deviation A still required: private needed at 0075; earliest create schema is at/after 0075 (#826 / 0092)."
           fi
 
           # Deviation B precondition — unguarded index on auth.users (#826 blocker 2).
@@ -234,12 +241,11 @@ jobs:
           psql "$SUPER_URL" -v ON_ERROR_STOP=1 -c 'grant supabase_auth_admin to postgres;'
           echo "deviation B applied: postgres granted supabase_auth_admin (#826 blocker 2)"
 
-          # Deviation A (#826 blocker 3). 0075 creates private.drain_stream_blob_r2_deletions_from_cron()
-          # and schedules it via pg_cron, but NO migration creates schema `private`. It exists on
-          # staging only because it was made by hand. That is real repo-vs-deployed drift; this
-          # only unblocks the other 89 migrations so they can be exercised at all.
+          # Deviation A (#826 blocker 3 / 0092). 0075 creates private.drain_... before 0092 homes
+          # `create schema private`. Pre-create so the chain can pass 0075; 0092's IF NOT EXISTS is
+          # then a no-op. Remains load-bearing until a pre-0075 migration creates the schema.
           psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'create schema if not exists private;'
-          echo "deviation A applied: schema private pre-created (#826 blocker 3)"
+          echo "deviation A applied: schema private pre-created for 0075 (#826 / 0092)"
 
           # Apply in filename order. NOTE ON #757: the duplicate 0065 ordinal needs no rename
           # here. It only breaks the CLI's schema_migrations ledger INSERT, which this loop does
@@ -261,6 +267,44 @@ jobs:
           echo "Applied $count migrations from zero."
           # Restore the parked files so the tree matches the checkout for anything downstream.
           mv /tmp/migrations-parked/*.sql supabase/migrations/
+
+      # ---------------------------------------------------------------------------------------
+      # ADR-0050 CANONICAL RE-APPLY
+      #
+      # Deploy re-applies supabase/schema/functions/ after migrations so canonical-only fixes
+      # (CREATE OR REPLACE bodies + grants/comments) are what the live DB runs. CI must do the
+      # same: a suite that only sees migration bodies cannot catch a broken canonical apply
+      # (AN28) or prove a canonical-only gate fix (SB1 / AN16). Order comes from
+      # `scripts/sql_functions.py apply-order` (plpgsql alpha + language-sql topo) — the same
+      # generator that owns [db.seed] sql_paths. Fail loud on the first file that errors.
+      # ---------------------------------------------------------------------------------------
+      - name: Apply canonical schema/functions (ADR-0050)
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -d supabase/schema/functions ]; then
+            echo "supabase/schema/functions/ is missing. Refusing to run SQL tests without the ADR-0050 canonical set."
+            exit 1
+          fi
+          mapfile -t files < <(python3 scripts/sql_functions.py apply-order)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "sql_functions.py apply-order returned zero files. Refusing to report success."
+            exit 1
+          fi
+          count=0
+          for f in "${files[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "CANONICAL APPLY FAILED: apply-order listed missing file: $f"
+              exit 1
+            fi
+            if ! psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" > /tmp/canonical-apply.log 2>&1; then
+              echo "CANONICAL APPLY FAILED: $f"
+              cat /tmp/canonical-apply.log
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          echo "Applied $count canonical function files (ADR-0050 apply-order)."
 
       - name: Run supabase/tests
         if: steps.detect.outputs.sql_changed == 'true'
@@ -305,7 +349,8 @@ jobs:
           {
             echo "## SQL tests (supabase/tests)"
             echo
-            echo "Replayed the full migration chain from zero, then ran ${#tests[@]} test files."
+            echo "Replayed the full migration chain from zero, re-applied"
+            echo "\`supabase/schema/functions/\` (ADR-0050), then ran ${#tests[@]} test files."
             echo
             echo "| Test | Result | Failing assertion |"
             echo "|------|--------|-------------------|"
@@ -322,13 +367,13 @@ jobs:
             echo
             echo "| Deviation | Why | Tracked |"
             echo "|-----------|-----|---------|"
-            echo "| Pre-created schema \`private\` | No migration creates it; it exists on staging by hand | #826 |"
+            echo "| Pre-created schema \`private\` | 0075 needs it; 0092 creates it too late | #826 / 0092 |"
             echo "| Granted \`postgres\` membership in \`supabase_auth_admin\` | 0072 indexes \`auth.users\`; hosted grants this, local does not | #826 |"
             echo
-            echo "The first is real repo-vs-deployed drift and should be fixed at source. The"
-            echo "second is an environment-privilege difference and is expected to persist."
-            echo "\`supabase db reset\` cannot be used here: it re-seeds cluster globals and wipes"
-            echo "the grant before the migrations run."
+            echo "The first remains until a pre-0075 migration homes the schema (applied-history"
+            echo "rewrite — human call). The second is an environment-privilege difference and is"
+            echo "expected to persist. \`supabase db reset\` cannot be used here: it re-seeds"
+            echo "cluster globals and wipes the grant before the migrations run."
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "$passed passed, $failed failed."

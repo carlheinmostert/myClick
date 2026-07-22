@@ -122,17 +122,17 @@ begin
 end;
 $function$;
 
-comment on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid) is
+comment on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid, bigint) is
     'PROTOCOL.md §11.2 / §11.9 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ----------------------------------------------------------------------
--- 6. EXECUTE grants. These three are CLIENT-FACING -> authenticated only.
---    The internal helpers (_stream_entitlement_admits, _stream_blob_deliverable_to)
---    get NO grant (server-only, like _advance_click_epoch). Revoke from
---    public/anon defensively.
+-- 6. EXECUTE grants. CLIENT-FACING -> authenticated (plus service_role since 0077 for the
+--    server-side publish path). The internal helpers (_stream_entitlement_admits,
+--    _stream_blob_deliverable_to) get no client grant (server-only; _advance_click_epoch is
+--    service_role-only). Revoke from public/anon defensively.
+--    The 7-arg signature was dropped by 0077 — do not grant/comment it here (REVOKE has no
+--    IF EXISTS and aborts a canonical re-apply on any post-0077 database).
 -- --------------------------------------------------------------------
-revoke all on function public.publish_stream_blob(uuid,uuid,text,text,text,uuid[],uuid) from public, anon;
-grant execute on function public.publish_stream_blob(uuid,uuid,text,text,text,uuid[],uuid) to authenticated;
 revoke all on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid, bigint) from public, anon;
 grant execute on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid, bigint) to authenticated, service_role;

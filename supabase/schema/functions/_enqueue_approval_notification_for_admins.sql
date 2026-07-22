@@ -74,5 +74,6 @@ comment on function public._enqueue_approval_notification_for_admins(uuid, text,
     'Internal helper: enqueues content-light APNs approval notifications for active admins with registered push tokens, plus an optional extra active member (e.g. the invite creator on join_click). Payload route only: kind, click_id, optional opaque request_id.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
-revoke execute on function public._enqueue_approval_notification_for_admins(uuid, text, uuid) from public, anon, authenticated;
+-- The 3-arg signature was dropped by 0066 — do not revoke it here (REVOKE has no IF EXISTS and
+-- aborts a canonical re-apply on any post-0066 database).
 revoke execute on function public._enqueue_approval_notification_for_admins(uuid, text, uuid, uuid) from public, anon, authenticated;

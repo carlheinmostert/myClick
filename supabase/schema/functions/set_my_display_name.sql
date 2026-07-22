@@ -50,11 +50,7 @@ $$;
 comment on function public.set_my_display_name(text, text, text) is
     'data-model.md §7.2 / §9.6 — sets the caller''s own display name and (0079) STRUCTURED first name + surname as BASE64 CIPHERTEXT, all sealed under the account VAULT key and decoded in-SQL. Self-scoped; E2EE at rest — the server stores only ciphertext. The structured params are trailing + defaulted (a pre-0079 1-arg caller is unaffected) and follow the partial-update convention (NULL = unchanged). NOTE the audience: the vault key is the SELF view, so these are NOT readable by a Click admin — the admin-visible member name is membership.member_name_ciphertext (group-key sealed, 0027), which 0079 deliberately leaves as a single blob for the school admin-match slices (#818/#819) to restructure.';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
--- ===========================================================================
--- 9. EXECUTE grants — authenticated only; revoke public + anon (match 0016/0017/0023 style).
--- ===========================================================================
-revoke execute on function public.set_my_display_name(text)                       from public, anon;
-grant  execute on function public.set_my_display_name(text)                        to authenticated;
+-- EXECUTE posture. The pre-0079 1-arg signature was dropped — do not revoke/grant it here
+-- (REVOKE has no IF EXISTS and aborts a canonical re-apply).
 revoke execute on function public.set_my_display_name(text, text, text)                 from public, anon;
 grant  execute on function public.set_my_display_name(text, text, text)                  to authenticated;
