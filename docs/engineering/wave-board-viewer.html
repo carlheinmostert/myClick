@@ -2538,7 +2538,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "SERIAL dump 2072@2524b207: reservedTransport=65 measuredTransport=72.33 (true ride-up 7.33pt; pictureOverlap=0 false clean). build 2074 A Fail chrome reconfirmed (play+scrub over photo). B Fail = Make Key Photo: before face on Carl \"Carl (0.40) • likely\" + prompt (asset image-d96d3cac…); after commit Carl \"screen reset\" — marker top-left, label \"rl (0.40) · likely\" (asset image-9f011737…). Root cause B ≥95%: sync wrote movie-res faces then refreshDisplay stamped full-res display over them. Fix PRs (not merged): A #914 fix/loupe-transport-measured-reserve (measured→reserve); B #913 fix/loupe-make-key-photo-faces (draw key still, no full-res stomp). Needs new integ phone build to retest."
+              "notes": "SERIAL dump 2072@2524b207: reservedTransport=65 measuredTransport=72.33 (true ride-up 7.33pt; pictureOverlap=0 false clean). build 2074 A Fail chrome reconfirmed (play+scrub over photo). B Fail = Make Key Photo: before face on Carl \"Carl (0.40) • likely\" + prompt (asset image-d96d3cac); after commit Carl \"screen reset\" — marker top-left, label \"rl (0.40) · likely\" (asset image-9f011737). Root cause B ≥95%: sync wrote movie-res faces then refreshDisplay stamped full-res display over them. Fix PRs (not merged): A #914 fix/loupe-transport-measured-reserve (measured→reserve); B #913 fix/loupe-make-key-photo-faces (draw key still, no full-res stomp). Needs new integ phone build to retest."
             },
             {
               "id": "AN-T5",
@@ -2739,7 +2739,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0fd669ce",
+      "tip": "dce460c2",
       "deviceBuild": null
     }
   ],
