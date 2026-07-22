@@ -2550,13 +2550,19 @@
               "id": "AN-T6",
               "text": "In the Light Table film strip (not the loupe), scrub along a Live Photo row and lift your finger, then develop the photo. The key photo did NOT silently change — develop uses the shutter still unless you explicitly chose a frame via the loupe's Make Key Photo. [AN12]",
               "status": "Pending"
+            },
+            {
+              "id": "AN-T7",
+              "text": "Filmstrip (not loupe): red lasers sit under the Dynamic Island / B1 gap — not on sprocket holes. Left camera bean visible; tap returns to camera. [build 2070 regression / PR #910]",
+              "status": "Fail",
+              "notes": "build 2070; fix open as PR #910 fix/filmstrip-laser-bean-geometry — awaiting Carl merge + retest on next integ build"
             }
           ],
           "stack": {
             "count": 7,
             "building": 0
           },
-          "notes": "STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE 2026-07-22: build 2072 @ 2524b207 (#909 dump-always-write) installed + launched with -LoupeDiagnostic. Prior 2070 dump silent no-op on Live (transport wait).",
+          "notes": "SERIAL 2026-07-22 build 2070 regression (higher priority than LoupeDiagnostic dump): filmstrip-level red lasers parked on sprocket holes + LT→camera bean missing. Cause: laser curtain framed to nested GeometryReader height while strip lift/beam used full-glass; post-stop safe-area zero collapsed bean clamp. Fix PR #910 (fix/filmstrip-laser-bean-geometry) into integ — do not merge without Carl. Retest filmstrip lasers under DI + left camera bean. | STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE 2026-07-22: build 2072 @ 2524b207 (#909 dump-always-write) installed + launched with -LoupeDiagnostic. Prior 2070 dump silent no-op on Live (transport wait).",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2702,7 +2708,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ea295bf2",
+      "tip": "f70135ac",
       "deviceBuild": null
     }
   ],
