@@ -56,6 +56,7 @@ final class AppSettings: ObservableObject {
     /// Collapsed vs expanded floating toolbar, keyed by `PillCollapseGroup.rawValue` (viewfinder / lightTable / stream).
     private static let pillCollapsedKey = "pillCollapsed"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
+    private static let showZoomPillKey = "showZoomPill"
     private static let micKey = "micEnabled"
     private static let obscureStyleKey = "obscureStyle"
     #if MYCLICK_DEVELOPER
@@ -82,6 +83,11 @@ final class AppSettings: ObservableObject {
     /// to VoiceOver (never doubles the system screen reader) at runtime; this is only the user-facing
     /// preference. A constant so the default lives in one place and the "absent key" seed below matches it.
     static let spokenPosePromptsDefault: Bool = true
+
+    /// Settings › Viewfinder › Show zoom pill. DEFAULT TRUE: the zoom factor capsule stays on the
+    /// viewfinder so the current factor is always readable. Off hides it at rest; it may still appear
+    /// while the user is actively dragging/pinching to zoom (variant G).
+    static let showZoomPillDefault: Bool = true
 
     // MARK: - Developer-toggle defaults (AF84)
     //
@@ -400,6 +406,15 @@ final class AppSettings: ObservableObject {
     /// and `@Published` so a live flip mutes/unmutes the voice without leaving and re-entering enrolment.
     @Published var spokenPosePrompts: Bool {
         didSet { defaults.set(spokenPosePrompts, forKey: Self.spokenPosePromptsKey) }
+    }
+
+    /// Settings › Viewfinder › Show zoom pill. When TRUE (the default), the zoom factor capsule stays
+    /// visible on the viewfinder. When FALSE, chrome may hide it at rest — it can still appear while
+    /// the user is actively zooming (drag/pinch). A production setting (ships in every build). Seeds
+    /// from `showZoomPillDefault` (TRUE) on a fresh install; UserDefaults-backed and `@Published` so a
+    /// live flip reaches the camera without relaunch.
+    @Published var showZoomPill: Bool {
+        didSet { defaults.set(showZoomPill, forKey: Self.showZoomPillKey) }
     }
 
     /// The OPACITY of the app's dark-glass card surface (the `translucentCardList` rows used across
@@ -726,6 +741,13 @@ final class AppSettings: ObservableObject {
         } else {
             self.spokenPosePrompts = defaults.bool(forKey: Self.spokenPosePromptsKey)
         }
+        // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
+        // hide the zoom pill on every fresh install — the opposite of the intended default).
+        if defaults.object(forKey: Self.showZoomPillKey) == nil {
+            self.showZoomPill = Self.showZoomPillDefault
+        } else {
+            self.showZoomPill = defaults.bool(forKey: Self.showZoomPillKey)
+        }
         // cardOpacity is pinned to its designed default (a fixed `let`); the user-facing Appearance
         // control was removed, so there is no stored value to seed or clamp here.
         #if MYCLICK_DEVELOPER
@@ -771,6 +793,13 @@ final class AppSettings: ObservableObject {
     static func storedPauseDetectionDuringBurst(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: pauseDetectionDuringBurstKey) == nil { return pauseDetectionDuringBurstDefault }
         return defaults.bool(forKey: pauseDetectionDuringBurstKey)
+    }
+
+    /// Construction-free reader for Settings › Viewfinder › Show zoom pill. Absent key seeds the TRUE
+    /// default — `UserDefaults.bool` would otherwise read missing as false and hide the pill on a fresh install.
+    static func storedShowZoomPill(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: showZoomPillKey) == nil { return showZoomPillDefault }
+        return defaults.bool(forKey: showZoomPillKey)
     }
 
     /// Construction-free reader for the memory-watchdog master switch, for call sites that hold no

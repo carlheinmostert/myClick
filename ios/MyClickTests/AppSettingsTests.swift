@@ -174,6 +174,25 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(AppSettings(defaults: d).spokenPosePrompts)
     }
 
+    // Show zoom pill DEFAULT ON (variant G): absent key must NOT read back as false.
+    func test_showZoomPillDefaultsTrue() {
+        XCTAssertTrue(AppSettings(defaults: suite()).showZoomPill)
+        XCTAssertTrue(AppSettings.showZoomPillDefault)
+        XCTAssertTrue(AppSettings.storedShowZoomPill(defaults: suite()))
+    }
+
+    func test_showZoomPillPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.showZoomPill = false
+        XCTAssertFalse(AppSettings(defaults: d).showZoomPill)
+        XCTAssertFalse(AppSettings.storedShowZoomPill(defaults: d))
+        let b = AppSettings(defaults: d)
+        b.showZoomPill = true
+        XCTAssertTrue(AppSettings(defaults: d).showZoomPill)
+        XCTAssertTrue(AppSettings.storedShowZoomPill(defaults: d))
+    }
+
     #if MYCLICK_DEVELOPER
     // AF87 (single operating point): the dev-only threshold override seeds from the ONE canonical
     // operating point (`Matcher.defaultThreshold`, 0.47), NOT a separate dev stopgap — an absent key must
