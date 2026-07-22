@@ -202,7 +202,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "5a79fec9",
+      "tip": "2524b207",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -1038,7 +1038,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         },
         {
           "label": "L",
@@ -2538,7 +2538,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "SERIAL: dump pull 2026-07-22 12:53 — Documents/loupe-device-truth.json ABSENT on build 2070; only loupe-tap-diag.txt (always-on) updated 10:52Z. Diagnosis: -LoupeDiagnostic not active or dump never wrote; no chrome/face numbers; re-launch with flag + re-capture. No fix PR."
+              "notes": "SERIAL: attempt2 pull 13:11 — loupe-device-truth.json still ABSENT (tap-diag present). Root cause: dump waited forever for .transport prefs collected only under trueGlass while Live transport reports from sibling. Fix #909 merged to integ @ 2524b207 — reinstall + relaunch -LoupeDiagnostic required before chrome/face numbers."
             },
             {
               "id": "AN-T5",
@@ -2556,7 +2556,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE 2026-07-22: build 2070 @ 5a79fec9 (#908). AN-T4 dump pull: loupe-device-truth.json MISSING — flag/write path; still Fail pending real dump.",
+          "notes": "STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE: build 2070 @ 5a79fec9 (#908) dump silent no-op on Live. Dump-write fix #909 merged integ tip 2524b207 — pending new phone build.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2702,7 +2702,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e9749cc0",
+      "tip": "9a6c5e7b",
       "deviceBuild": null
     }
   ],
