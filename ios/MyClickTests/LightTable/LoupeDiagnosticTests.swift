@@ -60,6 +60,26 @@ final class LoupeDiagnosticTests: XCTestCase {
         XCTAssertEqual(dump.pictureOverlap, 0, accuracy: 0.0001)
     }
 
+    /// Build 2070 regression: a Live dump must still encode when measured transport height is nil
+    /// (transport prefs late / previously invisible to the collector). Never gate JSON on that field.
+    func test_chromeDump_allowsNilMeasuredTransportHeight_forLiveWrite() {
+        let region = CGRect(x: 0, y: 59, width: 402, height: 781)
+        let dump = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true),
+            photoBottomY: 650,
+            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region,
+                                                  hasTransport: true, hasBand: true),
+            hasTransport: true,
+            hasBand: true,
+            measuredTransportHeight: nil,
+            region: region,
+            interfaceOrientation: .portrait
+        )
+        XCTAssertTrue(dump.hasTransport)
+        XCTAssertNil(dump.measuredTransportHeight)
+        XCTAssertEqual(dump.reservedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
+    }
+
     // MARK: - faces dump
 
     func test_facesDump_scalesPosterVsMovieAndCapsAtTwoFaces() {

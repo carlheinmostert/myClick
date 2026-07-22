@@ -264,6 +264,7 @@ enum LoupeDiagnostic {
     static func write(_ snapshot: Snapshot) -> URL? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             print("[LoupeDiagnostic] no Documents directory — dump skipped")
+            LoupeTapDiag.log("device-truth FAILED no Documents directory")
             return nil
         }
         let url = docs.appendingPathComponent(filename)
@@ -281,6 +282,7 @@ enum LoupeDiagnostic {
             return url
         } catch {
             print("[LoupeDiagnostic] failed to write dump: \(error)")
+            LoupeTapDiag.log("device-truth FAILED encode/write error=\(error.localizedDescription)")
             return nil
         }
     }
