@@ -124,17 +124,10 @@ begin
 end;
 $function$;
 
-comment on function public.rotate_group_key(uuid, integer, integer, jsonb, jsonb, jsonb, uuid) is
-    'data-model.md §7.7 / §9.6, PROTOCOL.md §6.4/§6.5/§9 [P] — rotates the Click group key on member removal/leave: mints v+1, installs the new-key wraps for REMAINING members only, re-wraps roster content keys, RE-SEALS the group-key-sealed PII (click name + member names) under v+1, REVOKES live invites, and DELETES the removed member''s wraps. Optimistic concurrency on expected_version; is_admin-gated; atomic. The admin device performs all crypto (the server holds no key).';
+comment on function public.rotate_group_key(uuid, integer, integer, jsonb, jsonb, jsonb, uuid, jsonb) is
+    'data-model.md §7.7 / §9.6, PROTOCOL.md §6.4/§6.5/§9 [P] — rotates the Click group key on member removal/leave: mints v+1, installs the new-key wraps for REMAINING members only, re-wraps roster content keys, RE-SEALS the group-key-sealed PII (click name + member names) under v+1, REVOKES live invites, and DELETES the removed member''s wraps. Optimistic concurrency on expected_version; is_admin-gated; atomic. The admin device performs all crypto (the server holds no key). Optional trailing p_blob_reseals (0049) installs inline stream-blob reseals after the core re-seal.';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
-revoke execute on function public.rotate_group_key(uuid, integer, integer, jsonb, jsonb)          from public, anon;
-grant execute on function public.rotate_group_key(uuid, integer, integer, jsonb, jsonb)           to authenticated;
--- ===========================================================================
--- EXECUTE grants — authenticated only; revoke public + anon.
--- ===========================================================================
-revoke execute on function public.rotate_group_key(uuid, integer, integer, jsonb, jsonb, jsonb, uuid) from public, anon;
-grant  execute on function public.rotate_group_key(uuid, integer, integer, jsonb, jsonb, jsonb, uuid) to authenticated;
--- Re-assert the grant posture on the surviving 8-arg function (matches the rest of the family).
+-- EXECUTE posture. Older 5-arg / 7-arg signatures were dropped — do not revoke/grant them here
+-- (REVOKE has no IF EXISTS and aborts a canonical re-apply). Surviving signature is 8-arg (0049).
 REVOKE ALL ON FUNCTION public.rotate_group_key(uuid, integer, integer, jsonb, jsonb, jsonb, uuid, jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.rotate_group_key(uuid, integer, integer, jsonb, jsonb, jsonb, uuid, jsonb) TO authenticated;

@@ -76,27 +76,7 @@ $$;
 comment on function public.create_person(uuid, text, boolean, text, text, text) is
     'data-model.md §7.3 — idempotent mint of a Person at a CLIENT-SUPPLIED id plus the caller''s primary Guardianship. The display name, age band, and (0079) the STRUCTURED first name + surname all arrive as BASE64 CIPHERTEXT sealed under the person''s content key and are decoded in-SQL; the legacy display_name text column holds a non-PII ''Person <id-stub>'' placeholder. The structured params are trailing + defaulted, so a pre-0079 4-arg caller is unaffected (its row simply has NULL structured fields ⇒ needs backfill). Surname is optional (NULL is legitimate). E2EE at rest — the server stores only ciphertext.';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
-revoke execute on function public.create_person(text, boolean, public.age_band) from public, anon;
-grant execute on function public.create_person(text, boolean, public.age_band) to authenticated;
--- ---------------------------------------------------------------------------
--- EXECUTE grants — authenticated only; revoke public + anon (match 0006 style).
--- ---------------------------------------------------------------------------
-revoke execute on function public.create_person(uuid, text, boolean, public.age_band) from public, anon;
-grant  execute on function public.create_person(uuid, text, boolean, public.age_band) to authenticated;
--- ===========================================================================
--- 5. EXECUTE grants — authenticated only; revoke public + anon (match 0006 style).
--- ===========================================================================
-revoke execute on function public.create_person(uuid, text, boolean, public.age_band) from public, anon;
-grant  execute on function public.create_person(uuid, text, boolean, public.age_band) to authenticated;
--- ===========================================================================
--- 6. EXECUTE grants — authenticated only; revoke public + anon (match 0006/0020 style).
--- ===========================================================================
-revoke execute on function public.create_person(uuid, text, boolean, text) from public, anon;
-grant  execute on function public.create_person(uuid, text, boolean, text) to authenticated;
--- ===========================================================================
--- 7. EXECUTE grants — authenticated only; revoke public + anon (match 0006/0020/0025/0027 style).
---    Each grant names the NEW signature; the old signatures no longer exist (dropped above).
--- ===========================================================================
+-- EXECUTE posture. Older arities were dropped by later migrations — do not revoke/grant them
+-- here (REVOKE has no IF EXISTS and aborts a canonical re-apply).
 revoke execute on function public.create_person(uuid, text, boolean, text, text, text)  from public, anon;
 grant  execute on function public.create_person(uuid, text, boolean, text, text, text)   to authenticated;
