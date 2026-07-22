@@ -953,6 +953,16 @@
       "blurb": "Working process and deprecated documents.",
       "items": [
         {
+          "file": "docs/handovers/2026-07-22-an-baseline-merge-review-handover.md",
+          "title": "Handover: AN baseline merge + review (22 Jul)",
+          "desc": "Written for a Cursor agent taking over the AN workline: eight branches merged to the wave in two verified rounds, the duplicate-access-path review outcomes and confidence classification, the interrupted comment audit, Carl's nine open decisions, the device test list, and the gotchas that cost hours."
+        },
+        {
+          "file": "docs/reviews/2026-07-22-comment-audit-partial-findings.md",
+          "title": "Comment audit: partial findings (22 Jul)",
+          "desc": "Verbatim final reports of the three completed comment-audit chunks (Camera+Viewfinder, Review L-Z, edge functions + migrations flag pass) with per-finding replacement text; the other five chunks died on the weekly API limit and are owed a re-run."
+        },
+        {
           "file": "docs/reviews/2026-07-21-duplicate-access-path-review.md",
           "title": "Duplicate-access-path review — light-table wave (21 Jul)",
           "desc": "The durable record of the 2026-07-21 focused review of merge candidate 61d1c909: 33 confirmed duplicate-access-path findings across six dimensions, each adversarially verified by two lenses; one finding refuted. Notes which findings are already being fixed so nobody re-fixes them."
