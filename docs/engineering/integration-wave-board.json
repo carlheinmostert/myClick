@@ -2487,14 +2487,14 @@
           "featureBranch": "feat/camera-parity-quick-wins",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Closed",
           "worktree": "/Users/chm/dev/myclick-camera-parity-quick-wins",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
+          "notes": "Absorbed into AP (feat/camera-tap-focus-and-zoom): shared capsule + vertical-drag with tap-to-focus/EV. Do not continue on this workline.",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -2529,7 +2529,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fabdde51",
+      "tip": "ce022bc9",
       "deviceBuild": null
     }
   ],
