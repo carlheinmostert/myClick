@@ -2699,16 +2699,12 @@ struct LightTableInspectEditor: View {
     private func resolveKeyPhotoPrompt(_ choice: LoupeKeyPhotoPrompt.Choice) {
         switch LoupeKeyPhotoPrompt.effect(of: choice, offer: keyPhotoOffer) {
         case .commitKeyPhoto(let seconds):
-            // `setKeyPhoto` persists AND rewrites the preview render to this frame, so dropping the park shows
-            // the same pixels — no jump. It carries its own fail-loud copy on failure (`session.lastError`); we
-            // do not second-guess it here. `Haptics.shutter()` is the house cue for a Light Table commit, the
-            // same one an applied removal fires.
+            // `setKeyPhoto` persists the pick and extracts the movie-res key still into `frame.render`.
+            // `syncLoupeAfterKeyPhotoChange` MUST then draw THAT still (not re-obscure the full-res shutter),
+            // or dropping the park snaps the picture and piles movie-res face boxes into the top-left (AN-T4 B).
             _ = session.setKeyPhoto(id: frame.id, timeSeconds: seconds)
             Haptics.shutter()
             liveScrubParked = false
-            // Drop the stale re-obscure cache and rebuild markers for the movie-res key still (AN-T4 Step 5):
-            // without this, `displayedImage` kept the old full-res `display` while the scrub bar sat at the
-            // committed time, and `editFaces` stayed in shutter space against a different-sized still.
             syncLoupeAfterKeyPhotoChange(playheadSeconds: seconds)
             #if DEBUG
             scheduleKeyPhotoDiagnosticRewrite(branch: LoupeDiagnostic.Trigger.makeKeyPhoto.rawValue)
@@ -2742,33 +2738,50 @@ struct LightTableInspectEditor: View {
     }
     #endif
 
-    /// After Make Key Photo / Reset: the session preview render changed, but the loupe's `display` cache and
-    /// `editFaces` working copy did not. Clear the cache so `displayedImage` reads the new still, and rebuild
-    /// markers in THAT still's pixel space (timeline at `playheadSeconds` when a movie-res key is committed;
-    /// sealed poster faces when Reset restored the shutter).
+    /// After Make Key Photo / Reset: rebuild `editFaces` in the pixel space of the still the loupe will draw,
+    /// and install that still into `display`. See `LoupeKeyPhotoDisplaySync` — the AN-T4 B defect was rewriting
+    /// faces into the movie-res key still's size then calling `refreshDisplay()` which stamped full-res
+    /// `display` over it (`displayedImage` prefers `display` over `frame.render`).
     private func syncLoupeAfterKeyPhotoChange(playheadSeconds: Double) {
         display = nil
         displayBlurKey = []
-        if let seconds = frame.keyPhotoTimeSeconds,
-           let timeline = frame.videoTracks,
-           let render = frame.render,
-           liveScrubSurface.nativeVideoSize.width > 0 {
-            let posterSize = CGSize(width: render.width, height: render.height)
-            editFaces = StripTrackMarkers.faces(
-                posterFaces: frame.faces,
-                timeline: timeline,
-                surface: StripTrackMarkers.Surface(
-                    nativeVideoSize: liveScrubSurface.nativeVideoSize,
-                    preferredTransform: liveScrubSurface.preferredTransform,
-                    currentSeconds: seconds,
-                    durationSeconds: max(liveScrubSurface.durationSeconds, playheadSeconds, 0.01)),
-                posterPixelSize: posterSize
-            ).map(FaceBridge.face)
-        } else {
+        let keyStill = frame.render
+        let keyStillSize = keyStill.map { CGSize(width: $0.width, height: $0.height) }
+        switch LoupeKeyPhotoDisplaySync.plan(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
+                                             keyStillPixelSize: keyStillSize) {
+        case .drawKeyStill(let posterSize):
+            if let seconds = frame.keyPhotoTimeSeconds,
+               let timeline = frame.videoTracks,
+               liveScrubSurface.nativeVideoSize.width > 0 {
+                editFaces = StripTrackMarkers.faces(
+                    posterFaces: frame.faces,
+                    timeline: timeline,
+                    surface: StripTrackMarkers.Surface(
+                        nativeVideoSize: liveScrubSurface.nativeVideoSize,
+                        preferredTransform: liveScrubSurface.preferredTransform,
+                        currentSeconds: seconds,
+                        durationSeconds: max(liveScrubSurface.durationSeconds, playheadSeconds, 0.01)),
+                    posterPixelSize: posterSize
+                ).map(FaceBridge.face)
+            } else {
+                editFaces = frame.faces.map(FaceBridge.face)
+            }
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
+            // Draw the committed key still. Do NOT refreshDisplay() — that re-obscures the full-res original
+            // and breaks the marker/pixel invariant (movie-res boxes on a full-res plate → top-left pile).
+            if let keyStill {
+                display = keyStill
+                displayBlurKey = blurRects
+                displayStyleToken = session.effectiveStyle(for: frame.id).token
+                displayDoFKey = session.isDepthOfField(frame.id)
+                displayBrushKey = session.dofBrushFingerprint(for: frame.id)
+                displayRemovedKey = editFaces.filter(\.isRemoved).count
+            }
+        case .drawShutterPoster:
             editFaces = frame.faces.map(FaceBridge.face)
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
+            if original != nil { refreshDisplay() }
         }
-        seedFingerprint = editFaces.map(FaceFingerprint.init)
-        if original != nil { refreshDisplay() }
     }
 
     /// Dismiss the prompt. Deliberately does NOT clear `liveScrubParked`: dismissing is not cancelling, and the

@@ -822,6 +822,34 @@ enum LoupeKeyPhotoPrompt {
     }
 }
 
+// MARK: - loupe display sync after Make Key Photo / Reset (AN-T4 B)
+
+/// THE INVARIANT AFTER A KEY-PHOTO PROMPT CHOICE. Marker pixel space MUST equal the still the loupe draws.
+///
+/// Make Key Photo extracts a movie-res key still into `frame.render` and track-projects faces into that
+/// still's size. If the loupe then re-obscures the FULL-RES shutter into `display` (which wins over
+/// `frame.render` in `displayedImage`), markers stay in movie-res coords on a full-res plate — they pile
+/// into the top-left and the name label clips ("rl (0.40) · likely", build 2074). The picture also snaps
+/// off the committed frame ("the screen reset"). Reset is the inverse: sealed poster faces + full-res
+/// re-obscure.
+enum LoupeKeyPhotoDisplaySync {
+    enum Plan: Equatable {
+        /// Draw the committed movie-res key still; `editFaces` live in `pixelSize`.
+        case drawKeyStill(pixelSize: CGSize)
+        /// Draw the full-res shutter path (re-obscure from `original`); `editFaces` = sealed poster faces.
+        case drawShutterPoster
+    }
+
+    static func plan(keyPhotoTimeSeconds: Double?, keyStillPixelSize: CGSize?) -> Plan {
+        if keyPhotoTimeSeconds != nil,
+           let size = keyStillPixelSize,
+           size.width > 0, size.height > 0 {
+            return .drawKeyStill(pixelSize: size)
+        }
+        return .drawShutterPoster
+    }
+}
+
 // MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
 
 /// The loupe's FORWARD + INVERSE projection between IMAGE pixels and the on-screen APERTURE point, threaded
