@@ -2445,6 +2445,13 @@
               "mergeTarget": "integ/light-table-wave-july",
               "status": "open",
               "stackId": "AN-T4"
+            },
+            {
+              "branch": "fix/live-poster-face-space",
+              "role": "spawn",
+              "mergeTarget": "integ/light-table-wave-july",
+              "status": "open",
+              "stackId": "AN-T4"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
@@ -2467,7 +2474,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fad37ad5",
+      "tip": "0a3da177",
       "deviceBuild": null
     }
   ],
