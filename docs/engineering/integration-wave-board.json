@@ -2438,6 +2438,13 @@
               "mergeTarget": "integ/light-table-wave-july",
               "status": "open",
               "stackId": "AN-T1"
+            },
+            {
+              "branch": "fix/loupe-chrome-reserve-an-t4",
+              "role": "spawn",
+              "mergeTarget": "integ/light-table-wave-july",
+              "status": "open",
+              "stackId": "AN-T4"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
@@ -2460,7 +2467,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6f944919",
+      "tip": "fad37ad5",
       "deviceBuild": null
     }
   ],
