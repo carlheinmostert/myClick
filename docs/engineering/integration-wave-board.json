@@ -2344,7 +2344,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "debug A dump in flight on build 2070 (#908) — extended -LoupeDiagnostic chrome+faces; capture loupe-device-truth.json after Reset/Make Key Photo (not a chrome fix)"
+              "notes": "SERIAL: dump pull 2026-07-22 12:53 — Documents/loupe-device-truth.json ABSENT on build 2070; only loupe-tap-diag.txt (always-on) updated 10:52Z. Diagnosis: -LoupeDiagnostic not active or dump never wrote; no chrome/face numbers; re-launch with flag + re-capture. No fix PR."
             },
             {
               "id": "AN-T5",
@@ -2362,7 +2362,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE 2026-07-22: build 2070 from integ/light-table-wave-july @ 5a79fec9 (#908 AN-T4 debug A dump) on iPhone CHM Debug .dev — capture loupe-device-truth.json; AN-T4 still Fail pending dump",
+          "notes": "STAGING DB 2026-07-22T08:06:27Z @ 7ad9af1c staging ref gjwsgizrruxhviuffhqj: 0085+0091 already applied; 0092 newly applied; canonical schema/functions re-apply 146/146 OK after AN28 #901. SB1 AN16 live on staging. | DEVICE 2026-07-22: build 2070 @ 5a79fec9 (#908). AN-T4 dump pull: loupe-device-truth.json MISSING — flag/write path; still Fail pending real dump.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2508,7 +2508,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "982c99ec",
+      "tip": "e9749cc0",
       "deviceBuild": null
     }
   ],
