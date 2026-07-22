@@ -201,6 +201,54 @@ final class VideoRenderWorkerTests: XCTestCase {
                        "Pass 2 pairs native frames with native boxes — that path must not change")
     }
 
+    /// THE SEALED FACE SET MUST SHARE THE POSTER'S PIXEL SPACE — not only the blur boxes.
+    ///
+    /// `renderMovie` used to scale blur onto the full-res shutter still and then return
+    /// `timeline.posterFaces` still in movie extent. Loupe markers at rest read that face set against
+    /// full-res `displayedImageSize` and piled into the top-left (AN-T4 Step 5). Scrubbing re-scaled
+    /// from the timeline each tick and masked the bug. Pin that the returned faces take the same
+    /// `toPoster` scale the blur path applies.
+    func test_renderMovie_livePhotoPoster_sealsFacesInPosterSpace_notMovieSpace() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("poster-faces-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("poster-faces-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        let native = CGSize(width: 128, height: 96)
+        try Self.makeSyntheticClip(frames: 3, size: native).write(to: inURL)
+        let shutterStill = rectImage(width: 256, height: 192, gray: 200)
+        let nativeBox = CGRect(x: 10, y: 20, width: 30, height: 40)
+        let trackID = UUID()
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: trackID,
+                       observations: [VideoTrackObservation(frameIndex: 0, rect: nativeBox, isMatch: true,
+                                                            similarity: 0.8, personID: trackID,
+                                                            personName: "Carl", associationAmbiguous: false)],
+                       personID: trackID, personName: "Carl", verdict: .keep)
+        ])
+
+        let (poster, faces, _) = try VideoRenderWorker.renderMovie(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: EllipseObscurer(),
+            roster: [],
+            timelineOverride: timeline,
+            shutterStill: shutterStill)
+
+        XCTAssertEqual(poster.width, 256)
+        XCTAssertEqual(poster.height, 192)
+        let face = try XCTUnwrap(faces.first, "the keep track must seal a poster face")
+        // Native (10,20,30,40) -> movie display (identity) -> poster (x2).
+        XCTAssertEqual(face.rect.minX, 20, accuracy: 0.001)
+        XCTAssertEqual(face.rect.minY, 40, accuracy: 0.001)
+        XCTAssertEqual(face.rect.width, 60, accuracy: 0.001)
+        XCTAssertEqual(face.rect.height, 80, accuracy: 0.001)
+        XCTAssertNotEqual(face.rect, nativeBox,
+                          "sealing movie-space faces against a full-res poster is the top-left pile bug")
+    }
+
     // MARK: - Live Photo poster handedness: the photo-output still needs no straightening
 
     /// THE POSTER MUST BE SEALED IN THE MOVIE'S HANDEDNESS — and now it is, at source.
