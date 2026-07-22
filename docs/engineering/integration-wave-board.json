@@ -2509,7 +2509,7 @@
           "featureBranch": "feat/camera-tap-focus-and-zoom",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-camera-tap-to-focus",
           "tests": [],
           "stack": {
@@ -2517,7 +2517,8 @@
             "building": 0
           },
           "notes": "Consolidated camera workline: Variant G zoom (from AO) + tap-to-focus/EV (#26/#32). Shared top-left capsule + vertical-drag gesture. Former branch feat/camera-tap-to-focus; was feat/camera-tap-to-focus.",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_camera-tap-focus-and-zoom.md"
         }
       ]
     },
@@ -2536,7 +2537,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "58a56081",
+      "tip": "911d8449",
       "deviceBuild": null
     }
   ],
