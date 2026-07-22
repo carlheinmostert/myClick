@@ -2358,7 +2358,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "ABSORBED OCD 2026-07-22: OCD row Closed; remaining OCD device debt + unanswered decisions live here (handover §5–§7). OCD stack archive: stack-list --branch fix/video-face-marker-tracking (unique open: OCD12/32/33/37/40/47/49/53/54/57). | BOTH ROUNDS MERGED 2026-07-22: wave a3bdd6cb -> 59909826 -> 7e6fab89. Round-two baseline-clean: 3228 executed / 2 known failures. AN24 comment audit complete vs tip 7e6fab89; findings SoT docs/reviews/2026-07-22-comment-audit-findings.md @ 43431d2f; comment-only fixer branch not started. Board deviceBuild stale; fresh build owed from 7e6fab89 pending Carl install permission. | DECISIONS 2026-07-22: UI2S-2/AN15=A instant strip-heal on Retry success; SB2/AN17=A null outbox wrapped_blob_key keep history fail-closed after shred; SB3/AN18=A tombstone revocations on person-delete; Audio/AN4=B stack after baseline; AN8=A probe+one-shot age-gated Files-temp sweep; AN13=A loupe-only Make Key Photo prompt filmstrip look-only; AN5=A' reconcile-fail block video/Live only allow stills loud banner+Retry; 95-batch=A batch twelve after baseline device pass; Staging=A after #901 merges apply 0085/0091/0092 + canonical re-apply on staging only; Device=A merge PRs then build/install (install needs one more Carl confirm). | EDGE STAGING 2026-07-22: stream-blob-url v13 + stream-blob-shred v2 deployed to gjwsgizrruxhviuffhqj from integ tip 7ad9af1c (#900 AN26 P0002 + AN27 verify_jwt=false). Probes OK (401s; shred function-level auth confirms JWT off). PROD (wmfunnz…) NOT deployed — still needs separate Carl go.",
+          "notes": "DEVICE 2026-07-22: build 2060 from integ/light-table-wave-july @ 7ad9af1c (AN merges #901/#903/#900/#902) on iPhone CHM Debug .dev — retest AN-T1,T3,T4,T5,T6",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2430,7 +2430,8 @@
               "stackId": "AN22"
             }
           ],
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
+          "build": "2060"
         }
       ]
     },
@@ -2449,7 +2450,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "34462604",
+      "tip": "1e267246",
       "deviceBuild": null
     }
   ],
