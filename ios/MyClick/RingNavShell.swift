@@ -149,6 +149,17 @@ enum RingCameraPeanutVisibility {
     }
 }
 
+/// Policy for the deferred `model.stop()` scheduled when opening the Light Table.
+///
+/// Opening LT pauses preview publishes immediately, then stops AVFoundation after a yield so the
+/// surface commit can paint first. If the user returns to the camera before that yield lands, a
+/// blind stop runs *after* `start()` and leaves the viewfinder permanently busy: publishing paused,
+/// session stopped, `cameraState == .starting`, no frame — shutter chrome on black with a spinner.
+/// The deferred stop may apply only while the ring is still on the Light Table.
+enum DeferredLightTableCameraStop {
+    static func shouldApply(stillOnLightTable: Bool) -> Bool { stillOnLightTable }
+}
+
 struct RingNavShell: View {
     /// THE UNDERLYING HAZARD, recorded here because this is the line that creates it (AF99c).
     ///
@@ -214,6 +225,10 @@ struct RingNavShell: View {
     /// viewfinder). The camera's ViewfinderView shows its own banner over the camera; this one covers the
     /// overlay surfaces, so the offline fact is honest on every surface.
     @State private var showOfflineBanner = false
+
+    /// In-flight deferred AV teardown from `openLightTable`. Cancelled when leaving LT so a quick
+    /// camera return cannot be undone by a late `model.stop()` (see `DeferredLightTableCameraStop`).
+    @State private var lightTableStopTask: Task<Void, Never>?
 
     /// Dismiss handle for the Settings fullScreenCover entry. nil when mounted as the app root (the `-RingNav`
     /// launch-arg path), where there is nothing to dismiss back to.
@@ -415,6 +430,10 @@ struct RingNavShell: View {
                         LightTableOpenTrace.checkpoint("orientationGate.deferred")
                     }
                 } else {
+                    // Cancel any pending LT-open stop BEFORE restarting the camera — otherwise the
+                    // yielded Task from `openLightTable` can land after `start()` and wedge the feed.
+                    lightTableStopTask?.cancel()
+                    lightTableStopTask = nil
                     frozenRingScreenSize = .zero
                     applyOrientationGate(for: newSurface)
                     // Restart the camera when leaving LT (stopped on open so AVFoundation
@@ -1031,8 +1050,16 @@ struct RingNavShell: View {
             dragTranslation = 0
         }
         // Stop AVFoundation after the surface commit — sync stop on the bean-tap turn contended with paint.
-        Task { @MainActor in
+        // Cancel any prior deferred stop, and re-check surface after the yield: a quick return to camera
+        // (or Stream) must not let this Task undo the subsequent `model.start()` (AN-T1 busy spinner).
+        lightTableStopTask?.cancel()
+        lightTableStopTask = Task { @MainActor in
             await Task.yield()
+            guard !Task.isCancelled else { return }
+            guard DeferredLightTableCameraStop.shouldApply(stillOnLightTable: surface == .lightTable) else {
+                LightTableOpenTrace.note("camera.stop.skipped.leftLightTable")
+                return
+            }
             LightTableOpenTrace.checkpoint("camera.stop.begin")
             model.stop()
             LightTableOpenTrace.checkpoint("camera.stop.done")

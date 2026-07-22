@@ -361,7 +361,21 @@ final class CameraSession: NSObject {
         // re-appear (e.g. returning from Settings) double-adds the input: canAddInput becomes false, the
         // failure path nils videoInput, and the live input is orphaned -> the flip then jams. Set up the
         // session graph ONCE. (#99)
-        guard !isConfigured else { return }
+        //
+        // Exception: a first attach that FAILED (permission denied at cold start, then granted in
+        // Settings) leaves `isConfigured == true` with `hasInput == false`. Re-running the full graph
+        // would still be wrong (outputs must not double-add), but retrying ONLY the input is required
+        // or `start()` can never recover after the user fixes access.
+        if isConfigured {
+            if !hasInput && !SimRig.active && !CameraSession.isHostedTest {
+                session.beginConfiguration()
+                addInput(for: position)
+                pinConnectionMirroringOff()
+                session.commitConfiguration()
+                rebuildDiagnosticCoordinatorIfEnabled()
+            }
+            return
+        }
         isConfigured = true
 
         // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert). On a Simulator there is no camera, so the real

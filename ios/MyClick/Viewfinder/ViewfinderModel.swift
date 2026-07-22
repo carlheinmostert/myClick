@@ -810,7 +810,55 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // persisted toggle is the source of truth; the view also pushes live flips via
         // `setPauseDetectionDuringBurst` so an A/B flip applies without re-opening the camera.
         liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
-        camera.configure(); camera.start()
+        // Camera-less hosts (XCTest / SimRig) keep the old configure→start path: there is no real
+        // permission dialog, and `hasInput` stays false by design. Device path mirrors Enrolment's
+        // `powerOnCamera` — request access when undetermined, fail loud on denial, and never sit on
+        // `.starting` forever when the session graph has no video input.
+        if CameraSession.isHostedTest || SimRig.active {
+            camera.configure(); camera.start()
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            beginAuthorizedCameraSession()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self else { return }
+                self.onMain {
+                    guard !self.isSuspendedByAuthGate else { return }
+                    if granted {
+                        self.beginAuthorizedCameraSession()
+                    } else {
+                        self.publishCameraState(.denied)
+                        self.livePreview.clearDisplayFrame()
+                    }
+                }
+            }
+        case .denied, .restricted:
+            onMain {
+                self.publishCameraState(.denied)
+                self.livePreview.clearDisplayFrame()
+            }
+        @unknown default:
+            onMain {
+                self.publishCameraState(.denied)
+                self.livePreview.clearDisplayFrame()
+            }
+        }
+    }
+
+    /// Configure + start after camera access is known-granted. If the one-shot session graph previously
+    /// failed to attach an input (`CameraSession.configure` is idempotent for outputs), re-surface
+    /// `.noInput` instead of leaving the fail-closed spinner up forever with shutter chrome.
+    private func beginAuthorizedCameraSession() {
+        camera.configure()
+        camera.start()
+        if !camera.hasInput {
+            onMain {
+                self.publishCameraState(.noInput)
+                self.livePreview.clearDisplayFrame()
+            }
+        }
     }
 
     /// The ONE writer of `cameraState`. Two jobs, both load-bearing:
