@@ -131,6 +131,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     let store: RosterStore
     let camera = CameraSession()
+    /// Variant G zoom engine — one factor for Photo / Video / Live. Capsule + shutter observe **this**
+    /// object (AF99c: do not relay factor ticks onto `ViewfinderModel.objectWillChange`). Exposes
+    /// `factor`, `isDigital`, `isOnOpticalStop`, `isGestureActive`.
+    let zoom = ZoomController()
     /// THE single source of the shutter's TACTILE press cue (issue #153 item 55 revert). Fired SYNCHRONOUSLY
     /// from the press path in `shutter()`, exactly once per press, so the cue lands with the finger and never
     /// trails the burst. Production uses `SystemShutterFeedback` (medium impact, HAPTIC-ONLY); tests and the rig
@@ -674,6 +678,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // overlay can render it (item 5). Delivered on the main thread by CameraSession, throttled to a pairing
         // change; empty unless diagnostics are on.
         camera.onOrientationDiagnostic = { [weak self] readout in self?.orientationDiagnostic = readout }
+        // Variant G zoom: bind engine ↔ hardware. Capture-mode switches do NOT reset factor (shared session).
+        // Instant for drag/pinch; ramp for double-tap optical jumps. On device change (flip / recovery),
+        // re-adopt optical stops and clamp the live factor into the new range — do not snap to the
+        // hardware's default 1× (preserves framing across flip when the new lens can still reach it).
+        zoom.applyToHardware = { [weak self] factor, animated in
+            if animated {
+                self?.camera.rampVideoZoomFactor(factor)
+            } else {
+                self?.camera.setVideoZoomFactor(factor)
+            }
+        }
+        camera.onZoomHardwareChanged = { [weak self] caps, _ in
+            self?.zoom.adoptCapabilities(caps, deviceFactor: nil)
+        }
         // Seed the recognition roster from the decrypted backend roster (Slice 3) off the init path. On a
         // cold launch the auth session + crypto are bootstrapped asynchronously (MyClickApp's launch task),
         // so this first fetch may land fail-closed (empty + banner) until that completes and a foreground /

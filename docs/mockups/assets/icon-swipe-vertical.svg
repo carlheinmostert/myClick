@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <!--
+    myClick swipe vertical (zoom discovery)
+    24x24 optical grid, SF-Symbol stroke language
+    Use at 16 / 18 (capsule) / 24 / 48 / 72 (coach)
+    Candidate F - Touch trail (dot + vertical trail + N/S chevrons)
+  -->
+  <path d="M8.3 5.15L12 1.8L15.7 5.15" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 6.4v3.1" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="12" cy="12" r="2.35" fill="currentColor"/>
+  <path d="M12 14.5v3.1" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M8.3 18.85L12 22.2L15.7 18.85" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

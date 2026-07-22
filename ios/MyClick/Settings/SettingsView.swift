@@ -153,6 +153,20 @@ struct SettingsView: View {
             }
             .cardSurface()
 
+            // Viewfinder (ships in every build — camera chrome preference, not dev tooling).
+            // Variant G: the zoom factor capsule can stay always-on, or hide at rest and only
+            // appear while the user is actively zooming.
+            Section {
+                Toggle("Show zoom pill", isOn: $settings.showZoomPill)
+            } header: {
+                Text("Viewfinder")
+                    .onFrostedBackdrop(.header)
+            } footer: {
+                Text("Keep the zoom capsule visible on the viewfinder. Off: hide it at rest \u{2014} it only appears while you drag or pinch, then goes away when you let go (even if still zoomed).")
+                    .onFrostedBackdrop(.body)
+            }
+            .cardSurface()
+
             // Stranger style (Obscure Styles v2) — the app default, picked from live-rendered
             // swatches on a synthetic sample face (never a real person). Ships in every build.
             ObscureStyleSection(settings: settings)

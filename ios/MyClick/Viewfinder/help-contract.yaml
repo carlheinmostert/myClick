@@ -51,6 +51,21 @@ implemented:
       - ios/MyClick/Viewfinder/ViewfinderModel.swift
       tests:
       - ios/MyClickTests/ViewfinderModelTests.swift
+  - id: zoom-coach-on-capsule-tap
+    statement: Tapping the viewfinder zoom capsule shows a short coach — drag up to zoom in, down to zoom out
+      anywhere on the viewfinder; double-tap steps through the lenses. Dismiss with Got it, a tap outside, or
+      by starting a real zoom drag. It is a discovery tip shown on capsule tap, not a one-time launch tip.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/ZoomCoachOverlay.swift
+      - ios/MyClick/Viewfinder/ViewfinderView.swift
+      tests:
+      - ios/MyClickTests/Viewfinder/ZoomPillVisibilityTests.swift
   honest_limits:
   - The viewfinder model still publishes many properties from one object, so a view that observes it wholesale
     rather than observing the specific state it needs can still be repainted by unrelated camera changes.

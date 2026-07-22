@@ -1,0 +1,2720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PROTOTYPE — Camera zoom control variants</title>
+<style>
+  :root {
+    --ink: #f5f5f7;
+    --muted: rgba(245,245,247,0.55);
+    --faint: rgba(245,245,247,0.28);
+    --glass: rgba(20,20,22,0.55);
+    --glass-strong: rgba(12,12,14,0.72);
+    --accent: #7dd3fc;
+    --accent-soft: rgba(125,211,252,0.22);
+    --tick: #fbbf24;
+    --page: #0b0d12;
+    --phone: #111318;
+    --bezel: #050607;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; min-height: 100%;
+    background:
+      radial-gradient(1200px 600px at 20% -10%, #1a2740 0%, transparent 55%),
+      radial-gradient(900px 500px at 90% 10%, #2a1a28 0%, transparent 50%),
+      var(--page);
+    color: var(--ink);
+    font-family: "SF Pro Display", "Avenir Next", "Segoe UI", sans-serif;
+  }
+  .page {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 28px 20px 120px;
+  }
+  h1 {
+    margin: 0 0 6px;
+    font-size: 28px;
+    letter-spacing: -0.03em;
+    font-weight: 650;
+  }
+  .lede {
+    margin: 0 0 18px;
+    max-width: 62ch;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .meta {
+    display: flex; flex-wrap: wrap; gap: 10px 16px;
+    margin-bottom: 22px;
+    font-size: 12px;
+    color: var(--faint);
+  }
+  .meta b { color: var(--muted); font-weight: 600; }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(280px, 360px) 1fr;
+    gap: 28px;
+    align-items: start;
+  }
+  .layout.f-dual,
+  .layout.g-dual {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+    align-items: start;
+  }
+  .layout.f-dual #phone,
+  .layout.g-dual #phone { display: none !important; }
+  .layout.f-dual .f-compare,
+  .layout.g-dual .g-compare { grid-column: 1; }
+  .layout.f-dual .notes,
+  .layout.g-dual .notes { grid-column: 2; grid-row: 1; }
+  .f-compare, .g-compare {
+    display: none;
+    grid-template-columns: repeat(2, minmax(220px, 300px));
+    gap: 24px;
+    justify-content: start;
+    align-items: start;
+  }
+  .f-compare.is-active, .g-compare.is-active { display: grid; }
+  .g-compare figure { margin: 0; }
+  .g-compare figcaption {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .g-compare figcaption span {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .g-compare .phone { width: 100%; }
+
+  /* G — free vertical drag + discovery */
+  .drag-surface {
+    position: absolute; inset: 0;
+    z-index: 3;
+    display: none;
+    touch-action: none;
+    cursor: ns-resize;
+  }
+  .drag-surface.is-on { display: block; }
+  .discover-coach {
+    position: absolute;
+    left: 50%; top: 42%;
+    transform: translate(-50%, -50%);
+    z-index: 4;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    text-align: center;
+  }
+  .discover-coach.is-on { display: flex; }
+  .discover-coach .chevrons {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    color: rgba(255,255,255,0.55);
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1;
+    animation: coachPulse 1.6s ease-in-out infinite;
+  }
+  .discover-coach .msg {
+    padding: 8px 12px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.55);
+    border: 1px solid rgba(255,255,255,0.18);
+    color: rgba(255,255,255,0.85);
+    font-size: 12px;
+    font-weight: 650;
+    backdrop-filter: blur(10px);
+    white-space: nowrap;
+  }
+  @keyframes coachPulse {
+    0%, 100% { opacity: 0.45; transform: translateY(0); }
+    50% { opacity: 1; transform: translateY(-3px); }
+  }
+  .drag-guide {
+    position: absolute;
+    left: 50%; top: 130px; bottom: 160px;
+    width: 2px;
+    margin-left: -1px;
+    z-index: 4;
+    display: none;
+    background: linear-gradient(180deg, transparent, rgba(125,211,252,0.55), transparent);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+  .drag-guide.is-on { display: block; }
+  .drag-guide.lit { opacity: 1; }
+  .lens-ticks {
+    position: absolute;
+    left: 50%;
+    top: 130px; bottom: 160px;
+    width: 0;
+    z-index: 4;
+    display: none;
+    pointer-events: none;
+  }
+  .lens-ticks.is-on { display: block; }
+  .lens-ticks i {
+    position: absolute;
+    left: 0;
+    width: 18px;
+    height: 2px;
+    margin-left: -9px;
+    background: rgba(251,191,36,0.55);
+    border-radius: 1px;
+  }
+  .zoom-capsule .cap-arrow { display: none; }
+  .zoom-capsule .swipe-icon {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    color: #fff;
+  }
+  .zoom-capsule .swipe-icon svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .zoom-capsule.is-tappable { cursor: pointer; pointer-events: auto; z-index: 8; }
+
+  /* Icon lab — judge pixel sharpness */
+  .icon-lab {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(0,0,0,0.35);
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+  .icon-lab h4 {
+    margin: 0 0 10px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .icon-lab-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .icon-lab-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    color: #fff;
+  }
+  .icon-lab-item span {
+    font-size: 10px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .icon-lab-item .tile {
+    display: grid;
+    place-items: center;
+    background: #1c1c1e;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 8px;
+    image-rendering: auto;
+  }
+  .icon-lab-item .tile.s16 { width: 32px; height: 32px; }
+  .icon-lab-item .tile.s20 { width: 40px; height: 40px; }
+  .icon-lab-item .tile.s24 { width: 48px; height: 48px; }
+  .icon-lab-item .tile.s48 { width: 72px; height: 72px; }
+  .icon-lab-item .tile.s72 { width: 96px; height: 96px; }
+  .icon-lab-item .tile svg { display: block; }
+
+  /* Tap-capsule → viewfinder coach overlay */
+  .zoom-coach-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(0,0,0,0.55);
+    backdrop-filter: blur(6px);
+  }
+  .zoom-coach-overlay.is-on { display: flex; }
+  .zoom-coach-card {
+    width: min(100%, 240px);
+    padding: 22px 18px 16px;
+    border-radius: 20px;
+    background: rgba(18,18,22,0.92);
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.45);
+    text-align: center;
+    color: #fff;
+  }
+  .zoom-coach-card .hero {
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 14px;
+    color: #fff;
+  }
+  .zoom-coach-card .hero svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .zoom-coach-card h3 {
+    margin: 0 0 6px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .zoom-coach-card p {
+    margin: 0 0 14px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: rgba(255,255,255,0.65);
+  }
+  .zoom-coach-card button {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    padding: 9px 16px;
+    background: #fff;
+    color: #111;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .zoom-coach-ghost {
+    position: absolute;
+    left: 50%;
+    top: 28%;
+    bottom: 30%;
+    width: 2px;
+    margin-left: -1px;
+    background: linear-gradient(180deg, transparent, rgba(125,211,252,0.5), transparent);
+    pointer-events: none;
+    animation: coachLine 1.8s ease-in-out infinite;
+  }
+  @keyframes coachLine {
+    0%, 100% { opacity: 0.25; }
+    50% { opacity: 0.8; }
+  }
+  /* G factor colors: digital red > on-lens gold > white/dark
+     Classes live on the factor nodes themselves (not only the capsule)
+     so gold can't lose to later .zoom-capsule { color } inheritance. */
+  .zoom-capsule #cap-val-g,
+  .zoom-capsule .cap-factor {
+    color: #fff;
+    transition: color 80ms ease, text-shadow 80ms ease;
+  }
+  .zoom-capsule #cap-val-g.is-lens,
+  .zoom-capsule .cap-factor.is-lens,
+  .zoom-capsule.is-lens #cap-val-g,
+  .zoom-capsule.is-lens .cap-factor {
+    color: #fbbf24; /* optical stop — explicit hex so it never depends on var cascade */
+    text-shadow: 0 0 10px rgba(251, 191, 36, 0.55), 0 0 2px rgba(251, 191, 36, 0.8);
+  }
+  .zoom-capsule.is-lens .swipe-icon {
+    color: #fbbf24;
+  }
+  .zoom-capsule #cap-val-g.is-digital,
+  .zoom-capsule .cap-factor.is-digital,
+  .zoom-capsule.is-digital #cap-val-g,
+  .zoom-capsule.is-digital .cap-factor {
+    color: #ff453a;
+    text-shadow: 0 0 8px rgba(255, 69, 58, 0.45);
+  }
+  .zoom-capsule.is-digital .swipe-icon {
+    color: #ff453a;
+  }
+  /* Settings › Viewfinder — Off: hide pill except while gesturing */
+  .zoom-capsule.is-active.is-pill-hidden {
+    display: none !important;
+  }
+  .settings-panel {
+    margin: 12px 0 14px;
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(0,0,0,0.35);
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+  .settings-panel h4 {
+    margin: 0 0 4px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .settings-panel .settings-section {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .setting-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    cursor: pointer;
+  }
+  .setting-row .setting-copy { flex: 1; min-width: 0; }
+  .setting-row .setting-title {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--ink);
+    margin-bottom: 3px;
+  }
+  .setting-row .setting-desc {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .setting-row input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 44px;
+    height: 26px;
+    flex: 0 0 auto;
+    margin: 2px 0 0;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.18);
+    border: 1px solid rgba(255,255,255,0.14);
+    position: relative;
+    cursor: pointer;
+    transition: background 140ms ease;
+  }
+  .setting-row input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 20px; height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.35);
+    transition: transform 140ms ease;
+  }
+  .setting-row input[type="checkbox"]:checked {
+    background: rgba(125,211,252,0.55);
+    border-color: rgba(125,211,252,0.65);
+  }
+  .setting-row input[type="checkbox"]:checked::after {
+    transform: translateX(18px);
+  }
+  .drag-guide.digital-zone {
+    background: linear-gradient(
+      180deg,
+      rgba(251,191,36,0.55) 0%,
+      rgba(251,191,36,0.35) 28%,
+      rgba(125,211,252,0.45) 28%,
+      rgba(125,211,252,0.2) 100%
+    );
+  }
+  .lens-ticks i.digital {
+    background: rgba(251,191,36,0.35);
+    width: 12px;
+    margin-left: -6px;
+    opacity: 0.7;
+  }
+  .locked-note {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(125,211,252,0.08);
+    border: 1px solid rgba(125,211,252,0.25);
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .locked-note b { color: var(--accent); }
+  .gutter.mode-idle .gutter-hit { pointer-events: none; cursor: default; }
+  .f-compare figure { margin: 0; }
+  .f-compare figcaption {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .f-compare figcaption span {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .f-compare .phone { width: 100%; }
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; justify-items: center; }
+    .f-compare { grid-template-columns: 1fr; justify-items: center; }
+  }
+  /* Idle mode: quiet gutter, beans + toolbar present */
+  .gutter.mode-idle .gutter-column {
+    opacity: 0.42;
+    border-color: rgba(255,255,255,0.1);
+  }
+  .gutter.mode-idle .gutter-readout {
+    opacity: 0.28;
+    transform: scale(0.82);
+  }
+  .gutter.mode-idle .gutter-stop.lens {
+    background: rgba(251,191,36,0.35);
+    box-shadow: none;
+    transform: none;
+  }
+  .gutter.mode-idle .gutter-stop-label { display: none; } /* quiet cue — no scale numerals */
+  .gutter.mode-idle .gutter-fill { opacity: 0.35; }
+  /* Active mode: full scrub chrome; other chrome gone */
+  .gutter.mode-active {
+    /* matches .scrubbing visuals */
+  }
+  .gutter.mode-active .gutter-column {
+    border-color: rgba(255,255,255,0.22);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .gutter.mode-active .gutter-readout {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 10px 28px rgba(0,0,0,0.5), 0 0 0 4px var(--accent-soft);
+  }
+  .gutter.mode-active .gutter-stop.lens {
+    background: var(--tick);
+    transform: scale(1.2);
+    box-shadow: 0 0 0 3px rgba(251,191,36,0.2);
+  }
+  .gutter.mode-active .gutter-stop-label { color: rgba(255,255,255,0.75); }
+  .zoom-capsule.mode-idle .cap-sub { color: rgba(255,255,255,0.45); }
+  .zoom-capsule.mode-active {
+    padding: 5px 8px;
+    background: rgba(0,0,0,0.62);
+    border-color: rgba(125,211,252,0.45);
+  }
+  .zoom-capsule.mode-active .cap-sub { color: var(--accent); }
+  .demo-beans, .demo-toolbar {
+    position: absolute;
+    z-index: 5;
+    display: none;
+    pointer-events: none;
+  }
+  .demo-beans.is-on, .demo-toolbar.is-on { display: flex; }
+  .demo-beans {
+    /* Real conflict zone: right side, near the zoom gutter */
+    right: 58px;
+    top: 36%;
+    left: auto;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .demo-bean {
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.45);
+    border: 1.5px solid rgba(255,255,255,0.4);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+  }
+  .demo-bean.accent { border-color: var(--tick); }
+  .demo-toolbar {
+    left: 50%;
+    bottom: 118px;
+    transform: translateX(-50%);
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 999px;
+    background: rgba(12,12,14,0.72);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(14px);
+  }
+  .demo-tool {
+    width: 32px; height: 26px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.1);
+    border: 1px solid rgba(255,255,255,0.12);
+  }
+  .demo-tool.wide { width: 44px; }
+  .chrome-label {
+    position: absolute;
+    z-index: 6;
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.45);
+    pointer-events: none;
+  }
+  .chrome-label.beans { right: 58px; top: calc(36% - 18px); left: auto; }
+  .chrome-label.toolbar { left: 50%; bottom: 152px; transform: translateX(-50%); }
+  .disarm-chip {
+    position: absolute;
+    top: 96px; right: 16px;
+    z-index: 7;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.55);
+    border: 1px solid rgba(255,255,255,0.28);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    backdrop-filter: blur(12px);
+  }
+  .disarm-chip.is-on { display: inline-flex; }
+  .disarm-chip:hover { border-color: var(--accent); }
+  .arm-hint {
+    position: absolute;
+    left: 16px; right: 60px;
+    bottom: 168px;
+    z-index: 5;
+    text-align: center;
+    font-size: 10px;
+    color: rgba(255,255,255,0.4);
+    pointer-events: none;
+  }
+
+  /* Phone */
+  .phone {
+    width: min(100%, 340px);
+    aspect-ratio: 9 / 19.5;
+    border-radius: 42px;
+    background: var(--bezel);
+    padding: 10px;
+    box-shadow:
+      0 0 0 1px rgba(255,255,255,0.06),
+      0 30px 80px rgba(0,0,0,0.55);
+    position: relative;
+  }
+  .screen {
+    position: relative;
+    width: 100%; height: 100%;
+    border-radius: 34px;
+    overflow: hidden;
+    background: #1c2430;
+    isolation: isolate;
+  }
+  .viewfinder {
+    position: absolute; inset: 0;
+    background:
+      linear-gradient(160deg, rgba(90,140,180,0.35), transparent 40%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.18'/%3E%3C/svg%3E"),
+      linear-gradient(180deg, #2b3a4a, #1a222c 55%, #12161c);
+    transform-origin: 50% 45%;
+    transition: transform 80ms linear;
+  }
+  .viewfinder::after {
+    content: "";
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(circle at 30% 35%, rgba(255,255,255,0.12), transparent 28%),
+      radial-gradient(circle at 70% 60%, rgba(0,0,0,0.25), transparent 40%);
+    pointer-events: none;
+  }
+  /* G — real photo viewfinder; scale(zoom) from center (1× = identity cover) */
+  .viewfinder.has-photo {
+    overflow: hidden;
+    background: #0b0f14;
+    transform: none !important;
+    transition: none;
+  }
+  .viewfinder.has-photo .vf-photo {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center center;
+    transform-origin: center center;
+    transform: scale(1);
+    will-change: transform;
+    transition: transform 48ms linear;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  .viewfinder.has-photo::after {
+    z-index: 1;
+    background:
+      radial-gradient(ellipse at 50% 45%, transparent 42%, rgba(0,0,0,0.22) 100%);
+  }
+  .chrome-top {
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 88px;
+    background: linear-gradient(to bottom, rgba(0,0,0,0.55), transparent);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .mode-row {
+    position: absolute; top: 54px; left: 0; right: 0;
+    display: flex; justify-content: center; gap: 18px;
+    z-index: 3;
+    font-size: 12px; font-weight: 600; letter-spacing: 0.04em;
+    color: var(--faint);
+  }
+  .mode-row .on { color: var(--tick); }
+  .chrome-bottom {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    height: 210px;
+    background: linear-gradient(to top, rgba(0,0,0,0.72), transparent);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .shutter-row {
+    position: absolute; left: 0; right: 0; bottom: 34px;
+    display: flex; align-items: center; justify-content: center;
+    gap: 36px;
+    z-index: 4;
+  }
+  .side-btn {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: rgba(255,255,255,0.12);
+    border: 1px solid rgba(255,255,255,0.18);
+  }
+  .shutter {
+    width: 72px; height: 72px; border-radius: 50%;
+    border: 3px solid #fff;
+    display: grid; place-items: center;
+    position: relative;
+  }
+  .shutter > i {
+    width: 58px; height: 58px; border-radius: 50%;
+    background: #fff;
+  }
+  /* G — zoom factor inside shutter (always-on redundancy) */
+  .shutter.has-zoom-readout > i {
+    display: grid;
+    place-items: center;
+  }
+  .shutter .shutter-zoom {
+    position: relative;
+    z-index: 1;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+    color: #111; /* between stops — dark on white disc (capsule uses white) */
+    line-height: 1;
+    pointer-events: none;
+    user-select: none;
+    transition: color 80ms ease, text-shadow 80ms ease;
+  }
+  /* Gold on white disc is ~1.5:1 — add dark halo so #fbbf24 actually reads as gold */
+  .shutter .shutter-zoom.is-lens {
+    color: #fbbf24;
+    text-shadow:
+      0 0 1px rgba(0, 0, 0, 0.85),
+      0 1px 0 rgba(0, 0, 0, 0.55),
+      0 -1px 0 rgba(0, 0, 0, 0.35),
+      1px 0 0 rgba(0, 0, 0, 0.35),
+      -1px 0 0 rgba(0, 0, 0, 0.35),
+      0 0 6px rgba(180, 120, 0, 0.55);
+  }
+  .shutter .shutter-zoom.is-digital {
+    color: #ff453a;
+    text-shadow:
+      0 0 1px rgba(0, 0, 0, 0.75),
+      0 1px 0 rgba(0, 0, 0, 0.45);
+  }
+  .shutter:has(.shutter-zoom.is-lens) {
+    border-color: #fbbf24;
+  }
+  .shutter:has(.shutter-zoom.is-digital) {
+    border-color: #ff453a;
+  }
+  .hud {
+    position: absolute; top: 96px; left: 16px;
+    z-index: 5;
+    font-variant-numeric: tabular-nums;
+    font-size: 13px; font-weight: 650;
+    color: #fff;
+    background: rgba(0,0,0,0.4);
+    border: 1px solid rgba(255,255,255,0.12);
+    padding: 6px 10px;
+    border-radius: 999px;
+    backdrop-filter: blur(10px);
+  }
+  .haptic-flash {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    z-index: 8;
+    opacity: 0;
+    background: radial-gradient(circle at 50% 78%, rgba(251,191,36,0.35), transparent 42%);
+    transition: opacity 80ms ease;
+  }
+  .haptic-flash.on { opacity: 1; }
+
+  /* Shared zoom host */
+  .zoom-host {
+    position: absolute; left: 0; right: 0; bottom: 118px;
+    z-index: 6;
+    display: none;
+    justify-content: center;
+    min-height: 56px;
+    pointer-events: none;
+  }
+  .zoom-host.is-active { display: flex; }
+  .zoom-host > * { pointer-events: auto; }
+  .thumb-wheel { display: none; }
+  .thumb-wheel.is-active { display: block; }
+  .fan-arc { display: none !important; }
+  .screen[data-v="C"] .fan-arc { display: block !important; }
+
+  /* ===== A — Magnetic bead rail ===== */
+  .bead-rail {
+    display: flex; align-items: center;
+    gap: 0;
+    padding: 6px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(16px);
+    touch-action: none;
+    user-select: none;
+    position: relative;
+    width: 260px;
+    height: 48px;
+  }
+  .bead-track {
+    position: absolute; left: 10px; right: 10px; top: 50%;
+    height: 3px; transform: translateY(-50%);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.25), transparent);
+    border-radius: 2px;
+  }
+  .bead-stop {
+    position: absolute; top: 50%;
+    width: 6px; height: 6px; margin-top: -3px; margin-left: -3px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.35);
+  }
+  .bead-stop.lens { background: var(--tick); box-shadow: 0 0 0 3px rgba(251,191,36,0.18); }
+  .bead-knob {
+    position: absolute; top: 50%;
+    width: 36px; height: 36px; margin-top: -18px; margin-left: -18px;
+    border-radius: 50%;
+    background: #fff;
+    color: #111;
+    font-size: 11px; font-weight: 750;
+    display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+    transition: box-shadow 120ms ease;
+  }
+  .bead-knob.dragging { box-shadow: 0 10px 28px rgba(0,0,0,0.5), 0 0 0 4px var(--accent-soft); }
+  .bead-labels {
+    position: absolute; left: 10px; right: 10px; bottom: -22px;
+    display: flex; justify-content: space-between;
+    font-size: 10px; color: var(--faint); pointer-events: none;
+  }
+
+  /* ===== B — Thumb wheel ===== */
+  .thumb-wheel {
+    position: absolute;
+    right: 10px; bottom: 118px;
+    width: 54px; height: 168px;
+    z-index: 6;
+    border-radius: 28px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.14);
+    backdrop-filter: blur(16px);
+    touch-action: none;
+    overflow: hidden;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.04);
+  }
+  .wheel-window {
+    position: absolute; inset: 0;
+    mask-image: linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent);
+  }
+  .wheel-strip {
+    position: absolute; left: 0; right: 0;
+    will-change: transform;
+  }
+  .wheel-tick {
+    height: 28px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 650;
+    color: rgba(255,255,255,0.45);
+  }
+  .wheel-tick.lens { color: var(--tick); }
+  .wheel-tick.major { font-size: 13px; color: rgba(255,255,255,0.75); }
+  .wheel-center {
+    position: absolute; left: 8px; right: 8px; top: 50%;
+    height: 28px; margin-top: -14px;
+    border-radius: 14px;
+    border: 1.5px solid rgba(255,255,255,0.55);
+    box-shadow: 0 0 0 4px rgba(125,211,252,0.12);
+    pointer-events: none;
+  }
+  .wheel-cue {
+    position: absolute; left: -2px; top: 50%; width: 4px; height: 18px;
+    margin-top: -9px; border-radius: 2px; background: var(--accent);
+  }
+
+  /* ===== C — Hold-to-fan ===== */
+  .fan-root {
+    display: flex; flex-direction: column; align-items: center;
+    gap: 10px;
+  }
+  .fan-chips {
+    display: flex; gap: 8px;
+    padding: 5px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(16px);
+  }
+  .fan-chip {
+    min-width: 40px; height: 36px; padding: 0 10px;
+    border-radius: 999px; border: 0;
+    background: transparent; color: rgba(255,255,255,0.7);
+    font: inherit; font-size: 12px; font-weight: 700;
+    cursor: pointer;
+  }
+  .fan-chip.on {
+    background: #fff; color: #111;
+  }
+  .fan-arc {
+    position: absolute;
+    left: 50%; bottom: 168px;
+    width: 220px; height: 110px;
+    margin-left: -110px;
+    opacity: 0; pointer-events: none;
+    transform: translateY(8px) scale(0.96);
+    transition: opacity 140ms ease, transform 140ms ease;
+  }
+  .fan-arc.open {
+    opacity: 1; pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }
+  .fan-arc svg { width: 100%; height: 100%; overflow: visible; }
+  .fan-knob {
+    position: absolute;
+    width: 34px; height: 34px; margin: -17px;
+    border-radius: 50%;
+    background: #fff; color: #111;
+    font-size: 10px; font-weight: 750;
+    display: grid; place-items: center;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+    touch-action: none;
+  }
+  .fan-hint {
+    font-size: 10px; color: var(--faint);
+    text-align: center; min-height: 14px;
+  }
+
+  /* ===== D — Stretch pill ===== */
+  .stretch {
+    width: 220px;
+    height: 44px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.14);
+    backdrop-filter: blur(16px);
+    position: relative;
+    touch-action: none;
+    overflow: hidden;
+  }
+  .stretch-fill {
+    position: absolute; inset: 3px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(125,211,252,0.15), rgba(125,211,252,0.45));
+    width: 40%;
+  }
+  .stretch-notches {
+    position: absolute; inset: 0;
+    pointer-events: none;
+  }
+  .stretch-notch {
+    position: absolute; top: 10px; bottom: 10px; width: 2px;
+    background: rgba(255,255,255,0.18);
+  }
+  .stretch-notch.lens { background: var(--tick); width: 3px; }
+  .stretch-label {
+    position: absolute; inset: 0;
+    display: grid; place-items: center;
+    font-size: 14px; font-weight: 750;
+    letter-spacing: -0.02em;
+    pointer-events: none;
+  }
+  .stretch-ends {
+    position: absolute; left: 12px; right: 12px; top: -18px;
+    display: flex; justify-content: space-between;
+    font-size: 10px; color: var(--faint); pointer-events: none;
+  }
+
+  /* ===== E — Chips + magnetic scrub (mashup) ===== */
+  .mash {
+    display: flex; flex-direction: column; align-items: center;
+    gap: 8px;
+    width: 280px;
+  }
+  .mash-hint {
+    font-size: 10px; color: var(--faint);
+    text-align: center; min-height: 14px;
+  }
+  .mash-stage {
+    position: relative;
+    width: 100%;
+    height: 48px;
+  }
+  .mash-chips {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 5px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(16px);
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+  .mash-chips.away {
+    opacity: 0;
+    transform: scale(0.92);
+    pointer-events: none;
+  }
+  .mash-chip {
+    min-width: 40px; height: 36px; padding: 0 10px;
+    border-radius: 999px; border: 0;
+    background: transparent; color: rgba(255,255,255,0.7);
+    font: inherit; font-size: 12px; font-weight: 700;
+    cursor: pointer;
+  }
+  .mash-chip.on { background: #fff; color: #111; }
+  .mash-chip.between {
+    background: var(--accent);
+    color: #082f49;
+    min-width: 52px;
+  }
+  .mash-rail {
+    position: absolute; inset: 0;
+    display: flex; align-items: center;
+    padding: 6px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(16px);
+    opacity: 0;
+    transform: scale(0.94);
+    pointer-events: none;
+    transition: opacity 160ms ease, transform 160ms ease;
+    touch-action: none;
+    user-select: none;
+  }
+  .mash-rail.open {
+    opacity: 1;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+  .mash-rail .bead-track {
+    position: absolute; left: 10px; right: 10px; top: 50%;
+    height: 3px; transform: translateY(-50%);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.25), transparent);
+    border-radius: 2px;
+  }
+  .mash-rail .bead-stop {
+    position: absolute; top: 50%;
+    width: 6px; height: 6px; margin-top: -3px; margin-left: -3px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.35);
+  }
+  .mash-rail .bead-stop.lens {
+    background: var(--tick);
+    box-shadow: 0 0 0 3px rgba(251,191,36,0.18);
+  }
+  .mash-rail .bead-knob {
+    position: absolute; top: 50%;
+    width: 36px; height: 36px; margin-top: -18px; margin-left: -18px;
+    border-radius: 50%;
+    background: #fff;
+    color: #111;
+    font-size: 11px; font-weight: 750;
+    display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+  }
+  .mash-rail .bead-knob.dragging {
+    box-shadow: 0 10px 28px rgba(0,0,0,0.5), 0 0 0 4px var(--accent-soft);
+  }
+  .mash-rail .bead-labels {
+    position: absolute; left: 10px; right: 10px; bottom: -20px;
+    display: flex; justify-content: space-between;
+    font-size: 10px; color: var(--faint); pointer-events: none;
+  }
+
+  /* ===== F — Right gutter vertical + pinch (E rounded language, vertical) ===== */
+  .gutter {
+    position: absolute;
+    /* Bottom of pill aligns with shutter centerline:
+       shutter-row bottom 34px + half of 72px shutter = 70px */
+    top: 120px;
+    bottom: 70px;
+    right: 8px;
+    width: 52px;
+    z-index: 6;
+    display: none;
+    touch-action: none;
+  }
+  .gutter.is-active { display: block; }
+  .gutter-hit {
+    position: absolute; inset: 0;
+    z-index: 5;
+    cursor: ns-resize;
+  }
+  /* Vertical pill — same glass language as E's chip/rail capsule */
+  .gutter-column {
+    position: absolute;
+    top: 0; bottom: 0; right: 4px;
+    width: 44px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(16px);
+    transition: border-color 160ms ease, box-shadow 160ms ease;
+    overflow: hidden;
+    pointer-events: none; /* hit layer above receives the drag */
+  }
+  .gutter.armed .gutter-column,
+  .gutter.scrubbing .gutter-column {
+    border-color: rgba(255,255,255,0.22);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .gutter-fill {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    background: linear-gradient(to top, rgba(125,211,252,0.12), rgba(125,211,252,0.32));
+    pointer-events: none;
+  }
+  .gutter-track {
+    position: absolute;
+    top: 18px; bottom: 18px; left: 50%;
+    width: 3px;
+    margin-left: -1.5px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, transparent, rgba(255,255,255,0.28), transparent);
+    pointer-events: none;
+  }
+  .gutter-stop {
+    position: absolute;
+    left: 50%;
+    width: 7px; height: 7px;
+    margin-left: -3.5px; margin-top: -3.5px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.28);
+    pointer-events: none;
+    transition: background 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  }
+  .gutter-stop.lens { background: rgba(251,191,36,0.55); }
+  .gutter.armed .gutter-stop.lens,
+  .gutter.scrubbing .gutter-stop.lens {
+    background: var(--tick);
+    transform: scale(1.2);
+    box-shadow: 0 0 0 3px rgba(251,191,36,0.2);
+  }
+  .gutter-stop-label {
+    position: absolute;
+    right: 52px;
+    transform: translateY(-50%);
+    font-size: 10px; font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: rgba(255,255,255,0.28);
+    pointer-events: none;
+    transition: color 120ms ease;
+  }
+  .gutter.armed .gutter-stop-label,
+  .gutter.scrubbing .gutter-stop-label { color: rgba(255,255,255,0.75); }
+  /* Round bead — vertical cousin of E's magnetic knob */
+  .gutter-readout {
+    position: absolute;
+    left: 50%;
+    width: 36px; height: 36px;
+    margin-left: -18px; margin-top: -18px;
+    border-radius: 50%;
+    background: #fff;
+    color: #111;
+    font-size: 10px; font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+    opacity: 0.45;
+    transform: scale(0.9);
+    transition: opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .gutter.armed .gutter-readout,
+  .gutter.scrubbing .gutter-readout {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .gutter.scrubbing .gutter-readout {
+    box-shadow: 0 10px 28px rgba(0,0,0,0.5), 0 0 0 4px var(--accent-soft);
+  }
+  .gutter-edge { display: none; }
+  .zoom-capsule {
+    position: absolute;
+    top: 96px; left: 16px;
+    z-index: 7;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.45);
+    border: 1px solid rgba(255,255,255,0.14);
+    backdrop-filter: blur(12px);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px; font-weight: 700;
+    color: #fff;
+    pointer-events: none;
+    transition: padding 140ms ease, background 140ms ease, border-color 140ms ease;
+  }
+  .zoom-capsule.is-active { display: inline-flex; }
+  .zoom-capsule.bloom {
+    padding: 5px 8px;
+    background: rgba(0,0,0,0.62);
+    border-color: rgba(125,211,252,0.45);
+  }
+  .zoom-capsule .cap-sub {
+    font-size: 10px; font-weight: 600;
+    color: rgba(255,255,255,0.45);
+    letter-spacing: 0.02em;
+  }
+  .zoom-capsule.bloom .cap-sub { color: var(--accent); }
+  .pinch-surface {
+    position: absolute; inset: 0;
+    z-index: 1;
+    display: none;
+    touch-action: none;
+  }
+  .pinch-surface.is-active { display: block; }
+  .pinch-hint {
+    position: absolute;
+    left: 16px; right: 60px; bottom: 200px;
+    z-index: 5;
+    display: none;
+    text-align: center;
+    font-size: 10px;
+    color: rgba(255,255,255,0.4);
+    pointer-events: none;
+  }
+  .pinch-hint.is-active { display: block; }
+
+  .screen.zoom-gesturing .pinch-hint {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Notes panel */
+  .notes {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 20px;
+    padding: 18px 18px 8px;
+  }
+  .notes h2 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    letter-spacing: -0.02em;
+  }
+  .notes p, .notes li {
+    color: var(--muted);
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+  .notes ul { margin: 0 0 14px; padding-left: 18px; }
+  .notes .tag {
+    display: inline-block;
+    margin: 0 6px 8px 0;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(125,211,252,0.12);
+    color: var(--accent);
+    font-size: 11px; font-weight: 650;
+  }
+  .state-box {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(0,0,0,0.35);
+    border: 1px solid rgba(255,255,255,0.08);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: #d1fae5;
+    white-space: pre-wrap;
+  }
+
+  /* Switcher */
+  .switcher {
+    position: fixed; left: 50%; bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 50;
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px;
+    border-radius: 999px;
+    background: #f5f5f7;
+    color: #111;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+    font-size: 13px; font-weight: 650;
+  }
+  .switcher button {
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 0; background: #e5e5ea; cursor: pointer;
+    font-size: 16px; font-weight: 700;
+  }
+  .switcher .label { min-width: 210px; text-align: center; }
+  .switcher .sub { display: block; font-size: 10px; font-weight: 500; color: #6b7280; }
+</style>
+</head>
+<body>
+<!--
+  PROTOTYPE (throwaway): Camera zoom-control variants.
+  LOCKED (G): vertical drag anywhere; capsule discovery; optical stops + digital beyond.
+  Icon: Touch trail (24×24, candidate F). Capsule = icon + factor; digital = red factor.
+  See icon-swipe-vertical-lab.html. Switch with bottom bar or ← → keys.
+-->
+<!-- Shared pixel-grid icons (define once, reuse via <use>) -->
+<div class="page">
+  <h1>Camera zoom — continuous + presets</h1>
+  <p class="lede">
+    Zoom control prototypes. <b>G</b> is the simple one: drag up/down anywhere (no gutter) — with discovery cues.
+    ← → to switch variants.
+  </p>
+  <div class="meta">
+    <span><b>Constraint:</b> photo · video · Live Photo share one zoom session</span>
+    <span><b>Related:</b> #28 zoom buttons · #27 pinch · #664 toolbar picker</span>
+    <span><b>Haptics:</b> yellow flash + Vibration API when available</span>
+  </div>
+
+  <div class="layout" id="layout">
+    <div class="phone" id="phone">
+      <div class="screen">
+        <div class="viewfinder" id="vf"></div>
+        <div class="chrome-top"></div>
+        <div class="mode-row"><span>VIDEO</span><span class="on">PHOTO</span><span>LIVE</span></div>
+        <div class="hud" id="hud">1.0×</div>
+        <div class="haptic-flash" id="haptic"></div>
+        <div class="chrome-bottom"></div>
+
+        <!-- Variant mounts -->
+        <div class="zoom-host" id="host-a" hidden></div>
+        <div id="host-b" hidden></div>
+        <div class="zoom-host" id="host-c" hidden></div>
+        <div class="zoom-host" id="host-d" hidden></div>
+        <div class="zoom-host" id="host-e" hidden></div>
+
+        <div class="shutter-row">
+          <div class="side-btn" title="Gallery (stand-in)" aria-hidden="true"></div>
+          <div class="shutter"><i></i></div>
+          <div class="side-btn" title="Flip camera (stand-in)" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- F: Idle vs Active side-by-side -->
+    <div class="f-compare" id="f-compare">
+      <figure>
+        <figcaption>Idle <span>soft gutter to shutter midline · right beans overlap risk · tap pill/capsule to arm</span></figcaption>
+        <div class="phone">
+          <div class="screen" id="screen-idle">
+            <div class="viewfinder" style="transform: scale(1.05)"></div>
+            <div class="chrome-top"></div>
+            <div class="mode-row"><span>VIDEO</span><span class="on">PHOTO</span><span>LIVE</span></div>
+            <div class="chrome-bottom"></div>
+            <div class="zoom-capsule is-active mode-idle" id="idle-arm-capsule" title="Tap to arm zoom">
+              <span>1.0×</span>
+              <span class="cap-sub">tap to zoom</span>
+            </div>
+            <div class="gutter is-active mode-idle" id="gutter-idle" title="Tap to arm zoom"></div>
+            <div class="chrome-label beans">right beans</div>
+            <div class="demo-beans is-on" aria-hidden="true">
+              <div class="demo-bean accent"></div>
+              <div class="demo-bean"></div>
+              <div class="demo-bean"></div>
+            </div>
+            <div class="chrome-label toolbar">floating toolbar</div>
+            <div class="demo-toolbar is-on" aria-hidden="true">
+              <div class="demo-tool"></div>
+              <div class="demo-tool wide"></div>
+              <div class="demo-tool"></div>
+              <div class="demo-tool"></div>
+            </div>
+            <div class="arm-hint">tap zoom cue to arm · frees the right edge</div>
+            <div class="shutter-row">
+              <div class="side-btn"></div>
+              <div class="shutter"><i></i></div>
+              <div class="side-btn"></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+      <figure>
+        <figcaption>Armed (sticky) <span>slider stays up · beans/toolbar hidden · drag pill · tap Done to disarm</span></figcaption>
+        <div class="phone">
+          <div class="screen zoom-gesturing" id="screen-active">
+            <div class="viewfinder" id="vf-f"></div>
+            <div class="chrome-top"></div>
+            <div class="mode-row"><span>VIDEO</span><span class="on">PHOTO</span><span>LIVE</span></div>
+            <div class="haptic-flash" id="haptic-f"></div>
+            <div class="chrome-bottom"></div>
+            <div class="pinch-surface is-active" id="pinch-surface"></div>
+            <div class="gutter is-active mode-active" id="gutter"></div>
+            <div class="zoom-capsule is-active mode-active" id="zoom-capsule">
+              <span id="cap-val">1.7×</span>
+              <span class="cap-sub" id="cap-sub">armed</span>
+            </div>
+            <button type="button" class="disarm-chip is-on" id="disarm-chip" title="Disarm zoom slider">Done</button>
+            <div class="shutter-row">
+              <div class="side-btn"></div>
+              <div class="shutter"><i></i></div>
+              <div class="side-btn"></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <!-- G: free vertical drag — idle discovery vs dragging -->
+    <div class="g-compare" id="g-compare">
+      <figure>
+        <figcaption>Idle — teach it <span>capsule when “Show zoom pill” is On · no center coach</span></figcaption>
+        <div class="phone">
+          <div class="screen" id="screen-g-idle">
+            <div class="viewfinder has-photo" id="vf-g-idle">
+              <img class="vf-photo" src="assets/vf-zoom-scene.jpg" alt="" draggable="false" />
+            </div>
+            <div class="chrome-top"></div>
+            <div class="mode-row"><span>VIDEO</span><span class="on">PHOTO</span><span>LIVE</span></div>
+            <div class="chrome-bottom"></div>
+            <div class="zoom-capsule is-active mode-idle is-tappable is-lens" id="zoom-capsule-g-idle" title="Tap if you think this is a button">
+              <span class="swipe-icon" aria-hidden="true" data-swipe-icon="18"></span>
+              <span class="cap-factor is-lens">1.0×</span>
+            </div>
+            <div class="zoom-coach-overlay" id="zoom-coach-idle" aria-hidden="true">
+              <div class="zoom-coach-ghost" aria-hidden="true"></div>
+              <div class="zoom-coach-card">
+                <div class="hero" aria-hidden="true" data-swipe-icon="72"></div>
+                <h3>Drag to zoom</h3>
+                <p>Slide <b>up</b> to zoom in, <b>down</b> to zoom out — anywhere on the viewfinder. Double-tap steps through the lenses (0.5 → 1 → 2 → 3, then around again — including back through 1×).</p>
+                <button type="button" data-dismiss-coach>Got it</button>
+              </div>
+            </div>
+            <div class="shutter-row">
+              <div class="side-btn"></div>
+              <div class="shutter has-zoom-readout" aria-label="Shutter"><i><span class="shutter-zoom is-lens" data-g-shutter-zoom>1×</span></i></div>
+              <div class="side-btn"></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+      <figure>
+        <figcaption>Dragging <span>drag or pinch · double-tap steps lenses · tap capsule → coach</span></figcaption>
+        <div class="phone">
+          <div class="screen" id="screen-g-active">
+            <div class="viewfinder has-photo" id="vf-g">
+              <img class="vf-photo" src="assets/vf-zoom-scene.jpg" alt="" draggable="false" />
+            </div>
+            <div class="chrome-top"></div>
+            <div class="mode-row"><span>VIDEO</span><span class="on">PHOTO</span><span>LIVE</span></div>
+            <div class="haptic-flash" id="haptic-g"></div>
+            <div class="chrome-bottom"></div>
+            <div class="drag-surface is-on" id="drag-surface-g"></div>
+            <div class="zoom-capsule is-active mode-active is-tappable is-lens" id="zoom-capsule-g">
+              <span class="swipe-icon" aria-hidden="true" data-swipe-icon="18"></span>
+              <span class="cap-factor is-lens" id="cap-val-g">1.0×</span>
+            </div>
+            <div class="zoom-coach-overlay" id="zoom-coach-active" aria-hidden="true">
+              <div class="zoom-coach-ghost" aria-hidden="true"></div>
+              <div class="zoom-coach-card">
+                <div class="hero" aria-hidden="true" data-swipe-icon="72"></div>
+                <h3>Drag to zoom</h3>
+                <p>Slide <b>up</b> to zoom in, <b>down</b> to zoom out — anywhere on the viewfinder. Double-tap steps through the lenses (0.5 → 1 → 2 → 3, then around again — including back through 1×).</p>
+                <button type="button" data-dismiss-coach>Got it</button>
+              </div>
+            </div>
+            <div class="shutter-row">
+              <div class="side-btn"></div>
+              <div class="shutter has-zoom-readout" aria-label="Shutter"><i><span class="shutter-zoom is-lens" data-g-shutter-zoom>1×</span></i></div>
+              <div class="side-btn"></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <aside class="notes" id="notes">
+      <div id="note-body"></div>
+      <div class="state-box" id="state"></div>
+    </aside>
+  </div>
+</div>
+
+<div class="switcher" id="switcher">
+  <button type="button" id="prev" aria-label="Previous variant">←</button>
+  <div class="label"><span id="vkey">A</span> — <span id="vname">Magnetic bead rail</span>
+    <span class="sub">← → to switch · drag on control</span>
+  </div>
+  <button type="button" id="next" aria-label="Next variant">→</button>
+</div>
+
+<script>
+(() => {
+  const STOPS = [0.5, 1, 2, 3];           // optical lens detents
+  const OPTICAL_MAX = 3;                   // beyond this = digital zoom
+  const MIN = 0.5, MAX = 5;                // default range for A–F
+  const G_MAX = 10;                        // G includes digital past optical max
+
+  // Custom swipe-vertical glyph (24×24). Candidate F — Touch trail.
+  // Dot (touch) + vertical trail + N/S chevrons. Tuned for 18px capsule + 72px coach.
+  function swipeIconSvg(size) {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M8.3 5.15L12 1.8L15.7 5.15" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 6.4v3.1" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="12" cy="12" r="2.35" fill="currentColor"/>
+  <path d="M12 14.5v3.1" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M8.3 18.85L12 22.2L15.7 18.85" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+  }
+  function paintSwipeIcons(root = document) {
+    root.querySelectorAll('[data-swipe-icon]').forEach(el => {
+      const size = Number(el.getAttribute('data-swipe-icon') || 20);
+      el.innerHTML = swipeIconSvg(size);
+    });
+  }
+
+  const VARIANTS = [
+    {
+      key: 'A',
+      name: 'Magnetic bead rail',
+      tags: ['horizontal scrub', 'magnetic detents', 'one-handed bottom'],
+      blurb: `
+        <h2>A — Magnetic bead rail</h2>
+        <span class="tag">tap jump</span><span class="tag">drag continuous</span><span class="tag">lens ticks</span>
+        <p>A single bottom capsule. Yellow marks are real lens stops (0.5 / 1 / 2 / 3). Drag the white bead for continuous zoom; it gently magnetizes near a stop and fires a tick. Tap near a stop to jump.</p>
+        <ul>
+          <li><b>Why different from Apple:</b> linear rail, not a half-circle around the shutter — same hand posture as today's zoom chips.</li>
+          <li><b>Tactile story:</b> soft magnet + haptic only on lens crossings, not every 0.1×.</li>
+          <li><b>Risk:</b> competes with the shutter zone on small phones; keep it above the shutter ring.</li>
+        </ul>`,
+    },
+    {
+      key: 'B',
+      name: 'Edge thumb wheel',
+      tags: ['vertical dial', 'phone-edge', 'always continuous'],
+      blurb: `
+        <h2>B — Edge thumb wheel</h2>
+        <span class="tag">scroll-wheel metaphor</span><span class="tag">detents</span><span class="tag">keeps shutter clear</span>
+        <p>A physical-feeling wheel on the right edge. Flick or drag to roll through factors. Lens stops are gold; the window frame is the "current" reading. Continuous between stops, with a notch haptic when a lens lands in the frame.</p>
+        <ul>
+          <li><b>Why different from Apple:</b> vertical wheel, not an arc; leaves the bottom chrome alone for mode / shutter.</li>
+          <li><b>Tactile story:</b> strongest "hardware dial" feel — easy to map to strong UIImpactFeedback.</li>
+          <li><b>Risk:</b> right-edge conflicts with edge-swipe back / Stream peer-nav; may need left-hand flip for front camera or landscape.</li>
+        </ul>`,
+    },
+    {
+      key: 'C',
+      name: 'Hold-to-fan',
+      tags: ['chips first', 'progressive disclosure', 'Apple-adjacent'],
+      blurb: `
+        <h2>C — Hold-to-fan</h2>
+        <span class="tag">tap = preset</span><span class="tag">hold = continuous arc</span><span class="tag">familiar chips</span>
+        <p>Default looks like Apple's discrete 0.5 / 1 / 2 / 3 chips (what #28 asks for). <b>Press-and-hold</b> the active chip and a short fan arc rises — scrub along it for continuous zoom, release to keep. Quick taps still jump.</p>
+        <ul>
+          <li><b>Why different from Apple:</b> arc appears on demand from the chip row, not a permanent half-circle around the shutter; shorter travel, clearer "I'm now scrubbing".</li>
+          <li><b>Tactile story:</b> light tick entering fan mode; medium tick crossing lens stops; soft on release snap-optional.</li>
+          <li><b>Risk:</b> discoverability — needs a one-time coach mark ("hold to fine-tune").</li>
+        </ul>`,
+    },
+    {
+      key: 'D',
+      name: 'Stretch pill',
+      tags: ['single control', 'progress fill', 'simplest chrome'],
+      blurb: `
+        <h2>D — Stretch pill</h2>
+        <span class="tag">one capsule</span><span class="tag">drag = scrub</span><span class="tag">double-tap cycles stops</span>
+        <p>One pill shows the live factor. Drag left/right to scrub the full range; fill bar grows with zoom. Gold notches mark lens stops. Double-tap cycles 0.5 → 1 → 2 → 3 → 0.5 for one-handed preset hopping without hunting chips.</p>
+        <ul>
+          <li><b>Why different from Apple:</b> no circle, no chip cluster — densest, most "myClick toolbar" friendly (pairs with #664 expandable picker language).</li>
+          <li><b>Tactile story:</b> notch ticks only; optional rubber-band at ends.</li>
+          <li><b>Risk:</b> less glanceable than seeing all four presets at once; power users may miss multi-chip scanning.</li>
+        </ul>`,
+    },
+    {
+      key: 'E',
+      name: 'Chips × magnetic scrub',
+      tags: ['mashup', 'tap chips', 'hold/drag → rail'],
+      blurb: `
+        <h2>E — C chips × A magnetic scrub</h2>
+        <span class="tag">mashup</span><span class="tag">tap = preset</span><span class="tag">hold or drag = rail</span>
+        <p>Default is C’s familiar 0.5 / 1 / 2 / 3 chips. <b>Tap</b> a chip to jump. <b>Hold</b> (~280ms) or <b>drag sideways</b> on the chip row and it morphs into A’s magnetic bead rail — continuous scrub with soft magnet + haptic on lens stops. Release and it collapses back to chips; if you’re between stops the active chip shows the live factor (e.g. 1.7×).</p>
+        <ul>
+          <li><b>From C:</b> glanceable presets, no permanent dial chrome.</li>
+          <li><b>From A:</b> linear magnetic scrub instead of Apple’s half-circle / C’s fan arc.</li>
+          <li><b>Discoverability:</b> still needs a light coach (“hold or drag to fine-tune”), but drag is easier to stumble into than hold-only.</li>
+        </ul>`,
+    },
+    {
+      key: 'F',
+      name: 'Right gutter + pinch',
+      tags: ['one-handed vertical', 'pinch', 'edge locked'],
+      blurb: `
+        <h2>F — Right gutter + pinch</h2>
+        <span class="tag">vertical thumb scrub</span><span class="tag">pinch</span><span class="tag">E rounded look</span>
+        <p><b>Two phones:</b> <em>Idle</em> vs <em>Armed (sticky)</em>. Gutter bottom sits on the shutter centerline. Right beans collide with the gutter in Idle — so we explore <b>tap-to-arm</b>: tap the cue → sticky slider, beans/toolbar hide, obvious <b>Done</b> to disarm.</p>
+        <ul>
+          <li><b>Idle:</b> quiet pill + <code>tap to zoom</code>; beans on the right (conflict visible).</li>
+          <li><b>Armed:</b> sticky scrub stays up; pinch still works; <b>Done</b> disarms.</li>
+          <li><b>Also consider for disarm:</b> tap outside, double-tap capsule, or auto-disarm after idle timeout.</li>
+        </ul>`,
+    },
+    {
+      key: 'G',
+      name: 'Vertical drag anywhere',
+      tags: ['LOCKED', 'no gutter', 'optical + digital'],
+      blurb: `
+        <h2>G — Vertical drag anywhere</h2>
+        <span class="tag">LOCKED</span><span class="tag">no gutter</span><span class="tag">optical + digital</span>
+        <div class="locked-note"><b>Locked direction:</b> vertical drag anywhere. Capsule icon is Touch trail (24×24, candidate F) — dot + vertical trail + N/S chevrons. No SF Symbol match. <a href="icon-swipe-vertical-lab.html" style="color:var(--accent)">Compare A–F in the icon lab</a>.</div>
+        <ul>
+          <li><b>Gestures:</b> drag up/down to zoom · pinch/wheel stand-in · <b>double-tap viewfinder steps through the lenses</b> left→right (<code>0.5 → 1 → 2 → 3</code>, then wraps; from between stops or digital, lands on the next stop at or above — past 3× wraps to 0.5). Same ignore zones as drag (shutter / capsule / toolbar).</li>
+          <li><b>Idle / dragging:</b> icon + factor only (e.g. <code>1.0×</code>) — tap capsule for coach (mentions double-tap steps lenses).</li>
+          <li><b>Shutter readout:</b> current zoom always shown inside the shutter disc (e.g. <code>1×</code>) — redundancy when the pill is hidden. Same three-color factor as the capsule.</li>
+          <li><b>No capsule text:</b> no “slide to zoom”, no Digital badge — ever.</li>
+          <li><b>Factor colors</b> (capsule + shutter): <span style="color:var(--tick)">gold</span> on a native lens stop (0.5 / 1 / 2 / 3) · white between stops · <span style="color:#ff453a">red</span> digital (past 3×). Priority: red &gt; gold &gt; white.</li>
+        </ul>
+        <div class="settings-panel">
+          <h4>Settings › Viewfinder</h4>
+          <div class="settings-section">Viewfinder</div>
+          <label class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Show zoom pill</div>
+              <div class="setting-desc">Keep the zoom capsule visible on the viewfinder. Off: hide it at rest — it only appears while you drag or pinch, then goes away when you let go (even if still zoomed).</div>
+            </div>
+            <input type="checkbox" id="setting-show-zoom-pill" checked />
+          </label>
+        </div>
+        <p style="font-size:12.5px;color:var(--muted);margin:0 0 14px"><b>Product read:</b> <b>On</b> (default) — capsule always there. <b>Off</b> — hidden at rest (any zoom); shows only while dragging/pinching, hides on release. Shutter always on. Factor colors: gold on lens · white between · red digital.</p>
+        <div class="icon-lab">
+          <h4>Icon — Touch trail (F)</h4>
+          <div class="icon-lab-row">
+            <div class="icon-lab-item"><div class="tile s16"><span data-swipe-icon="16"></span></div><span>16</span></div>
+            <div class="icon-lab-item"><div class="tile s20"><span data-swipe-icon="18"></span></div><span>18 capsule</span></div>
+            <div class="icon-lab-item"><div class="tile s24"><span data-swipe-icon="24"></span></div><span>24</span></div>
+            <div class="icon-lab-item"><div class="tile s48"><span data-swipe-icon="48"></span></div><span>48</span></div>
+            <div class="icon-lab-item"><div class="tile s72"><span data-swipe-icon="72"></span></div><span>72 coach</span></div>
+          </div>
+        </div>`,
+    },
+  ];
+
+  let zoom = 1;
+  let variant = new URLSearchParams(location.search).get('variant') || 'G';
+  if (!VARIANTS.some(v => v.key === variant)) variant = 'G';
+  let lastLens = 1;
+  let dragging = false;
+  let gestureSource = null; // 'gutter' | 'pinch' | 'drag' | 'double-tap' | null
+  let gDiscovered = false;
+  // Settings › Viewfinder › Show zoom pill (default On)
+  let showZoomPill = true;
+  const LENS_EPS = 0.04;
+
+  const vfMain = document.getElementById('vf');
+  const vfF = document.getElementById('vf-f');
+  const vfG = document.getElementById('vf-g');
+  const hud = document.getElementById('hud');
+  const hapticMain = document.getElementById('haptic');
+  const hapticF = document.getElementById('haptic-f');
+  const hapticG = document.getElementById('haptic-g');
+  const state = document.getElementById('state');
+  const noteBody = document.getElementById('note-body');
+  const vkey = document.getElementById('vkey');
+  const vname = document.getElementById('vname');
+  const layoutEl = document.getElementById('layout');
+  const phoneEl = document.getElementById('phone');
+  const fCompare = document.getElementById('f-compare');
+  const gCompare = document.getElementById('g-compare');
+  const hosts = {
+    A: document.getElementById('host-a'),
+    B: document.getElementById('host-b'),
+    C: document.getElementById('host-c'),
+    D: document.getElementById('host-d'),
+    E: document.getElementById('host-e'),
+    F: null,
+    G: null,
+  };
+  function activeVf() {
+    if (variant === 'F') return vfF;
+    if (variant === 'G') return vfG;
+    return vfMain;
+  }
+  function activeHaptic() {
+    if (variant === 'F') return hapticF;
+    if (variant === 'G') return hapticG;
+    return hapticMain;
+  }
+
+  function maxZoom() { return variant === 'G' ? G_MAX : MAX; }
+  function clamp(z) { return Math.min(maxZoom(), Math.max(MIN, z)); }
+  function nearestLens(z) {
+    return STOPS.reduce((b, s) => Math.abs(s - z) < Math.abs(b - z) ? s : b, STOPS[0]);
+  }
+  function fmt(z) {
+    const r = Math.round(z * 10) / 10;
+    return (Number.isInteger(r) ? r.toFixed(1) : r.toFixed(1)) + '×';
+  }
+  /** Shutter disc: compact factor — 1× / 2.4× / 10× */
+  function fmtShutter(z) {
+    const r = Math.round(z * 10) / 10;
+    const body = Number.isInteger(r) ? String(r) : r.toFixed(1);
+    return body + '×';
+  }
+  function lensCrossed(prev, next) {
+    for (const s of STOPS) {
+      if ((prev - s) * (next - s) < 0 || Math.abs(next - s) < 0.03 && Math.abs(prev - s) >= 0.03) return s;
+    }
+    return null;
+  }
+  function fireHaptic(kind = 'tick') {
+    const haptic = activeHaptic();
+    if (haptic) {
+      haptic.classList.add('on');
+      setTimeout(() => haptic.classList.remove('on'), 90);
+    }
+    if (navigator.vibrate) navigator.vibrate(kind === 'enter' ? 18 : 10);
+  }
+  /** G viewfinder: 1× = cover identity; zoom factor maps 1:1 to CSS scale. */
+  function updateGViewfinderPhoto(z) {
+    const scale = clamp(z);
+    document.querySelectorAll('.g-compare .vf-photo').forEach(img => {
+      img.style.transform = `scale(${scale})`;
+    });
+  }
+  /** Soft pull toward optical stops while dragging (release snap is stronger). */
+  function softMagnetLens(z) {
+    let best = z;
+    let bestD = Infinity;
+    for (const s of STOPS) {
+      const d = Math.abs(z - s);
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    if (bestD < 0.11) {
+      const t = 1 - bestD / 0.11;
+      return z + (best - z) * (0.42 * t * t);
+    }
+    return z;
+  }
+  function setZoom(z, { fromUser = false, source = null } = {}) {
+    const prev = zoom;
+    zoom = clamp(z);
+    const vf = activeVf();
+    if (variant === 'G') {
+      updateGViewfinderPhoto(zoom);
+    } else if (vf) {
+      vf.style.transform = `scale(${0.92 + (zoom - MIN) / (MAX - MIN) * 0.55})`;
+    }
+    if (hud) hud.textContent = fmt(zoom);
+    const capVal = document.getElementById(variant === 'G' ? 'cap-val-g' : 'cap-val');
+    if (capVal) capVal.textContent = fmt(zoom);
+    if (variant === 'G') {
+      const idleFactor = document.querySelector('#zoom-capsule-g-idle .cap-factor');
+      if (idleFactor) idleFactor.textContent = fmt(zoom);
+      updateGShutterReadout(zoom); // also paints factor colors
+      updateGCapsuleVisibility();
+    }
+    const crossed = lensCrossed(prev, zoom);
+    if (fromUser && crossed != null) {
+      lastLens = crossed;
+      fireHaptic('tick');
+    }
+    if (source) gestureSource = source;
+    renderActive();
+    dumpState();
+  }
+  function dumpState() {
+    const v = VARIANTS.find(x => x.key === variant);
+    state.textContent = JSON.stringify({
+      variant: v.key + ' — ' + v.name,
+      zoom: Number(zoom.toFixed(2)),
+      nearestLens: nearestLens(zoom),
+      atLensStop: STOPS.some(s => Math.abs(s - zoom) < LENS_EPS),
+      dragging,
+      gestureSource,
+      discovered: variant === 'G' ? gDiscovered : undefined,
+      opticalMax: variant === 'G' ? OPTICAL_MAX : undefined,
+      digital: variant === 'G' ? isDigital(zoom) : undefined,
+      factorColor: variant === 'G' ? gFactorColor(zoom) : undefined,
+      showZoomPill: variant === 'G' ? showZoomPill : undefined,
+      range: [MIN, maxZoom()],
+      opticalStops: STOPS,
+    }, null, 2);
+  }
+  function isDigital(z) { return z > OPTICAL_MAX + 0.02; }
+  function isOnLensStop(z) {
+    return STOPS.some(s => Math.abs(s - z) < LENS_EPS);
+  }
+  /** Double-tap: next optical stop left→right; wrap after last. Between/digital → ceil to next stop, else 0.5. */
+  function nextOpticalStop(z) {
+    const onIdx = STOPS.findIndex(s => Math.abs(s - z) < LENS_EPS);
+    if (onIdx >= 0) return STOPS[(onIdx + 1) % STOPS.length];
+    const atOrAbove = STOPS.find(s => s >= z);
+    return atOrAbove != null ? atOrAbove : STOPS[0];
+  }
+  /** digital | lens | between — priority: digital red > on-lens gold > white */
+  function gFactorColor(z) {
+    if (isDigital(z)) return 'digital';
+    if (isOnLensStop(z)) return 'lens';
+    return 'between';
+  }
+  function updateGFactorColors(z) {
+    const color = gFactorColor(z);
+    const dig = color === 'digital';
+    const lens = color === 'lens';
+    // Capsule chrome (icon tint via parent) + factor text nodes (direct class = reliable color)
+    ['zoom-capsule-g', 'zoom-capsule-g-idle'].forEach(id => {
+      const cap = document.getElementById(id);
+      if (!cap) return;
+      cap.classList.toggle('is-digital', dig);
+      cap.classList.toggle('is-lens', lens);
+    });
+    document.querySelectorAll('#cap-val-g, #zoom-capsule-g-idle .cap-factor, [data-g-shutter-zoom]').forEach(el => {
+      el.classList.toggle('is-digital', dig);
+      el.classList.toggle('is-lens', lens);
+    });
+  }
+  function updateGShutterReadout(z) {
+    const label = fmtShutter(z);
+    document.querySelectorAll('[data-g-shutter-zoom]').forEach(el => {
+      el.textContent = label;
+    });
+    updateGFactorColors(z);
+  }
+  function updateGCapsuleVisibility() {
+    const cap = document.getElementById('zoom-capsule-g');
+    const capIdle = document.getElementById('zoom-capsule-g-idle');
+    // On: always show. Off: hide at rest; show only while actively dragging/pinching.
+    // Release → hide immediately, even if zoom ≠ 1× (0.5×, 2×, digital, etc.).
+    const gesturing = dragging || gestureSource === 'drag' || gestureSource === 'pinch';
+    const hide = !showZoomPill && !gesturing;
+    if (cap) cap.classList.toggle('is-pill-hidden', hide);
+    // Idle phone has no live gesture — Off means permanently hidden there.
+    if (capIdle) capIdle.classList.toggle('is-pill-hidden', !showZoomPill);
+  }
+  function syncShowZoomPillControl() {
+    const input = document.getElementById('setting-show-zoom-pill');
+    if (input) input.checked = showZoomPill;
+  }
+
+  function setGestureActive(on, source) {
+    gestureSource = on ? source : null;
+    dragging = on;
+    const screen = document.getElementById('screen-active');
+    const gutter = document.getElementById('gutter');
+    const cap = document.getElementById('zoom-capsule');
+    const sub = document.getElementById('cap-sub');
+    // Active phone stays in "gesturing" presentation for the dual mock;
+    // live source only updates the caption.
+    if (screen) screen.classList.add('zoom-gesturing');
+    if (gutter) {
+      gutter.classList.add('mode-active');
+      gutter.classList.toggle('scrubbing', on);
+      gutter.classList.toggle('armed', true);
+    }
+    if (cap) {
+      cap.classList.add('mode-active');
+      cap.classList.toggle('bloom', true);
+    }
+    if (sub) sub.textContent = on
+      ? (source === 'pinch' ? 'pinching' : 'sliding')
+      : 'armed';
+    dumpState();
+  }
+
+  // ----- Build A -----
+  function buildA() {
+    const root = document.createElement('div');
+    root.className = 'bead-rail';
+    root.innerHTML = `<div class="bead-track"></div><div class="bead-knob">1.0×</div>
+      <div class="bead-labels"><span>0.5</span><span>1</span><span>2</span><span>3</span><span>5</span></div>`;
+    const knob = root.querySelector('.bead-knob');
+    STOPS.forEach(s => {
+      const el = document.createElement('div');
+      el.className = 'bead-stop lens';
+      el.dataset.z = s;
+      root.appendChild(el);
+    });
+    // also faint end stop at 5
+    const end = document.createElement('div');
+    end.className = 'bead-stop';
+    end.dataset.z = MAX;
+    root.appendChild(end);
+
+    const pad = 18;
+    const xFor = (z) => {
+      const t = (z - MIN) / (MAX - MIN);
+      return pad + t * (root.clientWidth - pad * 2);
+    };
+    const zFor = (x) => {
+      const t = (x - pad) / (root.clientWidth - pad * 2);
+      return clamp(MIN + t * (MAX - MIN));
+    };
+    const magnet = (z) => {
+      for (const s of STOPS) if (Math.abs(z - s) < 0.12) return s + (z - s) * 0.25; // soft pull
+      return z;
+    };
+    const layout = () => {
+      root.querySelectorAll('.bead-stop').forEach(el => {
+        el.style.left = xFor(Number(el.dataset.z)) + 'px';
+      });
+      knob.style.left = xFor(zoom) + 'px';
+      knob.textContent = fmt(zoom);
+    };
+    const onMove = (clientX) => {
+      const rect = root.getBoundingClientRect();
+      setZoom(magnet(zFor(clientX - rect.left)), { fromUser: true });
+    };
+    root.addEventListener('pointerdown', e => {
+      dragging = true; knob.classList.add('dragging');
+      root.setPointerCapture(e.pointerId);
+      onMove(e.clientX);
+    });
+    root.addEventListener('pointermove', e => { if (dragging) onMove(e.clientX); });
+    root.addEventListener('pointerup', () => {
+      dragging = false; knob.classList.remove('dragging');
+      // soft snap if very close
+      for (const s of STOPS) if (Math.abs(zoom - s) < 0.08) setZoom(s, { fromUser: true });
+      dumpState();
+    });
+    root._layout = layout;
+    hosts.A.appendChild(root);
+  }
+
+  // ----- Build B -----
+  function buildB() {
+    const root = document.createElement('div');
+    root.className = 'thumb-wheel';
+    root.innerHTML = `
+      <div class="wheel-window"><div class="wheel-strip" id="wstrip"></div></div>
+      <div class="wheel-center"></div><div class="wheel-cue"></div>`;
+    const strip = root.querySelector('.wheel-strip');
+    const steps = [];
+    for (let z = MIN; z <= MAX + 0.001; z += 0.1) {
+      const r = Math.round(z * 10) / 10;
+      steps.push(r);
+      const row = document.createElement('div');
+      const isLens = STOPS.includes(r);
+      const isMajor = Math.abs(r * 2 - Math.round(r * 2)) < 0.001;
+      row.className = 'wheel-tick' + (isLens ? ' lens' : '') + (isMajor ? ' major' : '');
+      row.textContent = isLens || isMajor ? fmt(r).replace('×','') : '·';
+      strip.appendChild(row);
+    }
+    const rowH = 28;
+    const layout = () => {
+      const idx = Math.round((zoom - MIN) / 0.1);
+      // center selected row in window
+      const y = -(idx * rowH) + (root.clientHeight / 2 - rowH / 2);
+      strip.style.transform = `translateY(${y}px)`;
+    };
+    let lastY = 0, startZ = 1;
+    root.addEventListener('pointerdown', e => {
+      dragging = true; lastY = e.clientY; startZ = zoom;
+      root.setPointerCapture(e.pointerId);
+    });
+    root.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const dy = lastY - e.clientY; // up = zoom in
+      lastY = e.clientY;
+      setZoom(zoom + dy * 0.012, { fromUser: true });
+    });
+    root.addEventListener('pointerup', () => {
+      dragging = false;
+      for (const s of STOPS) if (Math.abs(zoom - s) < 0.06) setZoom(s, { fromUser: true });
+      dumpState();
+    });
+    // tap presets via double-click cycles
+    root.addEventListener('dblclick', () => {
+      const i = STOPS.indexOf(nearestLens(zoom));
+      setZoom(STOPS[(i + 1) % STOPS.length], { fromUser: true });
+    });
+    root._layout = layout;
+    // host-b is absolute-positioned itself
+    document.querySelector('.screen').appendChild(root);
+    hosts.B = root;
+  }
+
+  // ----- Build C -----
+  function buildC() {
+    const wrap = document.createElement('div');
+    wrap.className = 'fan-root';
+    wrap.innerHTML = `
+      <div class="fan-hint" id="fan-hint">tap jump · hold active chip to fine-tune</div>
+      <div class="fan-chips" id="fan-chips"></div>`;
+    const chips = wrap.querySelector('#fan-chips');
+    const hint = wrap.querySelector('#fan-hint');
+    STOPS.forEach(s => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fan-chip';
+      b.textContent = s % 1 ? s.toFixed(1) : String(s);
+      b.dataset.z = s;
+      chips.appendChild(b);
+    });
+
+    const arc = document.createElement('div');
+    arc.className = 'fan-arc';
+    arc.innerHTML = `
+      <svg viewBox="0 0 220 110">
+        <path d="M20,100 Q110,0 200,100" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="4" stroke-linecap="round"/>
+        <g id="fan-dots"></g>
+      </svg>
+      <div class="fan-knob" id="fan-knob">1.0×</div>`;
+    document.querySelector('.screen').appendChild(arc);
+    const dots = arc.querySelector('#fan-dots');
+    STOPS.forEach(s => {
+      const t = (s - MIN) / (MAX - MIN);
+      const p = arcPoint(t);
+      const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      c.setAttribute('cx', p.x); c.setAttribute('cy', p.y);
+      c.setAttribute('r', 4); c.setAttribute('fill', '#fbbf24');
+      dots.appendChild(c);
+    });
+    const knob = arc.querySelector('#fan-knob');
+
+    function arcPoint(t) {
+      // quadratic bezier 20,100 → 110,0 → 200,100
+      const x1=20,y1=100,x2=110,y2=0,x3=200,y3=100;
+      const u = 1 - t;
+      return {
+        x: u*u*x1 + 2*u*t*x2 + t*t*x3,
+        y: u*u*y1 + 2*u*t*y2 + t*t*y3,
+      };
+    }
+    function placeKnob() {
+      const t = (zoom - MIN) / (MAX - MIN);
+      const p = arcPoint(t);
+      // svg is 220x110 in arc box
+      knob.style.left = (p.x / 220 * arc.clientWidth) + 'px';
+      knob.style.top = (p.y / 110 * arc.clientHeight) + 'px';
+      knob.textContent = fmt(zoom);
+    }
+
+    let holdTimer = null, fanOpen = false;
+    chips.querySelectorAll('.fan-chip').forEach(b => {
+      b.addEventListener('pointerdown', e => {
+        const target = Number(b.dataset.z);
+        holdTimer = setTimeout(() => {
+          fanOpen = true;
+          arc.classList.add('open');
+          hint.textContent = 'scrub the fan · release to keep';
+          fireHaptic('enter');
+          setZoom(zoom, { fromUser: false });
+          placeKnob();
+        }, 280);
+        b.setPointerCapture(e.pointerId);
+      });
+      b.addEventListener('pointerup', () => {
+        clearTimeout(holdTimer);
+        if (!fanOpen) setZoom(Number(b.dataset.z), { fromUser: true });
+        fanOpen = false;
+        arc.classList.remove('open');
+        hint.textContent = 'tap jump · hold active chip to fine-tune';
+      });
+      b.addEventListener('pointercancel', () => {
+        clearTimeout(holdTimer); fanOpen = false; arc.classList.remove('open');
+      });
+    });
+    arc.addEventListener('pointerdown', e => {
+      dragging = true; arc.setPointerCapture(e.pointerId); scrub(e);
+    });
+    arc.addEventListener('pointermove', e => { if (dragging) scrub(e); });
+    arc.addEventListener('pointerup', () => { dragging = false; });
+    function scrub(e) {
+      const rect = arc.getBoundingClientRect();
+      const t = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      setZoom(MIN + t * (MAX - MIN), { fromUser: true });
+      placeKnob();
+    }
+
+    wrap._layout = () => {
+      chips.querySelectorAll('.fan-chip').forEach(b => {
+        b.classList.toggle('on', Math.abs(Number(b.dataset.z) - nearestLens(zoom)) < 0.05 && Math.abs(zoom - Number(b.dataset.z)) < 0.15);
+      });
+      // highlight nearest even if continuous
+      chips.querySelectorAll('.fan-chip').forEach(b => {
+        const s = Number(b.dataset.z);
+        b.classList.toggle('on', s === nearestLens(zoom) && Math.abs(zoom - s) < 0.2);
+      });
+      if (arc.classList.contains('open')) placeKnob();
+    };
+    wrap._arc = arc;
+    hosts.C.appendChild(wrap);
+  }
+
+  // ----- Build D -----
+  function buildD() {
+    const root = document.createElement('div');
+    root.className = 'stretch';
+    root.innerHTML = `
+      <div class="stretch-ends"><span>0.5×</span><span>5×</span></div>
+      <div class="stretch-fill"></div>
+      <div class="stretch-notches"></div>
+      <div class="stretch-label">1.0×</div>`;
+    const fill = root.querySelector('.stretch-fill');
+    const label = root.querySelector('.stretch-label');
+    const notches = root.querySelector('.stretch-notches');
+    [...STOPS, MAX].forEach(s => {
+      const n = document.createElement('div');
+      n.className = 'stretch-notch' + (STOPS.includes(s) ? ' lens' : '');
+      n.dataset.z = s;
+      notches.appendChild(n);
+    });
+    const layout = () => {
+      const t = (zoom - MIN) / (MAX - MIN);
+      fill.style.width = `calc(${t * 100}% - 0px)`;
+      // fill uses inset 3px — set width as percent of inner
+      fill.style.width = `calc((100% - 6px) * ${t})`;
+      label.textContent = fmt(zoom);
+      notches.querySelectorAll('.stretch-notch').forEach(el => {
+        const zt = (Number(el.dataset.z) - MIN) / (MAX - MIN);
+        el.style.left = `calc(3px + (100% - 6px) * ${zt})`;
+      });
+    };
+    const zFor = (clientX) => {
+      const rect = root.getBoundingClientRect();
+      const t = (clientX - rect.left) / rect.width;
+      return clamp(MIN + t * (MAX - MIN));
+    };
+    root.addEventListener('pointerdown', e => {
+      dragging = true; root.setPointerCapture(e.pointerId);
+      setZoom(zFor(e.clientX), { fromUser: true });
+    });
+    root.addEventListener('pointermove', e => {
+      if (dragging) setZoom(zFor(e.clientX), { fromUser: true });
+    });
+    root.addEventListener('pointerup', () => { dragging = false; dumpState(); });
+    root.addEventListener('dblclick', () => {
+      const i = STOPS.indexOf(nearestLens(zoom));
+      setZoom(STOPS[(Math.max(i,0) + 1) % STOPS.length], { fromUser: true });
+    });
+    root._layout = layout;
+    hosts.D.appendChild(root);
+  }
+
+  // ----- Build E: C chips × A magnetic rail -----
+  function buildE() {
+    const wrap = document.createElement('div');
+    wrap.className = 'mash';
+    wrap.innerHTML = `
+      <div class="mash-hint">tap jump · hold or drag sideways to fine-tune</div>
+      <div class="mash-stage">
+        <div class="mash-chips"></div>
+        <div class="mash-rail">
+          <div class="bead-track"></div>
+          <div class="bead-knob">1.0×</div>
+          <div class="bead-labels"><span>0.5</span><span>1</span><span>2</span><span>3</span><span>5</span></div>
+        </div>
+      </div>`;
+    const hint = wrap.querySelector('.mash-hint');
+    const chipsEl = wrap.querySelector('.mash-chips');
+    const rail = wrap.querySelector('.mash-rail');
+    const knob = rail.querySelector('.bead-knob');
+
+    STOPS.forEach(s => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mash-chip';
+      b.dataset.z = s;
+      b.textContent = s % 1 ? s.toFixed(1) : String(s);
+      chipsEl.appendChild(b);
+    });
+    STOPS.forEach(s => {
+      const el = document.createElement('div');
+      el.className = 'bead-stop lens';
+      el.dataset.z = s;
+      rail.appendChild(el);
+    });
+    const end = document.createElement('div');
+    end.className = 'bead-stop';
+    end.dataset.z = MAX;
+    rail.appendChild(end);
+
+    const pad = 18;
+    const xFor = (z) => {
+      const t = (z - MIN) / (MAX - MIN);
+      return pad + t * (rail.clientWidth - pad * 2);
+    };
+    const zFor = (x) => {
+      const t = (x - pad) / (rail.clientWidth - pad * 2);
+      return clamp(MIN + t * (MAX - MIN));
+    };
+    const magnet = (z) => {
+      for (const s of STOPS) if (Math.abs(z - s) < 0.12) return s + (z - s) * 0.25;
+      return z;
+    };
+
+    let scrubOpen = false;
+    let holdTimer = null;
+    let downX = 0;
+    let armedFromChip = null; // number | null — tap target if no scrub
+
+    const layoutRail = () => {
+      rail.querySelectorAll('.bead-stop').forEach(el => {
+        el.style.left = xFor(Number(el.dataset.z)) + 'px';
+      });
+      knob.style.left = xFor(zoom) + 'px';
+      knob.textContent = fmt(zoom);
+    };
+
+    const openScrub = (clientX) => {
+      if (scrubOpen) return;
+      scrubOpen = true;
+      armedFromChip = null;
+      clearTimeout(holdTimer);
+      chipsEl.classList.add('away');
+      rail.classList.add('open');
+      knob.classList.add('dragging');
+      hint.textContent = 'magnetic scrub · release to keep';
+      fireHaptic('enter');
+      layoutRail();
+      if (clientX != null) {
+        const rect = rail.getBoundingClientRect();
+        setZoom(magnet(zFor(clientX - rect.left)), { fromUser: true });
+        layoutRail();
+      }
+    };
+
+    const closeScrub = () => {
+      if (!scrubOpen) return;
+      scrubOpen = false;
+      dragging = false;
+      knob.classList.remove('dragging');
+      rail.classList.remove('open');
+      chipsEl.classList.remove('away');
+      hint.textContent = 'tap jump · hold or drag sideways to fine-tune';
+      for (const s of STOPS) if (Math.abs(zoom - s) < 0.08) setZoom(s, { fromUser: true });
+      dumpState();
+    };
+
+    chipsEl.querySelectorAll('.mash-chip').forEach(b => {
+      b.addEventListener('pointerdown', e => {
+        downX = e.clientX;
+        armedFromChip = Number(b.dataset.z);
+        holdTimer = setTimeout(() => openScrub(e.clientX), 280);
+        b.setPointerCapture(e.pointerId);
+      });
+      b.addEventListener('pointermove', e => {
+        if (scrubOpen) {
+          const rect = rail.getBoundingClientRect();
+          dragging = true;
+          setZoom(magnet(zFor(e.clientX - rect.left)), { fromUser: true });
+          layoutRail();
+          return;
+        }
+        if (Math.abs(e.clientX - downX) > 10) openScrub(e.clientX);
+      });
+      b.addEventListener('pointerup', () => {
+        clearTimeout(holdTimer);
+        if (scrubOpen) {
+          closeScrub();
+          return;
+        }
+        if (armedFromChip != null) setZoom(armedFromChip, { fromUser: true });
+        armedFromChip = null;
+      });
+      b.addEventListener('pointercancel', () => {
+        clearTimeout(holdTimer);
+        armedFromChip = null;
+        if (scrubOpen) closeScrub();
+      });
+    });
+
+    rail.addEventListener('pointerdown', e => {
+      dragging = true;
+      rail.setPointerCapture(e.pointerId);
+      knob.classList.add('dragging');
+      const rect = rail.getBoundingClientRect();
+      setZoom(magnet(zFor(e.clientX - rect.left)), { fromUser: true });
+      layoutRail();
+    });
+    rail.addEventListener('pointermove', e => {
+      if (!dragging && !scrubOpen) return;
+      dragging = true;
+      const rect = rail.getBoundingClientRect();
+      setZoom(magnet(zFor(e.clientX - rect.left)), { fromUser: true });
+      layoutRail();
+    });
+    rail.addEventListener('pointerup', () => closeScrub());
+
+    wrap._layout = () => {
+      const near = nearestLens(zoom);
+      const atStop = STOPS.some(s => Math.abs(s - zoom) < 0.05);
+      chipsEl.querySelectorAll('.mash-chip').forEach(b => {
+        const s = Number(b.dataset.z);
+        const isNear = s === near;
+        b.classList.toggle('on', isNear && atStop);
+        b.classList.toggle('between', isNear && !atStop);
+        if (isNear && !atStop) b.textContent = fmt(zoom).replace('×', '');
+        else b.textContent = s % 1 ? s.toFixed(1) : String(s);
+      });
+      if (scrubOpen) layoutRail();
+    };
+
+    hosts.E.appendChild(wrap);
+  }
+
+  function mountGutter(gutter, { interactive, fillId, initialZoom }) {
+    gutter.innerHTML = `
+      <div class="gutter-hit"></div>
+      <div class="gutter-column">
+        <div class="gutter-fill" id="${fillId}"></div>
+        <div class="gutter-track"></div>
+      </div>
+      <div class="gutter-readout">${fmt(initialZoom)}</div>`;
+    const readout = gutter.querySelector('.gutter-readout');
+    const fill = gutter.querySelector(`#${fillId}`);
+    const hit = gutter.querySelector('.gutter-hit');
+    const column = gutter.querySelector('.gutter-column');
+    [...STOPS].forEach(s => {
+      const el = document.createElement('div');
+      el.className = 'gutter-stop lens';
+      el.dataset.z = s;
+      column.appendChild(el);
+      const lab = document.createElement('div');
+      lab.className = 'gutter-stop-label';
+      lab.dataset.z = s;
+      lab.textContent = s % 1 ? s.toFixed(1) : String(s);
+      gutter.appendChild(lab);
+    });
+    const yFor = (z) => {
+      const t = (z - MIN) / (MAX - MIN);
+      return 22 + (1 - t) * (gutter.clientHeight - 44);
+    };
+    const zForY = (y) => {
+      const t = 1 - ((y - 22) / (gutter.clientHeight - 44));
+      return clamp(MIN + t * (MAX - MIN));
+    };
+    const magnet = (z) => {
+      for (const s of STOPS) if (Math.abs(z - s) < 0.12) return s + (z - s) * 0.25;
+      return z;
+    };
+    const layoutAt = (z) => {
+      if (!gutter.clientHeight) return;
+      gutter.querySelectorAll('.gutter-stop, .gutter-stop-label').forEach(el => {
+        el.style.top = yFor(Number(el.dataset.z)) + 'px';
+      });
+      readout.style.top = yFor(z) + 'px';
+      readout.textContent = fmt(z);
+      const t = (z - MIN) / (MAX - MIN);
+      if (fill) fill.style.height = `${t * 100}%`;
+    };
+    if (!interactive) hit.style.pointerEvents = 'none';
+    return { hit, layoutAt, zForY, magnet, interactive };
+  }
+
+  // ----- Build F: idle + active gutters -----
+  function buildF() {
+    const gutter = document.getElementById('gutter');
+    const gutterIdle = document.getElementById('gutter-idle');
+    const surface = document.getElementById('pinch-surface');
+    const capsule = document.getElementById('zoom-capsule');
+
+    const active = mountGutter(gutter, { interactive: true, fillId: 'gutter-fill', initialZoom: 1.7 });
+    const idle = mountGutter(gutterIdle, { interactive: false, fillId: 'gutter-fill-idle', initialZoom: 1.0 });
+    const hit = active.hit;
+
+    const layout = () => {
+      active.layoutAt(zoom);
+      idle.layoutAt(1.0);
+    };
+
+    let gutterDragging = false;
+    const onGutterMove = (clientY) => {
+      const rect = gutter.getBoundingClientRect();
+      const y = clientY - rect.top;
+      setZoom(active.magnet(active.zForY(y)), { fromUser: true, source: 'gutter' });
+      layout();
+    };
+
+    hit.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      gutterDragging = true;
+      setGestureActive(true, 'gutter');
+      hit.setPointerCapture(e.pointerId);
+      onGutterMove(e.clientY);
+    });
+    hit.addEventListener('pointermove', e => {
+      if (!gutterDragging) return;
+      e.preventDefault();
+      onGutterMove(e.clientY);
+    });
+    const endGutter = () => {
+      if (!gutterDragging) return;
+      gutterDragging = false;
+      for (const s of STOPS) if (Math.abs(zoom - s) < 0.08) setZoom(s, { fromUser: true, source: 'gutter' });
+      setGestureActive(false, null);
+      layout();
+    };
+    hit.addEventListener('pointerup', endGutter);
+    hit.addEventListener('pointercancel', endGutter);
+    gutter.addEventListener('pointerenter', () => { if (!gestureSource) gutter.classList.add('armed'); });
+    gutter.addEventListener('pointerleave', () => { if (!gestureSource) gutter.classList.remove('armed'); });
+
+    // Pinch via two-touch on viewfinder surface
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    const touchDist = (t0, t1) => {
+      const dx = t0.clientX - t1.clientX;
+      const dy = t0.clientY - t1.clientY;
+      return Math.hypot(dx, dy);
+    };
+    surface.addEventListener('touchstart', e => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        pinchStartDist = touchDist(e.touches[0], e.touches[1]);
+        pinchStartZoom = zoom;
+        setGestureActive(true, 'pinch');
+        layout();
+      }
+    }, { passive: false });
+    surface.addEventListener('touchmove', e => {
+      if (e.touches.length === 2 && gestureSource === 'pinch') {
+        e.preventDefault();
+        const d = touchDist(e.touches[0], e.touches[1]);
+        const scale = d / Math.max(pinchStartDist, 1);
+        setZoom(pinchStartZoom * scale, { fromUser: true, source: 'pinch' });
+        layout();
+      }
+    }, { passive: false });
+    surface.addEventListener('touchend', e => {
+      if (e.touches.length < 2) {
+        for (const s of STOPS) if (Math.abs(zoom - s) < 0.08) setZoom(s, { fromUser: true, source: 'pinch' });
+        setGestureActive(false, null);
+        layout();
+      }
+    });
+
+    // Desktop stand-in for pinch: wheel over viewfinder
+    surface.addEventListener('wheel', e => {
+      e.preventDefault();
+      setGestureActive(true, 'pinch');
+      setZoom(zoom * (e.deltaY < 0 ? 1.06 : 0.94), { fromUser: true, source: 'pinch' });
+      layout();
+      clearTimeout(surface._wheelEnd);
+      surface._wheelEnd = setTimeout(() => {
+        setGestureActive(false, null);
+        layout();
+      }, 180);
+    }, { passive: false });
+
+    // Tap-to-arm / Done-to-disarm (demo wiring between the two phones)
+    const armTargets = [
+      document.getElementById('gutter-idle'),
+      document.getElementById('idle-arm-capsule'),
+    ].filter(Boolean);
+    const disarm = document.getElementById('disarm-chip');
+    const pulseArmed = () => {
+      const cap = document.querySelector('#f-compare figure:last-child figcaption');
+      if (!cap) return;
+      cap.style.color = '#7dd3fc';
+      setTimeout(() => { cap.style.color = ''; }, 700);
+      document.getElementById('screen-active')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+    armTargets.forEach(el => {
+      el.style.cursor = 'pointer';
+      el.style.pointerEvents = 'auto';
+      el.addEventListener('click', pulseArmed);
+    });
+    // Idle gutter hit was pointer-events none — allow tap on the pill column
+    gutterIdle.style.pointerEvents = 'auto';
+    gutterIdle.querySelector('.gutter-hit')?.style && (gutterIdle.querySelector('.gutter-hit').style.pointerEvents = 'auto');
+    disarm?.addEventListener('click', () => {
+      const cap = document.querySelector('#f-compare figure:first-child figcaption');
+      if (cap) {
+        cap.style.color = '#7dd3fc';
+        setTimeout(() => { cap.style.color = ''; }, 700);
+      }
+      document.getElementById('screen-idle')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+
+    hosts.F = { gutter, surface, capsule, _layout: layout };
+  }
+
+  function buildG() {
+    const surface = document.getElementById('drag-surface-g');
+    const cap = document.getElementById('zoom-capsule-g');
+    const capIdle = document.getElementById('zoom-capsule-g-idle');
+    const coachIdle = document.getElementById('zoom-coach-idle');
+    const coachActive = document.getElementById('zoom-coach-active');
+
+    const showCoach = (overlay) => {
+      if (!overlay) return;
+      overlay.classList.add('is-on');
+      overlay.setAttribute('aria-hidden', 'false');
+    };
+    const hideCoach = (overlay) => {
+      if (!overlay) return;
+      overlay.classList.remove('is-on');
+      overlay.setAttribute('aria-hidden', 'true');
+    };
+    const hideAllCoaches = () => {
+      hideCoach(coachIdle);
+      hideCoach(coachActive);
+    };
+
+    // Tap capsule → learning overlay (people think it's a button)
+    capIdle?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showCoach(coachIdle);
+    });
+    cap?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showCoach(coachActive);
+    });
+    [coachIdle, coachActive].forEach(overlay => {
+      if (!overlay) return;
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay || e.target.closest('[data-dismiss-coach]')) hideCoach(overlay);
+      });
+    });
+
+    let dragOn = false;
+    let tracking = false;
+    let lastY = 0;
+    let downX = 0;
+    let downY = 0;
+    let dragOriginY = 0;
+    let dragOriginLog = 0;
+    let lastTapAt = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    const armThreshold = 10;
+    const doubleTapMs = 320;
+    const doubleTapPx = 28;
+    // Distance-based log-ish curve (locked): equal px ≈ equal relative zoom.
+    // No velocity gain. ~220px vertical ≈ one e-fold (~2.7× relative).
+    const LOG_DRAG_K = 0.0045;
+
+    const inIgnoreZone = (clientX, clientY) => {
+      const screen = document.getElementById('screen-g-active');
+      if (!screen) return true;
+      const rect = screen.getBoundingClientRect();
+      // Shutter / bottom chrome — same band as drag
+      if (clientY > rect.bottom - 110) return true;
+      // Capsule (and any future beans/toolbar hit targets)
+      const hits = [
+        cap,
+        ...screen.querySelectorAll('.demo-beans, .demo-toolbar, .demo-bean, .demo-tool'),
+      ].filter(Boolean);
+      return hits.some(el => {
+        const r = el.getBoundingClientRect();
+        return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+      });
+    };
+
+    const stepOpticalStop = () => {
+      hideAllCoaches();
+      gDiscovered = true;
+      const target = nextOpticalStop(zoom);
+      setZoom(target, { fromUser: true, source: 'double-tap' });
+      fireHaptic('enter');
+      gestureSource = null;
+      dragging = false;
+      updateGCapsuleVisibility();
+      dumpState();
+    };
+
+    surface.addEventListener('pointerdown', e => {
+      // Don't start drag if coach is up — tap dismisses instead
+      if (coachActive?.classList.contains('is-on')) {
+        hideCoach(coachActive);
+        return;
+      }
+      if (inIgnoreZone(e.clientX, e.clientY)) return;
+      tracking = true;
+      dragOn = false;
+      lastY = e.clientY;
+      downX = e.clientX;
+      downY = e.clientY;
+      surface.setPointerCapture(e.pointerId);
+    });
+    surface.addEventListener('pointermove', e => {
+      if (!tracking) return;
+      if (!dragOn) {
+        if (Math.abs(e.clientY - lastY) < armThreshold) return;
+        dragOn = true;
+        gDiscovered = true;
+        gestureSource = 'drag';
+        dragging = true;
+        hideAllCoaches(); // real drag = they got it
+        cap?.classList.add('bloom', 'mode-active');
+        updateGCapsuleVisibility();
+        // Anchor log-space mapping at arm point (distance-based from here)
+        dragOriginY = e.clientY;
+        dragOriginLog = Math.log(Math.max(zoom, MIN));
+        lastY = e.clientY;
+        return;
+      }
+      lastY = e.clientY;
+      const dist = dragOriginY - e.clientY; // up = zoom in
+      const raw = Math.exp(dragOriginLog + dist * LOG_DRAG_K);
+      setZoom(softMagnetLens(raw), { fromUser: true, source: 'drag' });
+    });
+    const endDrag = (e) => {
+      const wasDrag = dragOn;
+      const wasTracking = tracking;
+      if (wasDrag) {
+        // Stronger release magnet onto optical stops
+        for (const s of STOPS) if (Math.abs(zoom - s) < 0.12) setZoom(s, { fromUser: true, source: 'drag' });
+      } else if (wasTracking && e && e.type === 'pointerup') {
+        // Tap (no drag) — double-tap steps through optical stops
+        const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+        if (moved < armThreshold && !inIgnoreZone(e.clientX, e.clientY)) {
+          const now = performance.now();
+          const dt = now - lastTapAt;
+          const dist = Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY);
+          if (dt > 0 && dt < doubleTapMs && dist < doubleTapPx) {
+            lastTapAt = 0;
+            tracking = false;
+            dragOn = false;
+            dragging = false;
+            gestureSource = null;
+            stepOpticalStop();
+            return;
+          }
+          lastTapAt = now;
+          lastTapX = e.clientX;
+          lastTapY = e.clientY;
+        }
+      }
+      tracking = false;
+      dragOn = false;
+      dragging = false;
+      gestureSource = null;
+      updateGCapsuleVisibility();
+      dumpState();
+    };
+    surface.addEventListener('pointerup', endDrag);
+    surface.addEventListener('pointercancel', endDrag);
+
+    // Wheel = pinch stand-in
+    surface.addEventListener('wheel', e => {
+      e.preventDefault();
+      hideAllCoaches();
+      gDiscovered = true;
+      gestureSource = 'pinch';
+      dragging = true;
+      updateGCapsuleVisibility();
+      setZoom(zoom * (e.deltaY < 0 ? 1.06 : 0.94), { fromUser: true, source: 'pinch' });
+      clearTimeout(surface._wheelEnd);
+      surface._wheelEnd = setTimeout(() => {
+        dragging = false;
+        gestureSource = null;
+        updateGCapsuleVisibility();
+        dumpState();
+      }, 180);
+    }, { passive: false });
+
+    hosts.G = {
+      _layout: () => {
+        updateGViewfinderPhoto(zoom);
+        updateGShutterReadout(zoom);
+        updateGCapsuleVisibility();
+      },
+    };
+  }
+
+  function renderActive() {
+    const isF = variant === 'F';
+    const isG = variant === 'G';
+    if (phoneEl) phoneEl.style.display = (isF || isG) ? 'none' : '';
+    if (fCompare) fCompare.classList.toggle('is-active', isF);
+    if (gCompare) gCompare.classList.toggle('is-active', isG);
+    if (layoutEl) {
+      layoutEl.classList.toggle('f-dual', isF);
+      layoutEl.classList.toggle('g-dual', isG);
+    }
+    if (hud) hud.style.display = (isF || isG) ? 'none' : '';
+
+    Object.entries(hosts).forEach(([k, el]) => {
+      if (!el || k === 'F' || k === 'G') return;
+      el.classList.toggle('is-active', k === variant);
+      el.hidden = k !== variant;
+    });
+    document.querySelectorAll('.fan-arc').forEach(a => {
+      if (variant !== 'C') a.classList.remove('open');
+    });
+
+    const host = hosts[variant];
+    if (host && host._layout) host._layout();
+    if (host && host.firstElementChild && host.firstElementChild._layout) host.firstElementChild._layout();
+    if (variant === 'B' && hosts.B && hosts.B._layout) hosts.B._layout();
+    if (isF && hosts.F && hosts.F._layout) {
+      requestAnimationFrame(() => hosts.F._layout());
+    }
+    if (isG && hosts.G && hosts.G._layout) {
+      requestAnimationFrame(() => hosts.G._layout());
+    }
+  }
+
+  function showVariant(key) {
+    variant = key;
+    const v = VARIANTS.find(x => x.key === key);
+    vkey.textContent = v.key;
+    vname.textContent = v.name;
+    noteBody.innerHTML = v.blurb;
+    paintSwipeIcons();
+    if (key === 'G') {
+      syncShowZoomPillControl();
+      updateGViewfinderPhoto(zoom);
+      updateGShutterReadout(zoom);
+      updateGCapsuleVisibility();
+    }
+    const url = new URL(location.href);
+    url.searchParams.set('variant', key);
+    history.replaceState(null, '', url);
+    renderActive();
+    dumpState();
+  }
+  function cycle(dir) {
+    const idx = VARIANTS.findIndex(v => v.key === variant);
+    const next = VARIANTS[(idx + dir + VARIANTS.length) % VARIANTS.length];
+    showVariant(next.key);
+  }
+
+  // Settings › Viewfinder › Show zoom pill (lives in G notes; reinjected on showVariant)
+  noteBody.addEventListener('change', (e) => {
+    const t = e.target;
+    if (!t || t.id !== 'setting-show-zoom-pill') return;
+    showZoomPill = !!t.checked;
+    updateGCapsuleVisibility();
+    dumpState();
+  });
+
+  buildA(); buildB(); buildC(); buildD(); buildE(); buildF(); buildG();
+  lastLens = nearestLens(1);
+  document.getElementById('prev').onclick = () => cycle(-1);
+  document.getElementById('next').onclick = () => cycle(1);
+  window.addEventListener('keydown', e => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (e.key === 'ArrowLeft') cycle(-1);
+    if (e.key === 'ArrowRight') cycle(1);
+  });
+  window.addEventListener('resize', () => renderActive());
+  showVariant(variant);
+  setZoom(variant === 'F' ? 1.7 : 1);
+})();
+</script>
+</body>
+</html>

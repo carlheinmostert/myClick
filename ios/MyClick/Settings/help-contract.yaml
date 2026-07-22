@@ -66,6 +66,24 @@ implemented:
       tests:
       - ios/MyClickTests/AppSettingsTests.swift
       - ios/MyClickTests/Stream/StreamAutoplayPolicyTests.swift
+  - id: show-zoom-pill-preference
+    statement: Settings has a Viewfinder section with one switch, "Show zoom pill". It is on by default so the
+      zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still
+      appear while you drag.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - settings
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Settings/SettingsView.swift
+      - ios/MyClick/Review/AppSettings.swift
+      - ios/MyClick/Viewfinder/ZoomPillVisibility.swift
+      tests:
+      - ios/MyClickTests/AppSettingsTests.swift
+      - ios/MyClickTests/Viewfinder/ZoomPillVisibilityTests.swift
   - id: developer-tools-ship-hidden
     statement: The Settings > Developer section is present in the released app and hidden behind a deliberate
       reveal rather than removed from the build, so what it says about the app is the truth about the app you are

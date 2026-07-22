@@ -311,6 +311,17 @@ struct ViewfinderView: View {
     /// the transition INTO offline mode so the user is told once, plainly, with the limits warning.
     @State private var showOfflineBanner = false
 
+    // MARK: - Zoom chrome (variant G)
+    //
+    // Preference: `settings.showZoomPill` (Settings › Viewfinder › Show zoom pill, default On).
+    // Capsule / shutter observe `model.zoom` (owned by ViewfinderModel; shared Photo/Video/Live).
+    // Capsule tap → `showZoomCoach = true` (coach agent owns the overlay).
+
+    /// Zoom coach overlay (tap capsule). Discovery: each capsule tap may present again.
+    @State private var showZoomCoach = false
+    /// Capsule frame in `ViewfinderZoomCoordinateSpace` — gesture overlay ignores this rect.
+    @State private var zoomCapsuleFrame: CGRect = .zero
+
     /// The server-blind owed-approval counts (drill-down notifications design §5). Drives the SUMMED badge
     /// on the "My Clicks" button (the grand total across admin Clicks) and is handed to the hub so its
     /// per-row badges read the SAME source. Loaded on appear + foreground (§8); the hub also reloads it.
@@ -398,6 +409,12 @@ struct ViewfinderView: View {
                                    cameraState: model.cameraState).showsCaptureChrome
     }
 
+    /// Padded capsule hit rect for the zoom gesture ignore list (spec: drag/double-tap skip capsule).
+    private var zoomCapsuleIgnoredRects: [CGRect] {
+        guard zoomCapsuleFrame.width > 1, zoomCapsuleFrame.height > 1 else { return [] }
+        return [zoomCapsuleFrame.insetBy(dx: -12, dy: -10)]
+    }
+
     /// The bottom control CLUSTER — flip, shutter, and a neutral balancer in one line — laid out so the shutter
     /// stays centred on the physical-bottom edge. The SAME three controls in the SAME order in every
     /// orientation; only the AXIS changes (horizontal when the home edge is the screen bottom, vertical when it
@@ -469,9 +486,13 @@ struct ViewfinderView: View {
         Button {
             model.shutterPressed()
         } label: {
-            ShutterModeIcon(mode: model.captureMode,
-                            size: 72,
-                            isRecording: showStopChrome)
+            // Zoom factor lives only on the viewfinder shutter (pill miniatures stay factor-free).
+            ZStack {
+                ShutterModeIcon(mode: model.captureMode,
+                                size: 72,
+                                isRecording: showStopChrome)
+                ViewfinderZoomShutterFactorHost(source: model.zoom)
+            }
         }
         .buttonStyle(.plain)
         .contentShape(Circle())
@@ -820,6 +841,24 @@ struct ViewfinderView: View {
             // itself was render-neutral; the no-frame branch changed later, when the camera-state message
             // replaced the unconditional spinner.
             LivePreviewLayer(store: model.livePreview, cameraState: model.cameraState)
+            // Variant G zoom gestures — above the preview, UNDER shutter / capsule / pill so chrome keeps
+            // first hit rights. Peanuts + FloatingToolPill sit in RingNavShell above this view.
+            // Single taps are not consumed (future tap-to-focus). Ignore band follows physical-bottom edge.
+            if captureChromeVisible {
+                ViewfinderZoomGestureLayer(
+                    zoom: model.zoom,
+                    chromeEdge: {
+                        switch physicalBottomEdge {
+                        case .bottom: return .bottom
+                        case .leading: return .leading
+                        case .trailing: return .trailing
+                        }
+                    }(),
+                    extraIgnoredRects: zoomCapsuleIgnoredRects,
+                    onIdleTap: showZoomCoach
+                        ? { showZoomCoach = false }
+                        : nil)
+            }
             // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
             // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
             // screen RIGHT when the phone is tilted left, the screen LEFT in the other landscape — and it does
@@ -1289,6 +1328,35 @@ struct ViewfinderView: View {
             showOfflineBanner: $showOfflineBanner,
             showHub: $showHub,
             bannerTopPadding: deviceSafeArea.top + 44))
+        // Shared space so the capsule can publish its frame for the gesture ignore list.
+        .coordinateSpace(name: ViewfinderZoomCoordinateSpace.name)
+        .onPreferenceChange(ZoomCapsuleFrameKey.self) { zoomCapsuleFrame = $0 }
+        // Zoom capsule (variant G) — top-leading, above the mode row / below the island.
+        // Visibility: Settings › Show zoom pill, or while a zoom gesture is active.
+        // Mounted ABOVE the gesture layer (overlay vs ZStack sibling) so taps open the coach;
+        // the published frame is also ignored by drag/double-tap as belt-and-braces.
+        .overlay(alignment: .topLeading) {
+            if !model.showReview, captureChromeVisible {
+                ViewfinderZoomCapsuleHost(
+                    source: model.zoom,
+                    showZoomPill: settings.showZoomPill,
+                    onCapsuleTap: { showZoomCoach = true })
+                .padding(.leading, 16)
+                .padding(.top, max(deviceSafeArea.top, 12) + 56)
+            }
+        }
+        // Zoom coach (variant G). Capsule tap flips `showZoomCoach`.
+        // Drag/pinch dismiss: `ZoomCoachGestureDismiss` observes `model.zoom.isGestureActive`
+        // (AF99c leaf — do not read gesture-active in this body). Tap-outside: idle-tap on the
+        // gesture layer while coach is up (scrim is visual-only so drag still zooms).
+        // Preference flows in as `showZoomPill` (from `settings.showZoomPill`).
+        .modifier(ViewfinderZoomCoachChrome(
+            showZoomPill: settings.showZoomPill,
+            showCoach: $showZoomCoach,
+            showReview: model.showReview))
+        .background {
+            ZoomCoachGestureDismiss(zoom: model.zoom, showCoach: $showZoomCoach)
+        }
         // THE FLOATING TOOL PILL on the viewfinder — redesign: L1 Capture mode + Misc (Mic promotes on
         // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
         .overlay {

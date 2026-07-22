@@ -240,6 +240,12 @@ final class CameraSession: NSObject {
     /// into a `@Published` for the flip button's `.disabled(...)`. Set by the owner.
     var onSwitchingChanged: ((Bool) -> Void)?
 
+    /// Variant G zoom: notified on the MAIN thread whenever the attached video device (and thus optical
+    /// stops / zoom range) changes — cold start, flip, recovery. `deviceFactor` is the hardware's live
+    /// `videoZoomFactor` (1 when unknown / camera-less). SimRig / XCTest publish
+    /// `ZoomCapabilities.singleLensFallback`.
+    var onZoomHardwareChanged: ((ZoomCapabilities, CGFloat) -> Void)?
+
     /// Set the switching flag under the lock and notify the owner on the main thread. Called on the
     /// camera `queue` at the start (true) and end (false) of a switch/select reconfiguration.
     private func setSwitching(_ value: Bool) {
@@ -373,6 +379,7 @@ final class CameraSession: NSObject {
                 pinConnectionMirroringOff()
                 session.commitConfiguration()
                 rebuildDiagnosticCoordinatorIfEnabled()
+                publishZoomHardware()
             }
             return
         }
@@ -385,11 +392,19 @@ final class CameraSession: NSObject {
         // Runtime-gated, so this is identical, dormant code on a real device — never a `#if simulator` that compiles
         // out and so can't be trusted. (The item-55 video-frame still cache is gone; the rig now seeds a ready-made
         // `CGImage` that `capturePhoto` returns directly, since the proven path has no live-frame still.)
-        if SimRig.active { configureSimRig(); return }
+        if SimRig.active {
+            configureSimRig()
+            // Single-lens fallback: sim has no virtual multi-cam / switch-over factors.
+            publishZoomHardware()
+            return
+        }
         // XCTEST HOST: a unit-test run has no camera and no rig seeding — leave the session dormant so the
         // real attach below never fires the camera-less "input failed to attach" failure. The model tests
         // feed frames straight to the detection delegate, so a dormant camera changes nothing they assert.
-        if CameraSession.isHostedTest { return }
+        if CameraSession.isHostedTest {
+            publishZoomHardware()
+            return
+        }
 
         session.beginConfiguration()
         // PROVEN: the `.photo` preset (build 412). It hands the still output a full-resolution still and the data
@@ -416,6 +431,8 @@ final class CameraSession: NSObject {
         // Seed the polite (muted) audio session so other audio keeps playing the moment the camera
         // appears. microphoneEnabled is false by default, so this lands on the ambient/mixing branch.
         applyAudioSession()
+        // Variant G: optical stops / range from the attached (preferably virtual multi-cam) device.
+        publishZoomHardware()
     }
 
     /// A LIVE-session runtime fault (#553): AVFoundation posted `AVCaptureSessionRuntimeError` for a hardware
@@ -656,7 +673,9 @@ final class CameraSession: NSObject {
         swap(to: target)
     }
 
-    /// Build a fresh wide-angle `AVCaptureDeviceInput` for `position` WITHOUT touching the session.
+    /// Build a fresh video `AVCaptureDeviceInput` for `position` WITHOUT touching the session.
+    /// Prefers a virtual multi-cam (triple / dual-wide / dual) on the back so Variant G can read real
+    /// optical switch-over stops; falls back to wide-angle (single-lens — optical = 1× only).
     /// Returns `nil` on any failure (no such camera, or the input can't be constructed). Pure
     /// acquisition — no side effects — so `swap`/recovery can acquire the new camera BEFORE removing the
     /// old one and abort cleanly if it can't be had.
@@ -664,8 +683,8 @@ final class CameraSession: NSObject {
         // DIAGNOSTIC (issue #67): a precise position tag for the reason string. Behaviour is unchanged —
         // this still returns the input on success or nil on either failure; we only RECORD which failure.
         let posTag = (position == .front) ? "front" : (position == .back ? "back" : "other")
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
-            // The system has no wide-angle camera for this position (or it is unavailable to us right now).
+        guard let device = Self.preferredVideoDevice(for: position) else {
+            // The system has no usable camera for this position (or it is unavailable to us right now).
             lastSwapReason = "\(posTag): device-nil"
             log.error("camera: makeInput device-nil for position \(position.rawValue, privacy: .public)")
             return nil
@@ -678,6 +697,113 @@ final class CameraSession: NSObject {
             lastSwapReason = "\(posTag): input-throw: \(error.localizedDescription)"
             log.error("camera: makeInput input-throw for position \(position.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return nil
+        }
+    }
+
+    /// Back: triple → dual-wide → dual → wide. Front: TrueDepth → wide.
+    /// Virtual multi-cam devices expose `virtualDeviceSwitchOverVideoZoomFactors` (0.5 / 1 / 2 / 3…).
+    /// Simulator / single-lens phones fall through to wide-angle — optical stops collapse to `[1]`.
+    static func preferredVideoDevice(for position: AVCaptureDevice.Position) -> AVCaptureDevice? {
+        let types: [AVCaptureDevice.DeviceType]
+        switch position {
+        case .front:
+            types = [.builtInTrueDepthCamera, .builtInWideAngleCamera]
+        default:
+            types = [
+                .builtInTripleCamera,
+                .builtInDualWideCamera,
+                .builtInDualCamera,
+                .builtInWideAngleCamera,
+            ]
+        }
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: types, mediaType: .video, position: position)
+        for type in types {
+            if let match = discovery.devices.first(where: { $0.deviceType == type }) {
+                return match
+            }
+        }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+    }
+
+    /// Apply a zoom factor to the attached device (instant — no velocity gain).
+    /// Cancels any in-flight ramp first so drag/pinch stay distance-true.
+    /// Safe from any thread; work runs on the session queue. No-op when camera-less.
+    func setVideoZoomFactor(_ factor: CGFloat) {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            let clamped = max(device.minAvailableVideoZoomFactor,
+                              min(device.maxAvailableVideoZoomFactor, factor))
+            do {
+                try device.lockForConfiguration()
+                if device.isRampingVideoZoom {
+                    device.cancelVideoZoomRamp()
+                }
+                device.videoZoomFactor = clamped
+                device.unlockForConfiguration()
+            } catch {
+                self.log.error("camera: setVideoZoomFactor failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Smooth lens jump (double-tap optical cycle). Rate is AVFoundation's zoom-factor-per-second.
+    /// Drag/pinch must keep using `setVideoZoomFactor` (instant) — no velocity-shaped gain.
+    /// Safe from any thread; no-op when camera-less / sim / tests.
+    func rampVideoZoomFactor(_ factor: CGFloat, rate: Float = 8.0) {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            let clamped = max(device.minAvailableVideoZoomFactor,
+                              min(device.maxAvailableVideoZoomFactor, factor))
+            do {
+                try device.lockForConfiguration()
+                if abs(device.videoZoomFactor - clamped) < 0.001 {
+                    device.unlockForConfiguration()
+                    return
+                }
+                device.ramp(toVideoZoomFactor: clamped, withRate: max(rate, 0.1))
+                device.unlockForConfiguration()
+            } catch {
+                self.log.error("camera: rampVideoZoomFactor failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Read current zoom capabilities from the attached device (or single-lens fallback).
+    /// Call from the session queue, or accept a brief race on flip (owner re-queries via callback).
+    func currentZoomCapabilities() -> ZoomCapabilities {
+        guard let device = videoInput?.device else {
+            return .singleLensFallback
+        }
+        return Self.zoomCapabilities(for: device)
+    }
+
+    static func zoomCapabilities(for device: AVCaptureDevice) -> ZoomCapabilities {
+        let switchOvers = device.virtualDeviceSwitchOverVideoZoomFactors.map {
+            CGFloat(truncating: $0)
+        }
+        return ZoomCapabilities.from(
+            deviceMin: device.minAvailableVideoZoomFactor,
+            deviceMax: device.maxAvailableVideoZoomFactor,
+            switchOverFactors: switchOvers)
+    }
+
+    /// Publish zoom hardware to the owner on the main thread. Call after attach / flip / recovery,
+    /// and from SimRig / hosted-test configure so chrome still has a coherent range.
+    private func publishZoomHardware() {
+        let caps: ZoomCapabilities
+        let factor: CGFloat
+        if let device = videoInput?.device {
+            caps = Self.zoomCapabilities(for: device)
+            factor = device.videoZoomFactor
+        } else {
+            caps = .singleLensFallback
+            factor = 1
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.onZoomHardwareChanged?(caps, factor)
         }
     }
 
@@ -759,6 +885,8 @@ final class CameraSession: NSObject {
             // ORIENTATION DIAGNOSIS HARNESS (item 5): the diagnostic coordinator is bound to one device, so a
             // flip needs a fresh one — but only while diagnostics are on (a no-op otherwise).
             self.rebuildDiagnosticCoordinatorIfEnabled()
+            // Variant G: re-query optical stops / clamp range after the lens swap (mid-zoom flip).
+            self.publishZoomHardware()
 
             // GUARANTEE: if we ended up without an input, schedule the self-heal so the session
             // re-acquires a camera within a fraction of a second — the flip can never stay stuck.
@@ -796,15 +924,19 @@ final class CameraSession: NSObject {
             // ORIENTATION DIAGNOSIS HARNESS (item 5): re-bind the diagnostic coordinator to whatever input the
             // self-heal just attached, but only while diagnostics are on (a no-op otherwise).
             self.rebuildDiagnosticCoordinatorIfEnabled()
+            if self.videoInput != nil {
+                self.publishZoomHardware()
+            }
             // Keep trying up to the cap (or reset/return now that an input is attached).
             self.recoverInputIfNeeded()
         }
     }
 
-    /// COLD-START input attach used only by `configure()`. Attaches the wide-angle camera for `position`;
-    /// returns `true` on success. On failure it clears `hasInput`/`videoInput`, logs, and (when
-    /// `announceFailure`) surfaces a loud error so a session that comes up with no camera shows an error
-    /// state, never an eternal spinner. Must be called inside a session configuration block.
+    /// COLD-START input attach used only by `configure()`. Attaches the preferred video device for
+    /// `position` (virtual multi-cam when available — Variant G optical stops); returns `true` on success.
+    /// On failure it clears `hasInput`/`videoInput`, logs, and (when `announceFailure`) surfaces a loud
+    /// error so a session that comes up with no camera shows an error state, never an eternal spinner.
+    /// Must be called inside a session configuration block.
     ///
     /// The flip/select path NO LONGER routes through here — it uses `makeInput` + `swap(to:)`, which
     /// acquire the new camera BEFORE removing the old one and self-heal via `recoverInputIfNeeded()` so a
@@ -812,7 +944,7 @@ final class CameraSession: NSObject {
     /// the cold-start call keeps its fail-loud default.
     @discardableResult
     private func addInput(for position: AVCaptureDevice.Position, announceFailure: Bool = true) -> Bool {
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+        guard let device = Self.preferredVideoDevice(for: position),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
             hasInput = false
