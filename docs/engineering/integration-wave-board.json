@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-21",
+    "updatedAt": "2026-07-22",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "a3bdd6cb",
+      "tip": "59909826",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2320,7 +2320,7 @@
           "featureBranch": "fix/photos-permission-string",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm",
           "tests": [
             {
@@ -2358,8 +2358,8 @@
             "count": 7,
             "building": 0
           },
-          "notes": "Photos string + OCD61 wiring tests. Ahead of wave: 1131284a + 9cbf12a7. Merge package also includes loupe-keyphoto-prompt + stream-bucket-axis (clean auto-merge).",
-          "onDeviceBuild": "Not merged"
+          "notes": "ROUND ONE MERGED 2026-07-22: wave a3bdd6cb -> 59909826, seven branches — fix/photos-permission-string (Photos string + OCD61 wiring tests), fix/loupe-keyphoto-prompt (OCD46 explicit key-photo prompt), fix/stream-bucket-axis (OCD48 index-axis spotlight), fix/mode-b-picker-residue (AN3/OCD60 picker-copy lifecycle; PROTOCOL §8 corrected first at 74d223e), fix/render-temp-reaper-coverage (review DUPC-1/2 decrypted-temp reaper registration), fix/band-scrub-keyphoto-autocommit (review UI2S-1 / AN12 look-only band scrub), fix/gate-school-narrowing-recipient-principal (review SB1 recipient-principal gate, red/green-proven on local stack). Full suite on the assembled tip: 3224 executed / 2 baseline failures / 1 isolated-pass load flake (retry-chain family, #894 class). ROUND TWO pending: fix/review-constants-consolidation (DUPC-3/5/7/8, building). Then full-corpus comment audit. Review report: docs/reviews/2026-07-21-duplicate-access-path-review.md (439596b2). Board deviceBuild field still shows 1566 — stale; Carl was last on ~2020.",
+          "onDeviceBuild": "Unknown"
         }
       ]
     },
@@ -2378,7 +2378,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "927c51eb",
+      "tip": "439596b2",
       "deviceBuild": null
     }
   ],
