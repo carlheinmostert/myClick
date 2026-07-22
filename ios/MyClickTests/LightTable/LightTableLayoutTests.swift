@@ -274,9 +274,20 @@ final class LightTableLayoutTests: XCTestCase {
 
     // MARK: - aperture-passed cutoff (the empty-band fix, issue #153 item 2)
 
-    // The shipped plate rebate band (NegativeTrimFrame.rebate, mirrored in LightTableView.plateRebate): a 26pt
-    // black sprocket band top AND bottom, with the picture aperture between them.
-    private let rebate: CGFloat = 26
+    // The shipped plate rebate band — `NegativeTrimGeometry.rebate`, the single source (NegativeTrimFrame.swift;
+    // LightTableView.plateRebate forwards to the same symbol): a 26pt black sprocket band top AND bottom, with
+    // the picture aperture between them. Read from the shared symbol so this suite can never drift from the render.
+    private let rebate: CGFloat = NegativeTrimGeometry.rebate
+
+    // DUPC-3: the Carl-passed 35mm plate geometry, pinned at its ONE definition site. Every other holder
+    // (LightTableView.plateRebate/plateGutter, LightTableInspectEditor.frameHoleHeight, this suite's mirrors)
+    // forwards to these symbols, so this is the only place a value change can originate — and it must be a
+    // deliberate decision, not drift.
+    func test_negativeTrimGeometry_pinsTheShippedPlateNumbers() {
+        XCTAssertEqual(NegativeTrimGeometry.rebate, 26)
+        XCTAssertEqual(NegativeTrimGeometry.holeSize, CGSize(width: 11, height: 14))
+        XCTAssertEqual(NegativeTrimGeometry.gutter, 6)
+    }
 
     func test_aperturePassed_isJustShyOfOne_byTheRebateFraction() {
         // The picture aperture's bottom edge clears the beam at progress 1 - rebate/height — i.e. once all but
@@ -721,11 +732,13 @@ final class LightTableLayoutTests: XCTestCase {
     // The loupe's safe-edge margin (LightTableInspectEditor.safeEdgeMargin): the perforation rows clear the
     // Dynamic Island / home indicator by this much beyond the raw safe insets.
     private let loupeEdgeMargin: CGFloat = 4
-    // The film rebate band + its punched sprocket-hole row (NegativeTrimFrame.rebate / holeSize.height): each
-    // rebate is a 26pt black band, with a 14pt-tall hole row centred in it (so the holes span band-local 6…20pt).
-    // The bottom rebate (and its holes) must land STRICTLY inside the screen, not clipped at the glass edge.
-    private let loupeRebate: CGFloat = 26
-    private let loupeHoleHeight: CGFloat = 14
+    // The film rebate band + its punched sprocket-hole row — `NegativeTrimGeometry.rebate` / `.holeSize.height`,
+    // the single source (NegativeTrimFrame.swift): each rebate is a 26pt black band, with a 14pt-tall hole row
+    // centred in it (so the holes span band-local 6…20pt). The bottom rebate (and its holes) must land STRICTLY
+    // inside the screen, not clipped at the glass edge. Read from the shared symbols so this suite can never
+    // drift from the render (a prior drift in exactly this class is documented at `loupeGutter` below).
+    private let loupeRebate: CGFloat = NegativeTrimGeometry.rebate
+    private let loupeHoleHeight: CGFloat = NegativeTrimGeometry.holeSize.height
     // The loupe's left/right picture gutter (LightTableInspectEditor.frameGutter): the aperture is the region
     // inset by this on each side, so the aperture width is `region.width - 2 * gutter`.
     //

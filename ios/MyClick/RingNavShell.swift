@@ -659,14 +659,13 @@ struct RingNavShell: View {
 
     /// The DEBUG account-switch stamp / enrolment threshold the hub sheet threads into its family
     /// `RosterListView`, mirroring ViewfinderView's `localRosterGenerationValue` / `rosterMatchThreshold`.
-    /// Both current configs define MYCLICK_DEVELOPER, so the developer branches are in force here (the `#else`
-    /// public-build path compiles only when a future App Store config drops MYCLICK_DEVELOPER — verify then).
+    /// The threshold resolves through `AppSettings.operatingMatchThreshold` — the ONE flag-branch
+    /// resolution site (DUPC-7); no local branch here any more. The generation stamp keeps its own flag
+    /// branch (it is not a threshold): both current configs define MYCLICK_DEVELOPER, so its developer
+    /// branch is in force here (the `#else` public-build path compiles only when a future App Store config
+    /// drops MYCLICK_DEVELOPER — verify then).
     private var ringRosterMatchThreshold: Double {
-        #if MYCLICK_DEVELOPER
-        settings.effectiveMatchThreshold
-        #else
-        RecognitionConfig.default.matchThreshold
-        #endif
+        settings.operatingMatchThreshold
     }
     private var ringLocalRosterGeneration: Int {
         #if MYCLICK_DEVELOPER

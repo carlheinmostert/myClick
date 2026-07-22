@@ -651,16 +651,13 @@ struct ViewfinderView: View {
 
     // MARK: - floating nav chips (People / Clicks / Settings)
 
-    /// Match threshold for the enrolment-side RosterListView pipeline. Production reads the calibrated
-    /// `Matcher.defaultThreshold` constant via RecognitionConfig; developer builds read the live Settings >
-    /// Developer slider override so enrolment matching tracks the same value as the camera. Dev branch compiled
-    /// out of release. Moved here from MyClickApp in Layer 1 (floating tool pill) along with the nav chips.
+    /// Match threshold for the enrolment-side RosterListView pipeline, read live per render via
+    /// `AppSettings.operatingMatchThreshold` — the ONE flag-branch resolution site (DUPC-7): dev flag
+    /// present, the live Settings > Developer slider override so enrolment matching tracks the same value
+    /// as the camera; absent, the calibrated `RecognitionConfig.default.matchThreshold` constant. Moved
+    /// here from MyClickApp in Layer 1 (floating tool pill) along with the nav chips.
     private var rosterMatchThreshold: Double {
-        #if MYCLICK_DEVELOPER
-        settings.effectiveMatchThreshold
-        #else
-        RecognitionConfig.default.matchThreshold
-        #endif
+        settings.operatingMatchThreshold
     }
 
     /// The local-roster change-stamp handed to `RosterListView` so it re-reads promptly when the DEBUG

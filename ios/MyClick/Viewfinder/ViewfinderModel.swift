@@ -949,18 +949,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         pipelineLock.lock(); defer { pipelineLock.unlock() }; return capturePipeline
     }
 
-    /// The recognition match threshold the pipeline should use right now. Production: the calibrated
-    /// `Matcher.defaultThreshold` constant via `RecognitionConfig`. Developer builds: the live
-    /// Settings > Developer slider override (persisted in `UserDefaults`), read at camera-open time. The
-    /// override branch is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is present in the
-    /// public build but only reachable via the runtime-hidden Developer slider; absent the flag (a build compiled
-    /// without it) the branch drops and the constant is used unconditionally.
+    /// The recognition match threshold the pipeline should use right now, read at camera-open time (and
+    /// LIVE at render time by the video closure below — never captured as a value). Resolution lives in
+    /// `AppSettings.operatingMatchThreshold` — the ONE flag-branch site (DUPC-7): dev flag present, the
+    /// persisted Settings > Developer slider override; absent, the calibrated
+    /// `RecognitionConfig.default.matchThreshold` constant unconditionally.
     private static func currentThreshold() -> Double {
-        #if MYCLICK_DEVELOPER
-        return AppSettings.storedEffectiveMatchThreshold()
-        #else
-        return RecognitionConfig.default.matchThreshold
-        #endif
+        AppSettings.operatingMatchThreshold()
     }
 
     /// AF87 / R1 — the PRODUCTION binding of the video render worker's threshold provider to the live still-path

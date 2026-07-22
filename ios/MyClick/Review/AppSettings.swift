@@ -64,10 +64,11 @@ final class AppSettings: ObservableObject {
     private static let lensDecisionOverlayKey = "lt.lensDecisionOverlay"
     #endif
 
-    /// The default composite capture threshold (0...1) on the enrolment harvest score. Mirrors the
-    /// `EnrolmentModel` default; an absent UserDefaults key seeds from this so a first run never reads the
+    /// The default composite capture threshold (0...1) on the enrolment harvest score — literally
+    /// `EnrolmentModel.defaultCaptureThreshold`, the single definition site of the number (DUPC-5), so the
+    /// two can never drift. An absent UserDefaults key seeds from this so a first run never reads the
     /// nonsense 0.0 that `UserDefaults.double` returns for a missing key.
-    static let captureThresholdDefault: Double = 0.5
+    static let captureThresholdDefault: Double = EnrolmentModel.defaultCaptureThreshold
 
     /// The intended-fix default for the live-detection burst suspend (wave-suspend-detect). DEFAULT TRUE:
     /// pausing the live preview overlay detection while a capture burst is being obscured is the lever, so a
@@ -1235,4 +1236,29 @@ final class AppSettings: ObservableObject {
         return defaults.double(forKey: minFaceRatioOverrideKey)
     }
     #endif
+
+    /// THE ONE PLACE the operating recognition match threshold is resolved (DUPC-7). Every consumer —
+    /// `ViewfinderModel.currentThreshold()` (stills + the AF87 live video-threshold closure),
+    /// `ViewfinderView.rosterMatchThreshold`, `RingNavShell.ringRosterMatchThreshold` — routes through
+    /// here; none of them carries its own flag branch any more. Ungated: the symbol exists in every
+    /// build, and the sole remaining `#if MYCLICK_DEVELOPER` for match-threshold resolution lives in its
+    /// body. Dev flag present (which includes Release, ADR-0047): the persisted Settings > Developer
+    /// slider override via `storedEffectiveMatchThreshold(defaults:)`, seeding `Matcher.defaultThreshold`
+    /// when unset. Flag absent (no current build config compiles this branch — verify when an App Store
+    /// config drops the flag): the calibrated `RecognitionConfig.default.matchThreshold` constant,
+    /// unconditionally. Parity is regression-pinned in `AppSettingsTests`.
+    static func operatingMatchThreshold(defaults: UserDefaults = .standard) -> Double {
+        #if MYCLICK_DEVELOPER
+        return storedEffectiveMatchThreshold(defaults: defaults)
+        #else
+        return RecognitionConfig.default.matchThreshold
+        #endif
+    }
+
+    /// Instance delegate to `operatingMatchThreshold(defaults:)`, reading THIS instance's backing suite —
+    /// the live per-render read the SwiftUI consumers (`ViewfinderView` / `RingNavShell`) use, so a test
+    /// constructing `AppSettings` on a seeded suite observes the same resolution the views do. Value-equal
+    /// to the dev-gated `effectiveMatchThreshold`: the `matchThresholdOverride` didSet persists
+    /// synchronously and the absent-key seed is the same `matchThresholdDevSeed` on both paths.
+    var operatingMatchThreshold: Double { Self.operatingMatchThreshold(defaults: defaults) }
 }
