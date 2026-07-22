@@ -2344,7 +2344,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "SERIAL dump 2072@2524b207 pulled 2026-07-22: JSON FOUND (trigger=loupeOpen, Live, portrait). Chrome: reservedTransport=65 measuredTransport=72.33 stackReserve=107 photoBottomY=664 transportBottomY=729 bandBottomY=771. Placement pictureOverlap=0 is a FALSE CLEAN (uses constant 65); true ride-up = measured-reserved = 7.33pt into photo (transport top≈656.7). Band/gap arithmetic OK (8+34=42). Faces: edit=0 display=0 sx=nil usingTrackProjection=false — loupeOpen only. build 2074 A Fail (chrome) reconfirmed — play+scrub ride over photo; Carl: \"This is becoming ridiculous.\" B Fail = Make Key Photo (not Reset): before scrub-park prompt shows face on Carl correctly \"Carl (0.40) • likely\" + Make Key Photo/Reset (asset image-d96d3cac-cc93-4614-b7fb-072173fd0585.png); after Make Key Photo Carl \"the screen reset\" — face marker jumps top-left, label truncated \"rl (0.40) · likely\" (asset image-9f011737-f9d3-4eae-ab18-73d7ae91a7f1.png). Prompt dismiss expected; face/projection after commit broken. Next: measured→reserve for A; Make Key Photo face rewrite / track projection / coord space for B."
+              "notes": "SERIAL dump 2072@2524b207: reservedTransport=65 measuredTransport=72.33 (true ride-up 7.33pt; pictureOverlap=0 false clean). build 2074 A Fail chrome reconfirmed (play+scrub over photo). B Fail = Make Key Photo: before face on Carl \"Carl (0.40) • likely\" + prompt (asset image-d96d3cac…); after commit Carl \"screen reset\" — marker top-left, label \"rl (0.40) · likely\" (asset image-9f011737…). Root cause B ≥95%: sync wrote movie-res faces then refreshDisplay stamped full-res display over them. Fix PRs (not merged): A #914 fix/loupe-transport-measured-reserve (measured→reserve); B #913 fix/loupe-make-key-photo-faces (draw key still, no full-res stomp). Needs new integ phone build to retest."
             },
             {
               "id": "AN-T5",
@@ -2545,7 +2545,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dcaa3c05",
+      "tip": "0fd669ce",
       "deviceBuild": null
     }
   ],
