@@ -370,8 +370,10 @@ struct LightTableInspectEditor: View {
     /// `safeArea` the host passes in (the core hypothesis: the two diverge on device).
     @State private var diagNestedSafeArea: EdgeInsets = EdgeInsets()
     /// One-shot guard so the dump writes exactly once per loupe open (after decrypt + first layout), not on
-    /// every layout pass.
+    /// every layout pass. Cleared after Reset / Make Key Photo so that path can overwrite the JSON.
     @State private var diagWritten = false
+    /// Set when a key-photo prompt choice just ran — becomes `faces.keyPhotoBranch` / `trigger` on the next write.
+    @State private var diagKeyPhotoBranch: String? = nil
     #endif
     /// Which handle (if any) the in-flight container drag grabbed at its start, and the selected face's rect at
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
@@ -690,7 +692,8 @@ struct LightTableInspectEditor: View {
                     // letterboxed frame they swapped order outright. One anchor now serves both.
                     if let stack = chromeStackPlacement(region: region, hasTransport: true) {
                         seatChromeRow(EmbeddedVideoPlaybackControls(controller: videoSurface)
-                                        .padding(.horizontal, 22),
+                                        .padding(.horizontal, 22)
+                                        .modifier(LoupeTransportFrameReporter()),
                                       bottomY: stack.transportBottomY, screen: screen, geo: geo)
                             .zIndex(19)
                     }
@@ -717,7 +720,8 @@ struct LightTableInspectEditor: View {
                                     currentTimeSeconds: frame.keyPhotoTimeSeconds,
                                     isFullResShutter: frame.keyPhotoIsFullResShutter,
                                     onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) })
-                                    .padding(.horizontal, 22),
+                                    .padding(.horizontal, 22)
+                                    .modifier(LoupeTransportFrameReporter()),
                                   bottomY: stack.transportBottomY, screen: screen, geo: geo)
                         .zIndex(19)
 
@@ -2669,6 +2673,9 @@ struct LightTableInspectEditor: View {
             // without this, `displayedImage` kept the old full-res `display` while the scrub bar sat at the
             // committed time, and `editFaces` stayed in shutter space against a different-sized still.
             syncLoupeAfterKeyPhotoChange(playheadSeconds: seconds)
+            #if DEBUG
+            scheduleKeyPhotoDiagnosticRewrite(branch: LoupeDiagnostic.Trigger.makeKeyPhoto.rawValue)
+            #endif
         case .restoreShutterStill:
             // The only route back to the full-res shutter still now that the permanent button is gone. Restores
             // the poster, so the park must drop too — otherwise the movie layer would keep showing the scrubbed
@@ -2678,11 +2685,24 @@ struct LightTableInspectEditor: View {
             Haptics.tap()
             liveScrubParked = false
             syncLoupeAfterKeyPhotoChange(playheadSeconds: 0)
+            #if DEBUG
+            scheduleKeyPhotoDiagnosticRewrite(branch: LoupeDiagnostic.Trigger.reset.rawValue)
+            #endif
         case .dismissKeepingFrame, .none:
             break
         }
         dismissKeyPhotoPrompt()
     }
+
+    #if DEBUG
+    /// After Reset / Make Key Photo, clear the one-shot guard so the next settled layout overwrites
+    /// `loupe-device-truth.json` with the post-branch chrome + face numbers.
+    private func scheduleKeyPhotoDiagnosticRewrite(branch: String) {
+        guard LoupeDiagnostic.enabled else { return }
+        diagKeyPhotoBranch = branch
+        diagWritten = false
+    }
+    #endif
 
     /// After Make Key Photo / Reset: the session preview render changed, but the loupe's `display` cache and
     /// `editFaces` working copy did not. Clear the cache so `displayedImage` reads the new still, and rebuild
@@ -3493,11 +3513,16 @@ struct LightTableInspectEditor: View {
     /// dimensions (labelled by source), the aspect-fit rect, the rest-state transforms, and the resolved chrome
     /// frames — into one JSON file. NUMBERS ONLY (never image content). Called from the body's preference / appear
     /// hooks; all gated on `LoupeDiagnostic.enabled` at the call sites.
+    ///
+    /// AN-T4: also records bottom chrome stack placement + Live face spaces. After Reset / Make Key Photo,
+    /// `scheduleKeyPhotoDiagnosticRewrite` clears `diagWritten` so this overwrites the JSON with that branch.
     private func writeDiagnosticIfReady(geo: GeometryProxy, region: CGRect) {
         guard !diagWritten else { return }
         // Wait until the photo layer has reported a frame (proof the picture has laid out) so the dump captures a
-        // settled geometry, not a pre-layout zero state.
+        // settled geometry, not a pre-layout zero state. When a transport row is mounted, wait for its measured
+        // height too — it is a sibling of trueGlass and can land a layout pass later than the photo.
         guard diagChromeFrames[.photo] != nil else { return }
+        if hasBottomTransport, diagChromeFrames[.transport] == nil { return }
         diagWritten = true
 
         let aperture = apertureSize(in: region.size)
@@ -3513,8 +3538,50 @@ struct LightTableInspectEditor: View {
         let chipLoupe = diagChromeFrames[.chip] ?? .null
         let photoLoupe = diagChromeFrames[.photo] ?? .null
 
+        let bandAperture = apertureSize(in: region.size)
+        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
+        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
+        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
+                                                   hasTransport: hasBottomTransport, hasBand: showsBottomBand)
+        let measuredTransport = diagChromeFrames[.transport].map(\.height)
+        let chrome = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: chromeBottomReserve,
+            photoBottomY: photoBottomY,
+            placement: placement,
+            hasTransport: hasBottomTransport,
+            hasBand: showsBottomBand,
+            measuredTransportHeight: measuredTransport,
+            region: region,
+            interfaceOrientation: UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation ?? .unknown
+        )
+
+        let poster = displayedImageSize
+        let movieExtent: CGSize? = {
+            guard let surface = trackingSurface else { return nil }
+            let native = surface.nativeVideoSize
+            guard native.width > 0, native.height > 0 else { return nil }
+            return VideoTrackTimeline.displaySize(nativeSize: native, transform: surface.preferredTransform)
+        }()
+        let usingTrackProjection = frame.videoTracks != nil
+            && trackingSurface != nil
+            && (movieExtent?.width ?? 0) > 0
+            && (movieExtent?.height ?? 0) > 0
+            && poster.width > 0 && poster.height > 0
+        let faces = LoupeDiagnostic.facesDump(
+            posterPx: poster,
+            movieExtent: movieExtent,
+            editFaces: editFaces.prefix(2).map { ($0.id, $0.rect) },
+            displayFaces: displayFaces.prefix(2).map { ($0.id, $0.rect) },
+            liveScrubParked: liveScrubParked,
+            keyPhotoBranch: diagKeyPhotoBranch,
+            usingTrackProjection: usingTrackProjection
+        )
+        let trigger = diagKeyPhotoBranch ?? LoupeDiagnostic.Trigger.loupeOpen.rawValue
+
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),
+            trigger: trigger,
             screen: LoupeDiagnostic.s(geo.size),
             resolvedScreen: LoupeDiagnostic.s(resolvedScreen(geo.size)),
             threadedSafeArea: LoupeDiagnostic.i(safeArea),
@@ -3548,7 +3615,9 @@ struct LightTableInspectEditor: View {
                 "loupeChipGap": Double(loupeChipGap),
                 "loupeChipTopInset": Double(loupeChipTopInset),
                 "chromeTopPadding": Double(safeArea.top + safeEdgeMargin)
-            ]
+            ],
+            chrome: chrome,
+            faces: faces
         )
         LoupeDiagnostic.write(snapshot)
     }
@@ -3573,6 +3642,30 @@ private struct LoupePhotoFrameReporter: ViewModifier {
     func body(content: Content) -> some View {
         #if DEBUG
         content.reportLoupeChromeFrame(.photo, in: LoupeDiagnostic.loupeSpace)
+        #else
+        content
+        #endif
+    }
+}
+
+/// Reports the transport row's LOCAL size (Live scrub / video controls) so AN-T4 can compare measured height
+/// against `LoupeChromeStack.transportHeight`. Uses local size — not `loupeSpace` — because the transport is a
+/// sibling of `trueGlass` (outside the named loupe coordinate space). Identity when the diagnostic is off /
+/// in release.
+private struct LoupeTransportFrameReporter: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        if LoupeDiagnostic.enabled {
+            content.background(
+                GeometryReader { g in
+                    // Origin is irrelevant; writeDiagnosticIfReady only reads `.height`.
+                    Color.clear.preference(key: LoupeChromeFramePreference.self,
+                                           value: [.transport: CGRect(origin: .zero, size: g.size)])
+                }
+            )
+        } else {
+            content
+        }
         #else
         content
         #endif
