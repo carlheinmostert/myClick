@@ -2421,6 +2421,13 @@
               "mergeTarget": "integ/light-table-wave-july",
               "status": "open",
               "stackId": "AN25"
+            },
+            {
+              "branch": "fix/ci-apply-canonical-functions",
+              "role": "spawn",
+              "mergeTarget": "integ/light-table-wave-july",
+              "status": "open",
+              "stackId": "AN22"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md"
@@ -2442,7 +2449,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e36ddecb",
+      "tip": "4859aaf4",
       "deviceBuild": null
     }
   ],
