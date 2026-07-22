@@ -960,7 +960,7 @@
         {
           "file": "docs/reviews/2026-07-22-comment-audit-partial-findings.md",
           "title": "Comment audit: partial findings (22 Jul)",
-          "desc": "Verbatim final reports of the three completed comment-audit chunks (Camera+Viewfinder, Review L-Z, edge functions + migrations flag pass) with per-finding replacement text; the other five chunks died on the weekly API limit and are owed a re-run."
+          "desc": "Verbatim final reports of the four completed comment-audit chunks (Camera+Viewfinder, Review L-Z, edge functions + migrations flag pass, canonical SQL + scripts + workflows) with per-finding replacement text; the four remaining chunks died on the weekly API limit and are owed a re-run. The canonical-SQL chunk found two apply-abort defects that BLOCK a canonical re-apply to staging until fixed."
         },
         {
           "file": "docs/reviews/2026-07-21-duplicate-access-path-review.md",

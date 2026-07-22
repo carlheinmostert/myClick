@@ -102,13 +102,13 @@ archive). Confidence-classified against Carl's ">95% builds" bar: five cleared a
 last four merged branches above; **twelve sit at exactly 95** (held, mostly
 verification-only gaps); the rest hold below with typed gaps.
 
-**The comment audit** (Carl's request, interrupted): 3 of 8 chunks completed —
+**The comment audit** (Carl's request, interrupted): 4 of 8 chunks completed —
 Camera+Viewfinder (12 stale comments, ZERO comment-hides-a-bug in the capture pipeline),
 Review L–Z (23 stale, both REVEALS-BUG hits were already-tracked OCD56/UI2S-2), edge
-functions + migrations flag pass (which found a REAL bug — see AN26 below). All completed
+functions + migrations flag pass (which found a REAL bug — see AN26 below), and canonical SQL + scripts + workflows (28 findings — including TWO APPLY-ABORT defects: publish_stream_blob.sql and _enqueue_approval_notification_for_admins.sql carry grant/comment statements targeting DROPPED signatures, so a canonical re-apply errors out on any post-0066/0077 database; also the sync_stream_subscription owner_id steal confirming DUP-2 as a live bug, the republish path never enqueueing its predecessor's R2 byte-delete, a dead hashFiles gate in migration-function-diff.yml, and a reconciliation note that SB8's target IS is_admin-gated — empty-set rather than fail-loud, so SB8 is likely overstated). All completed
 findings with replacement text: `docs/reviews/2026-07-22-comment-audit-partial-findings.md`.
 Chunks killed by the limit: Review A–K, StreamingUI, Clicks+Roster+Notifications+extensions,
-Store+Crypto+ModeB+root; the canonical-SQL chunk's fate is unknown.
+Store+Crypto+ModeB+root.
 
 **Two build agents stalled overnight and left MUTATED trees** (their mutation-guard state,
 auto-commit restored / prefix removed). Both were caught, restored, re-proven green, and
@@ -119,7 +119,7 @@ committed by the orchestrator. The lesson is in §9.
 Presented to him as a numbered block at session close; unanswered at handover time:
 
 1. **Device build + install** from `7e6fab89` (gates the whole test list).
-2. **Staging**: apply 0085, 0091, 0092 + canonical-function re-apply.
+2. **Staging**: apply 0085, 0091, 0092 + canonical-function re-apply. **WARNING: fix the two apply-abort canonical files FIRST (AN28)** — publish_stream_blob.sql:125/135-136 (7-arg signature dropped by 0077) and _enqueue_approval_notification_for_admins.sql:77 (3-arg dropped by 0066) — or the re-apply errors out mid-directory.
 3. **The twelve 95-percenters**: batch-build after the limit resets, or cherry-pick.
 4. **UI2S-2** retry-consumption (90%): instant strip-heal removal acceptable? Yes ⇒ buildable.
 5. **SB2** (90%): shred must also null outbox wrap copies + purge sent history?

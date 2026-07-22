@@ -6,10 +6,11 @@
 2. [Camera and Viewfinder](#camera-and-viewfinder)
 3. [Edge functions + migrations flag-only](#edge-functions--migrations-flag-only)
 4. [Review L-Z](#review-l-z)
+5. [Canonical SQL, scripts, workflows](#canonical-sql-scripts-workflows)
 
 ## Context
 
-Carl ordered a full-corpus audit: every code comment checked against the code it describes. Eight read-only auditor chunks were dispatched against wave tree 7e6fab89 on 2026-07-22; the weekly API limit killed at least four mid-audit (Review A-K, StreamingUI, Clicks+Roster+Notifications+extensions, Store+Crypto+ModeB+root; the fate of the canonical-SQL chunk is unknown). The three chunks below COMPLETED with full coverage statements. Verdict classes: STALE (comment wrong, code right - replacement text supplied), REVEALS-BUG (comment right, code wrong - a tracked finding, never a comment edit), AMBIGUOUS. Fixes have NOT been applied - the resumption item on the AN stack owns applying these and re-running the dead chunks. Verbatim auditor final reports follow.
+Carl ordered a full-corpus audit: every code comment checked against the code it describes. Eight read-only auditor chunks were dispatched against wave tree 7e6fab89 on 2026-07-22; the weekly API limit killed at least four mid-audit (Review A-K, StreamingUI, Clicks+Roster+Notifications+extensions, Store+Crypto+ModeB+root; the fate of the canonical-SQL chunk is unknown). The four chunks below COMPLETED with full coverage statements. Verdict classes: STALE (comment wrong, code right - replacement text supplied), REVEALS-BUG (comment right, code wrong - a tracked finding, never a comment edit), AMBIGUOUS. Fixes have NOT been applied - the resumption item on the AN stack owns applying these and re-running the dead chunks. Verbatim auditor final reports follow.
 
 ## Camera and Viewfinder
 
@@ -224,3 +225,101 @@ Code: down-drag past threshold **publishes** (`:3912` `publishCurrentFromStrip()
 ## Coverage statement
 
 Read in full, line-by-line: `LightTableView.swift` (5705), `LightTableInspectEditor.swift` (3742), `LightTableSession.swift` (2285), `LightTablePublishModel.swift` (1582), `RemovalFlowController.swift`, `ReviewQueue.swift`, `PhotoLibrarySaver.swift`, `StreamPublishGate.swift`, `PhotoEditHistoryStore.swift`, `SaveSettle.swift`, `LightTableFrame.swift` (header/model portion), `LightTablePublishContext.swift` (header + init). Verified accurate (no findings reported): `PhotoLibrarySaver`, `StreamPublishGate`, `ReviewQueue`, `PhotoEditHistoryStore`, `SaveSettle`, `PublishContext`. Grep-triaged for guarantee/lifecycle claims plus targeted excerpt reads: `LightTableLayout.swift` (Kerf section read in full), `PublishBandRack.swift`, `ToolPillModel.swift`, `PillChromeBuilders.swift`, `ToolIcons.swift`, `ReviewView.swift` (header + guarantee lines; it is the known-dead review surface — its comments are internally consistent), `ReviewModel.swift`, `LivePhotoPairing.swift`, `ManualFaceCapture.swift`, `SwipeAction.swift`, `ScrollTransform.swift`, `LightTableOverlayHitGate.swift`, `LightTablePlaybackTemp.swift`. Not audited beyond filename/scan (low guarantee-density UI/diagnostic files): `LaserCurtain(Cut)`, `LightTableControlBand`, `LightTableOpenTrace`, `LightTableReproHarness`, `LivePhotoAperturePlayback/KeyPhotoScrub/StripPeek`, `Loupe*` (six files), `MemoryBreakdown/Probe`, `NegativeTrimFrame`, `PersonBrushOverlay`, remaining `Pill/*` views, `LensChrome/LensDecisionLedger/LensLookTreatment/ProvenanceChrome`, `TeleportSimRig`, `WhoIsThisRig`, `MarkerAnnotationView`, `ZoomableImageView`, `ReviewGeometry`. Cross-reference names in every reported finding were grep-verified against the worktree. No files were edited; no builds or tests were run.
+
+## Canonical SQL, scripts, workflows
+
+All load-bearing findings verified at their cited lines. Compiling the final report now.
+
+---
+
+# Comment audit — myClick database layer (worktree `an-merge-candidate` @ 7e6fab89, read-only)
+
+**Method and coverage honesty up front.** Five slice auditors were dispatched over the 146 canonical SQL files; slices 1 and 4 (60 files) completed with full line-by-line reads and I re-verified every load-bearing claim they made at the cited lines myself; slices 2, 3 and 5 were killed by a weekly API limit and returned nothing. I covered their 86 files directly: a mechanical pass extracted every posture/gate/caller/ordinal claim from all 146 files and cross-checked each against code facts (gate calls, grant/revoke targets, security definer, raises), all 145 machine-generated "Resolved from migration history / True-latest" headers were re-derived from the migrations ledger and diffed programmatically, and every file the cross-check flagged was then read in full (12 files). So: 72 files fully read by a verified reader; the remaining 74 were audited claim-by-claim rather than line-by-line. `scripts/` contains **5** Python files, not the 8 stated in the brief (build-wave-board.py, check-migration-ordinals.py, help_contracts.py, migration_function_diff.py, sql_functions.py) — all 5 audited; all 7 workflow files read.
+
+**Headline result:** all 145 "True-latest definition taken from NNNN" pointers verify correct against re-derived ground truth. The dominant real problems are (a) grant/comment statements replayed onto **dropped signatures** that will abort a canonical apply, (b) comments still describing the pre-R2 shred pipeline, and (c) three copies of the now-false "SQL gate is blocked on Docker" claim.
+
+## Findings (authorization/grant posture first)
+
+1. **`supabase/schema/functions/publish_stream_blob.sql:125,135-136` — REVEALS-BUG.** `comment on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid)` plus the revoke/grant pair at 135-136 all target the 7-arg signature that migration `0077:13` explicitly dropped. Against any post-0077 database the COMMENT ON and the REVOKE error out and abort the file's apply (ADR-0050's "apply every file on every deploy" path, and the `db reset` seed). Fix: retarget line 125 to the 8-arg signature (`..., uuid[], uuid, bigint`); delete the dead 7-arg pair.
+
+2. **`_enqueue_approval_notification_for_admins.sql:77` — REVEALS-BUG.** Same class: `revoke execute ... (uuid, text, uuid)` targets the 3-arg signature dropped by `0066:12` (`drop function if exists`; REVOKE has no IF EXISTS). Aborts apply on any post-0066 database. Fix: delete line 77; the 4-arg revoke at line 78 stands.
+
+3. **`publish_stream_blob.sql:130-132` — STALE.** "These three are CLIENT-FACING -> authenticated only. The internal helpers ... get NO grant (server-only, like _advance_click_epoch)." Two errors: the operative grant (line 138, from 0077) is `to authenticated, service_role`; and `_advance_click_epoch.sql:45` holds `GRANT EXECUTE ... TO service_role` — it is not "NO grant". Replacement: `-- EXECUTE grants. CLIENT-FACING -> authenticated (plus service_role since 0077 for the server-side publish path). The internal helpers (_stream_entitlement_admits, _stream_blob_deliverable_to) get no client grant (server-only; _advance_click_epoch is service_role-only). Revoke from public/anon defensively.`
+
+4. **`sync_stream_subscription.sql:46-48` — REVEALS-BUG (references DUP-2).** Comment: "The caller owns this subscription. A repeated StoreKit reconcile updates the tier / renews_at / trial_ends_at in place (no duplicate rows)." The SET list (line 52) additionally re-points `owner_id = excluded.owner_id` with no ownership guard — any authenticated account replaying the same `(provider, external_ref)` silently steals the row and mints itself an active entitlement. The sibling `sync_subscription.sql:76-79` implements the model the comment describes: it leaves owner_id alone and raises "not owned by caller". The comment states the intended model; the code contradicts it.
+
+5. **`_shred_blob_object.sql:23-24` — REVEALS-BUG.** "Retract / admin-shred / republish-supersede / TTL-expiry all already funnel through `_shred_blob_object`, so they inherit the reroute for free." Republish does **not** call the helper (deliberately — it must stamp `superseded`, not `shredded`); it inlines a direct `delete from storage.objects` (`republish_stream_blob.sql:178-183`) and enqueues nothing into `stream_blob_r2_deletion`. At the R2 cutover this migration note governs, a superseded predecessor's ciphertext bytes on R2 are never swept (the wrap discard still holds). Verified callers of the helper: retract_stream_blob:69, admin_retract_stream_blob:67, _ttl_shred_expired_blobs:45 — only.
+
+6. **`republish_stream_blob.sql:172-175, 29-31` — REVEALS-BUG (same defect, its other face).** "discard the wrap AND delete the storage object, exactly as retract / _shred_blob_object do" — the canonical helper (0075) no longer deletes the object; it enqueues the key for the async R2 drain. Republish's inline Supabase-bucket delete misses R2. Cutover runbook should reroute republish's predecessor byte-delete to the queue.
+
+7. **`list_pending_members.sql:38` — STALE.** "an invite creator with a redeemed invite on this Click also sees pending joins **they sourced**." Code (27-34) returns EVERY pending row once `_is_inviter_with_used_invite` is true; no per-row invite linkage exists in the schema. Names stay safe (pending_name_ciphertext is ECIES-sealed to the specific inviter). Replacement: `'Lists accounts awaiting admission (state=pending). Admins see the full queue; an invite creator with at least one redeemed invite on this Click sees the full pending queue too (rows are account_id + timestamp + a pending-name ciphertext that only decrypts for the inviter it was sealed to). admit_member remains admin-gated.'`
+
+8. **`list_stream.sql:15-19, 51-54` — STALE.** "gated by ALL FIVE clauses" / count "computed AFTER receive_scope + state=live + standing-withdrawal". The gate is now SIX clauses — `_stream_blob_deliverable_to` enforces the JOIN WINDOW (clause 6) and list_stream calls it for both list and count. Replacement: say "ALL SIX clauses" and append "+ the join window (clause 6)" to the count enumeration.
+
+9. **`fetch_rotation_reseal_blobs.sql:50,78` — AMBIGUOUS (reconcile with SB8).** Comment says "is_admin-gated" and the body carries `and public.is_admin(p_click_id)` in the WHERE (non-admin gets an empty page, not an error). This contradicts known finding SB8 ("ungated reader") as I received it: either SB8 means "empty-set instead of fail-loud" (comment then arguably fine — siblings document the empty-result pattern) or SB8 is itself stale. Not re-derived here; flagged for the orchestrator to reconcile.
+
+10. **`_ttl_shred_expired_blobs.sql:16-17, 41-42` — STALE.** Claims the helper "CASes state->shredded ... and deletes the storage object". The 0075 helper's UPDATE is unconditional (serialisation is this sweep's own `for update skip locked`) and it enqueues the R2 delete instead of deleting. Replacement (header): "crypto-shred via _shred_blob_object — which nulls the wrap, marks shredded, bumps version, and enqueues the R2 object delete. The FOR UPDATE SKIP LOCKED select serialises against a concurrent retract/republish; already-shredded blobs are excluded by the state predicate, so a re-run is a no-op."
+
+11. **`retract_stream_blob.sql:67-68` — STALE.** "(... object deleted) atomically under the held row lock" — object is enqueued for the async R2 drain, not deleted in-transaction. Replacement: "Crypto-shred via the shared helper (state->shredded, wrap null, version++; object key enqueued for the async R2 byte-delete drain — the wrap discard alone makes the ciphertext unrecoverable) under the held row lock."
+
+12. **`_stream_notification_recipient_eligible.sql:83-84` — STALE.** "Uses _stream_blob_deliverable_to when present; otherwise a documented stub." Delegation is unconditional (line 79); the install-time DO-block branch is 0065 history this hand-authored file has pinned away. Replacement: `'Internal helper: evaluates whether an account should receive a Stream poke for a blob. Gates on entitlement (when _stream_entitlement_admits exists), then active membership with stream notifications enabled, then delegates the final decision to _stream_blob_deliverable_to.'` Caveat: edits here will surface as a COMMENTS-tier diff in `sql_functions.py verify`.
+
+13. **`_enqueue_stream_notifications.sql:81-82` — STALE.** "Uses the full delivery gate when _stream_blob_deliverable_to exists" — the full gate is now always applied via the helper above. Replacement per slice report: eligibility "delegates to _stream_notification_recipient_eligible (entitlement, membership, and the full _stream_blob_deliverable_to delivery gate)."
+
+14. **`_backfill_approval_notifications_for_account.sql:94-95` — STALE.** COMMENT ON says "inviter pending joins on **live** invites"; code (76-79) matches live OR redeemed (`used_count > 0` — the 0067 widening the file's own line-13 note records). Replacement: "(admin queues + inviter pending joins on live or redeemed invites)".
+
+15. **`list_click_members.sql:193-197` — STALE (systemic: replayed migration prose in one-function files).** The 0089 banner replayed into this file says "The five statements below restate the full house ACL" (two statements follow, for one function) and "This migration is REVOKE-ONLY" (this is not a migration). Same class elsewhere: `withdraw_distribution.sql:29` "Four RPCs" and `:97` "all four are authenticated-callable"; `private.dispatch_approval_notifications_from_cron.sql:25` "the two functions this file creates" (it creates one); `publish_stream_blob.sql:130` "These three"; `_install_blob_reseals.sql:18` "the two RPCs below"; `create_account.sql:28` "This migration is ADR-0048 Stage 0". Fix pattern: reword counts/self-references to name the functions or this file's single function.
+
+## Ordinal pointers
+
+16. **`admit_member.sql:58` — STALE.** COMMENT ON says admitted_at join-window is "(migration 0083)"; it is **0086** (0083 is self_capture_control; verified 0086 adds/backfills admitted_at). Replacement: same text with "(migration 0086)".
+
+17. **`_stream_blob_deliverable_to.sql:88,93` — STALE.** "Clause 6 (JOIN WINDOW — migration 0083)" and "when 0083 landed" — both should read **0086** (the file's own header names 0086 as true-latest). (SB1's fresh recipient-principal comments verified correct: clause-3 narrowing reads the recipient's own membership row; no `public.is_admin()` call remains.)
+
+18. **`republish_stream_blob.sql:24,172` — STALE.** "0041_republish_deletes_predecessor_object" / "***FIX (0041)***" — in-repo the fix is **0048** (0041 is stream_blob_core; "0041" is the pre-homing staging label 0048 carries internally). Replacement: "0048" at both sites.
+
+19. **`scripts/sql_functions.py:322` (HEADER template) — STALE wording, propagated into 9 headers.** "defined {count} time(s) across {files}" — `files` is every migration that *touched* the function (grants/comments included), so nine canonical headers list non-defining migrations under "defined ... across" (click_purpose_immutable, create_account, get_my_clicks_hub_revision, list_click_members, list_my_published_stream, list_pending_members, my_actionable_counts, private.dispatch_stream_notifications_from_cron, private.drain_stream_blob_r2_deletions_from_cron — mostly 0089, which contains zero definitions). All True-latest pointers are nonetheless correct. Replacement template line: `-- Resolved from migration history: defined {count} time(s); history (definitions, grants, comments) across {files}.`
+
+## Scripts and workflows
+
+20. **`scripts/check-migration-ordinals.py:28-30` — STALE.** "not blocked behind the Docker-on-runner problem that blocks the SQL/pgTAP gate (#419, #429)" — the SQL gate now exists (`supabase-sql-tests.yml`, ubuntu-latest, full from-zero replay + suite) and its own header documents the tests are not pgTAP. Replacement: "This check is valuable because it is pure filename inspection — it needs no database at all, unlike the SQL test gate (supabase-sql-tests.yml), which boots a full local stack."
+
+21. **`.github/workflows/migration-hygiene.yml:4-9` — STALE.** "migration-only PRs have no gate at all today ... the real SQL/pgTAP gate is blocked on Docker availability on the runner (#419, #429)" — both halves false since supabase-sql-tests.yml landed (runs on every PR with in-job change detection). Replacement: "supabase-sql-tests.yml is the full SQL gate (from-zero replay + supabase/tests on ubuntu-latest); this check complements it with instant filename-only hygiene that needs no stack."
+
+22. **`.github/workflows/ios-ci.yml:12-14` — STALE.** "The dedicated SQL/pgTAP gate for supabase/** is a separate, **future** workflow blocked on Docker availability on the runner" — it exists (supabase-sql-tests.yml) and is not pgTAP. Replacement: "The dedicated SQL gate for supabase/** is supabase-sql-tests.yml, which uses the same always-runs + in-job-detection pattern."
+
+23. **`.github/workflows/migration-function-diff.yml:53` — REVEALS-BUG.** `if: ... && hashFiles('/tmp/function-diff.md') != ''` — `hashFiles()` only evaluates paths under GITHUB_WORKSPACE; on `/tmp` it always returns empty, so the sticky-PR-comment step (whose comments at 52-57 and 67-68 describe its behavior) can **never** run, for all PRs, not just forks. Enforcement is unaffected (the Gate step re-raises the analyse outcome; the report is still in the step summary). Fix: write the report inside the workspace, or gate on the analyse step's outcome instead.
+
+24. **`scripts/migration_function_diff.py:34-35` — STALE.** "For join_click, migrations 0007/0016/0017/0055/0063/0066 define it while 0027/0086 only mention it" — **0088** also defines it (the repair the same docstring cites at line 20; verified by grep). Replacement: "...0007/0016/0017/0055/0063/0066/0088 define it while 0027/0086 only mention it."
+
+25. **`scripts/sql_functions.py:32` — STALE (minor).** Usage says `verify --live <staging-manifest.json>` but the manifest is slash-delimited plain text (the single string_agg value from MANIFEST_SQL), not JSON. Replacement: `<staging-manifest.txt>`.
+
+26. **`scripts/sql_functions.py:391-393` — STALE (minor).** "MUST stay byte-identical to the SQL expression ... (see the canonical-form query in ADR-{n} ...)" — literal unfilled `{n}` placeholder, and the query lives in MANIFEST_SQL in this same file, not in the ADR. Replacement: "(see MANIFEST_SQL below and the manifest generator)".
+
+## MAIN-DOC items (live on origin/main — outside this worktree's editable scope, flagged only)
+
+27. **ADR-0050 §2.7** (known, confirmed): "the suite still does not run in CI, blocked on Docker availability on the self-hosted runner" — supabase-sql-tests.yml exists and runs the suite on ubuntu-latest.
+
+28. **ADR-0050 §2.4 and §3/§5 follow-ups list — STALE.** §2.4: "our predicates reference only tables, so a single pass suffices [alphabetical]" — false now: `fetch_rotation_reseal_inputs` is `language sql` and calls `public.is_admin` (its line 51), and `sql_functions.py apply_order()` already implements the topological sort §2.4 said would only be needed hypothetically. §3/§5: `_stream_notification_recipient_eligible` now has its hand-authored canonical file, and the two `private` cron dispatchers were homed by migration 0092 with canonical files present — the "owed follow-up" list is partly done.
+
+## Overflow (one line each)
+
+- `peek_invite.sql:50`: "invalid token yields no rows" — a non-UUID token raises a cast exception at line 42 instead.
+- `_licence_applies_to_click.sql:71`: "callers above" — sole caller is `accept_capture.sql:41` (singular; claim otherwise holds).
+- `assign_licence.sql:17`: "target account must exist" understates — code also requires `closed_at is null` (safe direction).
+- `accept_capture.sql`: also flips membership pending->active on accept — undocumented side effect, no comment contradicted.
+- Duplicate same-signature grant/revoke blocks (replay noise, harmless — unlike findings 1-2 which target dropped signatures): `_shred_blob_object.sql:68-73`, `accept_guardian.sql:79-82`, `admit_member.sql:61-77`, `opt_in_person.sql:82-91`, plus the known `_stream_blob_deliverable_to` pair.
+- `_ttl_shred_expired_blobs.sql:43`: "no exception-driven control flow" sits directly above a begin/exception guard (wording, behavior fine).
+- `supabase-sql-tests.yml:240`: "unblocks the other 89 migrations" — 93 files now (dated count).
+- `request_guardianship.sql`: accepts a PENDING opt-in while comments reason from "opted into that Click" (mostly moot post-0053).
+- `migration_function_diff.py` usage block omits the `--files` mode named in its own parser error.
+
+## Known-context reconciliation (checked, deliberately NOT findings)
+
+- **DUP-1** `opt_in_person.sql`: comments are silent on any consent_ref guard (consent_ref merely stored/coalesced) — no comment claims the reverted guard exists, so no REVEALS-BUG.
+- **SB5** `publish_stream_blob.sql`: comments nowhere claim a streaming_enabled gate — correctly silent.
+- **SB1**: rewritten recipient-principal comments in `_stream_blob_deliverable_to.sql` verified accurate against the body.
+- `_stream_blob_deliverable_to.sql` duplicate trailing revokes: known cosmetic, not re-reported.
+- Migration 0086's internal "0083" self-references: ledger, untouched — but findings 16-17 are canonical files carrying that wrong ordinal, which is the reportable/fixable half.
+
+**Coverage statement.** SQL: 72 of 146 files read line-by-line end-to-end by a verified reader (slices 1+4 via completed agents whose cited evidence I re-checked, plus 12 by me); the other 74 were covered by mechanical extraction of every posture/caller/ordinal comment claim cross-checked against code facts, with full reads of everything flagged — not a human line-by-line read of those 74, stated plainly. All 145 resolver headers and every "True-latest" pointer machine-verified (clean). Python: 5 files exist (not 8 as briefed); sql_functions.py and check-migration-ordinals.py read in full; migration_function_diff.py read in its docstring/gate/CLI/self-test regions (~350 of 1513 lines) with claims grep-verified; help_contracts.py and build-wave-board.py read at header/CLI level and verified against their workflow callers. Workflows: all 7 read (supabase-sql-tests, migration-hygiene, migration-function-diff, help-contracts, help-projection-sync in full; ios-ci and ios-deploy headers plus their gating logic verified).
