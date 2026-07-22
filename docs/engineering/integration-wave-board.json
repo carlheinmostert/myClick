@@ -2326,7 +2326,8 @@
             {
               "id": "AN-T1",
               "text": "Fresh install (or reset Photos permission) — the system Photos dialog says the original is never readable on disk and never leaves your phone. It must NOT say 'never written to disk'. [OCD62]",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Photos dialog unreachable — viewfinder busy spinner indefinitely on build 2060"
             },
             {
               "id": "AN-T2",
@@ -2450,7 +2451,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d0f5e040",
+      "tip": "5242833c",
       "deviceBuild": null
     }
   ],
