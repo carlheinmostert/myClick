@@ -2326,8 +2326,8 @@
             {
               "id": "AN-T1",
               "text": "Fresh install (or reset Photos permission) — the system Photos dialog says the original is never readable on disk and never leaves your phone. It must NOT say 'never written to disk'. [OCD62]",
-              "status": "Fail",
-              "notes": "Photos dialog unreachable — LT deferred stop raced camera start (busy spinner). Fix PR #904 fix/viewfinder-lt-stop-race — needs merge + rebuild"
+              "status": "Pass",
+              "notes": "build 2068 LT→camera no spinner; Photos dialog wording OK"
             },
             {
               "id": "AN-T2",
@@ -2501,7 +2501,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "eebf86c5",
+      "tip": "9076d59a",
       "deviceBuild": null
     }
   ],
