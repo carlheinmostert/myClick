@@ -2350,7 +2350,7 @@
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
               "status": "Fail",
-              "notes": "build 2074 @ abcdfa9a — Fail reframed (skip-over-photos): dim/straddle CONFIRMED working (non-active periods do dim/desaturate). Real defect: when moving between sections, the lit/spotlight bucket SKIPS over one or more photos — those photos are never treated as part of a lit bucket; spotlight jumps past them and lands on the next lit bucket. NOT selection border / tap selectedID. NOT 'all dim' / nil-key fail-open. NOT lag of the same bucket. Prior mono-bucket and missing-white-border trails retired. Retarget: photo→bucket membership + area-dominance hysteresis that can skip small/intervening periods."
+              "notes": "build 2074 @ abcdfa9a — Fail: lit bucket skips 1–3 photo middle periods (A→C jump). dim/straddle CONFIRMED. Carl confirmed 2026-07-22: skipped photos typically small middle period 1–3 photos between two larger lit periods — hysteresis A→C hypothesis product-confirmed (≥95%). Fix shape: must-visit intervening visible buckets + stop one-row bar from blocking small middles. NOT selection border."
             },
             {
               "id": "AN-T6",
@@ -2368,7 +2368,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail reframed to skip-over-photos on build 2074 (dim/straddle OK).",
+          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail — skip-over small middle (1–3 photos); Carl confirmed; fix in flight.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2529,7 +2529,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e9df9c0e",
+      "tip": "a6ed1a12",
       "deviceBuild": null
     }
   ],
