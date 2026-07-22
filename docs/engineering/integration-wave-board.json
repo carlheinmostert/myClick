@@ -2460,6 +2460,13 @@
               "mergeTarget": "integ/light-table-wave-july",
               "status": "open",
               "stackId": "AN-T5"
+            },
+            {
+              "branch": "fix/loupe-diagnostic-ant4-dump",
+              "role": "spawn",
+              "mergeTarget": "integ/light-table-wave-july",
+              "status": "open",
+              "stackId": "AN-T4"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
@@ -2501,7 +2508,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "faff932d",
+      "tip": "982c99ec",
       "deviceBuild": null
     }
   ],
