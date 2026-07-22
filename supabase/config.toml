@@ -66,6 +66,15 @@ verify_jwt = false
 [functions.send-stream-notifications]
 verify_jwt = false
 
+# --- Stream crypto-shred: R2 object DELETE drain ---------------------------------------
+#
+# Invoked only by private.drain_stream_blob_r2_deletions_from_cron via pg_net with
+# STREAM_SHRED_SECRET (x-shred-secret). No user JWT — same dispatch-secret convention as
+# send-stream-notifications / send-approval-notifications. Without verify_jwt=false a CLI
+# redeploy defaults to true and the drain 401s (silent shred-queue stall).
+[functions.stream-blob-shred]
+verify_jwt = false
+
 # --- Canonical database function definitions (ADR-0050) --------------------------------
 #
 # One file per function, edited in place, under supabase/schema/functions/. `supabase db reset`
