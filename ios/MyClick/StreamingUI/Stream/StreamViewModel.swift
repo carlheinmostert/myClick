@@ -1087,7 +1087,9 @@ final class StreamViewModel: ObservableObject {
     }
 
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat,
-                           firstVisibleIndex: Int, visibleCount: Int, total: Int) {
+                           firstVisibleIndex: Int, visibleCount: Int, total: Int,
+                           visibleShares: [ViewTimeAreaShare] = [],
+                           feedWidth: CGFloat = 0) {
         // X31 — coalesce onto the spine-only bridge. Deadband + min-interval live in
         // `StreamScrollDecorationPolicy` so slow drags no longer 120 Hz-invalidate StreamView.
         // FIX 3 — the bridge now positions the handle + white viewport box from the top-most VISIBLE item's index
@@ -1098,36 +1100,35 @@ final class StreamViewModel: ObservableObject {
                             total: total,
                             isDraggingThumb: gridSpineIsDragging,
                             feedIsScrolling: feedIsScrolling)
-        // CURRENT-GROUP SPOTLIGHT: recompute the top bucket from the INDEX-axis fraction
-        // (`firstVisibleIndex / total`) — the SAME axis the bridge above publishes and the scrub label consumes.
-        // NOT the points-axis `autoTrackFraction` (offset / scrollable span): the two axes diverge whenever tile
-        // heights vary (the masonry grid of mixed portrait/landscape cells), and `refreshCurrentTopGroup` maps its
-        // fraction straight back to an ITEM INDEX. Feeding it a points fraction therefore spotlighted a different
-        // item than the label named — the defect this call site carried. `viewport`/`content` are deliberately
-        // unread here for that reason; they remain parameters only because the bridge's offset triple travels
-        // together. Still computed independently of the bridge's deadband, so the spotlight tracks precisely. The
-        // guarded assignment inside means this invalidates the grid ONLY when the top bucket actually changes — a
-        // pure scroll between boundaries is model-only work with no SwiftUI fan-out (respects the X31
-        // no-per-tick-invalidation contract).
-        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.viewportTopFraction(
-            firstVisibleIndex: firstVisibleIndex, total: total))
+        // CURRENT-GROUP SPOTLIGHT (AN-T5 / OCD48): while scrolling, pick the bucket with the MOST VISIBLE
+        // PIXEL AREA (with hysteresis). `visibleShares` come from the grid's live cell frames — same geometry
+        // ViewTime accrual reads. Fallback to the index-axis top-item mapping only when shares are not yet
+        // measurable (first layout / unit tests without a collection view). The guarded assignment inside means
+        // this invalidates the grid ONLY when the active bucket actually changes.
+        refreshCurrentTopGroup(visibleShares: visibleShares,
+                               feedWidth: feedWidth,
+                               viewportHeight: viewport,
+                               fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
+                                firstVisibleIndex: firstVisibleIndex, total: total))
     }
 
     /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
     func gridFlushScrollPublish(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat,
-                                firstVisibleIndex: Int, visibleCount: Int, total: Int) {
+                                firstVisibleIndex: Int, visibleCount: Int, total: Int,
+                                visibleShares: [ViewTimeAreaShare] = [],
+                                feedWidth: CGFloat = 0) {
         spineScroll.flush(offsetMinY: offsetMinY,
                           firstVisibleIndex: firstVisibleIndex,
                           visibleCount: visibleCount,
                           total: total,
                           isDraggingThumb: gridSpineIsDragging)
-        // Settle the spotlight on the final resting bucket (drag / deceleration end). The FEED-CHANGE + initial
-        // seed comes through `gridPublishScroll` instead: the grid's post-apply `publishSpineState` runs
-        // `publishAutoTrack` → `gridPublishScroll`, so a new arrival (or first layout) re-lights the correct top
-        // bucket without waiting for a scroll. INDEX axis, for the reason spelled out at the `gridPublishScroll`
-        // call above — the settle must land on the same item the label names.
-        refreshCurrentTopGroup(forFraction: TimelineSpineGeometry.viewportTopFraction(
-            firstVisibleIndex: firstVisibleIndex, total: total))
+        // Settle the spotlight on the area-dominant bucket (drag / deceleration end). Same AN-T5 rule as the
+        // per-tick path — caption + highlight stay locked because both read `currentTopGroupKey`.
+        refreshCurrentTopGroup(visibleShares: visibleShares,
+                               feedWidth: feedWidth,
+                               viewportHeight: viewport,
+                               fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
+                                firstVisibleIndex: firstVisibleIndex, total: total))
     }
 
     /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
@@ -2636,43 +2637,83 @@ final class StreamViewModel: ObservableObject {
 
     // MARK: - Current-group spotlight (the seamless grid's in-grid group cue — replaces the "# / total" badge)
     //
-    // The grid spotlights the bucket that owns the TOP-OF-VIEWPORT item: its cells stay fully lit while every other
-    // cell RECEDES (dim + desaturate + rest scale — never colour, never blur; the numbers live in
-    // `StreamGroupSpotlight`). `currentTopGroupKey` is the STABLE head-index key of that bucket, recomputed from the
-    // live scroll fraction on each scroll tick (`refreshCurrentTopGroup(forFraction:)` off the grid's FEED→THUMB
-    // publish) and re-seeded on feed change (the grid's post-apply `publishSpineState` routes through the same
-    // publish). It changes ONLY when the top bucket changes (guarded assignment), so a pure scroll BETWEEN
-    // boundaries does not invalidate the grid — the spotlight glides only when it actually moves.
+    // AN-T5 / OCD48: the grid spotlights the bucket with the MOST VISIBLE PIXEL AREA in the viewport (not the
+    // bucket owning the top-most cell). Its cells stay fully lit while every other cell RECEDES (dim +
+    // desaturate — never colour, never blur; the numbers live in `StreamGroupSpotlight`). Hysteresis in
+    // `StreamBucketAreaDominance` keeps the current bucket until a challenger clearly leads (~10% area or ≥1
+    // row), so near-ties do not flicker. `currentTopGroupKey` is the STABLE head-index key of that bucket,
+    // recomputed from live per-cell area shares on each scroll tick (`refreshCurrentTopGroup` off the grid's
+    // FEED→THUMB publish) and re-seeded on feed change. It changes ONLY when the active bucket changes
+    // (guarded assignment), so a pure scroll that does not cross the hysteresis bar does not invalidate the
+    // grid — the spotlight glides only when it actually moves. The scrub caption reads the SAME key so label
+    // and highlight stay locked.
     //
-    // FAIL-CLOSED: nil = the top bucket is indeterminate (empty feed / not yet measured). Every cell then reads as
-    // in-group (full), so an unknown top bucket lights EVERYTHING rather than dimming everything.
+    // FAIL-CLOSED: nil = the active bucket is indeterminate (empty feed / not yet measured). Every cell then
+    // reads as in-group (full), so an unknown bucket lights EVERYTHING rather than dimming everything.
 
     /// Fail-loud channel for the current-group spotlight (an indeterminate top bucket must be VISIBLE in the log,
     /// not silently swallowed).
     private static let spotlightLog = Logger(subsystem: "camera.myclick", category: "stream-spotlight")
 
-    /// The stable bucket key of the current top-of-viewport group, or nil when indeterminate (fail-closed ⇒ every
+    /// The stable bucket key of the current area-dominant group, or nil when indeterminate (fail-closed ⇒ every
     /// cell renders FULL). `@Published`, but assigned only on a REAL change (`setCurrentTopGroupKey`), so it
-    /// invalidates the grid on a boundary crossing rather than on every coalesced scroll tick.
+    /// invalidates the grid on a dominance crossing rather than on every coalesced scroll tick.
     @Published private(set) var currentTopGroupKey: Int?
 
-    /// Recompute `currentTopGroupKey` from a scroll `fraction` (0 = newest/top, 1 = oldest/bottom). Uses the same
-    /// fraction → top-item (`TimelineSpineGeometry.index`) → bucket (`StreamBucketBoundaries.bucketIndex`) mapping
-    /// the scrub label reads.
-    ///
-    /// SHARING THAT MAPPING IS NOT ON ITS OWN A COHERENCE GUARANTEE, and this docstring used to claim it was. The
-    /// mapping only preserves whatever axis it is handed: `fraction` MUST be the INDEX-axis
-    /// `viewportTopFraction` (`firstVisibleIndex / total`) that the scrub label also consumes off
-    /// `StreamSpineScrollBridge.fraction`. Handed the points-axis `autoTrackFraction` instead, the identical
-    /// mapping resolves an entirely different item on a masonry feed, and the spotlight and the label visibly
-    /// disagree — which is exactly what shipped until the axis was corrected at the `gridPublishScroll` /
-    /// `gridFlushScrollPublish` call sites. What the code guarantees is conditional: SAME AXIS IN ⇒ same bucket
-    /// out. Callers own the axis.
+    /// Recompute `currentTopGroupKey` from on-screen cell area shares (AN-T5). Aggregates `ViewTimeAreaShare`s
+    /// by day-period bucket, then applies `StreamBucketAreaDominance` hysteresis against the sticky current.
+    /// When `visibleShares` is empty (first layout / tests without a collection view), falls back to the
+    /// index-axis top-item mapping via `fallbackFraction` so the spotlight still seeds.
     ///
     /// Refreshes the memoized id→key map as a shared side effect (one `dayPeriodGrouping()` call) so cell
     /// membership stays coherent with the key it computes. FAIL-CLOSED + LOUD: an empty feed or empty grouping
     /// resolves to nil (all cells full) and, when there ARE items but no grouping, logs rather than dimming
     /// silently.
+    func refreshCurrentTopGroup(visibleShares: [ViewTimeAreaShare],
+                                feedWidth: CGFloat,
+                                viewportHeight: CGFloat,
+                                fallbackFraction: CGFloat) {
+        let grouping = dayPeriodGrouping()
+        let itemCount = grouping.keyByID.count
+        guard !grouping.groups.isEmpty else {
+            if itemCount > 0 {
+                Self.spotlightLog.error(
+                    "current top group indeterminate over \(itemCount, privacy: .public) items — spotlight fails open (all cells lit)")
+            }
+            setCurrentTopGroupKey(nil)
+            return
+        }
+
+        if !visibleShares.isEmpty {
+            var areasByBucket: [Int: Double] = [:]
+            for share in visibleShares where share.share > 0 {
+                guard let key = grouping.keyByID[share.blobID],
+                      let bucketIndex = grouping.groups.firstIndex(where: { $0.key == key }) else { continue }
+                areasByBucket[bucketIndex, default: 0] += share.share
+            }
+            let rowHeight = StreamLayoutEstimate.rowHeight(feedWidth: max(feedWidth, 1),
+                                                           rungPosition: visibleRungPosition)
+            let rowEq = StreamBucketAreaDominance.rowEquivalentArea(viewportHeight: viewportHeight,
+                                                                    rowHeight: rowHeight)
+            let currentIndex = currentTopGroupKey.flatMap { key in
+                grouping.groups.firstIndex(where: { $0.key == key })
+            }
+            if let selected = StreamBucketAreaDominance.selectBucket(areasByBucket: areasByBucket,
+                                                                     currentBucketIndex: currentIndex,
+                                                                     rowEquivalentArea: rowEq) {
+                setCurrentTopGroupKey(grouping.groups[selected].key)
+            } else {
+                setCurrentTopGroupKey(nil)
+            }
+            return
+        }
+
+        // Fallback — top-of-viewport item (pre-measurement / share-less tests).
+        refreshCurrentTopGroup(forFraction: fallbackFraction)
+    }
+
+    /// Fallback / test seam: map an INDEX-axis fraction → top item → bucket. Prefer
+    /// `refreshCurrentTopGroup(visibleShares:feedWidth:fallbackFraction:)` on the live scroll path.
     func refreshCurrentTopGroup(forFraction fraction: CGFloat) {
         let grouping = dayPeriodGrouping()
         let itemCount = grouping.keyByID.count
@@ -2735,23 +2776,26 @@ final class StreamViewModel: ObservableObject {
     }
 
     /// X21 — the time label under the spine thumb at scroll `fraction` (Option C scrub strip).
-    /// CONTINUOUS-GRID DERIVATION (Stream Task 4): the grid is now one flowing section, so `fraction` names a
-    /// TOP-OF-VIEWPORT ITEM (photo), not a section/bucket. We map fraction → item index with the SAME
-    /// `TimelineSpineGeometry.index` mapping the grid's `scrollGrid(toFraction:)` uses over the flat item count,
-    /// then resolve which bucket that item falls in via `StreamBucketBoundaries.bucketIndex` — the single home
-    /// for the item→bucket mapping, so the label can't drift from the current-group spotlight. Formatting is
-    /// UNCHANGED: `bucketLabel` of the resolved bucket's entries — a single feed-row photo at the Feed floor, or
-    /// the full gap-cluster when zoomed out. Empty feed (no items) ⇒ empty string, the placeholder the strip
-    /// already handles. (Before Task 4 the zoomed-out branch used `fraction × bucketCount`, which disagreed with
-    /// where the grid actually scrolls the moment buckets held uneven photo counts.)
+    /// AN-T5 / OCD48: when zoomed out, the caption LOCKS to `currentTopGroupKey` — the same area-dominant
+    /// bucket the spotlight lights — so label and highlight cannot disagree mid-scroll. `fraction` is still
+    /// accepted for call-site compatibility and for the Feed-floor path (no bucket caption: name the single
+    /// top-of-viewport photo). Empty feed / empty grouping ⇒ empty string, the placeholder the strip already
+    /// handles.
     func scrubBucketLabel(forFraction frac: CGFloat) -> String {
         let items = visible
-        guard let topItem = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return "" }
+        guard !items.isEmpty else { return "" }
         if isFeedLevel {
+            guard let topItem = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return "" }
             return bucketLabel([items[topItem]])
         }
         let groups = clusters()
         guard !groups.isEmpty else { return "" }   // no silent fallback — empty grouping shows the placeholder
+        if let key = currentTopGroupKey,
+           let group = groups.first(where: { $0.key == key }) {
+            return bucketLabel(group.entries)
+        }
+        // Pre-spotlight seed: fall back to the top-item mapping until the first area-dominance refresh lands.
+        guard let topItem = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return "" }
         let clusterCounts = groups.map { $0.entries.count }
         let bucket = StreamBucketBoundaries.bucketIndex(forItem: topItem, clusterCounts: clusterCounts)
         return bucketLabel(groups[bucket].entries)

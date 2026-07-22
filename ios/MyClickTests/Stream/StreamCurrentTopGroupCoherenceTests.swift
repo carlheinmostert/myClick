@@ -1,20 +1,10 @@
 import XCTest
 @testable import MyClick
 
-/// The current-group spotlight's COHERENCE contract: the bucket the model reports as current
-/// (`currentTopGroupKey`) must be the bucket that actually owns the top-of-viewport photo — the same bucket the
-/// scrub label names.
-///
-/// WHY THIS EXISTS. `refreshCurrentTopGroup` takes a `fraction` and maps it back to an ITEM INDEX
-/// (`TimelineSpineGeometry.index`). That only yields the right item if the fraction arrives on the INDEX axis
-/// (`viewportTopFraction` = `firstVisibleIndex / total`) — the axis the grid publishes to the spine and the scrub
-/// label reads. The call sites originally handed it the POINTS axis (`autoTrackFraction` =
-/// offset / scrollable span) instead. The two axes agree only while every tile is the same height; on the real
-/// masonry grid they diverge, so the label named one bucket while a different bucket lit up.
-///
-/// Sharing the `StreamBucketBoundaries` mapping — which the old comments cited as the guarantee — does not help:
-/// both readers went through it and still disagreed, because they disagreed about the INPUT. These tests pin the
-/// axis, not the mapping, so they fail if the points axis is ever reintroduced at either call site.
+/// The current-group spotlight's COHERENCE contract (AN-T5 / OCD48):
+/// 1. Active bucket = most visible pixel area (with hysteresis) — not merely the top-of-viewport item.
+/// 2. Scrub caption and spotlight stay locked to the same `currentTopGroupKey`.
+/// 3. The spine bridge still publishes the INDEX axis for thumb geometry (orthogonal to spotlight selection).
 @MainActor
 final class StreamCurrentTopGroupCoherenceTests: XCTestCase {
 
@@ -24,8 +14,7 @@ final class StreamCurrentTopGroupCoherenceTests: XCTestCase {
     }
 
     /// Thirteen photos on one day in three day-period buckets whose FEED-ORDER (newest-first) counts are
-    /// [3, 2, 8]: an Evening burst of 3, an Afternoon pair, then a Morning run of 8. Uneven counts are the point —
-    /// they are what make the bucket a photo lands in sensitive to which item index you resolve.
+    /// [3, 2, 8]: an Evening burst of 3, an Afternoon pair, then a Morning run of 8.
     private func loadedModel() async -> StreamViewModel {
         let click = UUID()
         let cal = Calendar.current
@@ -42,45 +31,104 @@ final class StreamCurrentTopGroupCoherenceTests: XCTestCase {
         return vm
     }
 
-    // MARK: - Fixture geometry
+    // MARK: - Fixture geometry (bridge axis regression)
     //
     // A masonry feed scrolled 1000pt down a 9200pt scrollable span, with the top-most VISIBLE item being #5:
-    // the five photos above it are short cells, so few POINTS have gone by but several ITEMS have. That is the
-    // ordinary case on a mixed portrait/landscape grid, and it drives the two axes apart:
-    //
-    //   INDEX  axis: 5 / 13            = 0.3846 → item 5  → bucket 2 (the Morning run)      ← correct
-    //   POINTS axis: 1000 / 9200       = 0.1087 → item 1  → bucket 0 (the Evening burst)    ← the defect
+    //   INDEX  axis: 5 / 13            = 0.3846 → item 5  → bucket 2 (Morning)
+    //   POINTS axis: 1000 / 9200       = 0.1087 → item 1  → bucket 0 (Evening)    ← the old defect
     private static let offsetMinY: CGFloat = -1000
     private static let viewport: CGFloat = 800
     private static let content: CGFloat = 10_000
     private static let firstVisibleIndex = 5
     private static let visibleCount = 3
     private static let total = 13
+    private static let feedWidth: CGFloat = 390
 
-    private func publishScroll(_ vm: StreamViewModel) {
+    private func publishScroll(_ vm: StreamViewModel,
+                               shares: [ViewTimeAreaShare] = []) {
         vm.gridFlushScrollPublish(offsetMinY: Self.offsetMinY,
                                   viewport: Self.viewport,
                                   content: Self.content,
                                   firstVisibleIndex: Self.firstVisibleIndex,
                                   visibleCount: Self.visibleCount,
-                                  total: Self.total)
+                                  total: Self.total,
+                                  visibleShares: shares,
+                                  feedWidth: Self.feedWidth)
     }
 
-    /// THE COHERENCE ASSERTION: the reported top group is the group the top-of-viewport photo actually belongs to.
-    func test_currentTopGroup_isTheBucketOwningTheTopVisibleItem() async throws {
+    private func share(_ id: BlobID, _ area: Double) -> ViewTimeAreaShare {
+        ViewTimeAreaShare(blobID: id, share: area)
+    }
+
+    // MARK: - Area dominance (AN-T5)
+
+    /// Straddle: top-of-viewport item still belongs to Evening, but Morning already owns most of the pixels.
+    /// Top-item rule would keep Evening lit; area dominance must switch to Morning.
+    func test_currentTopGroup_straddle_switchesToAreaDominantBucket() async throws {
         let vm = await loadedModel()
-        XCTAssertEqual(vm.visible.count, Self.total, "fixture must load all 13 photos")
+        XCTAssertEqual(vm.visible.count, Self.total)
 
-        publishScroll(vm)
+        // Seed sticky current on Evening (bucket 0) via the share-less fallback (top item 0).
+        vm.refreshCurrentTopGroup(forFraction: 0)
+        let eveningKey = try XCTUnwrap(vm.currentTopGroupKey)
+        XCTAssertEqual(eveningKey, vm.spotlightBucketKey(of: vm.visible[0].id))
 
-        let topPhoto = vm.visible[Self.firstVisibleIndex]
-        XCTAssertEqual(vm.currentTopGroupKey, vm.spotlightBucketKey(of: topPhoto.id),
-                       "the spotlighted bucket must be the bucket owning the top-of-viewport photo")
+        // Viewport: one Evening cell peeking (0.12) + Morning dominating (0.70). Top index still 0.
+        let shares = [
+            share(vm.visible[0].id, 0.12),
+            share(vm.visible[5].id, 0.35),
+            share(vm.visible[6].id, 0.35),
+        ]
+        publishScroll(vm, shares: shares)
+
+        let morningKey = try XCTUnwrap(vm.spotlightBucketKey(of: vm.visible[5].id))
+        XCTAssertEqual(vm.currentTopGroupKey, morningKey,
+                       "area-dominant Morning must win over a peeking Evening top cell")
+        XCTAssertNotEqual(vm.currentTopGroupKey, eveningKey)
     }
 
-    /// The fixture must actually DISCRIMINATE. If the two axes ever resolved to the same bucket here, the test
-    /// above would pass with the defect reinstated and would be worse than no coverage at all — so pin the
-    /// divergence itself.
+    /// Near-tie hysteresis: challenger slightly ahead must NOT flip the sticky current.
+    func test_currentTopGroup_hysteresis_preventsFlipFlop() async throws {
+        let vm = await loadedModel()
+        vm.refreshCurrentTopGroup(forFraction: 0)
+        let eveningKey = try XCTUnwrap(vm.currentTopGroupKey)
+
+        // Evening 0.40 vs Afternoon 0.43 — lead is sub-threshold for both 10% and one-row bars.
+        let shares = [
+            share(vm.visible[0].id, 0.20),
+            share(vm.visible[1].id, 0.20),
+            share(vm.visible[3].id, 0.22),
+            share(vm.visible[4].id, 0.21),
+        ]
+        publishScroll(vm, shares: shares)
+        XCTAssertEqual(vm.currentTopGroupKey, eveningKey,
+                       "sub-threshold lead must keep the sticky bucket")
+    }
+
+    /// Caption and highlight stay locked to the same bucket after an area-dominance switch.
+    func test_scrubLabel_staysLockedToSpotlitBucket() async throws {
+        let vm = await loadedModel()
+        vm.refreshCurrentTopGroup(forFraction: 0)
+
+        let shares = [
+            share(vm.visible[0].id, 0.12),
+            share(vm.visible[5].id, 0.35),
+            share(vm.visible[6].id, 0.35),
+        ]
+        publishScroll(vm, shares: shares)
+
+        let groups = vm.clusters()
+        let spotlitBucket = try XCTUnwrap(groups.firstIndex { $0.key == vm.currentTopGroupKey },
+                                          "the reported top group must be one of the live buckets")
+        XCTAssertEqual(vm.scrubBucketLabel(forFraction: vm.spineScroll.fraction),
+                       vm.bucketLabel(groups[spotlitBucket].entries),
+                       "the scrub label must name the same bucket the spotlight lights")
+        XCTAssertEqual(Set(groups.map { vm.bucketLabel($0.entries) }).count, groups.count,
+                       "Morning / Afternoon / Evening labels must be distinct for this to discriminate")
+    }
+
+    // MARK: - Bridge axis (regression — thumb geometry, not spotlight selection)
+
     func test_fixtureGeometry_makesTheTwoAxesResolveDifferentBuckets() async throws {
         let vm = await loadedModel()
         let counts = vm.clusters().map { $0.entries.count }
@@ -102,25 +150,6 @@ final class StreamCurrentTopGroupCoherenceTests: XCTestCase {
                           "fixture is only a regression test while the two axes name different buckets")
     }
 
-    /// The founder-visible symptom: the bucket NAME and the lit photos must agree. The label reads the bridge's
-    /// published fraction, so this asserts across the real wire rather than a hand-built fraction.
-    func test_scrubLabel_namesTheSpotlitBucket() async throws {
-        let vm = await loadedModel()
-        publishScroll(vm)
-
-        let groups = vm.clusters()
-        let spotlitBucket = try XCTUnwrap(groups.firstIndex { $0.key == vm.currentTopGroupKey },
-                                          "the reported top group must be one of the live buckets")
-        XCTAssertEqual(vm.scrubBucketLabel(forFraction: vm.spineScroll.fraction),
-                       vm.bucketLabel(groups[spotlitBucket].entries),
-                       "the scrub label must name the same bucket the spotlight lights")
-
-        // The three buckets must be distinguishable by label, else the assertion above proves nothing.
-        XCTAssertEqual(Set(groups.map { vm.bucketLabel($0.entries) }).count, groups.count,
-                       "Morning / Afternoon / Evening labels must be distinct for this to discriminate")
-    }
-
-    /// The bridge itself must be publishing the index axis — the axis the spotlight is now required to share.
     func test_bridgePublishesIndexAxisFraction() async throws {
         let vm = await loadedModel()
         publishScroll(vm)
@@ -130,5 +159,14 @@ final class StreamCurrentTopGroupCoherenceTests: XCTestCase {
                                                                  total: Self.total),
                        accuracy: 1e-9,
                        "the spine bridge publishes firstVisibleIndex/total, not the points-axis fraction")
+    }
+
+    /// Share-less publish still seeds from the top visible item (fallback path).
+    func test_currentTopGroup_fallback_usesTopVisibleItemWhenSharesEmpty() async throws {
+        let vm = await loadedModel()
+        publishScroll(vm, shares: [])
+        let topPhoto = vm.visible[Self.firstVisibleIndex]
+        XCTAssertEqual(vm.currentTopGroupKey, vm.spotlightBucketKey(of: topPhoto.id),
+                       "without live shares, spotlight falls back to the top-of-viewport bucket")
     }
 }
