@@ -85,6 +85,14 @@ final class LivePhotoPocketItemTests: XCTestCase {
             XCTAssertEqual(liveSaver.saveCount, 1)
             XCTAssertTrue(videoSaver.savedBytes.isEmpty)   // never plain-video develop for Live
             XCTAssertTrue(photoSaver.saved.isEmpty)
+            // Both paired halves are develop temps: the owned prefix is what makes a crash-stranded
+            // half recognisable to the one launch reaper (`LightTablePlaybackTemp.sweptPrefixes`).
+            XCTAssertEqual(liveSaver.savedNames.count, 2)
+            for name in liveSaver.savedNames {
+                XCTAssertTrue(name.hasPrefix(EncryptedPocketStore.developTempFilenamePrefix),
+                              "a develop temp without the owned prefix is invisible to the launch reaper: \(name)")
+                XCTAssertTrue(LightTablePlaybackTemp.isOurs(name))
+            }
             XCTAssertEqual(try store.loadAll().count, 0)   // shredded
             XCTAssertFalse(FileManager.default.fileExists(
                 atPath: dir.appendingPathComponent("\(id).origvid.enc").path))
@@ -224,10 +232,12 @@ import CoreMedia
 
 private final class SpyLivePhotoSaver: LivePhotoSaving {
     private(set) var saveCount = 0
+    private(set) var savedNames: [String] = []
     func saveLivePhoto(stillAt stillURL: URL, pairedVideoAt videoURL: URL,
                        stamp: ProvenanceStamp?) async throws {
         XCTAssertTrue(FileManager.default.fileExists(atPath: stillURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: videoURL.path))
+        savedNames.append(contentsOf: [stillURL.lastPathComponent, videoURL.lastPathComponent])
         saveCount += 1
     }
 }

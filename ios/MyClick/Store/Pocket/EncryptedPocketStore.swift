@@ -615,8 +615,17 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return try BlobCrypto.open(try blobs.read(name: name), with: key)
     }
 
-    /// Develop a video item's OBSCURED render movie to Apple Photos: decrypt it to a temp `.mov`, hand the URL to
-    /// the `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant). The
+    /// The owned filename prefix for the DEVELOP temps (`developRenderVideo` / `developLivePhoto`): decrypted
+    /// OBSCURED derivatives staged in `temporaryDirectory` just long enough for the Photos save to copy them.
+    /// Deliberately distinctive, exactly like `LightTablePlaybackTemp.filenamePrefix`: the directory is shared
+    /// with system machinery, and the launch sweep (`LightTablePlaybackTemp.sweptPrefixes`, where this prefix is
+    /// registered) matches on it — a develop interrupted by a crash / force-quit still gets its temps reaped
+    /// next launch. The in-function `defer` deletes stay the primary mechanism.
+    static let developTempFilenamePrefix = "myclick-pocket-develop-"
+
+    /// Develop a video item's OBSCURED render movie to Apple Photos: decrypt it to a temp `.mov` (owned prefix,
+    /// complete file protection + backup exclusion, reaper-covered — see `developTempFilenamePrefix`), hand the
+    /// URL to the `VideoSaving` conformer, and delete the temp. NEVER the original movie (privacy invariant). The
     /// identity-free provenance stamp (ADR-0014) is assembled here — the SAME token the stills carry, RECOMPUTED
     /// from the final face set plus the accountable `photographerEmail` — and the saver bakes it into the movie's
     /// QuickTime `mdta` + XMP metadata before Apple Photos sees it.
@@ -627,8 +636,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
         let movie = try BlobCrypto.open(try blobs.read(name: name), with: key)
         let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(record.id).mov")
-        try movie.write(to: tmp, options: .atomic)
+            .appendingPathComponent("\(Self.developTempFilenamePrefix)\(record.id).mov")
+        // `writeProtected` = atomic write + `NSFileProtectionComplete` + backup exclusion, fail-loud (#449) —
+        // the same at-rest posture every other decrypted temp carries. The saver's awaited `performChanges`
+        // copies the file before returning, so the eager `defer` delete below stays safe.
+        try FileProtection.writeProtected(movie, to: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
         let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion,
@@ -657,11 +669,16 @@ final class EncryptedPocketStore: @unchecked Sendable {
 
         let movieData = try BlobCrypto.open(try blobs.read(name: renderVideoName), with: key)
 
+        // All three temps are decrypted OBSCURED derivatives: owned prefix so the launch reaper
+        // (`LightTablePlaybackTemp.sweptPrefixes`) is their crash backstop; the `defer` deletes stay primary.
+        // The raw movie lands via `writeProtected` (atomic + complete protection + backup exclusion, #449);
+        // the two paired outputs are created by AVFoundation/ImageIO writers, so their posture is retrofitted
+        // with `protectExisting` after pairing, below.
         let tmpDir = FileManager.default.temporaryDirectory
-        let rawMovie = tmpDir.appendingPathComponent("\(record.id)-raw.mov")
-        let pairedStill = tmpDir.appendingPathComponent("\(record.id)-live.heic")
-        let pairedMovie = tmpDir.appendingPathComponent("\(record.id)-live.mov")
-        try movieData.write(to: rawMovie, options: .atomic)
+        let rawMovie = tmpDir.appendingPathComponent("\(Self.developTempFilenamePrefix)\(record.id)-raw.mov")
+        let pairedStill = tmpDir.appendingPathComponent("\(Self.developTempFilenamePrefix)\(record.id)-live.heic")
+        let pairedMovie = tmpDir.appendingPathComponent("\(Self.developTempFilenamePrefix)\(record.id)-live.mov")
+        try FileProtection.writeProtected(movieData, to: rawMovie)
         defer {
             try? FileManager.default.removeItem(at: rawMovie)
             try? FileManager.default.removeItem(at: pairedStill)
@@ -696,6 +713,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
                                               keyPhotoTime: keyTime, to: pairedMovie,
                                               extraMetadata: movieStampItems)
+        // Retrofit the at-rest posture the pairing writers cannot set at write time. Fail-loud: a temp we
+        // cannot harden aborts the develop (everything stays sealed in the pocket, the `defer` clears the
+        // temps, and the user can retry) rather than silently degrading the posture.
+        try FileProtection.protectExisting(pairedStill)
+        try FileProtection.protectExisting(pairedMovie)
         try await liveSaver.saveLivePhoto(stillAt: pairedStill, pairedVideoAt: pairedMovie, stamp: stamp)
     }
 

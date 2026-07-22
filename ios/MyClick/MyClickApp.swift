@@ -16,11 +16,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         // Reap owned temp files a crash / force-quit orphaned in the last run: decrypted Light Table
-        // playback temps AND Mode B's claimed Files-picker copies (each holder's own eager delete is the
-        // primary mechanism; this is the backstop for both). Dispatched off the main thread, so it never
-        // stalls launch. Deliberately the FIRST app-owned work here: it must run before any Light Table
-        // surface or Mode B picker exists to mint one — that ordering, plus the sweep's own minimum age,
-        // is what makes reaping a LIVE file impossible. See `LightTablePlaybackTemp`.
+        // playback temps, Mode B's claimed Files-picker copies, the video render worker's staged movies
+        // (including the decrypted UNOBSCURED original a jetsam mid-render would otherwise strand), and
+        // the pocket's develop temps (each writer's own eager delete is the primary mechanism; this is
+        // the backstop for all of them). Dispatched off the main thread, so it never stalls launch.
+        // Deliberately the FIRST app-owned work here: it is dispatched before the main run loop can
+        // execute the viewfinder's launch drain (the one launch-time render trigger) or mount any surface
+        // that mints a temp — that ordering, plus the sweep's own minimum age (which alone protects an
+        // in-flight render started after launch), is what makes reaping a LIVE file impossible.
+        // See `LightTablePlaybackTemp`.
         LightTablePlaybackTemp.sweepAtLaunch()
         LiveActivityBrandIconCache.syncFromMainAppBundle()
         Task { @MainActor in

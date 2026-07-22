@@ -103,6 +103,31 @@ final class VideoPocketItemTests: XCTestCase {
         XCTAssertFalse(blobExists(id, "origvid.enc"))                 // original movie destroyed by the shred
     }
 
+    /// The develop temp's disk contract: the `.mov` handed to the saver was readable DURING the save
+    /// (the `savedBytes` read above proves it), carries the OWNED prefix that makes a crash-stranded
+    /// copy recognisable to the one launch reaper (`LightTablePlaybackTemp.sweptPrefixes`), and is
+    /// eagerly deleted once the consumer finishes — the reaper is the backstop, not the mechanism.
+    func test_commit_developTemp_isPrefixOwned_sweepRecognisable_andEagerlyDeleted() async throws {
+        let store = try makeStore()
+        let renderMovie = Data([9, 8, 7])
+        let id = try store.putRenderingVideo(originalMovie: Data([1, 2]), placeholderThumbnail: solid(8, 100))
+        try store.setVideoRender(id: id, renderMovie: renderMovie, posterRender: solid(8, 200), faces: [])
+        try store.stamp(id)
+
+        let videoSaver = SpyVideoSaver()
+        try await store.commit(using: SpyPhotoSaver(), videoSaver: videoSaver)
+
+        let url = try XCTUnwrap(videoSaver.savedURLs.first)
+        XCTAssertEqual(videoSaver.savedBytes, [renderMovie],
+                       "the develop path must still produce a readable file for its consumer")
+        XCTAssertTrue(url.lastPathComponent.hasPrefix(EncryptedPocketStore.developTempFilenamePrefix),
+                      "a develop temp without the owned prefix is invisible to the launch reaper")
+        XCTAssertTrue(LightTablePlaybackTemp.isOurs(url.lastPathComponent),
+                      "the launch sweep would not recognise a crash-stranded develop temp")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path),
+                       "the develop temp must be eagerly deleted once the save completes")
+    }
+
     /// A `.rendering` video item is not developable: `commit` (which only touches `.stamped`) must skip it.
     func test_commit_skipsRenderingVideo() async throws {
         let store = try makeStore()
@@ -149,9 +174,11 @@ final class VideoPocketItemTests: XCTestCase {
 
 private final class SpyVideoSaver: VideoSaving {
     private(set) var savedBytes: [Data] = []
+    private(set) var savedURLs: [URL] = []
     private(set) var lastStamp: ProvenanceStamp?
     func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws {
         savedBytes.append(try Data(contentsOf: url))   // read the temp .mov the store handed us
+        savedURLs.append(url)
         lastStamp = stamp
     }
 }

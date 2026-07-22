@@ -109,6 +109,20 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// killed mid-render — the win is bounded-vs-infinite, not a tight bound.
     static let writerReadyStallTimeout: TimeInterval = 10
 
+    /// The render worker's two owned temp-file namespaces in `temporaryDirectory`, written by `renderOne`:
+    ///
+    ///   - `videorender-in-<id>.mov` — the DECRYPTED UNOBSCURED ORIGINAL movie (strangers' faces in clear),
+    ///     staged so AVFoundation can stream it. The most sensitive temp file the app writes.
+    ///   - `videorender-out-<id>.mov` — the OBSCURED render movie Pass 2 produces, before it is sealed back
+    ///     into the pocket.
+    ///
+    /// Both are registered in `LightTablePlaybackTemp.sweptPrefixes`, the app's ONE launch reaper, which is
+    /// their crash / force-quit backstop (the in-process `defer` in `renderOne` stays the primary deletion).
+    /// The literal values are deliberately the namespaces the worker has ALWAYS used, so the reaper also
+    /// heals files stranded by installs that predate its coverage.
+    static let tempInputFilenamePrefix = "videorender-in-"
+    static let tempOutputFilenamePrefix = "videorender-out-"
+
     /// The Pass-2 render writer's H.264 video output settings: pinned codec + even dimensions + a bounded average
     /// bitrate so the published re-render fits the §11.2.1 wire cap. Extracted so the bitrate pin is unit-testable.
     static func renderVideoOutputSettings(width: Int, height: Int) -> [String: Any] {
@@ -245,9 +259,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             { fraction, current, total in handler(id, fraction, current, total) }
         }
 
+        // The DECRYPTED UNOBSCURED ORIGINAL is staged on disk (protected + backup-excluded) so AVFoundation
+        // can stream it; the obscured output lands beside it. The `defer` below is the primary deletion, but
+        // a jetsam / force-quit mid-render outlives any in-process `defer` — the crash backstop is the launch
+        // reaper: both prefixes are registered in `LightTablePlaybackTemp.sweptPrefixes` (see the prefix
+        // constants above), so a stranded cleartext original never survives past the next launch.
         let tmpDir = FileManager.default.temporaryDirectory
-        let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
-        let outURL = tmpDir.appendingPathComponent("videorender-out-\(id).mov")
+        let inURL = tmpDir.appendingPathComponent("\(Self.tempInputFilenamePrefix)\(id).mov")
+        let outURL = tmpDir.appendingPathComponent("\(Self.tempOutputFilenamePrefix)\(id).mov")
         try FileProtection.writeProtected(movie, to: inURL)
         defer {
             try? FileManager.default.removeItem(at: inURL)

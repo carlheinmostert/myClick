@@ -1,16 +1,19 @@
 // MyClick/Review/LightTable/LightTablePlaybackTemp.swift
 //
 // The one namespace for the Light Table's decrypted-playback temp files, and the app's ONE launch
-// reaper for every owned temp namespace — these playback temps and Mode B's claimed Files-picker
-// copies (`ModeBImportTemp`, minted and eagerly deleted over there; swept here).
+// reaper for every owned temp namespace — these playback temps, Mode B's claimed Files-picker
+// copies (`ModeBImportTemp`), the video render worker's staged movies (`VideoRenderWorker`), and
+// the pocket's develop temps (`EncryptedPocketStore`) — each minted and eagerly deleted where it
+// is written; swept here.
 
 import Foundation
 import os
 
 /// Mints — and sweeps — the temp files the Light Table writes when it decrypts an OBSCURED render
 /// movie for playback. The SWEEP additionally covers every other owned temp namespace
-/// (`sweptPrefixes` — today that adds Mode B's claimed Files-picker copies), so the app keeps ONE
-/// reaper; the minting doctrine documented here is the playback temps' own.
+/// (`sweptPrefixes` — Mode B's claimed Files-picker copies, the video render worker's staged
+/// movies, and the pocket's develop temps), so the app keeps ONE reaper; the minting doctrine
+/// documented here is the playback temps' own.
 ///
 /// **What these files are.** `EncryptedPocketStore.decryptRenderVideo` returns the OBSCURED RENDER
 /// MOVIE: the processed output, faces already resolved. It is NOT a cleartext original, so nothing
@@ -59,13 +62,28 @@ enum LightTablePlaybackTemp {
     /// is shared with system and framework machinery, and the sweep must never blindly empty it.
     static let filenamePrefix = "myclick-lt-playback-"
 
-    /// Every owned prefix the launch sweep reaps (AN3/OCD60). This type stays the ONE reaper: the
-    /// playback temps minted above, plus Mode B's claimed Files-picker copies — CLEARTEXT picked
-    /// originals whose primary deletion is the picker batch's own eager delete + cleanup
-    /// (`ModeBImportTemp`); the sweep is their crash/force-quit backstop exactly as it is for
-    /// playback temps. Each prefix is distinctive for the same shared-directory reason as
-    /// `filenamePrefix`.
-    static let sweptPrefixes: [String] = [filenamePrefix, ModeBImportTemp.filenamePrefix]
+    /// Every owned prefix the launch sweep reaps (AN3/OCD60). This type stays the ONE reaper —
+    /// each writer's own eager delete (`defer` / batch cleanup) is the primary mechanism, and the
+    /// sweep is the crash / force-quit backstop for all of them:
+    ///
+    ///   - the playback temps minted above (decrypted OBSCURED render movies);
+    ///   - Mode B's claimed Files-picker copies (`ModeBImportTemp`) — CLEARTEXT picked originals;
+    ///   - the video render worker's staged movies (`VideoRenderWorker.renderOne`) — the
+    ///     `videorender-in-` file is the decrypted UNOBSCURED ORIGINAL (strangers' faces in clear,
+    ///     the most sensitive temp the app writes; ADR-0005's "no recoverable cleartext original
+    ///     ever persists" is what this coverage backstops), `videorender-out-` its obscured render;
+    ///   - the pocket's develop temps (`EncryptedPocketStore.developTempFilenamePrefix`) —
+    ///     decrypted OBSCURED derivatives staged for the Photos save.
+    ///
+    /// Each prefix is distinctive for the same shared-directory reason as `filenamePrefix`. The
+    /// render worker's two are not `myclick-`-branded because they are the namespaces the worker
+    /// has always used — registering the REAL historical names is what lets the sweep also heal
+    /// files stranded by installs that predate this coverage.
+    static let sweptPrefixes: [String] = [filenamePrefix,
+                                          ModeBImportTemp.filenamePrefix,
+                                          VideoRenderWorker.tempInputFilenamePrefix,
+                                          VideoRenderWorker.tempOutputFilenamePrefix,
+                                          EncryptedPocketStore.developTempFilenamePrefix]
 
     /// A matching file must be at least this old before the sweep will touch it. See `sweepOrphans`
     /// for why this — combined with sweeping only at launch — makes reaping a live file impossible.
@@ -111,16 +129,20 @@ enum LightTablePlaybackTemp {
         }
     }
 
-    /// Remove orphaned temps from OUR owned namespaces (playback temps + Mode B picker copies).
+    /// Remove orphaned temps from OUR owned namespaces (`sweptPrefixes`).
     ///
     /// **It cannot reap a live file.** Two independent guards, per the brief, because a sweep racing a
     /// live playback session would recreate the very bug this branch fixes:
     ///
-    ///   1. It runs ONCE, dispatched at process launch (`sweepAtLaunch`), long before any Light Table
-    ///      surface or Mode B picker — and therefore any mint in either namespace — can exist.
+    ///   1. It runs ONCE, dispatched at process launch (`sweepAtLaunch`), before any Light Table
+    ///      surface or Mode B picker — and therefore any mint in those namespaces — can exist. The
+    ///      render worker's namespaces are the reason this guard alone is NOT sufficient: the
+    ///      viewfinder's launch drain re-enqueues interrupted `.rendering` videos without any user
+    ///      action, so a render CAN be staging files while the (asynchronous) sweep is still running.
     ///   2. It only considers files whose newest timestamp is older than `minimumAge` (60s by default).
-    ///      So even if (1) were ever weakened, a file this process minted would have to be a minute old
-    ///      within milliseconds of launch to qualify. It cannot be.
+    ///      This is the operative guard for the render worker's temps — and for every namespace if (1)
+    ///      were ever weakened: a file this process minted would have to be a minute old within moments
+    ///      of launch to qualify. It cannot be.
     ///
     /// The age uses the NEWER of creation and modification date, which is the conservative direction:
     /// anything that looks fresh by EITHER measure is spared.

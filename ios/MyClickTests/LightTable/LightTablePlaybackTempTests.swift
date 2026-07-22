@@ -10,8 +10,11 @@ import XCTest
 ///    sweep is not optional. It must remove OUR orphans, must not remove anything else in
 ///    `temporaryDirectory` (which is shared with system and framework machinery), and must not remove
 ///    a file young enough to still be in use. Since AN3/OCD60 "ours" spans a prefix LIST
-///    (`sweptPrefixes`): the playback temps minted here, plus Mode B's claimed Files-picker copies
-///    (`ModeBImportTemp`) — cleartext picked originals whose crash backstop is this same one reaper.
+///    (`sweptPrefixes`): the playback temps minted here; Mode B's claimed Files-picker copies
+///    (`ModeBImportTemp`) — cleartext picked originals; the video render worker's staged movies
+///    (`VideoRenderWorker`) — the `videorender-in-` file is the decrypted UNOBSCURED ORIGINAL; and
+///    the pocket's develop temps (`EncryptedPocketStore`). All share this same one reaper as their
+///    crash backstop.
 final class LightTablePlaybackTempTests: XCTestCase {
     private var dir: URL!
 
@@ -117,6 +120,9 @@ final class LightTablePlaybackTempTests: XCTestCase {
         let legacy = try write("play-\(UUID()).mov", age: 86_400)
         // A near-miss of the Mode B prefix (no trailing separator) is not ours either.
         let nearMiss = try write("myclick-modeb-importx.jpg", age: 86_400)
+        // Near-misses of the render-worker and pocket-develop prefixes (no trailing separator): not ours.
+        let renderNearMiss = try write("videorender-input.mov", age: 86_400)
+        let developNearMiss = try write("myclick-pocket-developx.mov", age: 86_400)
 
         let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
 
@@ -124,11 +130,13 @@ final class LightTablePlaybackTempTests: XCTestCase {
         XCTAssertTrue(exists(alsoForeign))
         XCTAssertTrue(exists(legacy))
         XCTAssertTrue(exists(nearMiss))
+        XCTAssertTrue(exists(renderNearMiss))
+        XCTAssertTrue(exists(developNearMiss))
         XCTAssertTrue(report.reaped.isEmpty)
         XCTAssertEqual(report.spared, 0, "a non-matching file was even considered")
     }
 
-    /// All three rules at once, across BOTH owned namespaces — the state a real launch meets.
+    /// All three rules at once, across EVERY owned namespace — the state a real launch meets.
     func test_sweep_reapsOnlyOurOldFiles() throws {
         let oldOurs = try write(
             LightTablePlaybackTemp.url(for: .keyStill, frameID: UUID(), pathExtension: "mov", in: dir).lastPathComponent,
@@ -136,6 +144,10 @@ final class LightTablePlaybackTempTests: XCTestCase {
         let oldModeB = try write(
             ModeBImportTemp.url(pathExtension: "jpg", in: dir).lastPathComponent,
             age: 3600)
+        let oldRenderIn = try write(
+            "\(VideoRenderWorker.tempInputFilenamePrefix)\(UUID()).mov", age: 3600)
+        let oldDevelop = try write(
+            "\(EncryptedPocketStore.developTempFilenamePrefix)\(UUID()).mov", age: 3600)
         let freshOurs = try write(
             LightTablePlaybackTemp.url(for: .livePair, frameID: UUID(), pathExtension: "heic", in: dir).lastPathComponent,
             age: 1)
@@ -145,9 +157,12 @@ final class LightTablePlaybackTempTests: XCTestCase {
 
         XCTAssertFalse(exists(oldOurs))
         XCTAssertFalse(exists(oldModeB))
+        XCTAssertFalse(exists(oldRenderIn))
+        XCTAssertFalse(exists(oldDevelop))
         XCTAssertTrue(exists(freshOurs))
         XCTAssertTrue(exists(oldForeign))
-        XCTAssertEqual(Set(report.reaped), [oldOurs.lastPathComponent, oldModeB.lastPathComponent])
+        XCTAssertEqual(Set(report.reaped), [oldOurs.lastPathComponent, oldModeB.lastPathComponent,
+                                            oldRenderIn.lastPathComponent, oldDevelop.lastPathComponent])
         XCTAssertEqual(report.spared, 1)
     }
 
@@ -176,6 +191,69 @@ final class LightTablePlaybackTempTests: XCTestCase {
 
         XCTAssertTrue(exists(live), "the sweep deleted a copy young enough to belong to a pick in progress")
         XCTAssertTrue(report.reaped.isEmpty)
+        XCTAssertEqual(report.spared, 1)
+    }
+
+    // MARK: - 4. The sweep also backstops the video render worker's staged movies
+
+    /// THE HIGH-SEVERITY CASE this coverage exists for. `VideoRenderWorker.renderOne` stages the
+    /// DECRYPTED UNOBSCURED ORIGINAL as `videorender-in-<id>.mov`; a jetsam / force-quit mid-render
+    /// outlives the in-process `defer`, and if the pocket item is later shredded no re-render can
+    /// ever heal the strand. The one launch reaper must recognise and remove both worker namespaces.
+    func test_sweep_reapsOldRenderWorkerTemps() throws {
+        let id = UUID()
+        let strandedOriginal = try write(
+            "\(VideoRenderWorker.tempInputFilenamePrefix)\(id).mov", age: 3600)
+        let strandedRender = try write(
+            "\(VideoRenderWorker.tempOutputFilenamePrefix)\(id).mov", age: 3600)
+
+        let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
+
+        XCTAssertFalse(exists(strandedOriginal),
+                       "a stranded decrypted UNOBSCURED original movie was left on disk")
+        XCTAssertFalse(exists(strandedRender))
+        XCTAssertEqual(Set(report.reaped),
+                       [strandedOriginal.lastPathComponent, strandedRender.lastPathComponent])
+        XCTAssertTrue(report.failed.isEmpty)
+    }
+
+    /// The safety pin for the render namespaces: the viewfinder's launch drain re-enqueues
+    /// interrupted renders WITHOUT user action, so a worker temp can be genuinely in use while the
+    /// launch sweep runs — the minimum age is what makes that race safe.
+    func test_sweep_sparesFreshRenderWorkerTemps() throws {
+        let id = UUID()
+        let liveIn = try write("\(VideoRenderWorker.tempInputFilenamePrefix)\(id).mov", age: 0)
+        let liveOut = try write("\(VideoRenderWorker.tempOutputFilenamePrefix)\(id).mov", age: 0)
+
+        let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
+
+        XCTAssertTrue(exists(liveIn), "the sweep deleted the input of a render in flight")
+        XCTAssertTrue(exists(liveOut), "the sweep deleted the output of a render in flight")
+        XCTAssertTrue(report.reaped.isEmpty)
+        XCTAssertEqual(report.spared, 2)
+    }
+
+    // MARK: - 5. The sweep also backstops the pocket's develop temps
+
+    /// A develop interrupted by a crash strands decrypted OBSCURED derivatives (the render movie /
+    /// paired Live Photo halves staged for the Photos save). Same rule: old ones reaped, fresh ones
+    /// (a develop takes seconds and may be running right now) spared.
+    func test_sweep_reapsOldPocketDevelopTemps_andSparesFreshOnes() throws {
+        let id = UUID()
+        let orphanMovie = try write(
+            "\(EncryptedPocketStore.developTempFilenamePrefix)\(id).mov", age: 3600)
+        let orphanStill = try write(
+            "\(EncryptedPocketStore.developTempFilenamePrefix)\(id)-live.heic", age: 3600)
+        let liveDevelop = try write(
+            "\(EncryptedPocketStore.developTempFilenamePrefix)\(UUID())-raw.mov", age: 0)
+
+        let report = try LightTablePlaybackTemp.sweepOrphans(in: dir, olderThan: 60)
+
+        XCTAssertFalse(exists(orphanMovie), "a stranded develop temp movie was left on disk")
+        XCTAssertFalse(exists(orphanStill))
+        XCTAssertTrue(exists(liveDevelop), "the sweep deleted a temp of a develop in flight")
+        XCTAssertEqual(Set(report.reaped),
+                       [orphanMovie.lastPathComponent, orphanStill.lastPathComponent])
         XCTAssertEqual(report.spared, 1)
     }
 
