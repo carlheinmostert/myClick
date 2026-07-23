@@ -2562,7 +2562,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "2113 worse — #933 snap wired via targetContentOffset but dead: velocity threshold 400 assumed pt/s; UIKit willEndDragging is pt/ms (~0.5–3.5) so flick never classified; free coast + freeze. Fix PR pending (velocity units)."
+              "notes": "2113 worse — #933 snap wired (targetContentOffset) but dead: threshold 400 assumed pt/s; UIKit velocity is pt/ms so flick never fires. Fix PR #934 (not merged)."
             },
             {
               "id": "AN-T9",
@@ -2732,11 +2732,12 @@
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
           "build": "2074",
-          "pr": 932,
+          "pr": 934,
           "prs": [
             907,
             925,
-            932
+            932,
+            934
           ]
         },
         {
@@ -2859,7 +2860,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dc8b566d",
+      "tip": "ed44acf7",
       "deviceBuild": null
     }
   ],
