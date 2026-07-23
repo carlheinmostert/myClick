@@ -2691,6 +2691,11 @@ final class StreamViewModel: ObservableObject {
                       let bucketIndex = grouping.groups.firstIndex(where: { $0.key == key }) else { continue }
                 areasByBucket[bucketIndex, default: 0] += share.share
             }
+            // AN34 — photo counts drive the elevated leave bar for 1–2 photo buckets (stickiness).
+            var photoCountsByBucket: [Int: Int] = [:]
+            for (bucketIndex, group) in grouping.groups.enumerated() {
+                photoCountsByBucket[bucketIndex] = group.entries.count
+            }
             let rowHeight = StreamLayoutEstimate.rowHeight(feedWidth: max(feedWidth, 1),
                                                            rungPosition: visibleRungPosition)
             let rowEq = StreamBucketAreaDominance.rowEquivalentArea(viewportHeight: viewportHeight,
@@ -2700,7 +2705,8 @@ final class StreamViewModel: ObservableObject {
             }
             if let selected = StreamBucketAreaDominance.selectBucket(areasByBucket: areasByBucket,
                                                                      currentBucketIndex: currentIndex,
-                                                                     rowEquivalentArea: rowEq) {
+                                                                     rowEquivalentArea: rowEq,
+                                                                     photoCountsByBucket: photoCountsByBucket) {
                 setCurrentTopGroupKey(grouping.groups[selected].key)
             } else {
                 setCurrentTopGroupKey(nil)
