@@ -85,14 +85,22 @@ enum CaptureFormatPipeline {
          isVideoQualityDeliverable(.best, on: device))
     }
 
-    /// Megapixel brackets for photo quality labels (rule B). Returns nil when dimensions are unknown.
-    static func photoMegapixelBrackets(maxPhotoDimension: Int) -> (standard: Int, high: Int)? {
-        guard maxPhotoDimension > 0 else { return nil }
-        // Today Standard and High share the same still dimensions on the `.photo` preset; the
-        // prioritization trade is speed vs detail, not pixel count. Rule B then shows the fallback
-        // copy. When a future path changes Standard dimensions, pass distinct values here.
-        let mp = max(1, Int((Double(maxPhotoDimension) / 1_000_000.0).rounded()))
-        return (mp, mp)
+    /// Still pixel count for photo quality MB labels. Prefers the photo output’s
+    /// `maxPhotoDimensions`; otherwise the largest entry on the active format’s
+    /// `supportedMaxPhotoDimensions`.
+    static func maxStillPixelCount(from photoOutput: AVCapturePhotoOutput,
+                                   device: AVCaptureDevice?) -> Int? {
+        let dims = photoOutput.maxPhotoDimensions
+        let fromMax = Int(dims.width) * Int(dims.height)
+        if fromMax > 0 { return fromMax }
+        guard let device else { return nil }
+        let supported = device.activeFormat.supportedMaxPhotoDimensions
+        var best = 0
+        for dim in supported {
+            let count = Int(dim.width) * Int(dim.height)
+            if count > best { best = count }
+        }
+        return best > 0 ? best : nil
     }
 
     // MARK: - Private

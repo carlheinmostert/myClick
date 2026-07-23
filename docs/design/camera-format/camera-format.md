@@ -33,7 +33,7 @@ Apple’s Camera app splits controls oddly: aspect ratio on stills, resolution �
 | 1 | Aspect set | **4:3 · 16:9 · 1:1** only |
 | 2 | Non-native aspect | **Viewfinder letterbox/pillarbox** (full sensor visible, dimmed masks outside the active frame). **Saved file is a tight crop** — no burned-in black bars |
 | 3 | Live movie quality | **Hidden** — fixed under the hood; no user fps/resolution dial for the paired movie |
-| 4 | Photo quality | Two steps: **Standard / High**. Bracket copy **B**: show MP when they actually differ; otherwise `Standard (smaller files)` / `High (full detail)` |
+| 4 | Photo quality | Two steps: **Standard / High**. Bracket copy **B**: estimated HEIF size in MB, e.g. `Standard (~2.1 MB)` / `High (~3.8 MB)` (tilde OK — from max still pixels × quality bpp heuristic) |
 | 5 | Video quality | Presets: **Good (1080p30)** · **Better (1080p60)** · **Best (4K30)** |
 | 6 | Defaults | Photo quality **Standard**; Video quality **Good**; Photo/Live aspect **4:3**; Video aspect **16:9** |
 | 7 | Persistence | Aspect and quality are **per-mode**, survive app relaunch |
@@ -56,7 +56,7 @@ Format (L1)
 
 | Mode | Aspect memory key | Quality contents |
 | --- | --- | --- |
-| Photo | `photo` | Standard / High (+ brackets rule B) |
+| Photo | `photo` | Standard / High (+ MB brackets rule B) |
 | Live Photo | uses `photo` | Still: same as Photo. Movie: not shown |
 | Video | `video` | Good / Better / Best |
 
@@ -128,8 +128,9 @@ Cold start before any user change: defaults above. After a change: last value wi
 
 Bracket strings:
 
-- If Standard and High resolve to **different** pixel dimensions → `Standard (N MP)` / `High (M MP)`
-- Else → `Standard (smaller files)` / `High (full detail)`
+- Always show estimated resultant size: `Standard (~N.N MB)` / `High (~M.M MB)`
+- Estimate from max still pixel count × HEIF heuristic bpp (Standard lower than High — they often share dimensions but differ in `photoQualityPrioritization`)
+- When dimensions are unknown, fall back to a ~12 MP default estimate (not “smaller files” / “full detail”)
 
 ### Video quality
 

@@ -274,6 +274,8 @@ final class CameraSession: NSObject {
     private var _videoBestAvailable = true
     /// Main-thread mirror of Better/Best availability for `CaptureFormatSettings` / Format sheet.
     var onVideoQualityAvailabilityChanged: ((_ better: Bool, _ best: Bool) -> Void)?
+    /// Main-thread max still pixel count (width × height) for photo quality MB labels.
+    var onPhotoQualityPixelCountChanged: ((_ pixelCount: Int?) -> Void)?
 
     var isVideoBetterAvailable: Bool {
         formatLock.lock(); defer { formatLock.unlock() }; return _videoBetterAvailable
@@ -616,6 +618,7 @@ final class CameraSession: NSObject {
             formatLock.unlock()
             DispatchQueue.main.async { [weak self] in
                 self?.onVideoQualityAvailabilityChanged?(true, true)
+                self?.onPhotoQualityPixelCountChanged?(PhotoCaptureQuality.defaultEstimatePixelCount)
             }
             return true
         }
@@ -691,6 +694,16 @@ final class CameraSession: NSObject {
         formatLock.unlock()
         DispatchQueue.main.async { [weak self] in
             self?.onVideoQualityAvailabilityChanged?(avail.better, avail.best)
+        }
+        publishPhotoQualityPixelCount()
+    }
+
+    /// Publish max still pixel count for Format photo quality MB brackets.
+    private func publishPhotoQualityPixelCount() {
+        let count = CaptureFormatPipeline.maxStillPixelCount(
+            from: photoOutput, device: videoInput?.device)
+        DispatchQueue.main.async { [weak self] in
+            self?.onPhotoQualityPixelCountChanged?(count)
         }
     }
 

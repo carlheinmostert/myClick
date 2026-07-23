@@ -18,12 +18,28 @@ enum CaptureAspectRatio: String, CaseIterable, Equatable, Codable, Sendable {
 
     var displayLabel: String { rawValue }
 
-    /// Width / height of the active capture frame.
+    /// Landscape-canonical width/height (4/3, 16/9, 1). Prefer `widthOverHeight(fitting:)`
+    /// for crop / mask / face-marker math so portrait buffers get an upright frame.
     var widthOverHeight: CGFloat {
+        widthOverHeight(fitting: CGSize(width: 4, height: 3))
+    }
+
+    /// Width / height of the active capture frame inside `size`.
+    /// - Landscape (`width ≥ height`): 4:3 → 4/3, 16:9 → 16/9, 1:1 → 1
+    /// - Portrait (`height > width`): 4:3 → 3/4 (tall, near-fill on a 3:4 sensor);
+    ///   16:9 → 16/9 (wide letterbox — Apple Camera Photo); 1:1 → 1
+    ///
+    /// 16:9 stays the wide frame in both orientations so portrait upright buffers
+    /// letterbox (shorter active height), not pillarbox into 9:16.
+    func widthOverHeight(fitting size: CGSize) -> CGFloat {
+        let isPortrait = size.height > size.width
         switch self {
-        case .fourByThree: return 4.0 / 3.0
-        case .sixteenByNine: return 16.0 / 9.0
-        case .oneByOne: return 1.0
+        case .fourByThree:
+            return isPortrait ? 3.0 / 4.0 : 4.0 / 3.0
+        case .sixteenByNine:
+            return 16.0 / 9.0
+        case .oneByOne:
+            return 1.0
         }
     }
 }
@@ -36,7 +52,7 @@ enum CaptureAspectCrop {
     static func centerCropRect(in size: CGSize, aspect: CaptureAspectRatio) -> CGRect {
         let frame = CaptureAspectMaskGeometry.activeFrame(
             in: CGRect(origin: .zero, size: size),
-            aspect: aspect.widthOverHeight)
+            aspect: aspect.widthOverHeight(fitting: size))
         // CGImage.cropping uses top-left integer pixels; snap inward so we never read past edges.
         let x = max(0, floor(frame.minX))
         let y = max(0, floor(frame.minY))
@@ -96,24 +112,42 @@ enum CaptureAspectCrop {
     private static func evenFloor(_ n: Int) -> Int { max(2, n - (n % 2)) }
 }
 
-/// Photo / Live still quality. Bracket copy prefers megapixel numbers when they differ;
-/// otherwise uses the locked fallback strings (rule B).
+/// Photo / Live still quality. Bracket copy shows estimated HEIF file size in MB
+/// (Standard lower bpp than High — they often share pixel dimensions but differ in
+/// `photoQualityPrioritization`).
 enum PhotoCaptureQuality: String, CaseIterable, Equatable, Codable, Sendable {
     case standard
     case high
 
-    func cloudLabel(standardMP: Int? = nil, highMP: Int? = nil) -> String {
+    /// HEIF heuristic bits-per-pixel. Tuned so a ~12 MP still reads ~2.1 MB / ~3.8 MB.
+    private static let standardHEIFBitsPerPixel: Double = 1.4
+    private static let highHEIFBitsPerPixel: Double = 2.53
+
+    /// Fallback when the session has not yet reported max still dimensions (~12 MP).
+    static let defaultEstimatePixelCount: Int = 12_000_000
+
+    /// Estimated on-disk HEIF size in megabytes for `pixelCount` still pixels.
+    func estimatedMegabytes(pixelCount: Int) -> Double {
+        let pixels = Double(max(1, pixelCount))
+        let bpp: Double
+        switch self {
+        case .standard: bpp = Self.standardHEIFBitsPerPixel
+        case .high: bpp = Self.highHEIFBitsPerPixel
+        }
+        return pixels * bpp / 8.0 / 1_000_000.0
+    }
+
+    /// Cloud chip label, e.g. `Standard (~2.1 MB)` / `High (~3.8 MB)`.
+    /// Pass the device’s max still pixel count when known; otherwise uses the 12 MP default.
+    func cloudLabel(pixelCount: Int? = nil) -> String {
+        let count = pixelCount ?? Self.defaultEstimatePixelCount
+        let mb = estimatedMegabytes(pixelCount: count)
+        let bracket = String(format: "~%.1f MB", mb)
         switch self {
         case .standard:
-            if let standardMP, let highMP, standardMP != highMP {
-                return "Standard (\(standardMP) MP)"
-            }
-            return "Standard (smaller files)"
+            return "Standard (" + bracket + ")"
         case .high:
-            if let standardMP, let highMP, standardMP != highMP {
-                return "High (\(highMP) MP)"
-            }
-            return "High (full detail)"
+            return "High (" + bracket + ")"
         }
     }
 }
@@ -189,8 +223,8 @@ final class CaptureFormatSettings: ObservableObject {
         didSet { defaults.set(videoQuality.rawValue, forKey: Self.videoQualityKey) }
     }
 
-    /// Optional megapixel brackets for photo quality labels. Nil → rule-B fallback copy.
-    var photoQualityMegapixels: (standard: Int, high: Int)? = nil
+    /// Max still pixel count from the live photo output (width × height). Nil → ~12 MP default estimate.
+    var photoQualityPixelCount: Int? = nil
 
     /// When false, the Better (1080p60) chip is disabled (device cannot deliver). Pipeline fills this.
     @Published var videoBetterAvailable: Bool = true
@@ -244,10 +278,7 @@ final class CaptureFormatSettings: ObservableObject {
     }
 
     func photoQualityCloudLabel(for quality: PhotoCaptureQuality) -> String {
-        if let mp = photoQualityMegapixels {
-            return quality.cloudLabel(standardMP: mp.standard, highMP: mp.high)
-        }
-        return quality.cloudLabel()
+        quality.cloudLabel(pixelCount: photoQualityPixelCount)
     }
 
     /// Format is locked while Video is recording (Live auto-clip does not lock Format).
@@ -360,7 +391,8 @@ enum CaptureAspectMaskGeometry {
     static func activeFrame(imageSize: CGSize, viewSize: CGSize,
                             aspect: CaptureAspectRatio) -> (fittedImage: CGRect, active: CGRect) {
         let fitted = fittedImageRect(imageSize: imageSize, in: viewSize)
-        let active = activeFrame(in: fitted, aspect: aspect.widthOverHeight)
+        // Orient the ratio to the sensor / fitted image, not the phone chrome.
+        let active = activeFrame(in: fitted, aspect: aspect.widthOverHeight(fitting: imageSize))
         return (fitted, active)
     }
 }
@@ -400,14 +432,16 @@ enum CaptureAspectFaceMarkers {
     /// Transform a face box from full-sensor normalized space `[0,1]×[0,1]` (top-left origin)
     /// into active-frame normalized space (same origin, relative to the center crop).
     /// Intersects with the crop first; returns `nil` when nothing remains inside the frame.
+    /// `imageSize` orients the aspect ratio (portrait vs landscape); default is landscape-canonical.
     static func normalizedInActiveFrame(_ normalizedFullSensor: CGRect,
-                                        aspect: CaptureAspectRatio) -> CGRect? {
+                                        aspect: CaptureAspectRatio,
+                                        imageSize: CGSize = CGSize(width: 4, height: 3)) -> CGRect? {
         guard normalizedFullSensor.width > 0, normalizedFullSensor.height > 0 else { return nil }
-        // Unit sensor so crop math matches pixel-space ratios without a real buffer.
+        // Unit sensor in normalized space; ratio is oriented from the real pixel size.
         let unit = CGSize(width: 1, height: 1)
         let crop = CaptureAspectMaskGeometry.activeFrame(
             in: CGRect(origin: .zero, size: unit),
-            aspect: aspect.widthOverHeight)
+            aspect: aspect.widthOverHeight(fitting: imageSize))
         guard crop.width > 0, crop.height > 0 else { return nil }
         let clipped = normalizedFullSensor.intersection(crop)
         guard !clipped.isNull,

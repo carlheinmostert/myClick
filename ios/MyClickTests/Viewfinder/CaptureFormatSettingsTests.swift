@@ -60,16 +60,24 @@ final class CaptureFormatSettingsTests: XCTestCase {
             "Live Photo")
     }
 
-    func test_photoQualityLabels_ruleB() {
+    func test_photoQualityLabels_mbEstimates() {
         XCTAssertEqual(
             PhotoCaptureQuality.standard.cloudLabel(),
-            "Standard (smaller files)")
+            "Standard (~2.1 MB)")
         XCTAssertEqual(
-            PhotoCaptureQuality.high.cloudLabel(standardMP: 12, highMP: 24),
-            "High (24 MP)")
+            PhotoCaptureQuality.high.cloudLabel(),
+            "High (~3.8 MB)")
+        // Larger sensor → proportionally larger estimate; High always above Standard.
+        let big = 48_000_000
+        let std = PhotoCaptureQuality.standard.estimatedMegabytes(pixelCount: big)
+        let high = PhotoCaptureQuality.high.estimatedMegabytes(pixelCount: big)
+        XCTAssertGreaterThan(high, std)
         XCTAssertEqual(
-            PhotoCaptureQuality.standard.cloudLabel(standardMP: 12, highMP: 12),
-            "Standard (smaller files)")
+            PhotoCaptureQuality.standard.cloudLabel(pixelCount: big),
+            String(format: "Standard (~%.1f MB)", std))
+        let settings = CaptureFormatSettings(defaults: freshDefaults())
+        settings.photoQualityPixelCount = PhotoCaptureQuality.defaultEstimatePixelCount
+        XCTAssertEqual(settings.photoQualityCloudLabel(for: .high), "High (~3.8 MB)")
     }
 
     func test_videoQualityLabels() {
@@ -166,7 +174,7 @@ final class CaptureAspectFaceMarkersTests: XCTestCase {
         let export = CaptureAspectCrop.centerCropRect(in: portrait, aspect: .sixteenByNine)
         let mask = CaptureAspectMaskGeometry.activeFrame(
             in: CGRect(origin: .zero, size: portrait),
-            aspect: CaptureAspectRatio.sixteenByNine.widthOverHeight)
+            aspect: CaptureAspectRatio.sixteenByNine.widthOverHeight(fitting: portrait))
         XCTAssertEqual(crop, export)
         XCTAssertEqual(crop.midX, mask.midX, accuracy: 1.5)
         XCTAssertEqual(crop.midY, mask.midY, accuracy: 1.5)
@@ -178,11 +186,13 @@ final class CaptureAspectFaceMarkersTests: XCTestCase {
         // Unit square crop on a wider-than-tall normalized sensor for 1:1 → pillarbox.
         // On a landscape unit rect the 1:1 crop is centered with x inset.
         let aspect = CaptureAspectRatio.oneByOne
+        let landscape = CGSize(width: 4, height: 3)
         let crop = CaptureAspectMaskGeometry.activeFrame(
             in: CGRect(x: 0, y: 0, width: 1, height: 1),
-            aspect: aspect.widthOverHeight)
+            aspect: aspect.widthOverHeight(fitting: landscape))
         // Face filling the active crop in full-sensor normalized space → full active frame.
-        let mapped = CaptureAspectFaceMarkers.normalizedInActiveFrame(crop, aspect: aspect)
+        let mapped = CaptureAspectFaceMarkers.normalizedInActiveFrame(
+            crop, aspect: aspect, imageSize: landscape)
         XCTAssertNotNil(mapped)
         XCTAssertEqual(mapped!.minX, 0, accuracy: 1e-6)
         XCTAssertEqual(mapped!.minY, 0, accuracy: 1e-6)
@@ -191,14 +201,16 @@ final class CaptureAspectFaceMarkersTests: XCTestCase {
     }
 
     func test_normalizedInActiveFrame_dropsMaskedRegion() {
-        // Top strip of a portrait-ish framing: for 16:9 on unit square, letterbox is top/bottom.
+        // Top strip: for 16:9 on unit square (landscape-oriented ratio), letterbox is top/bottom.
+        let landscape = CGSize(width: 4, height: 3)
         let topLetterbox = CGRect(x: 0.2, y: 0.0, width: 0.2, height: 0.05)
         let crop = CaptureAspectMaskGeometry.activeFrame(
             in: CGRect(x: 0, y: 0, width: 1, height: 1),
-            aspect: CaptureAspectRatio.sixteenByNine.widthOverHeight)
+            aspect: CaptureAspectRatio.sixteenByNine.widthOverHeight(fitting: landscape))
         XCTAssertLessThanOrEqual(topLetterbox.maxY, crop.minY + 1e-9)
         XCTAssertNil(
-            CaptureAspectFaceMarkers.normalizedInActiveFrame(topLetterbox, aspect: .sixteenByNine))
+            CaptureAspectFaceMarkers.normalizedInActiveFrame(
+                topLetterbox, aspect: .sixteenByNine, imageSize: landscape))
     }
 
     func test_facesInActiveFrame_filtersAndClips() {

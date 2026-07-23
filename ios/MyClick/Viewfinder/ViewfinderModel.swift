@@ -701,6 +701,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self.formatSettings.videoBestAvailable = best
             }
         }
+        // Max still pixel count → photo quality MB labels (Standard/High HEIF estimates).
+        camera.onPhotoQualityPixelCountChanged = { [weak self] pixelCount in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.formatSettings.photoQualityPixelCount = pixelCount
+                self.objectWillChange.send()
+            }
+        }
         // Forward Format @Published changes onto this model so ViewfinderView (observing the model)
         // redraws masks / Format chips without a second ObservableObject.
         formatSettings.objectWillChange
