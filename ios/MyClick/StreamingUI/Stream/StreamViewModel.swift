@@ -1100,16 +1100,18 @@ final class StreamViewModel: ObservableObject {
                             total: total,
                             isDraggingThumb: gridSpineIsDragging,
                             feedIsScrolling: feedIsScrolling)
-        // CURRENT-GROUP SPOTLIGHT (AN-T5 / OCD48): while scrolling, pick the bucket with the MOST VISIBLE
-        // PIXEL AREA (with hysteresis). `visibleShares` come from the grid's live cell frames — same geometry
-        // ViewTime accrual reads. Fallback to the index-axis top-item mapping only when shares are not yet
-        // measurable (first layout / unit tests without a collection view). The guarded assignment inside means
-        // this invalidates the grid ONLY when the active bucket actually changes.
-        refreshCurrentTopGroup(visibleShares: visibleShares,
-                               feedWidth: feedWidth,
-                               viewportHeight: viewport,
-                               fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
-                                firstVisibleIndex: firstVisibleIndex, total: total))
+        // AN-T8 — FREEZE the lit bucket while the feed is moving (continuous scroll / flick coast).
+        // Re-evaluate only on settle (`gridFlushScrollPublish`) or when idle (first layout / spine jump).
+        // Mid-scroll area churn with 4+ thin buckets on screen was the hunting bug; stickiness alone cannot
+        // save a geometry-tied-every-tick winner.
+        if StreamSpotlightScrollIntent.shouldRefreshSpotlight(feedIsScrolling: feedIsScrolling,
+                                                              isSettleFlush: false) {
+            refreshCurrentTopGroup(visibleShares: visibleShares,
+                                   feedWidth: feedWidth,
+                                   viewportHeight: viewport,
+                                   fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
+                                    firstVisibleIndex: firstVisibleIndex, total: total))
+        }
     }
 
     /// Flush a coalesced scroll publish (drag / deceleration end) so the thumb + reveal detector catch up.
@@ -1122,13 +1124,19 @@ final class StreamViewModel: ObservableObject {
                           visibleCount: visibleCount,
                           total: total,
                           isDraggingThumb: gridSpineIsDragging)
-        // Settle the spotlight on the area-dominant bucket (drag / deceleration end). Same AN-T5 rule as the
-        // per-tick path — caption + highlight stay locked because both read `currentTopGroupKey`.
+        // AN-T8 settle — re-evaluate area-dominant bucket (+ small-bucket stay floor) now that velocity ≈ 0.
+        // Caption + highlight stay locked because both read `currentTopGroupKey`.
         refreshCurrentTopGroup(visibleShares: visibleShares,
                                feedWidth: feedWidth,
                                viewportHeight: viewport,
                                fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
                                 firstVisibleIndex: firstVisibleIndex, total: total))
+    }
+
+    /// AN-T8 sticky flick — light the snapped bucket immediately (before coast settles). Same guarded
+    /// assignment as area-dominance refreshes so a no-op key does not invalidate the grid.
+    func applyFlickSpotlightBucketKey(_ key: Int) {
+        setCurrentTopGroupKey(key)
     }
 
     /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
@@ -2637,16 +2645,13 @@ final class StreamViewModel: ObservableObject {
 
     // MARK: - Current-group spotlight (the seamless grid's in-grid group cue — replaces the "# / total" badge)
     //
-    // AN-T5 / OCD48: the grid spotlights the bucket with the MOST VISIBLE PIXEL AREA in the viewport (not the
-    // bucket owning the top-most cell). Its cells stay fully lit while every other cell RECEDES (dim +
-    // desaturate — never colour, never blur; the numbers live in `StreamGroupSpotlight`). Hysteresis in
-    // `StreamBucketAreaDominance` keeps the current bucket until a challenger clearly leads (~10% area) and
-    // must-visits intervening buckets so a small middle period is never A→C-skipped. `currentTopGroupKey` is the STABLE head-index key of that bucket,
-    // recomputed from live per-cell area shares on each scroll tick (`refreshCurrentTopGroup` off the grid's
-    // FEED→THUMB publish) and re-seeded on feed change. It changes ONLY when the active bucket changes
-    // (guarded assignment), so a pure scroll that does not cross the hysteresis bar does not invalidate the
-    // grid — the spotlight glides only when it actually moves. The scrub caption reads the SAME key so label
-    // and highlight stay locked.
+    // AN-T5 / OCD48 + AN-T8: on SETTLE, the grid spotlights the bucket with the MOST VISIBLE PIXEL AREA
+    // (hysteresis + must-visit + small-bucket stay floor in `StreamBucketAreaDominance`). Mid-scroll the lit
+    // bucket FREEZES (AN-T8 continuous mode). A flick snaps scroll to the next bucket EDGE under the
+    // viewport-top guide and lights that bucket immediately (`applyFlickSpotlightBucketKey`). Cells in the
+    // lit group stay full; others RECEDE (dim + desaturate — `StreamGroupSpotlight`). `currentTopGroupKey`
+    // is the STABLE head-index key; guarded assignment so the grid invalidates only on a real change. The
+    // scrub caption reads the SAME key so label and highlight stay locked.
     //
     // FAIL-CLOSED: nil = the active bucket is indeterminate (empty feed / not yet measured). Every cell then
     // reads as in-group (full), so an unknown bucket lights EVERYTHING rather than dimming everything.

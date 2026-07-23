@@ -54,6 +54,20 @@ enum StreamBucketBoundaries {
         return boundaries
     }
 
+    /// Global item index where `bucket` starts (first photo of that day-period), or nil when the bucket is
+    /// out of range or empty. Used by AN-T8 sticky-flick snap to land a bucket EDGE under the viewport-top
+    /// guide. Zero-count buckets never emit a start.
+    static func startItemIndex(ofBucket bucket: Int, clusterCounts: [Int]) -> Int? {
+        guard bucket >= 0, bucket < clusterCounts.count else { return nil }
+        let count = max(0, clusterCounts[bucket])
+        guard count > 0 else { return nil }
+        var running = 0
+        for i in 0..<bucket {
+            running += max(0, clusterCounts[i])
+        }
+        return running
+    }
+
     /// Which bucket (0-based) the given global item index falls in. Out-of-range indices clamp: below 0 →
     /// first item; at/after the total → last populated bucket. Zero-count buckets are skipped so they never
     /// claim an item.
