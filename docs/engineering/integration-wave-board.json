@@ -2632,6 +2632,21 @@
           },
           "notes": "",
           "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "AT",
+          "featureBranch": "feat/alt-floating-toolbar",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myClick-alt-floating-toolbar",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -2650,7 +2665,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "aeb9e9cf",
+      "tip": "fe5ea11a",
       "deviceBuild": null
     }
   ],
