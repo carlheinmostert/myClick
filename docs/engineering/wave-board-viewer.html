@@ -2544,7 +2544,7 @@
               "id": "AN-T5",
               "text": "Scroll the Stream and stop at several depths, including deep history: the photos carrying the highlight always belong to the bucket the caption names (label and count agree with what is lit). Repeat after a fast fling. [OCD48]",
               "status": "Fail",
-              "notes": "build 2074 @ abcdfa9a — Fail: lit bucket skips 1–3 photo middle periods (A→C jump). dim/straddle CONFIRMED. Carl confirmed 2026-07-22: skipped photos typically small middle 1–3 photos — hysteresis A→C product-confirmed. Fix PR #911 (fix/stream-spotlight-no-skip-middle): must-visit intervening buckets + 10%-only hysteresis (drop one-row harden). Unit tests green. Needs new integ phone build before retest."
+              "notes": "build 2089 @ 6d445498 includes #911+#929; retest AN-T5 (Stream spotlight — no skip of 1-3 photo middle buckets / A-to-C jump). Fail until Carl passes."
             },
             {
               "id": "AN-T6",
@@ -2799,7 +2799,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f6646437",
+      "tip": "8d32a2d1",
       "deviceBuild": null
     }
   ],
