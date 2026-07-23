@@ -2369,6 +2369,11 @@
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Pending",
               "notes": "build after sticky spotlight PR"
+            },
+            {
+              "id": "AN-T9",
+              "text": "Filmstrip (not loupe): centre a plain Video — it autoplays when the plate comes into focus. Scroll past — playback pauses. Tap the centred video plate to pause; tap again to play. Live long-press play-once still works (no regression). [AN35]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2632,7 +2637,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "86ab554f",
+      "tip": "1ac5120e",
       "deviceBuild": null
     }
   ],
