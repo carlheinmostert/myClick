@@ -176,18 +176,22 @@ final class EmbeddedRenderMovieController: ObservableObject {
         }
     }
 
-    func togglePlayPause() {
+    func play() {
         guard let player, isReady else { return }
+        // Restart from start if we finished at the end.
+        if currentSeconds >= durationSeconds - 0.05 {
+            seek(to: 0, exact: true)
+        }
+        player.play()
+        isPlaying = true
+    }
+
+    func togglePlayPause() {
+        guard isReady else { return }
         if isPlaying {
-            player.pause()
-            isPlaying = false
+            pause()
         } else {
-            // Restart from start if we finished at the end.
-            if currentSeconds >= durationSeconds - 0.05 {
-                seek(to: 0, exact: true)
-            }
-            player.play()
-            isPlaying = true
+            play()
         }
     }
 
