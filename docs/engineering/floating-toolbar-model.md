@@ -45,6 +45,7 @@ Cite a node by its yellow **`#N`** ref (preferred in discussion) or its stable *
 #26  →  pill.surface.lightTable.shared.l1.misc.shred (custom shredAll)
 #27  →  …misc.import (tray.and.arrow.down)
 #9   →  pill.surface.viewfinder.l1.misc.mic (promote to L1 when video / live)
+#72  →  pill.surface.viewfinder.l1.selfTimer (→ #73 Off / #74 3s / #75 5s / #76 10s) — immediately left of #67
 #67  →  pill.surface.viewfinder.l1.captureMode (→ #68 Photo / #69 Video / #70 Live)
 #34  →  pill.surface.stream.l1.direction
 #60  →  pill.surface.stream.l1.filters
@@ -53,7 +54,7 @@ Cite a node by its yellow **`#N`** ref (preferred in discussion) or its stable *
 #44  →  …misc.retract (arrow.uturn.up)
 ```
 
-Example: *“#49 Faces opens #13/#14; #67 Capture mode opens #68/#69/#70; #15 Styles L2 is Mosaic · Painterly · Sticker · App default; Stream L1 is Misc · Direction · Select · Filters · Clicks; #39 Clicks L2 is multiSelectCloud (All + per-Click).”*
+Example: *“#49 Faces opens #13/#14; #72 Timer opens #73/#74/#75/#76; #67 Capture mode opens #68/#69/#70; #15 Styles L2 is Mosaic · Painterly · Sticker · App default; Stream L1 is Misc · Direction · Select · Filters · Clicks; #39 Clicks L2 is multiSelectCloud (All + per-Click).”*
 
 Keep `#N` stable once cited. New nodes get the next free number; do not renumber existing refs.
 
