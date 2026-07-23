@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "#934 velocity units fix on build 2115 — retest: flick must snap to next bucket + haptic (not free coast)"
+              "notes": "sticky flick reverted (#933/#934); phone heat + terrible drag; back to pre-flick behavior for retest baseline (build 2116 @ 4ccff65e). Flick approach parked."
             },
             {
               "id": "AN-T9",
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "DEVICE 2026-07-23: build 2115 from integ/light-table-wave-july @ f37bcf4f (#934 flick velocity pt/ms) on iPhone CHM Debug .dev — AN-T8 Fail pending retest",
+          "notes": "DEVICE 2026-07-23: build 2116 @ 4ccff65e — sticky flick (#933/#934) REVERTED after phone heat + terrible drag. Pre-flick baseline (#932 stay-while-visible kept). AN-T8 Fail for retest baseline. Flick approach parked.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2537,7 +2537,7 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
-          "build": "2115",
+          "build": "2116",
           "pr": 934,
           "prs": [
             907,
@@ -2666,7 +2666,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "837c1069",
+      "tip": "87f4a25f",
       "deviceBuild": null
     }
   ],
