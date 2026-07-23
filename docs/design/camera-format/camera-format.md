@@ -31,7 +31,7 @@ Apple’s Camera app splits controls oddly: aspect ratio on stills, resolution �
 | # | Topic | Decision |
 | --- | --- | --- |
 | 1 | Aspect set | **4:3 · 16:9 · 1:1** only |
-| 2 | Non-native aspect | **Viewfinder letterbox/pillarbox** (full sensor visible, dimmed masks outside the active frame). **Saved file is a tight crop** — no burned-in black bars |
+| 2 | Non-native aspect | **Viewfinder full width; letterbox only** (portrait: edge-to-edge horizontally, dim top/bottom; landscape symmetry: full height, mask sides). **Saved file is a tight crop** — no burned-in black bars |
 | 3 | Live movie quality | **Hidden** — fixed under the hood; no user fps/resolution dial for the paired movie |
 | 4 | Photo quality | Two steps: **Standard / High**. Bracket copy **B**: estimated HEIF size in MB, e.g. `Standard (~2.1 MB)` / `High (~3.8 MB)` (tilde OK — from max still pixels × quality bpp heuristic) |
 | 5 | Video quality | Presets: **Good (1080p30)** · **Better (1080p60)** · **Best (4K30)** |
@@ -82,8 +82,8 @@ Format (L1)
 
 ### Viewfinder masks
 
-- Preview always shows the **full sensor** (or current camera delivery)
-- Outside the active aspect: dimmed mask (letterbox for 16:9 on a 4:3 sensor; pillarbox for 1:1)
+- Preview chrome is always **full viewfinder width** in portrait (aspect adjusts height — letterbox top/bottom only; never pillarbox the live preview). Landscape by symmetry: full height, mask left/right.
+- Outside the active aspect: dimmed mask. Live image is scaled so the export crop fills that active frame.
 - Thin frame optional on the active rectangle (mockup has a light border)
 - Masks are preview-only; they must not be baked into the exported still/movie
 

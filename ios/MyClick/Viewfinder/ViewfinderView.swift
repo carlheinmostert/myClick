@@ -3,15 +3,15 @@ import UIKit
 import RecognitionKit
 
 /// Live white markers over the recognised faces in the viewfinder (the "trust display"). For each
-/// recognised face it maps the face rect (image-pixel coords) to the on-screen scaledToFit rect via
-/// `faceOverlayRect` (the SAME mapping the review screen uses), then draws a thin white rounded-rect
-/// outline hugging the face and the person's name in white just below it, with a subtle dark backing
-/// for legibility. When a Format aspect is active, boxes are clipped to that center crop (same
-/// geometry as the preview masks / export crop) so markers never sit in the dimmed letterbox /
-/// pillarbox. Restrained on purpose (thin line, small label) so several recognised faces don't
-/// clutter. `.allowsHitTesting(false)` so it never intercepts the shutter tap. This is overlay UI over
-/// already-computed per-frame data — it adds NO detection or embedding to the frame loop, and is never
-/// baked into the saved photo.
+/// recognised face it maps the face rect (image-pixel coords) into the Format presentation rect
+/// (export-crop → full-width active frame) — or classic `scaledToFit` when no Format aspect is set —
+/// then draws a thin white rounded-rect outline hugging the face and the person's name in white just
+/// below it, with a subtle dark backing for legibility. When a Format aspect is active, boxes are
+/// clipped to that center crop (same geometry as the preview masks / export crop) so markers never
+/// sit in the dimmed letterbox. Restrained on purpose (thin line, small label) so several recognised
+/// faces don't clutter. `.allowsHitTesting(false)` so it never intercepts the shutter tap. This is
+/// overlay UI over already-computed per-frame data — it adds NO detection or embedding to the frame
+/// loop, and is never baked into the saved photo.
 private struct RecognisedFaceOverlay: View {
     let faces: [RecognisedFace]
     let imageSize: CGSize
@@ -26,18 +26,27 @@ private struct RecognisedFaceOverlay: View {
                 return CaptureAspectFaceMarkers.facesInActiveFrame(
                     faces, imageSize: imageSize, aspect: aspect)
             }()
-            // Clip chrome (outline + name) to the active frame in display space so labels cannot
-            // spill into the masked region even when the clipped box sits on the crop edge.
-            let clipRect: CGRect = {
+            let presentation: (presentedImage: CGRect, active: CGRect) = {
                 guard let aspect else {
-                    return CGRect(origin: .zero, size: display)
+                    let fitted = CaptureAspectMaskGeometry.fittedImageRect(
+                        imageSize: imageSize, in: display)
+                    return (fitted, CGRect(origin: .zero, size: display))
                 }
-                return CaptureAspectMaskGeometry.activeFrame(
-                    imageSize: imageSize, viewSize: display, aspect: aspect).active
+                return CaptureAspectMaskGeometry.presentation(
+                    imageSize: imageSize, viewSize: display, aspect: aspect)
             }()
             ZStack {
                 ForEach(Array(visibleFaces.enumerated()), id: \.offset) { _, face in
-                    let r = faceOverlayRect(faceRect: face.rect, imageSize: imageSize, in: display)
+                    let r: CGRect = {
+                        if aspect != nil {
+                            return CaptureAspectMaskGeometry.displayRect(
+                                forImageRect: face.rect,
+                                imageSize: imageSize,
+                                presentedImage: presentation.presentedImage)
+                        }
+                        return faceOverlayRect(
+                            faceRect: face.rect, imageSize: imageSize, in: display)
+                    }()
                     // Thin white outline hugging the face (a soft rounded rect, not a per-frame contour).
                     // No coral anywhere (issue #135): the trust-display markers are white, not coral.
                     RoundedRectangle(cornerRadius: min(r.width, r.height) * 0.18, style: .continuous)
@@ -58,7 +67,7 @@ private struct RecognisedFaceOverlay: View {
                 }
             }
             .frame(width: display.width, height: display.height, alignment: .topLeading)
-            .clipShape(Path(clipRect))
+            .clipShape(Path(presentation.active))
         }
         .allowsHitTesting(false)
     }
@@ -73,11 +82,12 @@ private struct RecognisedFaceOverlay: View {
 /// `ViewfinderView`'s body — and, crucially, never reaches `RingNavShell`, which wraps the camera plus BOTH
 /// overlay surfaces and was measured re-rendering once per frame during a bean-handle drag.
 ///
-/// The `scaledToFit` framing and the full-bleed are unchanged from when these lines lived inline in
-/// `ViewfinderView.body`. What changed is the NO-FRAME branch: it used to be an unconditional spinner, so
-/// a denied camera showed a spinner on black forever, with the explanation and the route to Settings
-/// living in a modal alert that vanished on the first dismissal and never came back. The no-frame branch
-/// now switches on `cameraState` and draws the message inline, where it cannot be dismissed away.
+/// Format presentation (full-width active frame + export-crop zoom) owns framing when
+/// `formatAspect` is set; otherwise classic `scaledToFit`. The NO-FRAME branch used to be an
+/// unconditional spinner, so a denied camera showed a spinner on black forever, with the explanation
+/// and the route to Settings living in a modal alert that vanished on the first dismissal and never
+/// came back. The no-frame branch now switches on `cameraState` and draws the message inline, where
+/// it cannot be dismissed away.
 ///
 /// Internal rather than private so `LivePreviewContentTests` can host it directly and assert the message
 /// actually reaches pixels — the denied state is otherwise unreachable from a test host, and on a Simulator
@@ -103,36 +113,41 @@ struct LivePreviewLayer: View {
         // camera. (The bookkeeping is still kept honest at the source: `start()` re-arms the state on every
         // open, and the input-failure delegate drops the frame so the message below is reachable.)
         if let img = store.displayImage {
-            Image(decorative: img, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFit()
-                // Live "trust display": a restrained white outline + name on each recognised face,
-                // so the user sees recognition working BEFORE the shutter. SwiftUI overlay only —
-                // these markers are NEVER written into the saved photo (the shutter saves the
-                // obscured CGImage with no overlays). Non-hit-testing so it never blocks the shutter.
-                .overlay {
-                    // Live "trust display" overlay — the realtime preview pass always runs (the
-                    // on/off toggle was removed), so these recognised-face markers are always drawn.
-                    // They are never baked into the saved photo.
+            let imageSize = CGSize(width: img.width, height: img.height)
+            GeometryReader { geo in
+                let presented: CGRect = {
+                    if let formatAspect {
+                        return CaptureAspectMaskGeometry.presentation(
+                            imageSize: imageSize, viewSize: geo.size, aspect: formatAspect
+                        ).presentedImage
+                    }
+                    return CaptureAspectMaskGeometry.fittedImageRect(
+                        imageSize: imageSize, in: geo.size)
+                }()
+                ZStack(alignment: .topLeading) {
+                    Image(decorative: img, scale: 1, orientation: .up)
+                        .resizable()
+                        .frame(width: presented.width, height: presented.height)
+                        .position(x: presented.midX, y: presented.midY)
+                    // Live "trust display" — never baked into the saved photo.
                     RecognisedFaceOverlay(
                         faces: store.recognisedFaces,
-                        imageSize: CGSize(width: img.width, height: img.height),
+                        imageSize: imageSize,
                         aspect: formatAspect)
-                    // Format aspect masks — full sensor visible; dim outside the active crop.
-                    // Preview-only; never written into the saved still/movie.
+                    // Format masks — full-width active frame; letterbox only in portrait.
                     if let formatAspect {
                         ViewfinderAspectMaskOverlay(
-                            imageSize: CGSize(width: img.width, height: img.height),
+                            imageSize: imageSize,
                             aspect: formatAspect)
                     }
                 }
-                // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
-                // black background's .ignoresSafeArea(). Without this the preview is confined to the
-                // safe area AND pushed below the NavigationStack nav bar; in landscape (a short
-                // screen) that inset shrank the 4:3 frame badly (build 52 fix). 4:3 in a wide screen
-                // is still pillarboxed on the sides (we keep .fit, never crop, so no face is hidden).
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+            }
+            // Full-bleed so presentation fits the WHOLE screen, matching the black background's
+            // .ignoresSafeArea() (build 52 fix for landscape safe-area shrinkage).
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
         } else {
             // NO FRAME. This branch runs ONLY when `store.displayImage == nil`, which is what makes it the
             // one safe home for a message on this screen: it is structurally incapable of covering a live
@@ -927,6 +942,7 @@ struct ViewfinderView: View {
                         }
                         return .zero
                     }(),
+                    formatAspect: model.formatSettings.aspect(for: model.captureMode),
                     isFrontCamera: model.camera.resolvedPosition == .front,
                     onSingleTap: { point, displaySize in
                         if showZoomCoach {
@@ -937,11 +953,17 @@ struct ViewfinderView: View {
                         // Any focus tap clears a lingering pull-expand tip.
                         clearPullDragHint()
                         guard let img = model.livePreview.displayImage else { return }
+                        let imageSize = CGSize(width: img.width, height: img.height)
+                        let aspect = model.formatSettings.aspect(for: model.captureMode)
+                        let presented = CaptureAspectMaskGeometry.presentation(
+                            imageSize: imageSize, viewSize: displaySize, aspect: aspect
+                        ).presentedImage
                         model.focus.handleTap(
                             at: point,
-                            imageSize: CGSize(width: img.width, height: img.height),
+                            imageSize: imageSize,
                             displaySize: displaySize,
-                            isFrontCamera: model.camera.resolvedPosition == .front)
+                            isFrontCamera: model.camera.resolvedPosition == .front,
+                            presentedImageRect: presented)
                     },
                     pullPresetsExpanded: pullPresetsExpanded,
                     onDismissPullExpand: {

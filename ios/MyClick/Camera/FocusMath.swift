@@ -43,13 +43,26 @@ enum FocusMath {
         return "\(sign)\(String(format: "%.1f", rounded))"
     }
 
-    /// Inverse of `faceOverlayRect`: display point → image-pixel point when the image is `scaledToFit`.
-    /// Returns `nil` when the tap lands in letterbox / pillarbox bars (outside the live image).
+    /// Inverse of `faceOverlayRect`: display point → image-pixel point.
+    /// - When `presentedImageRect` is non-empty: Format presentation (export-crop → active frame).
+    /// - Otherwise: classic `scaledToFit` letterbox / pillarbox.
+    /// Returns `nil` when the tap lands outside the live image.
     static func imagePoint(fromDisplay displayPoint: CGPoint,
                            imageSize: CGSize,
-                           displaySize: CGSize) -> CGPoint? {
+                           displaySize: CGSize,
+                           presentedImageRect: CGRect = .zero) -> CGPoint? {
         guard imageSize.width > 0, imageSize.height > 0,
               displaySize.width > 0, displaySize.height > 0 else { return nil }
+        if presentedImageRect.width > 0, presentedImageRect.height > 0 {
+            let localX = displayPoint.x - presentedImageRect.minX
+            let localY = displayPoint.y - presentedImageRect.minY
+            guard localX >= 0, localY >= 0,
+                  localX <= presentedImageRect.width,
+                  localY <= presentedImageRect.height else { return nil }
+            let scale = presentedImageRect.width / imageSize.width
+            guard scale > 0 else { return nil }
+            return CGPoint(x: localX / scale, y: localY / scale)
+        }
         let scale = min(displaySize.width / imageSize.width, displaySize.height / imageSize.height)
         let drawnW = imageSize.width * scale
         let drawnH = imageSize.height * scale
@@ -66,10 +79,12 @@ enum FocusMath {
     static func devicePointOfInterest(fromDisplay displayPoint: CGPoint,
                                       imageSize: CGSize,
                                       displaySize: CGSize,
-                                      isFrontCamera: Bool) -> CGPoint? {
+                                      isFrontCamera: Bool,
+                                      presentedImageRect: CGRect = .zero) -> CGPoint? {
         guard let imagePt = imagePoint(fromDisplay: displayPoint,
                                        imageSize: imageSize,
-                                       displaySize: displaySize) else { return nil }
+                                       displaySize: displaySize,
+                                       presentedImageRect: presentedImageRect) else { return nil }
         var nx = imagePt.x / imageSize.width
         let ny = imagePt.y / imageSize.height
         nx = min(1, max(0, nx))

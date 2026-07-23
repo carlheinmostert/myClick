@@ -99,6 +99,45 @@ final class CaptureFormatSettingsTests: XCTestCase {
         XCTAssertEqual(wide.midY, sensor.midY, accuracy: 0.5)
     }
 
+    /// Portrait phone + upright 16:9 (9:16): active frame is full width, letterbox only — no side gutters.
+    func test_presentation_portrait16by9_fullWidthLetterbox() {
+        let image = CGSize(width: 3024, height: 4032) // 3:4 upright
+        let view = CGSize(width: 390, height: 844)    // phone-ish portrait
+        let pair = CaptureAspectMaskGeometry.presentation(
+            imageSize: image, viewSize: view, aspect: .sixteenByNine)
+        XCTAssertEqual(pair.active.minX, 0, accuracy: 0.5)
+        XCTAssertEqual(pair.active.width, view.width, accuracy: 0.5)
+        XCTAssertLessThan(pair.active.height, view.height)
+        XCTAssertEqual(pair.active.midY, view.height / 2, accuracy: 0.5)
+        // Presented image maps the export crop onto the active frame.
+        let crop = CaptureAspectCrop.centerCropRect(in: image, aspect: .sixteenByNine)
+        let scale = pair.active.width / crop.width
+        XCTAssertEqual(
+            pair.presentedImage.minX + crop.minX * scale,
+            pair.active.minX,
+            accuracy: 0.5)
+        XCTAssertEqual(
+            pair.presentedImage.minY + crop.minY * scale,
+            pair.active.minY,
+            accuracy: 0.5)
+        XCTAssertEqual(crop.width * scale, pair.active.width, accuracy: 0.5)
+        XCTAssertEqual(crop.height * scale, pair.active.height, accuracy: 0.5)
+        // Side gutters of unused sensor extend past the view width (clipped), not dimmed as pillars.
+        XCTAssertLessThan(pair.presentedImage.minX, 0)
+        XCTAssertGreaterThan(pair.presentedImage.maxX, view.width)
+    }
+
+    /// Landscape phone + 16:9: full height, mask left/right (symmetry of portrait full-width).
+    func test_presentation_landscape16by9_fullHeightSideMasks() {
+        let image = CGSize(width: 4032, height: 3024)
+        let view = CGSize(width: 844, height: 390)
+        let pair = CaptureAspectMaskGeometry.presentation(
+            imageSize: image, viewSize: view, aspect: .sixteenByNine)
+        XCTAssertEqual(pair.active.minY, 0, accuracy: 0.5)
+        XCTAssertEqual(pair.active.height, view.height, accuracy: 0.5)
+        XCTAssertLessThan(pair.active.width, view.width)
+    }
+
     func test_formatBranch_cloudsSwapByMode() {
         let format = CaptureFormatSettings(defaults: freshDefaults())
         let photo = PillChromeBuilders.viewfinder(

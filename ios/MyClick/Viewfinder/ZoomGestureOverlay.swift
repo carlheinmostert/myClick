@@ -27,6 +27,8 @@ struct ZoomGestureOverlay: UIViewRepresentable {
     var extraIgnoredRects: [CGRect] = []
     /// Preview image size for tap → device POI (letterbox-aware). Zero skips focus taps.
     var previewImageSize: CGSize = .zero
+    /// Active Format aspect — drives presentation mapping for long-press POI (full-width preview).
+    var formatAspect: CaptureAspectRatio? = nil
     var isFrontCamera: Bool = false
     /// Optional single-tap. Point + display size are this view's coordinates / bounds
     /// (same space as long-press → focus POI conversion).
@@ -51,6 +53,7 @@ struct ZoomGestureOverlay: UIViewRepresentable {
         context.coordinator.chromeBand = chromeBand
         context.coordinator.extraIgnoredRects = extraIgnoredRects
         context.coordinator.previewImageSize = previewImageSize
+        context.coordinator.formatAspect = formatAspect
         context.coordinator.isFrontCamera = isFrontCamera
         context.coordinator.onSingleTap = onSingleTap
         context.coordinator.pullPresetsExpanded = pullPresetsExpanded
@@ -69,6 +72,7 @@ struct ZoomGestureOverlay: UIViewRepresentable {
         var chromeBand: CGFloat
         var extraIgnoredRects: [CGRect] = []
         var previewImageSize: CGSize = .zero
+        var formatAspect: CaptureAspectRatio? = nil
         var isFrontCamera: Bool = false
         var onSingleTap: ((_ point: CGPoint, _ displaySize: CGSize) -> Void)?
         var pullPresetsExpanded: Bool = false
@@ -236,11 +240,21 @@ struct ZoomGestureOverlay: UIViewRepresentable {
             // Collapse chips if needed, then still lock at this point (same as single-tap).
             dismissPullExpandIfNeeded()
             guard previewImageSize.width > 0, previewImageSize.height > 0 else { return }
+            let displaySize = view.bounds.size
+            let presented: CGRect = {
+                guard let formatAspect else { return .zero }
+                return CaptureAspectMaskGeometry.presentation(
+                    imageSize: previewImageSize,
+                    viewSize: displaySize,
+                    aspect: formatAspect
+                ).presentedImage
+            }()
             focus.handleLongPress(
                 at: loc,
                 imageSize: previewImageSize,
-                displaySize: view.bounds.size,
-                isFrontCamera: isFrontCamera)
+                displaySize: displaySize,
+                isFrontCamera: isFrontCamera,
+                presentedImageRect: presented)
         }
 
         private func isIgnored(_ point: CGPoint, in view: UIView) -> Bool {
@@ -308,6 +322,7 @@ struct ViewfinderZoomGestureLayer: View {
     var chromeEdge: ZoomChromeEdge
     var extraIgnoredRects: [CGRect] = []
     var previewImageSize: CGSize = .zero
+    var formatAspect: CaptureAspectRatio? = nil
     var isFrontCamera: Bool = false
     var onSingleTap: ((_ point: CGPoint, _ displaySize: CGSize) -> Void)? = nil
     var pullPresetsExpanded: Bool = false
@@ -320,6 +335,7 @@ struct ViewfinderZoomGestureLayer: View {
             chromeEdge: chromeEdge,
             extraIgnoredRects: extraIgnoredRects,
             previewImageSize: previewImageSize,
+            formatAspect: formatAspect,
             isFrontCamera: isFrontCamera,
             onSingleTap: onSingleTap,
             pullPresetsExpanded: pullPresetsExpanded,

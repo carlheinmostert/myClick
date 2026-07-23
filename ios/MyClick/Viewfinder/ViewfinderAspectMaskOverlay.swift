@@ -1,11 +1,12 @@
 // MyClick/Viewfinder/ViewfinderAspectMaskOverlay.swift
 //
-// Preview-only Format aspect masks — full sensor stays visible; outside the active
-// aspect is dimmed. Must match the center crop applied at shutter/stop (pipeline).
+// Preview-only Format aspect masks — active frame is full viewfinder width in
+// portrait (letterbox top/bottom only). Must match the center crop at shutter/stop.
 
 import SwiftUI
 
-/// Dimmed letterbox / pillarbox over the live preview for the active `CaptureAspectRatio`.
+/// Dimmed letterbox (portrait) / side masks (landscape) over the live preview for
+/// the active `CaptureAspectRatio`. Never pillarboxes the portrait live preview.
 struct ViewfinderAspectMaskOverlay: View {
     let imageSize: CGSize
     let aspect: CaptureAspectRatio
@@ -16,12 +17,12 @@ struct ViewfinderAspectMaskOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
-            let pair = CaptureAspectMaskGeometry.activeFrame(
+            let pair = CaptureAspectMaskGeometry.presentation(
                 imageSize: imageSize,
                 viewSize: geo.size,
                 aspect: aspect
             )
-            let fitted = pair.fittedImage
+            let presented = pair.presentedImage
             let active = pair.active
             ZStack {
                 // Dim the full view, then punch a clear hole for the active frame.
@@ -41,14 +42,13 @@ struct ViewfinderAspectMaskOverlay: View {
                         .allowsHitTesting(false)
                 }
             }
-            // Fitted image bounds are informational for tests / future face-box transforms.
             .accessibilityHidden(true)
-            .preference(key: ViewfinderFittedImageRectKey.self, value: fitted)
+            .preference(key: ViewfinderFittedImageRectKey.self, value: presented)
         }
     }
 }
 
-/// Exposes the fitted sensor rect (scaledToFit inside the view) for optional consumers.
+/// Exposes the presented sensor rect (export-crop → active frame) for optional consumers.
 struct ViewfinderFittedImageRectKey: PreferenceKey {
     static var defaultValue: CGRect = .zero
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {

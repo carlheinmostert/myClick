@@ -9,8 +9,9 @@ import CoreGraphics
 import CoreImage
 import Foundation
 
-/// Viewfinder framing aspects. Saved still/movie is a tight center crop; preview shows
-/// the full sensor with dimmed masks outside this frame.
+/// Viewfinder framing aspects. Saved still/movie is a tight center crop; preview chrome
+/// is always full viewfinder width in portrait (letterbox top/bottom only) — see
+/// `CaptureAspectMaskGeometry.presentation`.
 enum CaptureAspectRatio: String, CaseIterable, Equatable, Codable, Sendable {
     case fourByThree = "4:3"
     case sixteenByNine = "16:9"
@@ -27,7 +28,8 @@ enum CaptureAspectRatio: String, CaseIterable, Equatable, Codable, Sendable {
     /// Width / height of the active capture frame inside `size`.
     /// - Landscape (`width ≥ height`): 4:3 → 4/3, 16:9 → 16/9, 1:1 → 1
     /// - Portrait (`height > width`): 4:3 → 3/4, 16:9 → 9/16, 1:1 → 1
-    ///   (flip the ratio with orientation — upright tall frame; pillarbox on a 3:4 sensor).
+    ///   (flip the ratio with orientation — upright tall frame; export may side-crop
+    ///   a 3:4 sensor, but preview presentation stays full-width / letterbox-only).
     func widthOverHeight(fitting size: CGSize) -> CGFloat {
         let isPortrait = size.height > size.width
         switch self {
@@ -345,21 +347,24 @@ final class CaptureFormatSettings: ObservableObject {
 
 // MARK: - Aspect mask geometry (preview-only)
 
-/// Pure crop / mask math for the viewfinder Format masks. Preview shows the full sensor;
-/// dimmed regions are outside the active aspect's center crop. Not baked into exports.
+/// Pure crop / mask math for the viewfinder Format masks. Preview chrome is full width
+/// in portrait (letterbox top/bottom) — never pillarbox the live preview. Dimmed regions
+/// are outside the active aspect frame. Not baked into exports.
 enum CaptureAspectMaskGeometry {
     /// Axis-aligned center crop of `container` to `aspect` (width/height).
+    /// Portrait containers that are taller than the target → full width + letterbox.
+    /// Landscape containers wider than the target → full height + side masks (symmetry).
     static func activeFrame(in container: CGRect, aspect widthOverHeight: CGFloat) -> CGRect {
         guard container.width > 0, container.height > 0, widthOverHeight > 0 else { return container }
         let containerAspect = container.width / container.height
         if containerAspect > widthOverHeight {
-            // Container wider than target → pillarbox (crop sides).
+            // Container wider than target → full height, mask left/right.
             let height = container.height
             let width = height * widthOverHeight
             let x = container.minX + (container.width - width) / 2
             return CGRect(x: x, y: container.minY, width: width, height: height)
         } else {
-            // Container taller than target → letterbox (crop top/bottom).
+            // Container taller than target → full width, mask top/bottom.
             let width = container.width
             let height = width / widthOverHeight
             let y = container.minY + (container.height - height) / 2
@@ -367,8 +372,7 @@ enum CaptureAspectMaskGeometry {
         }
     }
 
-    /// Where `imageSize` (sensor) lands inside `viewSize` under `.scaledToFit`, then the
-    /// active aspect rectangle inside that fitted image.
+    /// Where `imageSize` lands inside `viewSize` under `.scaledToFit` (legacy / no-Format hosts).
     static func fittedImageRect(imageSize: CGSize, in viewSize: CGSize) -> CGRect {
         guard imageSize.width > 0, imageSize.height > 0,
               viewSize.width > 0, viewSize.height > 0 else {
@@ -385,12 +389,54 @@ enum CaptureAspectMaskGeometry {
         )
     }
 
+    /// Viewfinder presentation: active Format frame fills the viewfinder on the primary
+    /// axis (full width in portrait; full height in landscape by symmetry), letterboxing
+    /// the other axis. Live image is scaled so the **export crop** maps onto that active
+    /// rect (width-fill of the crop — side gutters of unused sensor are not shown).
+    static func presentation(imageSize: CGSize, viewSize: CGSize,
+                             aspect: CaptureAspectRatio)
+        -> (presentedImage: CGRect, active: CGRect) {
+        let view = CGRect(origin: .zero, size: viewSize)
+        let active = activeFrame(
+            in: view,
+            aspect: aspect.widthOverHeight(fitting: imageSize))
+        let crop = CaptureAspectCrop.centerCropRect(in: imageSize, aspect: aspect)
+        guard imageSize.width > 0, imageSize.height > 0,
+              crop.width > 0, crop.height > 0,
+              active.width > 0, active.height > 0 else {
+            let fitted = fittedImageRect(imageSize: imageSize, in: viewSize)
+            return (fitted, active)
+        }
+        let scale = active.width / crop.width
+        let presented = CGRect(
+            x: active.minX - crop.minX * scale,
+            y: active.minY - crop.minY * scale,
+            width: imageSize.width * scale,
+            height: imageSize.height * scale)
+        return (presented, active)
+    }
+
+    /// Active Format frame + the presented sensor rect that fills it (export-crop → active).
+    /// `fittedImage` is the presented image rect (name kept for preference-key callers).
     static func activeFrame(imageSize: CGSize, viewSize: CGSize,
                             aspect: CaptureAspectRatio) -> (fittedImage: CGRect, active: CGRect) {
-        let fitted = fittedImageRect(imageSize: imageSize, in: viewSize)
-        // Orient the ratio to the sensor / fitted image, not the phone chrome.
-        let active = activeFrame(in: fitted, aspect: aspect.widthOverHeight(fitting: imageSize))
-        return (fitted, active)
+        let pair = presentation(imageSize: imageSize, viewSize: viewSize, aspect: aspect)
+        return (pair.presentedImage, pair.active)
+    }
+
+    /// Map an image-pixel rect into display space under `presentation` (or scaledToFit when
+    /// `presentedImage` is nil / empty).
+    static func displayRect(forImageRect imageRect: CGRect,
+                            imageSize: CGSize,
+                            presentedImage: CGRect) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              presentedImage.width > 0, presentedImage.height > 0 else { return .zero }
+        let scale = presentedImage.width / imageSize.width
+        return CGRect(
+            x: presentedImage.minX + imageRect.minX * scale,
+            y: presentedImage.minY + imageRect.minY * scale,
+            width: imageRect.width * scale,
+            height: imageRect.height * scale)
     }
 }
 
