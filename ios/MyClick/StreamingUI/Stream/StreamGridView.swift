@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import QuartzCore
-import OSLog
 
 // MARK: - StreamGridView — the UICollectionView-backed Stream grid (Stream grid rebuild, Slices 0 + 1)
 //
@@ -266,9 +265,6 @@ struct StreamGridView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching,
                              UIGestureRecognizerDelegate, StreamGridScrolling {
-        /// Fail-loud channel for AN-T8 sticky-flick snap misses (empty clusters / missing layout attrs).
-        private static let spotlightFlickLog = Logger(subsystem: "camera.myclick", category: "stream-spotlight-flick")
-
         private(set) var model: StreamViewModel
         private var onPeek: (BlobID) -> Void
         private var onFocus: (BlobID) -> Void
@@ -760,79 +756,6 @@ struct StreamGridView: UIViewRepresentable {
             #if DEBUG || MYCLICK_DEVELOPER
             StreamScrollPerfProbe.shared.begin("scroll")
             #endif
-        }
-
-        // AN-T8 sticky flick — the clean UIScrollView hook for velocity-on-release.
-        // `velocity` is points/millisecond (UIScrollView.h) — see `StreamSpotlightScrollIntent`.
-        // Mutating `targetContentOffset` is what stops free coast at the next bucket edge.
-        // Fail loud (log + leave UIKit's free coast) when cluster geometry or layout attributes cannot
-        // resolve a snap target; never invent a silent fallback snap.
-        func scrollViewWillEndDragging(_ scrollView: UIScrollView,
-                                       withVelocity velocity: CGPoint,
-                                       targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-            guard !model.gridPinchActive else { return }
-            switch StreamSpotlightScrollIntent.classify(velocityY: velocity.y) {
-            case .continuous:
-                return
-            case .flick(let direction):
-                applyStickyFlickSnap(scrollView: scrollView,
-                                     direction: direction,
-                                     targetContentOffset: targetContentOffset)
-            }
-        }
-
-        /// Snap `targetContentOffset` to the next day-period bucket EDGE under the viewport-top guide,
-        /// light that bucket, and fire a selection haptic. See `StreamSpotlightScrollIntent` for the guide.
-        private func applyStickyFlickSnap(scrollView: UIScrollView,
-                                          direction: StreamSpotlightScrollIntent.Direction,
-                                          targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-            let groups = model.clusters()
-            let clusterCounts = groups.map { $0.entries.count }
-            guard !clusterCounts.isEmpty else {
-                Self.spotlightFlickLog.error("sticky flick: empty day-period clusters — leaving free coast")
-                return
-            }
-            let guideItem = visibleIndexRange(for: scrollView).first
-            guard let targetItem = StreamSpotlightScrollIntent.snapTargetItemIndex(
-                guideItemIndex: guideItem,
-                direction: direction,
-                clusterCounts: clusterCounts
-            ) else {
-                Self.spotlightFlickLog.error(
-                    "sticky flick: no next bucket edge (guideItem=\(guideItem, privacy: .public) dir=\(String(describing: direction), privacy: .public)) — leaving free coast")
-                return
-            }
-            guard let path = flatIndexPath(forItem: targetItem) else {
-                Self.spotlightFlickLog.error(
-                    "sticky flick: no IndexPath for item \(targetItem, privacy: .public) — leaving free coast")
-                return
-            }
-            guard let cv = (scrollView as? UICollectionView) ?? collectionView else {
-                Self.spotlightFlickLog.error("sticky flick: no collection view — leaving free coast")
-                return
-            }
-            cv.layoutIfNeeded()
-            guard let attrs = cv.collectionViewLayout.layoutAttributesForItem(at: path) else {
-                Self.spotlightFlickLog.error(
-                    "sticky flick: no layout attrs for item \(targetItem, privacy: .public) — leaving free coast")
-                return
-            }
-            // Same viewport-top landing as `scrollGrid(toFraction:)` — bucket EDGE under the guide.
-            let targetTop = attrs.frame.minY
-            let minY = -cv.adjustedContentInset.top
-            let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
-            let clamped = min(maxY, max(minY, targetTop - cv.adjustedContentInset.top))
-            targetContentOffset.pointee = CGPoint(x: scrollView.contentOffset.x, y: clamped)
-
-            let targetBucket = StreamBucketBoundaries.bucketIndex(forItem: targetItem,
-                                                                  clusterCounts: clusterCounts)
-            if groups.indices.contains(targetBucket) {
-                model.applyFlickSpotlightBucketKey(groups[targetBucket].key)
-            } else {
-                Self.spotlightFlickLog.error(
-                    "sticky flick: bucket \(targetBucket, privacy: .public) out of groups — offset snapped, key not lit")
-            }
-            Haptics.selectionTick()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
