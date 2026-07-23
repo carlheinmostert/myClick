@@ -762,9 +762,11 @@ struct StreamGridView: UIViewRepresentable {
             #endif
         }
 
-        // AN-T8 sticky flick — the clean UIScrollView hook for velocity-on-release. Fail loud (log + leave
-        // UIKit's free coast) when cluster geometry or layout attributes cannot resolve a snap target; never
-        // invent a silent fallback snap.
+        // AN-T8 sticky flick — the clean UIScrollView hook for velocity-on-release.
+        // `velocity` is points/millisecond (UIScrollView.h) — see `StreamSpotlightScrollIntent`.
+        // Mutating `targetContentOffset` is what stops free coast at the next bucket edge.
+        // Fail loud (log + leave UIKit's free coast) when cluster geometry or layout attributes cannot
+        // resolve a snap target; never invent a silent fallback snap.
         func scrollViewWillEndDragging(_ scrollView: UIScrollView,
                                        withVelocity velocity: CGPoint,
                                        targetContentOffset: UnsafeMutablePointer<CGPoint>) {

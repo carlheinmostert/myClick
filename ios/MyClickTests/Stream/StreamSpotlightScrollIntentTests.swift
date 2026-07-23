@@ -5,31 +5,46 @@ import XCTest
 /// freeze/settle gating only.
 final class StreamSpotlightScrollIntentTests: XCTestCase {
 
-    // MARK: - Classify (velocity-on-release)
+    // MARK: - Classify (velocity-on-release, points/millisecond)
 
     func test_classify_belowThreshold_isContinuous() {
         XCTAssertEqual(
             StreamSpotlightScrollIntent.classify(velocityY: 0),
             .continuous)
         XCTAssertEqual(
-            StreamSpotlightScrollIntent.classify(velocityY: 399),
+            StreamSpotlightScrollIntent.classify(velocityY: 0.39),
             .continuous)
         XCTAssertEqual(
-            StreamSpotlightScrollIntent.classify(velocityY: -399),
+            StreamSpotlightScrollIntent.classify(velocityY: -0.39),
             .continuous)
     }
 
     func test_classify_atOrAboveThreshold_isFlickInDirection() {
         XCTAssertEqual(
-            StreamSpotlightScrollIntent.classify(velocityY: 400),
+            StreamSpotlightScrollIntent.classify(velocityY: 0.4),
             .flick(.towardOlder),
             "positive velocity.y = finger up = toward older in newest-first feed")
         XCTAssertEqual(
-            StreamSpotlightScrollIntent.classify(velocityY: -400),
+            StreamSpotlightScrollIntent.classify(velocityY: -0.4),
             .flick(.towardNewer))
         XCTAssertEqual(
-            StreamSpotlightScrollIntent.classify(velocityY: 1200),
-            .flick(.towardOlder))
+            StreamSpotlightScrollIntent.classify(velocityY: 1.2),
+            .flick(.towardOlder),
+            "typical deliberate flick magnitudes are ~0.5…3.5 pt/ms")
+    }
+
+    func test_classify_pointsPerSecondMagnitude_neverFlicks() {
+        // Regression for #933 / build 2113: threshold 400 treated velocity as pt/s, but
+        // willEndDragging reports pt/ms (~0.5…3.5). A 400-pt/ms bar is unreachable → free coast.
+        XCTAssertEqual(
+            StreamSpotlightScrollIntent.classify(velocityY: 3.5,
+                                                 threshold: 400),
+            .continuous,
+            "old unreachable threshold must not classify real flicks as flick")
+        XCTAssertEqual(
+            StreamSpotlightScrollIntent.classify(velocityY: 3.5),
+            .flick(.towardOlder),
+            "default pt/ms threshold must catch a hard flick")
     }
 
     // MARK: - Freeze while moving / settle
