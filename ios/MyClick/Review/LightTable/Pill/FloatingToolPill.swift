@@ -363,8 +363,8 @@ struct FloatingToolPill: View {
         )
     }
 
-    /// L2 chrome for the currently open branch (captionStatus is the only chrome in use; multiSelectCloud is
-    /// retained but unused since AF40 moved Clicks onto the caption-tile grid).
+    /// L2 chrome for the currently open branch (`captionStatus` default; `formatClouds` for Format #72;
+    /// `multiSelectCloud` retained but unused since AF40 moved Clicks onto the caption-tile grid).
     /// AF18 — resolve from the DEEPEST drilled node (`drillPath.last`), not the open L1 branch, so a nested
     /// branch (e.g. Stream Clicks under Filters) is read from the id reached by DRILLING (drillPath = [clicks])
     /// rather than the open L1 id. `find` walks the whole tree, so the drilled id resolves. Both
@@ -384,6 +384,24 @@ struct FloatingToolPill: View {
         guard let id = openBranchID,
               let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }) else { return nil }
         return node.l2ClearAction
+    }
+
+    /// Format sheet (#72) meta — title is always "Format"; hint/lock come from the open branch.
+    private var openFormatBranch: PillNode? {
+        guard let id = openBranchID, id.contains(".format"),
+              let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }),
+              node.l2Chrome == .formatClouds else { return nil }
+        return node
+    }
+
+    private var openFormatSheetTitle: String { openFormatBranch?.label ?? "Format" }
+
+    private var openFormatSheetHint: String { openFormatBranch?.statusExample ?? "" }
+
+    /// Recording lock — Format values cannot change while Video is recording.
+    private var openFormatSheetLocked: Bool {
+        guard openFormatBranch != nil else { return false }
+        return isRecording || (openFormatBranch?.statusExample?.contains("locked") == true)
     }
 
     /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
@@ -827,6 +845,9 @@ struct FloatingToolPill: View {
                 armedActionID: armedActionID,
                 armProgress: armProgress,
                 isRecording: isRecording,
+                formatTitle: openFormatSheetTitle,
+                formatHint: openFormatSheetHint,
+                formatLocked: openFormatSheetLocked,
                 onBack: {
                     // AF27 option (b) — drilling back OUT of a branch leaves it: tear down its side-effects (an
                     // armed Focus / Remove plate brush) before popping, so nothing stays armed one level up.
@@ -1037,6 +1058,10 @@ struct FloatingToolPill: View {
     private func handleChromeL2Tap(_ node: PillNode) {
         switch node.kind {
         case .branch:
+            // Format sheet sections (Aspect / Quality) are labels only — never drill into them.
+            if openBranchL2Chrome == .formatClouds || node.id.contains(".format.") {
+                return
+            }
             Haptics.tap()
             drillPath = PillComposition.drill(path: drillPath, into: node.id, kind: .branch)
             disarm()
@@ -1063,9 +1088,11 @@ struct FloatingToolPill: View {
             }
         case .action:
             // Capture-mode radio: select + collapse L1 branch.
+            // Format cloud chips: apply immediately and keep the Format sheet open.
             let isCaptureModeChild = node.id.contains(".captureMode.")
             let isDirectionChild = node.id.contains(".direction.")
-            handleChromeAction(node, collapseOnFire: isCaptureModeChild || isDirectionChild)
+            let isFormatChip = node.id.contains(".format.")
+            handleChromeAction(node, collapseOnFire: (isCaptureModeChild || isDirectionChild) && !isFormatChip)
         case .navigate:
             Haptics.tap()
             node.activate()

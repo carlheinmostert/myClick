@@ -371,6 +371,9 @@ enum PillFloat {
         case .multiSelectCloud:
             // One cloud row baseline; wrapped clouds run taller — over-estimate so we prefer north when tight.
             return 96
+        case .formatClouds:
+            // Title + hint + two labeled chip clouds + optional lock note. Over-estimate for north preference.
+            return 220
         }
     }
 

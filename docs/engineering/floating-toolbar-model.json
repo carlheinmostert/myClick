@@ -1,8 +1,8 @@
 {
-  "version": 15,
+  "version": 16,
   "title": "myClick floating toolbar model",
-  "updated": "2026-07-10",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
+  "updated": "2026-07-23",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v16: Viewfinder Format (#72) — L1 icon-only slider.horizontal.3; in-pill Format sheet (variant B Aspect + Quality clouds); recording lock. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -119,6 +119,10 @@
     {
       "id": "viewfinder-capture-mode",
       "decision": "Viewfinder L1 includes Capture mode (#67) — a branch whose L2 children are the three CaptureMode cases Photo · Video · Live (radio actions). Icons are ShutterModeIcon miniatures (custom shutter drawings), not SF Symbols. Selecting a mode collapses the row. Mic (#9) uses placement.promoteToL1When with the same mode ids (video | live) — always on Misc L2; also on L1 when those modes are active."
+    },
+    {
+      "id": "viewfinder-format",
+      "decision": "Viewfinder L1 includes Format (#72) — icon-only SF Symbol slider.horizontal.3 (accessibility label Format). Opens an in-pill Format sheet (title Format) with labeled Aspect + Quality pill clouds (mock variant B). Aspect: 4:3 · 16:9 · 1:1. Quality swaps by CaptureMode (Photo/Live: Standard/High; Video: Good/Better/Best). Live uses Photo aspect + photo still quality; no Live movie quality row. While Video is recording, Format values cannot change (sheet may open to show lock note). Sibling of Capture mode (#67), not a replacement. Spec: docs/design/camera-format/camera-format.md."
     },
     {
       "id": "l2-no-widen",
@@ -359,7 +363,7 @@
             "label": "Viewfinder",
             "role": "surface",
             "status": "partial",
-            "notes": "Capture mode (#67) always-on on L1; Misc holds Mic (gated to video|live). Today Mic was card-only; redesign moves it under Misc.",
+            "notes": "Format (#72) + Capture mode (#67) always-on on L1; Misc holds Mic (gated to video|live). Today Mic was card-only; redesign moves it under Misc.",
             "children": [
               {
                 "id": "pill.surface.viewfinder.l1",
@@ -433,6 +437,230 @@
                         "status": {
                           "kind": "branch",
                           "example": "Tap to open"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "id": "pill.surface.viewfinder.l1.format",
+                    "label": "Format",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "partial",
+                    "notes": "Always-on Format L1 on Viewfinder (icon-only slider.horizontal.3; a11y Format). Tap grows in-pill Format sheet (title Format) with Aspect + Quality pill clouds (variant B / formatClouds chrome) — not a system sheet. Aspect per-mode (photo/live share photo keys; video separate). Quality swaps by CaptureMode; Live has no movie-quality row. While Video recording: values locked (sheet may show lock note). Source: CaptureFormatSettings.swift + PillChromeBuilders.formatBranch + ViewfinderAspectMaskOverlay. Spec: docs/design/camera-format/camera-format.md.",
+                    "children": [
+                      {
+                        "id": "pill.surface.viewfinder.l1.format.aspect",
+                        "label": "Aspect",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "partial",
+                        "notes": "Section label in Format sheet — not a drill target. Cloud chips: 4:3 · 16:9 · 1:1.",
+                        "ref": 73,
+                        "icon": {
+                          "kind": "textLabel",
+                          "notes": "Section header + cloud chips; no L1 glyph."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "formatClouds",
+                            "caption": "Aspect",
+                            "status": {
+                              "kind": "contrastOnly"
+                            }
+                          }
+                        },
+                        "children": [
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.aspect.4x3",
+                            "label": "4:3",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "ref": 74,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "4:3",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.aspect.16x9",
+                            "label": "16:9",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "ref": 75,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "16:9",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.aspect.1x1",
+                            "label": "1:1",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "ref": 76,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "1:1",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "pill.surface.viewfinder.l1.format.quality",
+                        "label": "Quality",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "partial",
+                        "notes": "Section label in Format sheet — mode-shaped cloud (Photo/Live: Standard/High via photo keys; Video: Good/Better/Best). No Live movie quality. Better/Best disable when device cannot deliver (no silent downgrade).",
+                        "ref": 77,
+                        "icon": {
+                          "kind": "textLabel",
+                          "notes": "Section header + cloud chips; no L1 glyph."
+                        },
+                        "presentation": {
+                          "l1": {
+                            "chrome": "iconOnly"
+                          },
+                          "l2": {
+                            "chrome": "formatClouds",
+                            "caption": "Quality",
+                            "status": {
+                              "kind": "contrastOnly"
+                            }
+                          }
+                        },
+                        "children": [
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.quality.photo.standard",
+                            "label": "Standard (smaller files)",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "Photo/Live still quality. Bracket may show MP when Standard/High resolve differently (rule B).",
+                            "ref": 78,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "Standard",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.quality.photo.high",
+                            "label": "High (full detail)",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "ref": 79,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "High",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.quality.video.good",
+                            "label": "Good (1080p30)",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "Video-only quality cloud (replaces photo Standard/High when CaptureMode is video).",
+                            "ref": 80,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "Good",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.quality.video.better",
+                            "label": "Better (1080p60)",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "Disabled when videoBetterAvailable is false.",
+                            "ref": 81,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "Better",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          },
+                          {
+                            "id": "pill.surface.viewfinder.l1.format.quality.video.best",
+                            "label": "Best (4K30)",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "Disabled when videoBestAvailable is false.",
+                            "ref": 82,
+                            "icon": { "kind": "textLabel" },
+                            "presentation": {
+                              "l1": { "chrome": "iconOnly" },
+                              "l2": {
+                                "chrome": "formatClouds",
+                                "caption": "Best",
+                                "status": { "kind": "contrastOnly" }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ],
+                    "ref": 72,
+                    "icon": {
+                      "kind": "sfSymbol",
+                      "on": "slider.horizontal.3",
+                      "file": "slider_horizontal_3.png",
+                      "source": "PillGlyphView sfSymbol — Format L1"
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "formatClouds",
+                        "caption": "Format",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Aspect · Quality"
                         }
                       }
                     }
@@ -1992,10 +2220,11 @@
       "context": null,
       "l1": [
         "pill.surface.viewfinder.l1.misc",
+        "pill.surface.viewfinder.l1.format",
         "pill.surface.viewfinder.l1.captureMode",
         "pill.handle.collapse"
       ],
-      "note": "Photo mode: Misc far left + Capture mode (#67); trailing = collapse/expand only. myClick + Settings under Misc L2. Mic (#9) stays under Misc L2 only (placement — not promoted).",
+      "note": "Photo mode: Misc far left + Format (#72) + Capture mode (#67); trailing = collapse/expand only. myClick + Settings under Misc L2. Mic (#9) stays under Misc L2 only (placement — not promoted).",
       "mode": "photo"
     },
     {
@@ -2005,11 +2234,12 @@
       "mode": "video",
       "l1": [
         "pill.surface.viewfinder.l1.misc",
+        "pill.surface.viewfinder.l1.format",
         "pill.surface.viewfinder.l1.captureMode",
         "pill.surface.viewfinder.l1.misc.mic",
         "pill.handle.collapse"
       ],
-      "note": "Video (or live) mode: Misc far left; Mic (#9) promoted onto L1 via placement.promoteToL1When; trailing = collapse only. Mic still appears under Misc L2 when Misc is open (with myClick + Settings)."
+      "note": "Video (or live) mode: Misc far left; Format (#72) always on L1; Mic (#9) promoted onto L1 via placement.promoteToL1When; trailing = collapse only. Format locked while recording. Mic still appears under Misc L2 when Misc is open (with myClick + Settings)."
     },
     {
       "id": "lightTable-strip",
