@@ -58,6 +58,9 @@ final class LivePhotoApertureController: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var isPressing = false
     @Published private(set) var loadedFrameID: UUID?
+    /// Key-photo time the current paired still was built for (nil = shutter). Part of prepare identity so
+    /// Make Key Photo re-pairs the aperture instead of early-returning on the same frame id (AN-T4 B).
+    private var preparedKeyPhotoTimeSeconds: Double?
     @Published private(set) var loadFailure: String?
 
     private var stillURL: URL?
@@ -67,10 +70,14 @@ final class LivePhotoApertureController: ObservableObject {
     private var placeholder: UIImage?
 
     /// Prefetch paired resources for `frameID`. No-op if already loaded for that id.
-    func prepare(frameID: UUID, session: LightTableSession, placeholderImage: CGImage?) {
-        if loadedFrameID == frameID, isReady || prepareTask != nil { return }
+    func prepare(frameID: UUID, session: LightTableSession, placeholderImage: CGImage?,
+                 keyPhotoTimeSeconds: Double? = nil) {
+        if loadedFrameID == frameID,
+           preparedKeyPhotoTimeSeconds == keyPhotoTimeSeconds,
+           isReady || prepareTask != nil { return }
         tearDown(deleteTemp: true)
         loadedFrameID = frameID
+        preparedKeyPhotoTimeSeconds = keyPhotoTimeSeconds
         loadFailure = nil
         if let placeholderImage {
             placeholder = UIImage(cgImage: placeholderImage)
@@ -128,6 +135,7 @@ final class LivePhotoApertureController: ObservableObject {
         isReady = false
         livePhoto = nil
         loadedFrameID = nil
+        preparedKeyPhotoTimeSeconds = nil
         loadFailure = nil
         placeholder = nil
         if deleteTemp {
