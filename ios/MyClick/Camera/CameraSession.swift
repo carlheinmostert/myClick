@@ -995,6 +995,12 @@ final class CameraSession: NSObject {
             }
 
             self.pinConnectionMirroringOff()
+            // Re-arm ZSL / responsive / depth for the NEW device. Depth support flips with the lens
+            // (back triple often unsupported; front TrueDepth supported) and Apple clears
+            // `isDepthDataDeliveryEnabled` when support drops — without this, a post-flip still that
+            // only checked `isDepthDataDeliverySupported` would request depth on an unprepared output
+            // and crash. Must stay inside the configuration block (Apple: lengthy pipeline rebuild).
+            self.configureResponsiveCapture()
             self.session.commitConfiguration()
             // ORIENTATION DIAGNOSIS HARNESS (item 5): the diagnostic coordinator is bound to one device, so a
             // flip needs a fresh one — but only while diagnostics are on (a no-op otherwise).
@@ -1034,6 +1040,8 @@ final class CameraSession: NSObject {
                 }
             }
             self.pinConnectionMirroringOff()
+            // Same as `swap(to:)`: re-arm photo-output depth/ZSL for whichever lens the self-heal attached.
+            self.configureResponsiveCapture()
             self.session.commitConfiguration()
             // ORIENTATION DIAGNOSIS HARNESS (item 5): re-bind the diagnostic coordinator to whatever input the
             // self-heal just attached, but only while diagnostics are on (a no-op otherwise).
@@ -1262,9 +1270,16 @@ final class CameraSession: NSObject {
             // The output's ceiling is already set to `.speed` in `configureResponsiveCapture()`, so this never asks
             // for more than the output reserves.
             settings.photoQualityPrioritization = .speed
-            // Opportunistic depth for Mode A depth-guided DoF. Only when the output still reports support
-            // (format can change); never fails the shutter if depth is unavailable.
-            if self.photoOutput.isDepthDataDeliverySupported {
+            // Opportunistic depth for Mode A depth-guided DoF. Apple throws NSInvalidArgumentException
+            // from `capturePhoto` if settings request depth while the OUTPUT pipeline is not prepared
+            // (`isDepthDataDeliveryEnabled == false`) — even when `isDepthDataDeliverySupported` is true.
+            // That is the front/TrueDepth crash after Variant G: cold-start configures on the back camera
+            // (depth usually unsupported → never enabled), flip to TrueDepth flips support to YES without
+            // re-arming the output, and a still/Live shutter then traps. Gate on the prepared pipeline;
+            // DoF falls back to segmentation when depth is unavailable.
+            if Self.shouldRequestDepthDataDelivery(
+                outputSupported: self.photoOutput.isDepthDataDeliverySupported,
+                outputEnabled: self.photoOutput.isDepthDataDeliveryEnabled) {
                 settings.isDepthDataDeliveryEnabled = true
             }
             // Guard the completions-map INSERT: written on `captureQueue` here, read/removed on AVFoundation's
@@ -1274,6 +1289,13 @@ final class CameraSession: NSObject {
             self.photoCompletionsLock.unlock()
             self.photoOutput.capturePhoto(with: settings, delegate: self)
         }
+    }
+
+    /// Whether a still capture may request depth on `AVCapturePhotoSettings`.
+    /// Requires the photo output both to support depth AND to have depth delivery armed —
+    /// support alone is not enough (Apple raises if settings ask while the output is unprepared).
+    static func shouldRequestDepthDataDelivery(outputSupported: Bool, outputEnabled: Bool) -> Bool {
+        outputSupported && outputEnabled
     }
 
     // MARK: - Video recording (video/Live-Photo spine, Stage B — DEVICE-ONLY trigger)
