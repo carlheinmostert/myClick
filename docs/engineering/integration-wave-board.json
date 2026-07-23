@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "70741525",
+      "tip": "6d445498",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -844,7 +844,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         },
         {
           "label": "L",
@@ -2572,6 +2572,21 @@
           },
           "notes": "",
           "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "AS",
+          "featureBranch": "feat/polish-features",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-polish-features",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -2590,7 +2605,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a156ee12",
+      "tip": "ed564671",
       "deviceBuild": null
     }
   ],
