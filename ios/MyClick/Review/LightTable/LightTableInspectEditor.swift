@@ -492,7 +492,12 @@ struct LightTableInspectEditor: View {
     /// `displayedImageSize` is the genuine full-res extent and the marker projection / tap un-projection hold; the
     /// thumbnail is reachable only when editing is already impossible (privacy: never the raw original).
     private var displayedImage: CGImage {
-        display ?? frame.render ?? (try? session.render(of: frame.id)) ?? frame.thumbnail
+        // Committed movie-res key: resting pixels ARE `frame.render`. Never prefer a re-obscured shutter
+        // `display`, and never fall back to `session.render(of:)` (pocket shutter poster) while a key is set.
+        if LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
+            return frame.render ?? display ?? frame.thumbnail
+        }
+        return display ?? frame.render ?? (try? session.render(of: frame.id)) ?? frame.thumbnail
     }
     private var displayedImageSize: CGSize {
         CGSize(width: displayedImage.width, height: displayedImage.height)
@@ -2777,10 +2782,13 @@ struct LightTableInspectEditor: View {
                 displayBrushKey = session.dofBrushFingerprint(for: frame.id)
                 displayRemovedKey = editFaces.filter(\.isRemoved).count
             }
+            // Re-pair X5 long-press temps for the new key still (prepare identity includes key time).
+            loadLiveAperture()
         case .drawShutterPoster:
             editFaces = frame.faces.map(FaceBridge.face)
             seedFingerprint = editFaces.map(FaceFingerprint.init)
             if original != nil { refreshDisplay() }
+            loadLiveAperture()
         }
     }
 
@@ -3383,7 +3391,8 @@ struct LightTableInspectEditor: View {
             return
         }
         liveAperture.prepare(frameID: frame.id, session: session,
-                             placeholderImage: displayedImage)
+                             placeholderImage: displayedImage,
+                             keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
     }
 
     /// X34 — back the loupe Live key-photo SCRUBBER with a real player over the obscured render movie, decrypted
@@ -3457,7 +3466,12 @@ struct LightTableInspectEditor: View {
         do {
             let decrypted = try session.original(of: frame.id)
             original = decrypted
-            refreshDisplay()
+            // Shutter default only. A committed movie-res key is installed after the scrub surface loads
+            // (below) — blind refreshDisplay() here would stamp the full-res shutter over the key still
+            // every loupe re-open / page (device 2082 AN-T4 B).
+            if !LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
+                refreshDisplay()
+            }
             // Build 1572 D2: if DoF refine is already armed (opened from strip, or paged while armed),
             // seed the auto-kept dabs — `.onChange(dofBrushMode)` alone misses this path.
             if session.dofBrushMode, session.isDepthOfField(frame.id) {
@@ -3474,6 +3488,9 @@ struct LightTableInspectEditor: View {
         }
         loadLiveAperture()
         loadLiveScrubSurface()
+        if let keySeconds = frame.keyPhotoTimeSeconds {
+            syncLoupeAfterKeyPhotoChange(playheadSeconds: keySeconds)
+        }
     }
 
     /// Rebuild the cached re-obscured render from the original + the current hidden-face rects, but only

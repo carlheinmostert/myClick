@@ -2646,13 +2646,14 @@ var body: some View {
             return
         }
         stripLiveAperture.prepare(frameID: frame.id, session: session,
-                                  placeholderImage: frame.displayRender)
+                                  placeholderImage: frame.displayRender,
+                                  keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
         // X34 — back the band Live scrubber with a real `EmbeddedRenderMovieController` over the obscured render
         // movie (same off-main decrypt as `syncStripEmbeddedVideo`), so the bar spans the movie's true duration
         // and the play button sweeps a real play-head. Restored at the frame's current key time. Loud on failure.
+        let restore = frame.keyPhotoTimeSeconds ?? 0
         if stripLiveScrubSurface.loadedFrameID != frame.id || !stripLiveScrubSurface.isReady {
             let id = frame.id
-            let restore = frame.keyPhotoTimeSeconds ?? 0
             Task { @MainActor in
                 do {
                     let url = try await session.renderMovieTempFileURLOffMain(for: id)
@@ -2666,6 +2667,10 @@ var body: some View {
                     print("[LightTable] band live scrub: could not decrypt render movie for \(id): \(error)")
                 }
             }
+        } else {
+            // Same frame already loaded (e.g. loupe Make Key Photo then zoom out) — park the idle play-head
+            // on the committed key so the resting still and the band slider agree without a thumb poke.
+            stripLiveScrubSurface.seek(to: restore)
         }
     }
 
@@ -2779,6 +2784,8 @@ var body: some View {
                     // scrub surface's render-movie layer, so the picture tracks the bar (WYSIWYG key pick).
                     // X5 long-press overlays PHLivePhotoView in-aperture (press driven by StripLivePressCatcher) —
                     // never a sheet; gated OFF while the scrub surface is playing so motion layers don't collide.
+                    // AN-T4 B: key the Live plate on CentrePlateRenderKey (incl. keyPhotoTime) — without `.id`,
+                    // Make Key Photo updated `displayRender` but SwiftUI kept the shutter CGImage until scrub.
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
@@ -2792,6 +2799,9 @@ var body: some View {
                                                            videoGravityFill: true)
                             }
                         }
+                        .id(CentrePlateRenderKey(frame: frame,
+                                                 style: session.effectiveStyle(for: frame.id),
+                                                 dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id)))
                     )
                 }
                 if index == session.currentIndex, let publishModel = publishHost.model {
@@ -4991,16 +5001,21 @@ struct CentrePlateRenderKey: Hashable {
     /// (and the persisted faces), so the centred plate must re-render immediately to show the person gone — never
     /// wait for an unrelated pinch. Changes on both the erase and its undo (the count drops back).
     let removedCount: Int
+    /// Live Photo committed key time (nil = full-res shutter). Folded in so Make Key Photo remounts the
+    /// filmstrip Live plate even if SwiftUI's nested-CGImage diff misses the new still (AN-T4 B / 2082).
+    let keyPhotoTimeMilliseconds: Int?
 
     /// Memberwise init (tests build a key from a controlled source identity to isolate a single axis).
     init(frameID: UUID, source: ObjectIdentifier, dofApplied: Bool, styleToken: String,
-         dofBrushFingerprint: Int = 0, removedCount: Int = 0) {
+         dofBrushFingerprint: Int = 0, removedCount: Int = 0,
+         keyPhotoTimeSeconds: Double? = nil) {
         self.frameID = frameID
         self.source = source
         self.dofApplied = dofApplied
         self.styleToken = styleToken
         self.dofBrushFingerprint = dofBrushFingerprint
         self.removedCount = removedCount
+        self.keyPhotoTimeMilliseconds = keyPhotoTimeSeconds.map { Int(($0 * 1000).rounded()) }
     }
 
     /// The call-site init: the centred plate's current render identity.
@@ -5008,7 +5023,8 @@ struct CentrePlateRenderKey: Hashable {
         self.init(frameID: frame.id, source: ObjectIdentifier(frame.displayRender),
                   dofApplied: frame.dofApplied, styleToken: style.token,
                   dofBrushFingerprint: dofBrushFingerprint,
-                  removedCount: frame.faces.filter { $0.isRemoved == true }.count)
+                  removedCount: frame.faces.filter { $0.isRemoved == true }.count,
+                  keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
     }
 }
 

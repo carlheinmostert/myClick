@@ -55,6 +55,18 @@ final class CentrePlateRenderKeyTests: XCTestCase {
         XCTAssertEqual(a, b, "identical render inputs must produce an identical identity")
     }
 
+    /// Make Key Photo (AN-T4 B / build 2082): committing a Live key must remount the filmstrip Live plate
+    /// even when SwiftUI's nested-CGImage diff misses the new still — fold key time into the identity.
+    func test_centrePlateKey_changesWhenLiveKeyPhotoTimeChanges() {
+        let frameID = UUID()
+        let source = ObjectIdentifier(image())
+        let shutter = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false,
+                                           styleToken: "watercolor", keyPhotoTimeSeconds: nil)
+        let keyed = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false,
+                                         styleToken: "watercolor", keyPhotoTimeSeconds: 0.42)
+        XCTAssertNotEqual(shutter, keyed, "a Live key-photo commit must change the centred plate identity")
+    }
+
     /// A restyle (or any re-render that mints a new source image) also changes the identity, so the base plate
     /// refreshes on those edits too — the same class of change DoF exposed.
     func test_centrePlateKey_changesOnSourceAndStyle() {

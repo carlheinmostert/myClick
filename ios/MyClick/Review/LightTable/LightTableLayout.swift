@@ -848,6 +848,25 @@ enum LoupeKeyPhotoDisplaySync {
         }
         return .drawShutterPoster
     }
+
+    /// Resting loupe / strip still after a committed movie-res key: prefer `frame.render` (the extracted
+    /// key still) over any re-obscured shutter cache. Device 2082: transport knew the key index, but
+    /// `displayedImage` kept reading a shutter `display` / pocket poster until the scrub layer was poked.
+    static func preferCommittedKeyStill(keyPhotoTimeSeconds: Double?) -> Bool {
+        keyPhotoTimeSeconds != nil
+    }
+
+    /// Hydrate adoption after an async pocket/key-still load (AN-T4 B filmstrip). A stale shutter hydrate
+    /// that started before Make Key Photo must never clobber the committed key still; a hydrate that raced
+    /// a key change is dropped; when a key is committed and memory already holds a still (setKeyPhoto),
+    /// keep it.
+    static func shouldInstallHydratedRender(hydratedForKeySeconds: Double?,
+                                            currentKeySeconds: Double?,
+                                            hasInMemoryRender: Bool) -> Bool {
+        guard hydratedForKeySeconds == currentKeySeconds else { return false }
+        if currentKeySeconds != nil, hasInMemoryRender { return false }
+        return true
+    }
 }
 
 // MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
