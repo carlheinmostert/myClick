@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "2108 — sticky small-bucket claimed via #930 but Carl says vaporware / no real stickiness; flicker/un-light still present"
+              "notes": "2108 vaporware — #930 30% leave bar cleared by must-visit geometry; real stay-while-visible fix PR pending merge"
             },
             {
               "id": "AN-T9",
@@ -2643,7 +2643,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5cd1456a",
+      "tip": "32900446",
       "deviceBuild": null
     }
   ],
