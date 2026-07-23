@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "90c5e282",
+      "tip": "f37bcf4f",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -844,7 +844,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         },
         {
           "label": "L",
@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "2113 worse — #933 snap wired (targetContentOffset) but dead: threshold 400 assumed pt/s; UIKit velocity is pt/ms so flick never fires. Fix PR #934 (not merged)."
+              "notes": "#934 velocity units fix on build 2115 — retest: flick must snap to next bucket + haptic (not free coast)"
             },
             {
               "id": "AN-T9",
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "DEVICE 2026-07-23: build 2113 @ 90c5e282. AN-T8 Fail — sticky flick vapor from wrong velocity units (#933). Fix: flick-velocity-units PR (not merged).",
+          "notes": "DEVICE 2026-07-23: build 2115 from integ/light-table-wave-july @ f37bcf4f (#934 flick velocity pt/ms) on iPhone CHM Debug .dev — AN-T8 Fail pending retest",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2537,7 +2537,7 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
-          "build": "2074",
+          "build": "2115",
           "pr": 934,
           "prs": [
             907,
@@ -2666,7 +2666,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ed44acf7",
+      "tip": "62e8ad6b",
       "deviceBuild": null
     }
   ],
