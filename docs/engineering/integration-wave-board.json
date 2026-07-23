@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-22",
+    "updatedAt": "2026-07-23",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -2344,7 +2344,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "SERIAL dump 2072@2524b207: reservedTransport=65 measuredTransport=72.33 (true ride-up 7.33pt; pictureOverlap=0 false clean). build 2074 A Fail chrome reconfirmed (play+scrub over photo). B Fail = Make Key Photo: before face on Carl \"Carl (0.40) • likely\" + prompt (asset image-d96d3cac); after commit Carl \"screen reset\" — marker top-left, label \"rl (0.40) · likely\" (asset image-9f011737). Root cause B ≥95%: sync wrote movie-res faces then refreshDisplay stamped full-res display over them. Fix PRs (not merged): A #914 fix/loupe-transport-measured-reserve (measured→reserve); B #913 fix/loupe-make-key-photo-faces (draw key still, no full-res stomp). Needs new integ phone build to retest."
+              "notes": "build 2080 @ 477d7a26 includes #913+#914 — retest A (chrome snug) + B (Make Key Photo faces stay on face, no top-left jump). Prior 2074 Fails superseded for retest."
             },
             {
               "id": "AN-T5",
@@ -2369,7 +2369,7 @@
             "count": 7,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-22: build 2074 from integ/light-table-wave-july @ abcdfa9a (includes #910 filmstrip lasers + camera bean) on iPhone CHM Debug .dev — retest: (1) filmstrip lasers not on sprockets (2) left camera bean → camera\nAN-T5 2026-07-22: Fail — skip-over small middle confirmed; fix PR #911 awaiting merge + new phone build.\nAN-T6 2026-07-22: Fail on 2074 — strip scrub silently changed key photo on develop. Redesign: PR #912 fix/filmstrip-live-longpress-only (play-once long press; strip chrome removed; double-tap loupe). Do not merge without Carl.",
+          "notes": "DEVICE 2026-07-23: build 2080 from integ/light-table-wave-july @ 477d7a26 (#914 measured transport reserve + #913 Make Key Photo display sync). Retest AN-T4 A+B. Prior DEVICE 2074 @ abcdfa9a retained in history via tests notes.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2545,7 +2545,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "377bae80",
+      "tip": "e4e54da3",
       "deviceBuild": null
     }
   ],
