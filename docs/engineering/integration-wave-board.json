@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "2089",
-        "integTip": "6d445498",
+        "number": "2108",
+        "integTip": "b6f3e5b1",
         "installedAt": "2026-07-23"
       },
       "tier2PR": null,
@@ -844,7 +844,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "L",
@@ -2589,7 +2589,7 @@
             "building": 0
           },
           "notes": "PR #927 merged into integ/light-table-wave-july @ 34e80a35 (self-timer + front depth gate).",
-          "onDeviceBuild": "Needs rebuild",
+          "onDeviceBuild": "On phone",
           "pr": 927,
           "prs": [
             927
@@ -2643,7 +2643,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2d23f8cc",
+      "tip": "a1eb8a86",
       "deviceBuild": null
     }
   ],
