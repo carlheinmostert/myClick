@@ -624,20 +624,21 @@ final class LightTableSession: ObservableObject {
     func setKeyPhoto(id: UUID, timeSeconds: Double?) -> Bool {
         guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else { return false }
         do {
-            try store.setKeyPhoto(id: id, timeSeconds: timeSeconds)
-            frames[i].keyPhotoTimeSeconds = timeSeconds
-            frames[i].keyPhotoIsFullResShutter = (timeSeconds == nil)
-            // Preview only: show the scrubbed movie frame (or clear back to pocket poster on shutter restore).
+            // Extract BEFORE persisting a movie-res key so we never leave transport on a key index
+            // while the resting still is still the shutter poster (device 2082 AN-T4 B — slider at key,
+            // plate on original until the scrub layer is touched).
             if let timeSeconds {
-                // Key-frame extract uses sem.wait — call the nonisolated helper (still blocks this
-                // thread; setKeyPhoto is a scrub gesture, not the LT open path). Do not nest inside
-                // a MainActor Task that also needs the actor for AVFoundation loads (X38).
-                if let still = try? Self.keyStillFromRenderMovie(store: store, id: id, at: timeSeconds) {
-                    frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: still)
-                    frames[i].render = still
-                }
+                let still = try Self.keyStillFromRenderMovie(store: store, id: id, at: timeSeconds)
+                try store.setKeyPhoto(id: id, timeSeconds: timeSeconds)
+                frames[i].keyPhotoTimeSeconds = timeSeconds
+                frames[i].keyPhotoIsFullResShutter = false
+                frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: still)
+                frames[i].render = still
             } else {
-                // Restore loupe preview from the preserved full-res render blob.
+                try store.setKeyPhoto(id: id, timeSeconds: nil)
+                frames[i].keyPhotoTimeSeconds = nil
+                frames[i].keyPhotoIsFullResShutter = true
+                // Restore loupe / strip preview from the preserved full-res render blob.
                 frames[i].render = nil
                 if let poster = try? store.decryptRender(id) {
                     frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
@@ -2258,8 +2259,16 @@ final class LightTableSession: ObservableObject {
     private func hydrate(_ id: UUID) {
         hydrating.insert(id)
         let store = self.store
+        // Capture the key time this load is FOR. A Make Key Photo that lands while decrypt is in flight
+        // must not be clobbered by a late shutter poster (AN-T4 B filmstrip resting still).
+        let keySecondsAtStart = frames.first(where: { $0.id == id })?.keyPhotoTimeSeconds
         Task.detached(priority: .userInitiated) {
-            let render = try? store.decryptRender(id)
+            let render: CGImage?
+            if let keySecondsAtStart {
+                render = try? Self.keyStillFromRenderMovie(store: store, id: id, at: keySecondsAtStart)
+            } else {
+                render = try? store.decryptRender(id)
+            }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.hydrating.remove(id)
@@ -2272,6 +2281,11 @@ final class LightTableSession: ObservableObject {
                                                            radius: Self.hydrationWindowRadius)
                 let stillInWindow = windowPositions.contains { negatives[$0].id == id }
                 guard stillInWindow, let i = self.frames.firstIndex(where: { $0.id == id }) else { return }
+                let currentKey = self.frames[i].keyPhotoTimeSeconds
+                guard LoupeKeyPhotoDisplaySync.shouldInstallHydratedRender(
+                    hydratedForKeySeconds: keySecondsAtStart,
+                    currentKeySeconds: currentKey,
+                    hasInMemoryRender: self.frames[i].render != nil) else { return }
                 self.frames[i].render = render
             }
         }

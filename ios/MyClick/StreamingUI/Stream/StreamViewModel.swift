@@ -2640,8 +2640,8 @@ final class StreamViewModel: ObservableObject {
     // AN-T5 / OCD48: the grid spotlights the bucket with the MOST VISIBLE PIXEL AREA in the viewport (not the
     // bucket owning the top-most cell). Its cells stay fully lit while every other cell RECEDES (dim +
     // desaturate — never colour, never blur; the numbers live in `StreamGroupSpotlight`). Hysteresis in
-    // `StreamBucketAreaDominance` keeps the current bucket until a challenger clearly leads (~10% area or ≥1
-    // row), so near-ties do not flicker. `currentTopGroupKey` is the STABLE head-index key of that bucket,
+    // `StreamBucketAreaDominance` keeps the current bucket until a challenger clearly leads (~10% area) and
+    // must-visits intervening buckets so a small middle period is never A→C-skipped. `currentTopGroupKey` is the STABLE head-index key of that bucket,
     // recomputed from live per-cell area shares on each scroll tick (`refreshCurrentTopGroup` off the grid's
     // FEED→THUMB publish) and re-seeded on feed change. It changes ONLY when the active bucket changes
     // (guarded assignment), so a pure scroll that does not cross the hysteresis bar does not invalidate the
@@ -2691,6 +2691,11 @@ final class StreamViewModel: ObservableObject {
                       let bucketIndex = grouping.groups.firstIndex(where: { $0.key == key }) else { continue }
                 areasByBucket[bucketIndex, default: 0] += share.share
             }
+            // AN34 — photo counts drive the elevated leave bar for 1–2 photo buckets (stickiness).
+            var photoCountsByBucket: [Int: Int] = [:]
+            for (bucketIndex, group) in grouping.groups.enumerated() {
+                photoCountsByBucket[bucketIndex] = group.entries.count
+            }
             let rowHeight = StreamLayoutEstimate.rowHeight(feedWidth: max(feedWidth, 1),
                                                            rungPosition: visibleRungPosition)
             let rowEq = StreamBucketAreaDominance.rowEquivalentArea(viewportHeight: viewportHeight,
@@ -2700,7 +2705,8 @@ final class StreamViewModel: ObservableObject {
             }
             if let selected = StreamBucketAreaDominance.selectBucket(areasByBucket: areasByBucket,
                                                                      currentBucketIndex: currentIndex,
-                                                                     rowEquivalentArea: rowEq) {
+                                                                     rowEquivalentArea: rowEq,
+                                                                     photoCountsByBucket: photoCountsByBucket) {
                 setCurrentTopGroupKey(grouping.groups[selected].key)
             } else {
                 setCurrentTopGroupKey(nil)

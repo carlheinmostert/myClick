@@ -38,13 +38,15 @@ enum PillChromeBuilders {
         ]
     }
 
-    // MARK: - Viewfinder (#72 Format · #67 Capture mode · #8 Misc · #9 Mic promote)
+    // MARK: - Viewfinder (#72 Format · #72b Timer · #67 Capture mode · #8 Misc · #9 Mic promote)
 
     static func viewfinder(
         captureMode: CaptureMode,
         isRecording: Bool = false,
         formatSettings: CaptureFormatSettings,
         onFormatChanged: @escaping () -> Void = {},
+        selfTimerDelay: SelfTimerDelay = .off,
+        onSelectSelfTimer: @escaping (SelfTimerDelay) -> Void = { _ in },
         micEnabled: @escaping () -> Bool,
         onMicToggle: @escaping () -> Void,
         onSelectMode: @escaping (CaptureMode) -> Void,
@@ -60,6 +62,19 @@ enum PillChromeBuilders {
                 requiresConfirm: false,
                 isOn: { captureMode == mode },
                 activate: { onSelectMode(mode) }
+            )
+        }
+        let timerChildren: [PillNode] = SelfTimerDelay.allCases.map { delay in
+            PillNode(
+                id: "pill.surface.viewfinder.l1.selfTimer.\(delay.rawValue)",
+                kind: .action,
+                label: delay.shortLabel,
+                glyph: .selfTimer(delay),
+                statusKind: .action,
+                statusExample: delay.statusExample,
+                requiresConfirm: false,
+                isOn: { selfTimerDelay == delay },
+                activate: { onSelectSelfTimer(delay) }
             )
         }
         let mic = PillNode(
@@ -95,6 +110,16 @@ enum PillChromeBuilders {
             locked: formatLocked,
             onFormatChanged: onFormatChanged
         )
+        let timer = PillNode(
+            id: "pill.surface.viewfinder.l1.selfTimer",
+            kind: .branch,
+            label: "Timer",
+            glyph: .selfTimer(selfTimerDelay),
+            statusKind: .branch,
+            statusExample: "Off · 3s · 5s · 10s",
+            children: timerChildren,
+            isOn: { selfTimerDelay.isArmed }
+        )
         let capture = PillNode(
             id: "pill.surface.viewfinder.l1.captureMode",
             kind: .branch,
@@ -104,11 +129,12 @@ enum PillChromeBuilders {
             statusExample: "Photo · Video · Live",
             children: captureChildren
         )
-        // Misc far left; Format (#72) beside Capture mode (#67); Hub + collapse from FloatingToolPill.
-        return PillChrome(nodes: [misc, format, capture])
+        // Misc · Format · Timer · Capture; Hub + collapse from FloatingToolPill.
+        // Timer stays immediately left of Capture mode (integ design).
+        return PillChrome(nodes: [misc, format, timer, capture])
     }
 
-    /// Format L1 (#72) → in-pill Format sheet (variant B clouds). Live uses Photo aspect + photo quality.
+    /// Format L1 → in-pill Format sheet (variant B clouds). Live uses Photo aspect + photo quality.
     private static func formatBranch(
         captureMode: CaptureMode,
         formatSettings: CaptureFormatSettings,

@@ -98,6 +98,8 @@ struct PillGlyphView: View {
                 .foregroundStyle(tint)
         case .shutter(let mode):
             ShutterModeIcon(mode: mode, size: size * 0.88, isRecording: isRecording)
+        case .selfTimer(let delay):
+            SelfTimerIcon(delay: delay, size: size * 0.92, tint: tint)
         case .effectSwatch(let style):
             effectSwatch(style)
         case .stickerGlyph(let sticker):

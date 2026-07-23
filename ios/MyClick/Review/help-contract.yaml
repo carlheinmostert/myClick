@@ -97,6 +97,23 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       tests:
       - ios/MyClickTests/LightTable/LightTableFrameTests.swift
+  - id: filmstrip-live-long-press
+    statement: On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns
+      to the key photo. The strip has no play button or scrubber. Changing which frame is the key photo happens
+      only in the loupe, via Make Key Photo after scrubbing there.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LivePhotoAperturePlayback.swift
+      - ios/MyClick/Review/LightTable/LightTableControlBand.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
   - id: lens-decision-ledger-off-by-default
     statement: The lens decision ledger — the on-disk record naming each recognised person and whether they were
       kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is

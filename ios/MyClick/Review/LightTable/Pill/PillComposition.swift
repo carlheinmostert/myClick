@@ -90,11 +90,13 @@ enum PillL2Chrome: Equatable {
 }
 
 /// Glyph source for a chip — SF Symbol pair, custom ToolIconView kind, shutter miniature,
-/// Settings-equivalent effect swatch, sticker glyph, or unset.
+/// self-timer (approach D), Settings-equivalent effect swatch, sticker glyph, or unset.
 enum PillGlyph: Equatable {
     case sfSymbol(on: String, off: String?)
     case custom(ToolIconKind)
     case shutter(CaptureMode)
+    /// Viewfinder self-timer face + hand + yellow badge when armed (`SelfTimerIcon`).
+    case selfTimer(SelfTimerDelay)
     /// Live Settings-equivalent obscure preview (`SyntheticFace.swatch` / `StyleSwatchCache`).
     case effectSwatch(ObscureStyle)
     /// Bundled sticker glyph asset (`StickerGlyphDisc`).

@@ -187,6 +187,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Latched at recording start so changing mode mid-roll cannot add/drop the matching end cue.
     private var recordingUsesAudioCues = false
 
+    /// Viewfinder self-timer delay (0 / 3 / 5 / 10). Cold start is always off; not persisted.
+    @Published var selfTimerDelay: SelfTimerDelay = .off
+    /// True while the pre-shutter countdown is running (digit overlay + dim).
+    @Published private(set) var isSelfTimerCountingDown = false
+    /// Whole seconds left on the countdown digit (`N … 1`); 0 when idle.
+    @Published private(set) var selfTimerCountdownRemaining = 0
+    /// Bumped when a countdown begins so FloatingToolPill can collapse an open L2 branch.
+    @Published private(set) var selfTimerChromeCollapseEpoch = 0
+    /// Schedules one-second countdown ticks on the main queue.
+    private var selfTimerTickWorkItem: DispatchWorkItem?
+
     /// Auto-stop work item for a Live Photo capture (~1.5 s). Cancelled if the user / system stops early.
     private var livePhotoAutoStopWorkItem: DispatchWorkItem?
 
@@ -1196,7 +1207,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Flip between the rear (photograph others) and front (selfie) cameras.
     /// Clears tap-to-focus chrome, AE/AF Lock, and EV bias (spec: flip resets focus state).
+    /// Mid-countdown flip cancels the countdown and keeps the armed delay (self-timer §8).
+    @MainActor
     func flipCamera() {
+        cancelSelfTimerCountdown()
         focus.clearForFlip()
         camera.switchCamera()
     }
@@ -1222,19 +1236,69 @@ final class ViewfinderModel: NSObject, ObservableObject {
         CaptureFormatSettings.isLocked(captureMode: captureMode, isRecordingVideo: isRecordingVideo)
     }
 
-    // MARK: - Video / Live Photo capture (mode-routed via #666 + #669)
-    //
-    // Capture mode lives on `captureMode` (Photo / Video / Live). Photo → still. Video → start/stop
-    // recording. Live → single-press ~1.5 s clip that auto-stops and seals as isLivePhoto
-    // (PROTOCOL §8.13 / #669). Live is NOT Video-with-a-label.
-    // SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the Simulator (no camera);
-    // the synthetic-clip test exercises the render worker instead.
+    // MARK: - Self-timer (viewfinder FT)
 
-    /// Mode-aware shutter press (Photo / Video / Live). Prefer this over calling `shutter()` / `recordVideo()`
-    /// directly from chrome so Live never falls through to Video start/stop.
+    /// Selects a delay from the Timer L2 row. Ignored while a countdown is already running.
     @MainActor
-    func shutterPressed() {
-        switch CaptureModeRouting.shutterAction(forModeRawValue: captureMode.rawValue) {
+    func setSelfTimerDelay(_ delay: SelfTimerDelay) {
+        guard !isSelfTimerCountingDown else { return }
+        selfTimerDelay = delay
+    }
+
+    /// Cancels an in-flight countdown without capturing. Armed delay is unchanged.
+    @MainActor
+    func cancelSelfTimerCountdown() {
+        selfTimerTickWorkItem?.cancel()
+        selfTimerTickWorkItem = nil
+        isSelfTimerCountingDown = false
+        selfTimerCountdownRemaining = 0
+    }
+
+    /// Advances the countdown by one second. At 0, runs the mode's shutter action once and resets
+    /// delay to `.off`. Scheduled by the 1s work item; tests call this directly (no wall-clock wait).
+    @MainActor
+    func advanceSelfTimerCountdown() {
+        guard isSelfTimerCountingDown else { return }
+        let next = selfTimerCountdownRemaining - 1
+        if next > 0 {
+            selfTimerCountdownRemaining = next
+            scheduleSelfTimerTick()
+            return
+        }
+        selfTimerTickWorkItem?.cancel()
+        selfTimerTickWorkItem = nil
+        isSelfTimerCountingDown = false
+        selfTimerCountdownRemaining = 0
+        performShutterAction(
+            CaptureModeRouting.shutterAction(forModeRawValue: captureMode.rawValue))
+        selfTimerDelay = .off
+    }
+
+    @MainActor
+    private func beginSelfTimerCountdown() {
+        let seconds = selfTimerDelay.seconds
+        guard seconds > 0 else { return }
+        selfTimerChromeCollapseEpoch &+= 1
+        isSelfTimerCountingDown = true
+        selfTimerCountdownRemaining = seconds
+        scheduleSelfTimerTick()
+    }
+
+    @MainActor
+    private func scheduleSelfTimerTick() {
+        selfTimerTickWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.advanceSelfTimerCountdown()
+            }
+        }
+        selfTimerTickWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
+    }
+
+    @MainActor
+    private func performShutterAction(_ action: CaptureShutterAction) {
+        switch action {
         case .takeStill:
             shutter()
         case .toggleVideoRecording:
@@ -1246,6 +1310,37 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .captureLivePhoto:
             captureLivePhoto()
         }
+    }
+
+    // MARK: - Video / Live Photo capture (mode-routed via #666 + #669)
+    //
+    // Capture mode lives on `captureMode` (Photo / Video / Live). Photo → still. Video → start/stop
+    // recording. Live → single-press ~1.5 s clip that auto-stops and seals as isLivePhoto
+    // (PROTOCOL §8.13 / #669). Live is NOT Video-with-a-label.
+    // SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the Simulator (no camera);
+    // the synthetic-clip test exercises the render worker instead.
+
+    /// Mode-aware shutter press (Photo / Video / Live). Prefer this over calling `shutter()` / `recordVideo()`
+    /// directly from chrome so Live never falls through to Video start/stop.
+    ///
+    /// Self-timer gate: Video stop while recording ignores the timer; otherwise an armed delay starts
+    /// a countdown (shutter mid-countdown is inert). On countdown 0 the same action path runs once.
+    @MainActor
+    func shutterPressed() {
+        let action = CaptureModeRouting.shutterAction(forModeRawValue: captureMode.rawValue)
+        if SelfTimerShutterGate.ignoresTimer(isRecordingVideo: isRecordingVideo, action: action) {
+            performShutterAction(action)
+            return
+        }
+        if isSelfTimerCountingDown {
+            return
+        }
+        if SelfTimerShutterGate.shouldStartCountdown(
+            delay: selfTimerDelay, isCountingDown: isSelfTimerCountingDown) {
+            beginSelfTimerCountdown()
+            return
+        }
+        performShutterAction(action)
     }
 
     /// Live Photo capture (#669): take a REAL full-resolution still at the press, then start the ~1.5 s

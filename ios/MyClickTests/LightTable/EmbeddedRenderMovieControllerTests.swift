@@ -135,4 +135,19 @@ final class EmbeddedRenderMovieControllerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertFalse(controller.isReady)
     }
+
+    /// AN35 — explicit play() drives isPlaying so focus-autoplay can start without toggle gymnastics.
+    func test_play_setsIsPlaying_andPauseClearsIt() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(UUID()).mov")
+        controller.load(url: url, frameID: UUID())
+        await settle(controller)
+        XCTAssertTrue(controller.isReady)
+        XCTAssertFalse(controller.isPlaying)
+        controller.play()
+        XCTAssertTrue(controller.isPlaying)
+        controller.pause()
+        XCTAssertFalse(controller.isPlaying)
+    }
+
 }

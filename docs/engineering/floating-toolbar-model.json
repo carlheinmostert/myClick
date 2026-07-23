@@ -1,8 +1,8 @@
 {
-  "version": 16,
+  "version": 15,
   "title": "myClick floating toolbar model",
-  "updated": "2026-07-23",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v16: Viewfinder Format (#72) — L1 icon-only slider.horizontal.3; in-pill Format sheet (variant B Aspect + Quality clouds); recording lock. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
+  "updated": "2026-07-10",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -123,6 +123,10 @@
     {
       "id": "viewfinder-format",
       "decision": "Viewfinder L1 includes Format (#72) — icon-only SF Symbol slider.horizontal.3 (accessibility label Format). Opens an in-pill Format sheet (title Format) with labeled Aspect + Quality pill clouds (mock variant B). Aspect: 4:3 · 16:9 · 1:1. Quality swaps by CaptureMode (Photo/Live: Standard/High; Video: Good/Better/Best). Live uses Photo aspect + photo still quality; no Live movie quality row. While Video is recording, Format values cannot change (sheet may open to show lock note). Sibling of Capture mode (#67), not a replacement. Spec: docs/design/camera-format/camera-format.md."
+    },
+    {
+      "id": "viewfinder-self-timer",
+      "decision": "Viewfinder L1 includes Timer (#72) immediately left of Capture mode (#67). L2 = Off (0s/reset) · 3s · 5s · 10s (radio actions; any pick sets delay and closes L2). L1 glyph is SelfTimerIcon approach D (clock hand angle + yellow digit badge when armed). Armed delay fills the L1 well; after a successful timed fire delay resets to Off. Spec: docs/superpowers/specs/2026-07-23-camera-self-timer-design.md."
     },
     {
       "id": "l2-no-widen",
@@ -363,7 +367,7 @@
             "label": "Viewfinder",
             "role": "surface",
             "status": "partial",
-            "notes": "Format (#72) + Capture mode (#67) always-on on L1; Misc holds Mic (gated to video|live). Today Mic was card-only; redesign moves it under Misc.",
+            "notes": "Misc · Format · Timer · Capture mode (#67) on L1; Misc holds Mic (gated to video|live).",
             "children": [
               {
                 "id": "pill.surface.viewfinder.l1",
@@ -481,13 +485,19 @@
                             "kind": "action",
                             "status": "partial",
                             "ref": 74,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "4:3",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           },
@@ -498,13 +508,19 @@
                             "kind": "action",
                             "status": "partial",
                             "ref": 75,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "16:9",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           },
@@ -515,13 +531,19 @@
                             "kind": "action",
                             "status": "partial",
                             "ref": 76,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "1:1",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           }
@@ -560,13 +582,19 @@
                             "status": "partial",
                             "notes": "Photo/Live still quality. Bracket may show MP when Standard/High resolve differently (rule B).",
                             "ref": 78,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "Standard",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           },
@@ -577,13 +605,19 @@
                             "kind": "action",
                             "status": "partial",
                             "ref": 79,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "High",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           },
@@ -595,13 +629,19 @@
                             "status": "partial",
                             "notes": "Video-only quality cloud (replaces photo Standard/High when CaptureMode is video).",
                             "ref": 80,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "Good",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           },
@@ -613,13 +653,19 @@
                             "status": "partial",
                             "notes": "Disabled when videoBetterAvailable is false.",
                             "ref": 81,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "Better",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           },
@@ -631,13 +677,19 @@
                             "status": "partial",
                             "notes": "Disabled when videoBestAvailable is false.",
                             "ref": 82,
-                            "icon": { "kind": "textLabel" },
+                            "icon": {
+                              "kind": "textLabel"
+                            },
                             "presentation": {
-                              "l1": { "chrome": "iconOnly" },
+                              "l1": {
+                                "chrome": "iconOnly"
+                              },
                               "l2": {
                                 "chrome": "formatClouds",
                                 "caption": "Best",
-                                "status": { "kind": "contrastOnly" }
+                                "status": {
+                                  "kind": "contrastOnly"
+                                }
                               }
                             }
                           }
@@ -664,6 +716,128 @@
                         }
                       }
                     }
+                  },
+                  {
+                    "id": "pill.surface.viewfinder.l1.selfTimer",
+                    "label": "Timer",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "partial",
+                    "notes": "Always-on Timer on Viewfinder L1, immediately left of Capture mode. L2 = Off · 3s · 5s · 10s (radio; pick closes L2). L1 glyph SelfTimerIcon approach D (hand angle + yellow badge when armed). Source: SelfTimerDelay.swift + SelfTimerIcon.swift + PillChromeBuilders.viewfinder.",
+                    "ref": 72,
+                    "icon": {
+                      "kind": "custom",
+                      "toolIconKind": "selfTimer",
+                      "source": "SelfTimerIcon(delay:) — approach D clock hand",
+                      "notes": "Custom timer face; not an SF Symbol alone. Armed shows yellow digit badge 3/5/10."
+                    },
+                    "presentation": {
+                      "l1": {
+                        "chrome": "iconOnly"
+                      },
+                      "l2": {
+                        "chrome": "captionStatus",
+                        "caption": "Timer",
+                        "status": {
+                          "kind": "branch",
+                          "example": "Off · 3s · 5s · 10s"
+                        }
+                      }
+                    },
+                    "children": [
+                      {
+                        "id": "pill.surface.viewfinder.l1.selfTimer.0",
+                        "label": "Off",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "Sets delay to 0s (reset) and closes L2.",
+                        "ref": 73,
+                        "icon": {
+                          "kind": "custom",
+                          "source": "SelfTimerIcon(delay: .off)"
+                        },
+                        "presentation": {
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "Off",
+                            "status": {
+                              "kind": "action",
+                              "example": "reset"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.viewfinder.l1.selfTimer.3",
+                        "label": "3s",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "Sets delay to 3s and closes L2.",
+                        "ref": 74,
+                        "icon": {
+                          "kind": "custom",
+                          "source": "SelfTimerIcon(delay: .three)"
+                        },
+                        "presentation": {
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "3s",
+                            "status": {
+                              "kind": "action",
+                              "example": "delay"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.viewfinder.l1.selfTimer.5",
+                        "label": "5s",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "Sets delay to 5s and closes L2.",
+                        "ref": 75,
+                        "icon": {
+                          "kind": "custom",
+                          "source": "SelfTimerIcon(delay: .five)"
+                        },
+                        "presentation": {
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "5s",
+                            "status": {
+                              "kind": "action",
+                              "example": "delay"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": "pill.surface.viewfinder.l1.selfTimer.10",
+                        "label": "10s",
+                        "role": "chip",
+                        "kind": "action",
+                        "status": "partial",
+                        "notes": "Sets delay to 10s and closes L2.",
+                        "ref": 76,
+                        "icon": {
+                          "kind": "custom",
+                          "source": "SelfTimerIcon(delay: .ten)"
+                        },
+                        "presentation": {
+                          "l2": {
+                            "chrome": "captionStatus",
+                            "caption": "10s",
+                            "status": {
+                              "kind": "action",
+                              "example": "delay"
+                            }
+                          }
+                        }
+                      }
+                    ]
                   },
                   {
                     "id": "pill.surface.viewfinder.l1.captureMode",
@@ -2221,10 +2395,11 @@
       "l1": [
         "pill.surface.viewfinder.l1.misc",
         "pill.surface.viewfinder.l1.format",
+        "pill.surface.viewfinder.l1.selfTimer",
         "pill.surface.viewfinder.l1.captureMode",
         "pill.handle.collapse"
       ],
-      "note": "Photo mode: Misc far left + Format (#72) + Capture mode (#67); trailing = collapse/expand only. myClick + Settings under Misc L2. Mic (#9) stays under Misc L2 only (placement — not promoted).",
+      "note": "Photo mode: Misc · Format · Timer · Capture mode (#67); trailing = collapse/expand only. myClick + Settings under Misc L2. Mic (#9) stays under Misc L2 only (placement — not promoted).",
       "mode": "photo"
     },
     {
@@ -2235,11 +2410,12 @@
       "l1": [
         "pill.surface.viewfinder.l1.misc",
         "pill.surface.viewfinder.l1.format",
+        "pill.surface.viewfinder.l1.selfTimer",
         "pill.surface.viewfinder.l1.captureMode",
         "pill.surface.viewfinder.l1.misc.mic",
         "pill.handle.collapse"
       ],
-      "note": "Video (or live) mode: Misc far left; Format (#72) always on L1; Mic (#9) promoted onto L1 via placement.promoteToL1When; trailing = collapse only. Format locked while recording. Mic still appears under Misc L2 when Misc is open (with myClick + Settings)."
+      "note": "Video (or live) mode: Misc · Format · Timer · Capture mode; Mic (#9) promoted onto L1 via placement.promoteToL1When; trailing = collapse only. Mic still appears under Misc L2 when Misc is open (with myClick + Settings)."
     },
     {
       "id": "lightTable-strip",

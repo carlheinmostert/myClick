@@ -196,6 +196,26 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
             .drawShutterPoster)
     }
 
+    func test_preferCommittedKeyStill_whenKeyTimeIsSet() {
+        XCTAssertTrue(LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: 0.42))
+        XCTAssertFalse(LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: nil))
+    }
+
+    func test_hydrate_doesNotInstallStaleShutterAfterKeyCommit() {
+        // Hydrate started for shutter (nil), Make Key Photo landed — drop the late poster.
+        XCTAssertFalse(LoupeKeyPhotoDisplaySync.shouldInstallHydratedRender(
+            hydratedForKeySeconds: nil, currentKeySeconds: 0.5, hasInMemoryRender: true))
+        // Key still already in memory from setKeyPhoto — keep it.
+        XCTAssertFalse(LoupeKeyPhotoDisplaySync.shouldInstallHydratedRender(
+            hydratedForKeySeconds: 0.5, currentKeySeconds: 0.5, hasInMemoryRender: true))
+        // Empty memory, hydrate was for this key — install.
+        XCTAssertTrue(LoupeKeyPhotoDisplaySync.shouldInstallHydratedRender(
+            hydratedForKeySeconds: 0.5, currentKeySeconds: 0.5, hasInMemoryRender: false))
+        // Shutter path, no key — install pocket poster.
+        XCTAssertTrue(LoupeKeyPhotoDisplaySync.shouldInstallHydratedRender(
+            hydratedForKeySeconds: nil, currentKeySeconds: nil, hasInMemoryRender: false))
+    }
+
     // MARK: - the rendered row, measured (the actual regression guard for the defect)
 
     /// THE MEASUREMENT, not the arithmetic. `LightTableLayoutTests` pins that `LoupeTransportRow.height` equals
