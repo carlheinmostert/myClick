@@ -1201,6 +1201,36 @@ final class LightTableLayoutTests: XCTestCase {
                        (reserved.bottom - reserved.top) + 25, accuracy: 0.0001)
     }
 
+    // MARK: - measured transport widens the reserve (AN-T4 A, device 2072/2074)
+
+    func test_effectiveTransportHeight_usesMeasuredWhenTallerThanTheFloor() {
+        // Dump: reserved 65, measured 72.33 — seat must widen or the surplus rides into the picture.
+        XCTAssertEqual(LoupeChromeStack.effectiveTransportHeight(measured: 72.33), 72.33, accuracy: 0.0001)
+        XCTAssertEqual(LoupeChromeStack.effectiveTransportHeight(measured: 65),
+                       LoupeChromeStack.transportHeight, accuracy: 0.0001)
+        XCTAssertEqual(LoupeChromeStack.effectiveTransportHeight(measured: nil),
+                       LoupeChromeStack.transportHeight, accuracy: 0.0001)
+        XCTAssertEqual(LoupeChromeStack.effectiveTransportHeight(measured: 0),
+                       LoupeChromeStack.transportHeight, accuracy: 0.0001)
+    }
+
+    func test_stackHeight_growsWithMeasuredTransport() {
+        let floor = LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true)
+        let measured = LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true,
+                                                    transportHeight: 72.33)
+        XCTAssertEqual(measured - floor, 72.33 - LoupeChromeStack.transportHeight, accuracy: 0.0001)
+    }
+
+    func test_promptFrame_hangsOffMeasuredTransportHeight() {
+        // With a taller capsule the prompt must clear the REAL top, not the 65pt floor (else it overlaps scrub).
+        let transportBottomY: CGFloat = 729
+        let measured: CGFloat = 72.33
+        let rect = LoupeKeyPhotoPrompt.frame(transportBottomY: transportBottomY, screenWidth: 402,
+                                             transportHeight: measured)
+        XCTAssertEqual(rect.maxY, transportBottomY - measured - LoupeKeyPhotoPrompt.gapAboveTransport,
+                       accuracy: 0.0001)
+    }
+
     // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)
 
     func test_interFrameBandInset_reachesPerforations_butStopsFlushAgainstHoles() {

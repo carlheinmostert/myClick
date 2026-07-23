@@ -324,6 +324,10 @@ struct LightTableInspectEditor: View {
     /// already has in hand. Deriving it in both places from one function means the hit target cannot drift off
     /// the pixels that were drawn, and there is no binding to write back during a layout pass.
     @State private var keyPhotoOffer: LoupeKeyPhotoPrompt.Offer?
+    /// Mounted transport row's LOCAL height (`LoupeTransportMeasuredHeightKey`). Nil until first layout; the
+    /// chrome stack then seats with `LoupeChromeStack.effectiveTransportHeight` so a Dynamic-Type-taller
+    /// caption (device: 72.33 vs reserved 65) lifts the picture instead of riding over it (AN-T4 A).
+    @State private var measuredTransportHeight: CGFloat?
     /// THE PARKED SCRUB FRAME — what keeps "it stays on the frame I scrubbed to" true.
     ///
     /// `liveScrubActive` used to drop the instant the finger lifted (`isPlaying || isScrubbing` both false), so
@@ -732,8 +736,10 @@ struct LightTableInspectEditor: View {
                     // That separation is the fix: the prompt gets to sit over the picture (fine — it is transient
                     // and deliberate) without adding a single point to the transport row's height.
                     if keyPhotoOffer != nil {
-                        let promptRect = LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY,
-                                                                   screenWidth: screen.width)
+                        let promptRect = LoupeKeyPhotoPrompt.frame(
+                            transportBottomY: stack.transportBottomY,
+                            screenWidth: screen.width,
+                            transportHeight: effectiveTransportHeight)
                         LoupeKeyPhotoPromptView(
                             onMakeKeyPhoto: { resolveKeyPhotoPrompt(.makeKeyPhoto) },
                             onReset: { resolveKeyPhotoPrompt(.reset) })
@@ -789,6 +795,13 @@ struct LightTableInspectEditor: View {
                     dofBrushOverlay(screen: screen, region: region,
                                     imageSize: CGSize(width: original.width, height: original.height))
                         .frame(width: screen.width, height: screen.height)
+                }
+            }
+            // Production: widen the chrome reserve when the mounted transport measures taller than the
+            // composed floor (AN-T4 A — measured 72.33 vs reserved 65). Always on, not diagnostic-gated.
+            .onPreferenceChange(LoupeTransportMeasuredHeightKey.self) { height in
+                if measuredTransportHeight != height {
+                    measuredTransportHeight = height
                 }
             }
             #if DEBUG
@@ -2604,10 +2617,16 @@ struct LightTableInspectEditor: View {
     private var interFrameBandInset: CGFloat {
         LoupeFrame.interFrameBandInset(rebate: frameRebate, holeHeight: frameHoleHeight)
     }
+    /// Seat height for the transport slot — composed floor, or measured when taller (AN-T4 A).
+    private var effectiveTransportHeight: CGFloat {
+        LoupeChromeStack.effectiveTransportHeight(measured: measuredTransportHeight)
+    }
+
     /// Bottom strip reserved for the loupe chrome stack (transport + Lens/Provenance), matching
     /// `LoupeChromeStack.stackHeight`. Same numbers the overlay seats with — photo and chrome cannot drift.
     private var chromeBottomReserve: CGFloat {
-        LoupeChromeStack.stackHeight(hasTransport: hasBottomTransport, hasBand: showsBottomBand)
+        LoupeChromeStack.stackHeight(hasTransport: hasBottomTransport, hasBand: showsBottomBand,
+                                     transportHeight: effectiveTransportHeight)
     }
 
     /// Photo aperture inside the film region — FULL width (minus gutter), height SHORTENED by the chrome
@@ -2651,7 +2670,8 @@ struct LightTableInspectEditor: View {
         let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
         let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
         return LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
-                                          hasTransport: hasTransport, hasBand: showsBottomBand)
+                                          hasTransport: hasTransport, hasBand: showsBottomBand,
+                                          transportHeight: effectiveTransportHeight)
     }
 
     // MARK: - the Live key-photo prompt
@@ -2661,7 +2681,9 @@ struct LightTableInspectEditor: View {
     /// hit-tests with this, so the target and the pixels are the same rect by construction.
     private func keyPhotoPromptRect(screen: CGSize, region: CGRect) -> CGRect? {
         guard let stack = chromeStackPlacement(region: region, hasTransport: true) else { return nil }
-        return LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY, screenWidth: screen.width)
+        return LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY,
+                                         screenWidth: screen.width,
+                                         transportHeight: effectiveTransportHeight)
     }
 
     /// A scrub ended. PARK the surface on that frame (so the picture stays where the user left it — the poster is
@@ -3680,27 +3702,36 @@ private struct LoupePhotoFrameReporter: ViewModifier {
     }
 }
 
-/// Reports the transport row's LOCAL size (Live scrub / video controls) so AN-T4 can compare measured height
-/// against `LoupeChromeStack.transportHeight`. Uses local size — not `loupeSpace` — because the transport is a
-/// sibling of `trueGlass` (outside the named loupe coordinate space). Identity when the diagnostic is off /
-/// in release.
+/// Preference the loupe transport row publishes with its LOCAL rendered height. Lives here (SwiftUI), not in
+/// `LightTableLayout` (pure CoreGraphics), so the chrome stack can widen its reserve when the mounted row
+/// measures taller than `LoupeTransportRow.height` (AN-T4 A — device dump reserved 65 / measured 72.33).
+struct LoupeTransportMeasuredHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat? { nil }
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// Reports the transport row's LOCAL height so the loupe can widen `LoupeChromeStack`'s reserve when the
+/// mounted row exceeds the composed floor (AN-T4 A). Uses local size — not `loupeSpace` — because the
+/// transport is a sibling of `trueGlass`. Always on in production; also feeds the DEBUG diagnostic dump.
 private struct LoupeTransportFrameReporter: ViewModifier {
     func body(content: Content) -> some View {
-        #if DEBUG
-        if LoupeDiagnostic.enabled {
-            content.background(
-                GeometryReader { g in
-                    // Origin is irrelevant; writeDiagnosticIfReady only reads `.height`.
-                    Color.clear.preference(key: LoupeChromeFramePreference.self,
-                                           value: [.transport: CGRect(origin: .zero, size: g.size)])
-                }
-            )
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
+        content.background(
+            GeometryReader { g in
+                #if DEBUG
+                Color.clear
+                    .preference(key: LoupeTransportMeasuredHeightKey.self, value: g.size.height)
+                    .preference(key: LoupeChromeFramePreference.self,
+                                value: LoupeDiagnostic.enabled
+                                    ? [.transport: CGRect(origin: .zero, size: g.size)]
+                                    : [:])
+                #else
+                Color.clear
+                    .preference(key: LoupeTransportMeasuredHeightKey.self, value: g.size.height)
+                #endif
+            }
+        )
     }
 }
 
