@@ -207,4 +207,24 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertFalse(session.isSwitching, "selecting the current position must not start a switch")
         XCTAssertEqual(session.position, .back)
     }
+
+    // MARK: Depth request gate — front/TrueDepth capture crash (build 2080).
+
+    func test_shouldRequestDepth_requiresOutputEnabled_notJustSupported() {
+        // THE REGRESSION. After Variant G prefers front TrueDepth, `isDepthDataDeliverySupported`
+        // becomes true on flip while the output's `isDepthDataDeliveryEnabled` often stays false
+        // (armed only at cold-start on the back camera). Requesting depth in that state makes
+        // `capturePhotoWithSettings:delegate:` throw NSInvalidArgumentException → SIGABRT.
+        XCTAssertFalse(CameraSession.shouldRequestDepthDataDelivery(outputSupported: true,
+                                                                    outputEnabled: false),
+                       "supported-but-unarmed must not request depth (front crash)")
+        XCTAssertFalse(CameraSession.shouldRequestDepthDataDelivery(outputSupported: false,
+                                                                    outputEnabled: false))
+        XCTAssertFalse(CameraSession.shouldRequestDepthDataDelivery(outputSupported: false,
+                                                                    outputEnabled: true),
+                       "enabled without support is incoherent — still refuse")
+        XCTAssertTrue(CameraSession.shouldRequestDepthDataDelivery(outputSupported: true,
+                                                                   outputEnabled: true),
+                      "only a prepared pipeline may request depth")
+    }
 }
