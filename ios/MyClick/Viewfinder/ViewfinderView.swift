@@ -466,13 +466,13 @@ struct ViewfinderView: View {
                 if reversed {
                     Color.clear.frame(width: 56, height: 56)
                     Spacer()
-                    shutterButton
+                    shutterWithCountdownDigit(axis: .vertical)
                     Spacer()
                     flipButton
                 } else {
                     flipButton
                     Spacer()
-                    shutterButton
+                    shutterWithCountdownDigit(axis: .vertical)
                     Spacer()
                     Color.clear.frame(width: 56, height: 56)
                 }
@@ -481,9 +481,27 @@ struct ViewfinderView: View {
             HStack {
                 flipButton
                 Spacer()
-                shutterButton
+                shutterWithCountdownDigit(axis: .horizontal)
                 Spacer()
                 Color.clear.frame(width: 56, height: 56)
+            }
+        }
+    }
+
+    /// Shutter plus the self-timer digit stacked toward the frame centre when counting down.
+    @ViewBuilder private func shutterWithCountdownDigit(axis: Axis) -> some View {
+        let counting = model.isSelfTimerCountingDown
+        let digit = SelfTimerCountdownDigit(remainingSeconds: model.selfTimerCountdownRemaining)
+        if axis == .horizontal {
+            VStack(spacing: 10) {
+                if counting { digit.allowsHitTesting(false) }
+                shutterButton
+            }
+        } else {
+            // Landscape: digit sits toward screen centre, beside the shutter on the cluster axis.
+            VStack(spacing: 10) {
+                if counting { digit.allowsHitTesting(false) }
+                shutterButton
             }
         }
     }
@@ -925,6 +943,11 @@ struct ViewfinderView: View {
                     }(),
                     isFrontCamera: model.camera.resolvedPosition == .front,
                     onSingleTap: { point, displaySize in
+                        // Self-timer: viewfinder tap cancels countdown (no capture; delay stays armed).
+                        if model.isSelfTimerCountingDown {
+                            model.cancelSelfTimerCountdown()
+                            return
+                        }
                         if showZoomCoach {
                             showZoomCoach = false
                             clearPullDragHint()
@@ -950,6 +973,13 @@ struct ViewfinderView: View {
                 AdjustmentBannerOverlay(
                     zoom: model.zoom,
                     focus: model.focus)
+            }
+            // Self-timer dim — above preview/gestures, under shutter/flip so those keep hit targets.
+            // Tap cancels countdown; armed delay stays (design §8).
+            if model.isSelfTimerCountingDown {
+                SelfTimerCountdownDim {
+                    model.cancelSelfTimerCountdown()
+                }
             }
             // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
             // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
@@ -1475,6 +1505,8 @@ struct ViewfinderView: View {
             if !model.showReview {
                 GeometryReader { proxy in
                     viewfinderFloatingToolPill(safeFrame: pillSafeFrame(proxy: proxy))
+                        // Countdown blocks FT until cancel/fire (design §9).
+                        .allowsHitTesting(!model.isSelfTimerCountingDown)
                         .coordinateSpace(name: Self.viewfinderPillSpace)
                 }
                 .ignoresSafeArea()
@@ -1549,6 +1581,8 @@ struct ViewfinderView: View {
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
                 Task { await actionableCounts.load() }
             } else {
+                // Self-timer §8: background / leave active cancels countdown; armed delay stays.
+                model.cancelSelfTimerCountdown()
                 // Leaving the foreground (background / inactive): the camera is no longer the active
                 // recognition surface. Tear the session down here (item 6) — this is now the ONLY place the
                 // camera stops, so a navigation push keeps it live (and the card backdrop with it) while a
@@ -1572,7 +1606,11 @@ struct ViewfinderView: View {
         // Dismiss the My Clicks hub whenever the Light Table review surface comes up, so the hub sheet
         // never sits over the review (the table vends its own chrome). Re-opening is a deliberate tap.
         .onChange(of: model.showReview) { _, isReviewing in
-            if isReviewing { showHub = false }
+            if isReviewing {
+                showHub = false
+                // Self-timer §8: leaving the viewfinder cancels countdown; armed delay stays.
+                model.cancelSelfTimerCountdown()
+            }
         }
         // THE "CAPTURE FAILED" ALERT STAYS, and is deliberately not folded into the inline camera-state
         // message below the preview. It carries EVENTS, not states: a photo that didn't save ("Couldn't
