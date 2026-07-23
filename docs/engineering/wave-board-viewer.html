@@ -2538,7 +2538,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "build 2082 @ 88e9d8b4 — A Pass (chrome snug). B Fail/partial: key set + slider at key, resting display stayed shutter until scrub touch (loupe + filmstrip). Fix open: PR #926 — prefer key still, hydrate race, Live plate remount, extract-before-persist. Retest B after merge+new build."
+              "notes": "build 2084 @ 70741525 — A Pass (chrome snug on 2082). B awaiting retest: #926 merged+installed (prefer key still, hydrate race, Live plate remount, extract-before-persist). Keep Fail until Carl confirms B."
             },
             {
               "id": "AN-T5",
@@ -2563,7 +2563,7 @@
             "count": 8,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-23: build 2082 @ 88e9d8b4. Front Photo+Live Pass (#925 verified). AN-T4 A Pass (chrome snug); B Fail on 2082 — fix PR #926 (fix/live-key-still-resting-display) open, not merged. AN32 zoom pill stays stacked.",
+          "notes": "DEVICE 2026-07-23: build 2084 @ 70741525. #926 (resting Live key-still) on device — AN-T4 stays Fail until Carl retests B. Front Photo+Live Pass (#925). AN32 zoom pill stays stacked.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2784,7 +2784,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "72dc9dec",
+      "tip": "fd3504cd",
       "deviceBuild": null
     }
   ],
