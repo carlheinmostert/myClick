@@ -28,8 +28,10 @@ final class PillCompositionTests: XCTestCase {
 
     func test_viewfinderCompose_micOnL1OnlyWhenPromoted() {
         var mode = CaptureMode.photo
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let chrome = PillChromeBuilders.viewfinder(
             captureMode: mode,
+            formatSettings: format,
             micEnabled: { true },
             onMicToggle: {},
             onSelectMode: { mode = $0 }
@@ -37,6 +39,7 @@ final class PillCompositionTests: XCTestCase {
         let photoEnv = PillComposeEnv(surface: .viewfinder, mode: "photo")
         let photoL1 = PillComposition.composeL1(chrome: chrome, env: photoEnv).map(\.id)
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.captureMode"))
+        XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.format"))
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.misc"))
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.selfTimer"))
         XCTAssertFalse(photoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
@@ -44,6 +47,97 @@ final class PillCompositionTests: XCTestCase {
         let videoEnv = PillComposeEnv(surface: .viewfinder, mode: "video")
         let videoL1 = PillComposition.composeL1(chrome: chrome, env: videoEnv).map(\.id)
         XCTAssertTrue(videoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
+        XCTAssertTrue(videoL1.contains("pill.surface.viewfinder.l1.format"))
+    }
+
+    /// #72 Format — L1 icon-only sliders glyph, formatClouds sheet, Live shares photo keys,
+    /// Better/Best disable when unavailable, recording lock freezes chips.
+    func test_viewfinderFormat_cloudsLiveSharesPhotoKeysAndLocksWhileRecording() {
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        format.videoBetterAvailable = false
+        format.videoBestAvailable = true
+
+        var mode = CaptureMode.photo
+        let photoChrome = PillChromeBuilders.viewfinder(
+            captureMode: mode,
+            formatSettings: format,
+            micEnabled: { true },
+            onMicToggle: {},
+            onSelectMode: { mode = $0 }
+        )
+        let formatNode = photoChrome.nodes.first { $0.id == "pill.surface.viewfinder.l1.format" }
+        XCTAssertEqual(formatNode?.label, "Format")
+        XCTAssertEqual(formatNode?.l2Chrome, .formatClouds)
+        if case .sfSymbol(let on, let off)? = formatNode?.glyph {
+            XCTAssertEqual(on, "slider.horizontal.3")
+            XCTAssertNil(off)
+        } else {
+            XCTFail("Format L1 must be icon-only slider.horizontal.3")
+        }
+        XCTAssertEqual(formatNode?.children.map(\.id), [
+            "pill.surface.viewfinder.l1.format.aspect",
+            "pill.surface.viewfinder.l1.format.quality",
+        ])
+        let aspectChips = formatNode?.children.first?.children ?? []
+        XCTAssertEqual(aspectChips.map(\.label), ["4:3", "16:9", "1:1"])
+        let photoQuality = formatNode?.children.last?.children ?? []
+        XCTAssertTrue(photoQuality.allSatisfy { $0.id.contains(".quality.photo.") })
+        XCTAssertEqual(photoQuality.count, 2)
+
+        let liveChrome = PillChromeBuilders.viewfinder(
+            captureMode: .live,
+            formatSettings: format,
+            micEnabled: { true },
+            onMicToggle: {},
+            onSelectMode: { mode = $0 }
+        )
+        let liveQuality = liveChrome.nodes
+            .first { $0.id.hasSuffix(".format") }?
+            .children.first { $0.id.hasSuffix(".quality") }?
+            .children ?? []
+        XCTAssertFalse(liveQuality.isEmpty)
+        XCTAssertTrue(liveQuality.allSatisfy { $0.id.contains(".quality.photo.") },
+                      "Live must use photo still-quality keys; no Live movie quality row")
+        XCTAssertFalse(liveQuality.contains { $0.id.contains(".quality.video.") })
+
+        let videoChrome = PillChromeBuilders.viewfinder(
+            captureMode: .video,
+            formatSettings: format,
+            micEnabled: { true },
+            onMicToggle: {},
+            onSelectMode: { mode = $0 }
+        )
+        let videoQuality = videoChrome.nodes
+            .first { $0.id.hasSuffix(".format") }?
+            .children.first { $0.id.hasSuffix(".quality") }?
+            .children ?? []
+        XCTAssertEqual(videoQuality.map(\.label), [
+            "Good (1080p30)", "Better (1080p60)", "Best (4K30)",
+        ])
+        let better = videoQuality.first { $0.id.hasSuffix(".better") }
+        let best = videoQuality.first { $0.id.hasSuffix(".best") }
+        XCTAssertEqual(better?.isEnabled(), false, "Better must disable when unavailable")
+        XCTAssertEqual(best?.isEnabled(), true)
+
+        let lockedChrome = PillChromeBuilders.viewfinder(
+            captureMode: .video,
+            isRecording: true,
+            formatSettings: format,
+            micEnabled: { true },
+            onMicToggle: {},
+            onSelectMode: { mode = $0 }
+        )
+        let lockedFormat = lockedChrome.nodes.first { $0.id.hasSuffix(".format") }
+        XCTAssertEqual(lockedFormat?.statusExample, "Video · locked")
+        let lockedAspect = lockedFormat?.children.first?.children.first
+        XCTAssertEqual(lockedAspect?.isEnabled(), false)
+        lockedAspect?.activate()
+        XCTAssertEqual(format.videoAspect, .sixteenByNine, "recording lock must ignore Format changes")
+
+        XCTAssertEqual(
+            PillFloat.estimateL2PanelHeight(nodeCount: 2, chrome: .formatClouds, canGoBack: false),
+            220
+        )
     }
 
     func test_viewfinderCompose_timerImmediatelyLeftOfCaptureMode() {
@@ -192,8 +286,10 @@ final class PillCompositionTests: XCTestCase {
         let nav = PillChromeBuilders.NavInputs(onSettings: { settingsTaps += 1 })
 
         var mode = CaptureMode.photo
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let vf = PillChromeBuilders.viewfinder(
-            captureMode: mode, micEnabled: { true }, onMicToggle: {}, onSelectMode: { mode = $0 }, nav: nav)
+            captureMode: mode, formatSettings: format,
+            micEnabled: { true }, onMicToggle: {}, onSelectMode: { mode = $0 }, nav: nav)
         let vfMisc = vf.nodes.first { $0.id.hasSuffix(".misc") }
         let vfChildIDs = vfMisc?.children.map(\.id) ?? []
         XCTAssertTrue(vfChildIDs.contains("pill.surface.viewfinder.l1.misc.settings"))
@@ -387,9 +483,16 @@ final class PillCompositionTests: XCTestCase {
 
     func test_miscIsFarLeft_onEverySurface() {
         var mode = CaptureMode.photo
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let vf = PillChromeBuilders.viewfinder(
-            captureMode: mode, micEnabled: { true }, onMicToggle: {}, onSelectMode: { mode = $0 })
+            captureMode: mode, formatSettings: format,
+            micEnabled: { true }, onMicToggle: {}, onSelectMode: { mode = $0 })
         XCTAssertEqual(vf.nodes.first?.id, "pill.surface.viewfinder.l1.misc")
+        XCTAssertEqual(vf.nodes.map(\.id), [
+            "pill.surface.viewfinder.l1.misc",
+            "pill.surface.viewfinder.l1.format",
+            "pill.surface.viewfinder.l1.captureMode",
+        ])
 
         let stream = PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
             directionGlyph: { "arrow.up.arrow.down" }, directionWord: { "Both" },
@@ -757,8 +860,10 @@ final class PillCompositionTests: XCTestCase {
     @MainActor
     private func makeChromePill(collapsed: Bool) -> FloatingToolPill {
         var mode = CaptureMode.photo
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let chrome = PillChromeBuilders.viewfinder(
             captureMode: mode,
+            formatSettings: format,
             micEnabled: { true },
             onMicToggle: {},
             onSelectMode: { mode = $0 }

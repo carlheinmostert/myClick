@@ -8,7 +8,7 @@ import Foundation
 
 /// The three Mode A capture modes. Photo is the default; Video and Live share the async pocket-render
 /// spine when wired. Selecting a mode never starts a capture — it only changes what the shutter will do.
-enum CaptureMode: String, CaseIterable, Equatable, Codable {
+enum CaptureMode: String, CaseIterable, Equatable, Codable, Sendable {
     case photo
     case video
     case live

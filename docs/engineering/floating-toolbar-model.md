@@ -47,6 +47,7 @@ Cite a node by its yellow **`#N`** ref (preferred in discussion) or its stable *
 #9   →  pill.surface.viewfinder.l1.misc.mic (promote to L1 when video / live)
 #72  →  pill.surface.viewfinder.l1.selfTimer (→ #73 Off / #74 3s / #75 5s / #76 10s) — immediately left of #67
 #67  →  pill.surface.viewfinder.l1.captureMode (→ #68 Photo / #69 Video / #70 Live)
+#72  →  pill.surface.viewfinder.l1.format (→ #73 Aspect / #77 Quality clouds)
 #34  →  pill.surface.stream.l1.direction
 #60  →  pill.surface.stream.l1.filters
 #39  →  pill.surface.stream.l1.clicks (→ #71 All · #40 per-Click cloud)
@@ -54,7 +55,7 @@ Cite a node by its yellow **`#N`** ref (preferred in discussion) or its stable *
 #44  →  …misc.retract (arrow.uturn.up)
 ```
 
-Example: *“#49 Faces opens #13/#14; #72 Timer opens #73/#74/#75/#76; #67 Capture mode opens #68/#69/#70; #15 Styles L2 is Mosaic · Painterly · Sticker · App default; Stream L1 is Misc · Direction · Select · Filters · Clicks; #39 Clicks L2 is multiSelectCloud (All + per-Click).”*
+Example: *“#49 Faces opens #13/#14; #72 Format opens Aspect/Quality clouds; Timer opens Off/3s/5s/10s; #67 Capture mode opens #68/#69/#70; #15 Styles L2 is Mosaic · Painterly · Sticker · App default; Stream L1 is Misc · Direction · Select · Filters · Clicks; #39 Clicks L2 is multiSelectCloud (All + per-Click).”*
 
 Keep `#N` stable once cited. New nodes get the next free number; do not renumber existing refs.
 
@@ -80,14 +81,16 @@ Locked defaults: **L1 = icon-only**; **L2 (and in-place drill on that row) = cap
 
 **Exception — multi-select lists:** L2 may use **`multiSelectCloud`** instead (wrapping name-only chips, contrast-only On/Off, no status text). Locked for Stream Click filters (`#39` → `#71` All + `#40` per-Click). See `l2-multiselect-cloud` / `l2-no-widen` and the Clicks pills mock.
 
+**Exception — Viewfinder Format:** L2 may use **`formatClouds`** (title + mode hint + labeled Aspect / Quality pill clouds; recording lock note). Locked for Format (`#72`). Spec: `docs/design/camera-format/camera-format.md`.
+
 | Field | Meaning |
 |---|---|
 | `presentation.l1.chrome` | Always `iconOnly` |
-| `presentation.l2.chrome` | `captionStatus` (default) · `multiSelectCloud` (multi-select filter lists) |
+| `presentation.l2.chrome` | `captionStatus` (default) · `multiSelectCloud` (multi-select filter lists) · `formatClouds` (Format sheet variant B) |
 | `presentation.l2.caption` | Defaults to `label` when omitted |
 | `presentation.l2.status.kind` | `onOff` · `branch` · `action` · `none` · `contrastOnly` (cloud) |
 
-Status kinds: `onOff` (toggles), `branch` (short line; may include `example`), `action` (idle/armed cue), `none` (navigate etc.), `contrastOnly` (cloud — filled invert vs hollow, no On/Off text). The viewer shows a `cap+…` badge for captionStatus and a `cloud` badge for multiSelectCloud; detail pane previews both.
+Status kinds: `onOff` (toggles), `branch` (short line; may include `example`), `action` (idle/armed cue), `none` (navigate etc.), `contrastOnly` (cloud — filled invert vs hollow, no On/Off text). The viewer shows a `cap+…` badge for captionStatus and a `cloud` badge for multiSelectCloud / formatClouds; detail pane previews both.
 
 ## Styles chip visuals
 
@@ -140,7 +143,7 @@ Seeded: `#9` Microphone — always under Viewfinder Misc L2; promotes to L1 when
 - **Max two rows:** L1 always visible; one exclusive L2 row.
 - **Depth beyond L2** drills in-place on the L2 row (back arrow). Untoggle the L1 parent to collapse.
 - **Chip kinds:** `toggle` · `branch` · `action` · `navigate`.
-- **Presentation:** L1 icon-only; L2 caption + status (`captionStatus`) by default; multi-select lists use `multiSelectCloud` (wrapping cloud, contrast-only). L2 never widens the FT.
+- **Presentation:** L1 icon-only; L2 caption + status (`captionStatus`) by default; multi-select lists use `multiSelectCloud` (wrapping cloud, contrast-only); Format uses `formatClouds`. L2 never widens the FT.
 - **Conditional visibility:** optional env predicates; host filters before compose (see above).
 - **L1 promotion:** optional `placement` — L2 home + promote to L1 when relevant (Mic #9).
 - **Durable spine (v14):** myClick + Settings move under Misc — **not** L1 durable anchors. Trailing slot = collapse/expand only (`settings-to-misc`, `handle-collapse`).
@@ -159,6 +162,7 @@ Seeded: `#9` Microphone — always under Viewfinder Misc L2; promotes to L1 when
 - **Stream Clicks** = L1 branch `#39` → L2 multiSelectCloud: All (`#71`, slot 0) + per-Click chips (`#40`).
 - **Stream Download** = one Misc action (`selectionCount ≥ 1`); Retract uses `arrow.uturn.up`.
 - **Viewfinder Capture mode** = L1 branch `#67` → Photo · Video · Live (`CaptureMode` / `ShutterModeIcon`).
+- **Viewfinder Format** = L1 branch `#72` → in-pill Format sheet (`formatClouds`: Aspect + Quality pill clouds). Icon-only `slider.horizontal.3`. Locked while Video recording.
 - **Destructive** = existing ActionGate arm-confirm on the chip.
 
 ## Editing the model

@@ -1,6 +1,6 @@
 // MyClick/Review/LightTable/Pill/PillChromeViews.swift
 //
-// L1 icon-only chips and L2 captionStatus / multiSelectCloud for the redesigned Floating Tool Pill.
+// L1 icon-only chips and L2 captionStatus / multiSelectCloud / formatClouds for the redesigned Floating Tool Pill.
 // Mirrors floating-toolbar-l2-mockup.html / clicks-pills mock / styles-effects mock. No bottom card.
 // L2 never widens past L1 (l2-no-widen) — content wraps and grows vertically inside a fixed width.
 
@@ -301,6 +301,37 @@ struct PillL2CloudChip: View {
     }
 }
 
+/// Format sheet (#72) cloud chip — same contrast language as multiSelectCloud; longer quality labels.
+struct FormatCloudChip: View {
+    let label: String
+    let isOn: Bool
+    var isEnabled: Bool = true
+    /// VoiceOver hint when disabled — recording lock vs device-unavailable (fail loud, no silent downgrade).
+    var disabledHint: String = "Unavailable on this camera"
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            Text(label)
+                .font(.system(size: 12.5, weight: isOn ? .semibold : .medium))
+                .foregroundStyle(isOn ? Color.black : Color.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule().fill(isOn ? Color.white : Color.white.opacity(0.07))
+                )
+                .overlay(
+                    Capsule().stroke(.white.opacity(isOn ? 0 : 0.16), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.42)
+        .accessibilityLabel("\(label), \(isOn ? "selected" : "not selected")")
+        .accessibilityHint(isEnabled ? "" : disabledHint)
+    }
+}
+
 /// L2 multiSelectCloud — wrapping chip cloud capped to `maxWidth` (l2-no-widen).
 struct PillL2MultiSelectCloud: View {
     let nodes: [PillNode]
@@ -319,7 +350,7 @@ struct PillL2MultiSelectCloud: View {
     }
 }
 
-/// L2 row: optional back chevron + captionStatus tiles OR multiSelectCloud.
+/// L2 row: optional back chevron + captionStatus tiles OR multiSelectCloud OR Format clouds.
 /// Width is capped to `maxWidth` — content wraps / stacks vertically (l2-no-widen).
 struct PillL2Row: View {
     let nodes: [PillNode]
@@ -329,6 +360,10 @@ struct PillL2Row: View {
     var armedActionID: String?
     var armProgress: CGFloat
     var isRecording: Bool = false
+    /// Format sheet (#72) — title / mode hint / recording lock. Ignored for other chrome.
+    var formatTitle: String = "Format"
+    var formatHint: String = ""
+    var formatLocked: Bool = false
     let onBack: () -> Void
     let onTap: (PillNode) -> Void
     /// AF23 — optional "Clear all filters" action for the top-left slot of this L2 (Stream Filters). Shown
@@ -342,9 +377,80 @@ struct PillL2Row: View {
                 cloudBody
             case .captionStatus:
                 captionBody
+            case .formatClouds:
+                formatCloudsBody
             }
         }
         .frame(width: maxWidth, alignment: .topLeading)
+    }
+
+    /// Format variant B — title + hint, then Aspect / Quality labeled chip clouds.
+    /// `nodes` are section branches whose children are the cloud chips.
+    private var formatCloudsBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(formatTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 8)
+                if !formatHint.isEmpty {
+                    Text(formatHint)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.38))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(nodes) { section in
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(section.label.uppercased())
+                            .font(.system(size: 11, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(.white.opacity(0.38))
+                            .padding(.horizontal, 4)
+                        PillFlowLayout(spacing: 6, lineSpacing: 6) {
+                            ForEach(section.children) { chip in
+                                let chipEnabled = chip.isEnabled() && !formatLocked
+                                FormatCloudChip(
+                                    label: chip.label,
+                                    isOn: chip.isOn(),
+                                    isEnabled: chipEnabled,
+                                    disabledHint: formatLocked
+                                        ? "Locked while recording"
+                                        : "Unavailable on this camera",
+                                    onTap: { onTap(chip) }
+                                )
+                                .accessibilityIdentifier("toolbar.l2.cloud.\(chip.id)")
+                            }
+                        }
+                    }
+                }
+            }
+            .opacity(formatLocked ? 0.55 : 1)
+
+            if formatLocked {
+                Text("Recording — Format is locked until you stop.")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color(red: 0.94, green: 0.75, blue: 0.75))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(red: 0.91, green: 0.36, blue: 0.36).opacity(0.12))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(red: 0.91, green: 0.36, blue: 0.36).opacity(0.28), lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("toolbar.format.lockNote")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .accessibilityIdentifier("toolbar.format.sheet")
     }
 
     private var cloudBody: some View {

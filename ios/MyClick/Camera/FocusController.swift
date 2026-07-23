@@ -47,15 +47,18 @@ final class FocusController: ObservableObject {
     // MARK: - User gestures
 
     /// Short tap on the live image — set AF/AE POI, show unlocked reticle, switch drag to EV.
+    /// `presentedImageRect` is the Format presentation rect (export-crop → active); `.zero` = scaledToFit.
     func handleTap(at displayPoint: CGPoint,
                    imageSize: CGSize,
                    displaySize: CGSize,
-                   isFrontCamera: Bool) {
+                   isFrontCamera: Bool,
+                   presentedImageRect: CGRect = .zero) {
         guard let devicePoint = FocusMath.devicePointOfInterest(
             fromDisplay: displayPoint,
             imageSize: imageSize,
             displaySize: displaySize,
-            isFrontCamera: isFrontCamera) else { return }
+            isFrontCamera: isFrontCamera,
+            presentedImageRect: presentedImageRect) else { return }
 
         // Tap while locked: retarget + stay unlocked chrome (short tap unlocks / retargets).
         cancelFade()
@@ -72,12 +75,14 @@ final class FocusController: ObservableObject {
     func handleLongPress(at displayPoint: CGPoint,
                          imageSize: CGSize,
                          displaySize: CGSize,
-                         isFrontCamera: Bool) {
+                         isFrontCamera: Bool,
+                         presentedImageRect: CGRect = .zero) {
         guard let devicePoint = FocusMath.devicePointOfInterest(
             fromDisplay: displayPoint,
             imageSize: imageSize,
             displaySize: displaySize,
-            isFrontCamera: isFrontCamera) else { return }
+            isFrontCamera: isFrontCamera,
+            presentedImageRect: presentedImageRect) else { return }
 
         cancelFade()
         reticleDisplayPoint = displayPoint

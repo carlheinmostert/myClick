@@ -85,6 +85,8 @@ enum PillL2Chrome: Equatable {
     case captionStatus
     /// Wrapping name-only chip cloud (Stream Click filters). Contrast-only On/Off.
     case multiSelectCloud
+    /// Format sheet (#72) — title + mode hint + labeled Aspect / Quality pill clouds (variant B).
+    case formatClouds
 }
 
 /// Glyph source for a chip — SF Symbol pair, custom ToolIconView kind, shutter miniature,

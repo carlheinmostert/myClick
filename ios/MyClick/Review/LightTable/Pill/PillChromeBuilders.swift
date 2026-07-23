@@ -38,11 +38,13 @@ enum PillChromeBuilders {
         ]
     }
 
-    // MARK: - Viewfinder (#67 Capture mode · #72 Timer · #8 Misc · #9 Mic promote)
+    // MARK: - Viewfinder (#72 Format · #72b Timer · #67 Capture mode · #8 Misc · #9 Mic promote)
 
     static func viewfinder(
         captureMode: CaptureMode,
         isRecording: Bool = false,
+        formatSettings: CaptureFormatSettings,
+        onFormatChanged: @escaping () -> Void = {},
         selfTimerDelay: SelfTimerDelay = .off,
         onSelectSelfTimer: @escaping (SelfTimerDelay) -> Void = { _ in },
         micEnabled: @escaping () -> Bool,
@@ -100,6 +102,14 @@ enum PillChromeBuilders {
             statusExample: "Tap to open",
             children: miscSettingsChild(prefix: miscPrefix, nav: nav) + [mic]
         )
+        let formatLocked = CaptureFormatSettings.isLocked(
+            captureMode: captureMode, isRecordingVideo: isRecording)
+        let format = formatBranch(
+            captureMode: captureMode,
+            formatSettings: formatSettings,
+            locked: formatLocked,
+            onFormatChanged: onFormatChanged
+        )
         let timer = PillNode(
             id: "pill.surface.viewfinder.l1.selfTimer",
             kind: .branch,
@@ -119,9 +129,111 @@ enum PillChromeBuilders {
             statusExample: "Photo · Video · Live",
             children: captureChildren
         )
-        _ = isRecording // reserved for L1 shutter recording cue via host env
-        // Misc · Timer · Capture mode. Direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, timer, capture])
+        // Misc · Format · Timer · Capture; Hub + collapse from FloatingToolPill.
+        // Timer stays immediately left of Capture mode (integ design).
+        return PillChrome(nodes: [misc, format, timer, capture])
+    }
+
+    /// Format L1 → in-pill Format sheet (variant B clouds). Live uses Photo aspect + photo quality.
+    private static func formatBranch(
+        captureMode: CaptureMode,
+        formatSettings: CaptureFormatSettings,
+        locked: Bool,
+        onFormatChanged: @escaping () -> Void
+    ) -> PillNode {
+        let aspectChildren: [PillNode] = CaptureAspectRatio.allCases.map { aspect in
+            let idSuffix = aspectNodeID(aspect)
+            return PillNode(
+                id: "pill.surface.viewfinder.l1.format.aspect.\(idSuffix)",
+                kind: .action,
+                label: aspect.displayLabel,
+                glyph: .unset,
+                statusKind: .contrastOnly,
+                requiresConfirm: false,
+                isOn: { formatSettings.aspect(for: captureMode) == aspect },
+                isEnabled: { !locked },
+                activate: {
+                    formatSettings.setAspect(aspect, for: captureMode, locked: locked)
+                    if !locked { onFormatChanged() }
+                }
+            )
+        }
+        let qualityChildren: [PillNode]
+        switch captureMode {
+        case .photo, .live:
+            qualityChildren = PhotoCaptureQuality.allCases.map { quality in
+                PillNode(
+                    id: "pill.surface.viewfinder.l1.format.quality.photo.\(quality.rawValue)",
+                    kind: .action,
+                    label: formatSettings.photoQualityCloudLabel(for: quality),
+                    glyph: .unset,
+                    statusKind: .contrastOnly,
+                    requiresConfirm: false,
+                    isOn: { formatSettings.photoQuality == quality },
+                    isEnabled: { !locked },
+                    activate: {
+                        formatSettings.setPhotoQuality(quality, locked: locked)
+                        if !locked { onFormatChanged() }
+                    }
+                )
+            }
+        case .video:
+            qualityChildren = VideoCaptureQuality.allCases.map { quality in
+                let available = formatSettings.isVideoQualityAvailable(quality)
+                return PillNode(
+                    id: "pill.surface.viewfinder.l1.format.quality.video.\(quality.rawValue)",
+                    kind: .action,
+                    label: quality.cloudLabel,
+                    glyph: .unset,
+                    statusKind: .contrastOnly,
+                    requiresConfirm: false,
+                    isOn: { formatSettings.videoQuality == quality },
+                    isEnabled: { !locked && available },
+                    activate: {
+                        guard available else { return }
+                        formatSettings.setVideoQuality(quality, locked: locked)
+                        if !locked { onFormatChanged() }
+                    }
+                )
+            }
+        }
+        let aspectSection = PillNode(
+            id: "pill.surface.viewfinder.l1.format.aspect",
+            kind: .branch,
+            label: "Aspect",
+            glyph: .unset,
+            statusKind: .none,
+            l2Chrome: .formatClouds,
+            children: aspectChildren
+        )
+        let qualitySection = PillNode(
+            id: "pill.surface.viewfinder.l1.format.quality",
+            kind: .branch,
+            label: "Quality",
+            glyph: .unset,
+            statusKind: .none,
+            l2Chrome: .formatClouds,
+            children: qualityChildren
+        )
+        return PillNode(
+            id: "pill.surface.viewfinder.l1.format",
+            kind: .branch,
+            label: "Format",
+            glyph: .sfSymbol(on: "slider.horizontal.3", off: nil),
+            statusKind: .branch,
+            statusExample: CaptureFormatSettings.sheetHint(
+                captureMode: captureMode, isLocked: locked),
+            l2Chrome: .formatClouds,
+            children: [aspectSection, qualitySection]
+        )
+    }
+
+    private static func aspectNodeID(_ aspect: CaptureAspectRatio) -> String {
+        switch aspect {
+        case .fourByThree: return "4x3"
+        case .sixteenByNine: return "16x9"
+        case .oneByOne: return "1x1"
+        }
     }
 
     // MARK: - Light Table shared L1

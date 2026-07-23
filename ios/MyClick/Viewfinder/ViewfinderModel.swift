@@ -107,7 +107,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Capture mode for the viewfinder shutter + pill (#67–#70). Photo is default. Video / Live selection
     /// drives Mic L1 promotion; full Video recording / Live Photo capture pipelines may still be stubbed
     /// on this branch — selecting a mode always updates the pill + shutter look.
-    @Published var captureMode: CaptureMode = .photo
+    /// Changing mode swaps which persisted Format values are active on the session (when not recording).
+    @Published var captureMode: CaptureMode = .photo {
+        didSet {
+            guard oldValue != captureMode else { return }
+            syncCaptureFormatToSession()
+        }
+    }
+
+    /// Camera Format (aspect + quality) — per-mode persistence. UI Format sheet binds here; Live uses
+    /// photo keys. Pipeline reads construction-free `CaptureFormatSettings.stored*` at shutter / seal.
+    let formatSettings = CaptureFormatSettings()
 
     // The live-detection PREVIEW pass is ALWAYS on (the user-facing on/off toggle was removed). Every
     // frame runs the per-frame recognition pass and draws the live "trust display" overlay over
@@ -161,6 +171,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Forwards the Light Table session's changes so the viewfinder pill (which observes this model)
     /// re-renders when the persistent table changes — keep / shred / develop / launch-load.
     private var lightTableObserver: AnyCancellable?
+    /// Forwards `formatSettings.objectWillChange` onto this model (masks + Format chips).
+    private var formatSettingsCancellables = Set<AnyCancellable>()
 
     /// The background render worker for the video / Live-Photo spine (Stage B). Turns each `.rendering` video
     /// pocket item into an obscured render movie + poster, single-flight and suspended while the camera is
@@ -692,6 +704,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
+        // Format Better/Best availability (no silent downgrade). Delivered on main by CameraSession.
+        camera.onVideoQualityAvailabilityChanged = { [weak self] better, best in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.formatSettings.videoBetterAvailable = better
+                self.formatSettings.videoBestAvailable = best
+            }
+        }
+        // Max still pixel count → photo quality MB labels (Standard/High HEIF estimates).
+        camera.onPhotoQualityPixelCountChanged = { [weak self] pixelCount in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.formatSettings.photoQualityPixelCount = pixelCount
+                self.objectWillChange.send()
+            }
+        }
+        // Forward Format @Published changes onto this model so ViewfinderView (observing the model)
+        // redraws masks / Format chips without a second ObservableObject.
+        formatSettings.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &formatSettingsCancellables)
+        // Seed Format onto the session (photo defaults until the user opens Video).
+        syncCaptureFormatToSession()
         // Mirror the camera's live orientation-diagnosis readout into our @Published so the gated viewfinder
         // overlay can render it (item 5). Delivered on the main thread by CameraSession, throttled to a pairing
         // change; empty unless diagnostics are on.
@@ -914,6 +950,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private func beginAuthorizedCameraSession() {
         camera.configure()
         camera.start()
+        // Re-apply Format after the session graph exists (preset / fps / photo ceiling).
+        syncCaptureFormatToSession()
         if !camera.hasInput {
             onMain {
                 self.publishCameraState(.noInput)
@@ -1175,6 +1213,27 @@ final class ViewfinderModel: NSObject, ObservableObject {
         cancelSelfTimerCountdown()
         focus.clearForFlip()
         camera.switchCamera()
+    }
+
+    // MARK: - Camera Format (aspect + quality) session hooks
+
+    /// Push the active Format snapshot onto `CameraSession`. No-ops mid Video recording (session graph
+    /// stays frozen; desired values remain in `formatSettings` for the next idle apply). Call after Format
+    /// sheet chip taps and whenever capture mode changes.
+    func syncCaptureFormatToSession() {
+        let locked = CaptureFormatSettings.isLocked(
+            captureMode: captureMode, isRecordingVideo: isRecordingVideo)
+        let config = CaptureFormatSessionConfig(
+            mode: captureMode,
+            aspect: formatSettings.aspect(for: captureMode),
+            photoQuality: formatSettings.photoQuality,
+            videoQuality: formatSettings.videoQuality)
+        _ = camera.applyCaptureFormat(config, allowReconfigure: !locked)
+    }
+
+    /// Whether the Format sheet must treat chips as non-interactive (Video recording lock).
+    var isCaptureFormatLocked: Bool {
+        CaptureFormatSettings.isLocked(captureMode: captureMode, isRecordingVideo: isRecordingVideo)
     }
 
     // MARK: - Self-timer (viewfinder FT)
@@ -1453,6 +1512,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.stopVideoRecording()
         // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
         videoRenderWorker?.setRecording(false)
+        // Apply any Format changes that were stashed under the recording lock.
+        syncCaptureFormatToSession()
     }
 
     /// Video-only begin/end cues are UI feedback and are never mixed into the sealed movie.
@@ -1522,7 +1583,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     // `uprightPoster(fromRenderMovieAt:)` — a movie-derived poster, correctly oriented and
                     // correctly obscured. Dropping the whole clip would be too harsh.
                     if let still = shutterFrame.decode() {
-                        try store.setLivePhotoShutterStill(id: sealed, shutterStill: still)
+                        // Same photo-aspect crop as the paired movie (Format Live → photo keys).
+                        let aspect = CaptureFormatSettings.storedPhotoAspect()
+                        let cropped = CaptureAspectCrop.crop(still, to: aspect) ?? still
+                        try store.setLivePhotoShutterStill(id: sealed, shutterStill: cropped)
                     } else {
                         os_log("live photo: the press-instant still could not be decoded — sealing NO still; the render falls back to a movie-derived poster",
                                log: .default, type: .error)
@@ -2178,18 +2242,31 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
             // DECODE-ON-DEMAND (compressed-hold fix). Decode the full 12MP `CGImage` only now, after a permit is
             // in hand. A nil decode fails the shot and releases the permit inside `failAndRelease`.
-            guard let original = captured.decode() else {
+            guard let decoded = captured.decode() else {
                 os_log("capture pipeline failed: decode produced no image", log: .default, type: .error)
                 ShutterEventLog.shared?.record(.pipelineCompleted)
                 await self.failAndRelease(id: captureID)
                 return
+            }
+            // Format aspect: tight center crop on the upright still (matches viewfinder masks + Live movie).
+            // Construction-free read so this background task never hops to MainActor for settings.
+            let aspect = CaptureFormatSettings.storedPhotoAspect()
+            let original = CaptureAspectCrop.crop(decoded, to: aspect) ?? decoded
+            var depthPayload = captured.depthPayload
+            if depthPayload != nil,
+               !CaptureAspectCrop.isIdentity(
+                size: CGSize(width: decoded.width, height: decoded.height), aspect: aspect) {
+                // Depth map no longer matches the cropped still — fail closed to segmentation DoF.
+                os_log("capture Format crop: dropping depth payload (dimensions no longer match)",
+                       log: .default, type: .info)
+                depthPayload = nil
             }
 
             // (4b) Deferred obscure pass on the serial actor, then obscure-once, then resolve + persist. Each
             // terminal branch releases the permit exactly once (fail branches via `failAndRelease`; success via
             // `resolveAndPersist`). Mode A capture-depth rides with the compressed frame until pocket seal.
             await self.runObscurePass(id: captureID, original: original, roster: roster,
-                                      depthPayload: captured.depthPayload)
+                                      depthPayload: depthPayload)
         }
     }
 
@@ -2774,6 +2851,8 @@ extension ViewfinderModel: CameraSessionDelegate {
             self.recordingStartedAt = nil
             self.recordingUsesAudioCues = false
             self.videoRenderWorker?.setRecording(false)
+            // Recording ended (stop may have already synced); re-apply any stashed Format values.
+            self.syncCaptureFormatToSession()
             guard usable else {
                 self.armLiveShutterStill()
                 // Through the journal, not a bare remove: the registration exists whether or not the recorder
