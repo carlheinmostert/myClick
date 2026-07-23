@@ -2343,8 +2343,8 @@
             {
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
-              "status": "Fail",
-              "notes": "build 2084 @ 70741525 — A Pass (chrome snug on 2082). B awaiting retest: #926 merged+installed (prefer key still, hydrate race, Live plate remount, extract-before-persist). Keep Fail until Carl confirms B."
+              "status": "Pass",
+              "notes": "build 2084 @ 70741525 — A chrome snug (retained from 2082); B Make Key Photo resting display = key in loupe + filmstrip; slider release stays on key; Reset → shutter. #926 verified."
             },
             {
               "id": "AN-T5",
@@ -2369,7 +2369,7 @@
             "count": 8,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-23: build 2084 @ 70741525. #926 (resting Live key-still) on device — AN-T4 stays Fail until Carl retests B. Front Photo+Live Pass (#925). AN32 zoom pill stays stacked.",
+          "notes": "DEVICE 2026-07-23: build 2084 @ 70741525. AN-T4 Pass (#926 key-display + chrome). Front Photo+Live Pass (#925). AN32 zoom pill stays stacked.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2590,7 +2590,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fd3504cd",
+      "tip": "a156ee12",
       "deviceBuild": null
     }
   ],
