@@ -195,6 +195,18 @@
           "desc": "Design spec for repositioning the bean edge handles to 30% from the bottom, draggable and edge-locked, remembered per surface."
         },
         {
+          "file": "docs/design/camera-format/camera-format.md",
+          "title": "Camera Format — aspect ratio & quality",
+          "desc": "Locked 2026-07-23 design for the Viewfinder Format control (workline AR). One floating-toolbar L1 chip (SF Symbol slider.horizontal.3) opens a Format sheet with Aspect (4:3 / 16:9 / 1:1) and mode-shaped Quality clouds. Viewfinder letterboxes the full sensor; saved files tight-crop. Photo quality Standard/High (bracket rule B); Video Good (1080p30) / Better (1080p60) / Best (4K30). Per-mode persistence; Live Photo follows Photo aspect + still quality; Live movie quality hidden. Format locked while recording. Implement on feat/camera-aspect-ratio-and-quality → integ/light-table-wave-july.",
+          "badge": "locked"
+        },
+        {
+          "file": "docs/mockups/camera-format-sheet-prototype.html",
+          "title": "Camera Format sheet — interactive mock",
+          "desc": "Throwaway prototype for Format: L1 sliders icon, Clouds sheet (Aspect + Quality pills), viewfinder aspect masks, per-mode memory demo, recording lock. Defaults: ?variant=b&icon=slider. Companion to docs/design/camera-format/camera-format.md.",
+          "badge": "mock"
+        },
+        {
           "file": "docs/mockups/lt-control-band.html",
           "title": "Light Table control band — diagram",
           "desc": "Companion visual: the static control band below the Light Table photo, still vs video/Live. Shows the clean canvas (face markers only), the left Lens/Provenance tap-to-popup labels, the right merged status chip, the band using the letterbox black on a landscape shot, and the playback row growing on top for a clip with an internal seam. Theme-aware, house dark style.",
