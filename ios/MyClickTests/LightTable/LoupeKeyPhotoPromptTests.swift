@@ -169,6 +169,33 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
         XCTAssertEqual(rect.size, LoupeKeyPhotoPrompt.size)
     }
 
+    // MARK: - after Make Key Photo / Reset: marker space == drawn still (AN-T4 B)
+
+    func test_makeKeyPhoto_plan_drawsTheMovieResKeyStill() {
+        // Device 2074: sync wrote faces into the key still's size then refreshDisplay stamped full-res
+        // display over it — markers piled top-left. The plan must name the key still as what to draw.
+        let movieRes = CGSize(width: 1080, height: 1920)
+        XCTAssertEqual(
+            LoupeKeyPhotoDisplaySync.plan(keyPhotoTimeSeconds: 0.6, keyStillPixelSize: movieRes),
+            .drawKeyStill(pixelSize: movieRes))
+    }
+
+    func test_reset_plan_drawsTheShutterPoster() {
+        XCTAssertEqual(
+            LoupeKeyPhotoDisplaySync.plan(keyPhotoTimeSeconds: nil, keyStillPixelSize: CGSize(width: 1080, height: 1920)),
+            .drawShutterPoster)
+    }
+
+    func test_makeKeyPhoto_plan_withoutAKeyStill_fallsBackToShutterPoster() {
+        // setKeyPhoto failed to extract a still — never invent a movie-res marker space with nothing to draw.
+        XCTAssertEqual(
+            LoupeKeyPhotoDisplaySync.plan(keyPhotoTimeSeconds: 0.6, keyStillPixelSize: nil),
+            .drawShutterPoster)
+        XCTAssertEqual(
+            LoupeKeyPhotoDisplaySync.plan(keyPhotoTimeSeconds: 0.6, keyStillPixelSize: .zero),
+            .drawShutterPoster)
+    }
+
     // MARK: - the rendered row, measured (the actual regression guard for the defect)
 
     /// THE MEASUREMENT, not the arithmetic. `LightTableLayoutTests` pins that `LoupeTransportRow.height` equals
