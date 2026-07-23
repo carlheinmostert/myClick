@@ -19,14 +19,20 @@ import Foundation
 // `firstVisibleIndex` → `TimelineSpineGeometry.viewportTopFraction`. After a flick snap we set
 // `currentTopGroupKey` to that bucket so the scrub caption (locked to the lit key) stays in step.
 //
+// VELOCITY UNITS (load-bearing — #933 / build 2113 vapor): `scrollViewWillEndDragging`'s velocity is
+// **points per millisecond** (UIScrollView.h + Apple docs). Typical deliberate flicks land ~0.5…3.5.
+// Threshold 400 (mistaken as points/second) is physically unreachable → every release classified
+// continuous → free coast + freeze spotlight ("worse than ever"). Keep the threshold in pt/ms.
+//
 // Pure value logic — no UIKit. The grid Coordinator classifies release velocity, computes the snap
 // item index, and decides whether mid-scroll publishes may refresh the spotlight.
 
 enum StreamSpotlightScrollIntent {
 
-    /// Release |velocity.y| (UIScrollView points/second) at or above this ⇒ sticky flick.
-    /// Below ⇒ continuous (freeze + settle). Tuned for a deliberate flick, not a slow scrub lift.
-    static let flickVelocityThreshold: CGFloat = 400
+    /// Release |velocity.y| at or above this ⇒ sticky flick.
+    /// Unit: **points per millisecond** (`scrollViewWillEndDragging` velocity), NOT points/second.
+    /// 0.4 pt/ms ≈ 400 pt/s — deliberate flick; slow scrub lift stays continuous.
+    static let flickVelocityThreshold: CGFloat = 0.4
 
     /// Feed direction relative to newest-at-top Stream order.
     enum Direction: Equatable {
@@ -42,7 +48,7 @@ enum StreamSpotlightScrollIntent {
     }
 
     /// Classify a drag-end velocity. `velocityY` is UIScrollView's `willEndDragging` velocity.y
-    /// (points/second). Positive Y = toward older in our newest-first feed.
+    /// (**points per millisecond**). Positive Y = toward older in our newest-first feed.
     static func classify(velocityY: CGFloat,
                          threshold: CGFloat = StreamSpotlightScrollIntent.flickVelocityThreshold) -> Kind {
         guard abs(velocityY) >= threshold else { return .continuous }
