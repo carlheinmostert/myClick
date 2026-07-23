@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "2113",
-        "integTip": "90c5e282",
+        "number": "2115",
+        "integTip": "f37bcf4f",
         "installedAt": "2026-07-23"
       },
       "tier2PR": null,
@@ -844,7 +844,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "L",
@@ -2666,7 +2666,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "62e8ad6b",
+      "tip": "3124c687",
       "deviceBuild": null
     }
   ],
