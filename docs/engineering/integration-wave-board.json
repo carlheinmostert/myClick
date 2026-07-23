@@ -8,12 +8,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "e1b33bf8",
+      "tip": "90c5e282",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "2110",
-        "integTip": "e1b33bf8",
+        "number": "2113",
+        "integTip": "90c5e282",
         "installedAt": "2026-07-23"
       },
       "tier2PR": null,
@@ -2665,7 +2665,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "22b49f4f",
+      "tip": "bd2c0018",
       "deviceBuild": null
     }
   ],
