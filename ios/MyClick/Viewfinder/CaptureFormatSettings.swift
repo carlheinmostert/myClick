@@ -364,3 +364,74 @@ enum CaptureAspectMaskGeometry {
         return (fitted, active)
     }
 }
+
+// MARK: - Face markers in the active Format frame
+
+/// Maps live recognition / trust-display face boxes into the active Format aspect.
+/// Detection runs on the full sensor; markers must not appear in the masked letterbox /
+/// pillarbox as if they were in-frame (fail-closed). Uses the same center-crop geometry as
+/// `CaptureAspectCrop` / `CaptureAspectMaskGeometry`.
+enum CaptureAspectFaceMarkers {
+    /// Minimum intersection size (image pixels) after clip. Smaller leftovers are dropped.
+    static let minimumClippedEdge: CGFloat = 0.5
+
+    /// Image-pixel center crop for `aspect` — identical contract to export / mask crop.
+    static func activeCrop(imageSize: CGSize, aspect: CaptureAspectRatio) -> CGRect {
+        CaptureAspectCrop.centerCropRect(in: imageSize, aspect: aspect)
+    }
+
+    /// Clip a full-sensor face rect (image pixels, top-left origin) to the active Format frame.
+    /// Returns `nil` when the face does not meaningfully intersect the crop (no marker outside).
+    static func clippedFaceRect(_ faceRect: CGRect,
+                                imageSize: CGSize,
+                                aspect: CaptureAspectRatio) -> CGRect? {
+        guard imageSize.width > 0, imageSize.height > 0,
+              faceRect.width > 0, faceRect.height > 0 else { return nil }
+        let crop = activeCrop(imageSize: imageSize, aspect: aspect)
+        let clipped = faceRect.intersection(crop)
+        guard !clipped.isNull,
+              clipped.width >= minimumClippedEdge,
+              clipped.height >= minimumClippedEdge else {
+            return nil
+        }
+        return clipped
+    }
+
+    /// Transform a face box from full-sensor normalized space `[0,1]×[0,1]` (top-left origin)
+    /// into active-frame normalized space (same origin, relative to the center crop).
+    /// Intersects with the crop first; returns `nil` when nothing remains inside the frame.
+    static func normalizedInActiveFrame(_ normalizedFullSensor: CGRect,
+                                        aspect: CaptureAspectRatio) -> CGRect? {
+        guard normalizedFullSensor.width > 0, normalizedFullSensor.height > 0 else { return nil }
+        // Unit sensor so crop math matches pixel-space ratios without a real buffer.
+        let unit = CGSize(width: 1, height: 1)
+        let crop = CaptureAspectMaskGeometry.activeFrame(
+            in: CGRect(origin: .zero, size: unit),
+            aspect: aspect.widthOverHeight)
+        guard crop.width > 0, crop.height > 0 else { return nil }
+        let clipped = normalizedFullSensor.intersection(crop)
+        guard !clipped.isNull,
+              clipped.width > 0,
+              clipped.height > 0 else {
+            return nil
+        }
+        return CGRect(
+            x: (clipped.minX - crop.minX) / crop.width,
+            y: (clipped.minY - crop.minY) / crop.height,
+            width: clipped.width / crop.width,
+            height: clipped.height / crop.height
+        )
+    }
+
+    /// Clip recognised faces to the active aspect in image-pixel space. Faces wholly outside
+    /// the crop are dropped; straddling boxes are trimmed to the intersection.
+    static func facesInActiveFrame(_ faces: [RecognisedFace],
+                                   imageSize: CGSize,
+                                   aspect: CaptureAspectRatio) -> [RecognisedFace] {
+        faces.compactMap { face in
+            guard let rect = clippedFaceRect(face.rect, imageSize: imageSize, aspect: aspect)
+            else { return nil }
+            return RecognisedFace(rect: rect, name: face.name)
+        }
+    }
+}

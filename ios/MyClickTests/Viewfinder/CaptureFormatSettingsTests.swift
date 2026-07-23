@@ -125,3 +125,108 @@ final class CaptureFormatSettingsTests: XCTestCase {
         XCTAssertFalse(liveQuality.contains { $0.contains("movie") })
     }
 }
+
+final class CaptureAspectFaceMarkersTests: XCTestCase {
+
+    /// Portrait upright sensor (3:4) — 16:9 letterboxes top/bottom; 1:1 pillarboxes sides.
+    private let portrait = CGSize(width: 3000, height: 4000)
+
+    func test_clippedFaceRect_dropsFaceWhollyInLetterbox() {
+        let crop = CaptureAspectFaceMarkers.activeCrop(imageSize: portrait, aspect: .sixteenByNine)
+        // Face entirely above the 16:9 crop (masked letterbox).
+        let outside = CGRect(x: 1000, y: 10, width: 200, height: 200)
+        XCTAssertLessThan(outside.maxY, crop.minY)
+        XCTAssertNil(
+            CaptureAspectFaceMarkers.clippedFaceRect(outside, imageSize: portrait, aspect: .sixteenByNine))
+    }
+
+    func test_clippedFaceRect_keepsFaceInsideActiveFrame() {
+        let crop = CaptureAspectFaceMarkers.activeCrop(imageSize: portrait, aspect: .sixteenByNine)
+        let inside = CGRect(x: crop.midX - 50, y: crop.midY - 50, width: 100, height: 100)
+        let clipped = CaptureAspectFaceMarkers.clippedFaceRect(
+            inside, imageSize: portrait, aspect: .sixteenByNine)
+        XCTAssertEqual(clipped, inside)
+    }
+
+    func test_clippedFaceRect_trimsStraddlingBoxToCrop() {
+        let crop = CaptureAspectFaceMarkers.activeCrop(imageSize: portrait, aspect: .oneByOne)
+        // Straddle the left pillar: half outside, half inside.
+        let straddling = CGRect(x: crop.minX - 40, y: crop.midY - 40, width: 80, height: 80)
+        let clipped = CaptureAspectFaceMarkers.clippedFaceRect(
+            straddling, imageSize: portrait, aspect: .oneByOne)
+        XCTAssertNotNil(clipped)
+        XCTAssertEqual(clipped!.minX, crop.minX, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(clipped!.minY, crop.minY)
+        XCTAssertLessThanOrEqual(clipped!.maxX, crop.maxX)
+        XCTAssertLessThanOrEqual(clipped!.maxY, crop.maxY)
+    }
+
+    func test_activeCrop_matchesExportAndMaskGeometry() {
+        let crop = CaptureAspectFaceMarkers.activeCrop(imageSize: portrait, aspect: .sixteenByNine)
+        let export = CaptureAspectCrop.centerCropRect(in: portrait, aspect: .sixteenByNine)
+        let mask = CaptureAspectMaskGeometry.activeFrame(
+            in: CGRect(origin: .zero, size: portrait),
+            aspect: CaptureAspectRatio.sixteenByNine.widthOverHeight)
+        XCTAssertEqual(crop, export)
+        XCTAssertEqual(crop.midX, mask.midX, accuracy: 1.5)
+        XCTAssertEqual(crop.midY, mask.midY, accuracy: 1.5)
+        XCTAssertEqual(crop.width, mask.width, accuracy: 2)
+        XCTAssertEqual(crop.height, mask.height, accuracy: 2)
+    }
+
+    func test_normalizedInActiveFrame_mapsFullSensorToCropSpace() {
+        // Unit square crop on a wider-than-tall normalized sensor for 1:1 → pillarbox.
+        // On a landscape unit rect the 1:1 crop is centered with x inset.
+        let aspect = CaptureAspectRatio.oneByOne
+        let crop = CaptureAspectMaskGeometry.activeFrame(
+            in: CGRect(x: 0, y: 0, width: 1, height: 1),
+            aspect: aspect.widthOverHeight)
+        // Face filling the active crop in full-sensor normalized space → full active frame.
+        let mapped = CaptureAspectFaceMarkers.normalizedInActiveFrame(crop, aspect: aspect)
+        XCTAssertNotNil(mapped)
+        XCTAssertEqual(mapped!.minX, 0, accuracy: 1e-6)
+        XCTAssertEqual(mapped!.minY, 0, accuracy: 1e-6)
+        XCTAssertEqual(mapped!.width, 1, accuracy: 1e-6)
+        XCTAssertEqual(mapped!.height, 1, accuracy: 1e-6)
+    }
+
+    func test_normalizedInActiveFrame_dropsMaskedRegion() {
+        // Top strip of a portrait-ish framing: for 16:9 on unit square, letterbox is top/bottom.
+        let topLetterbox = CGRect(x: 0.2, y: 0.0, width: 0.2, height: 0.05)
+        let crop = CaptureAspectMaskGeometry.activeFrame(
+            in: CGRect(x: 0, y: 0, width: 1, height: 1),
+            aspect: CaptureAspectRatio.sixteenByNine.widthOverHeight)
+        XCTAssertLessThanOrEqual(topLetterbox.maxY, crop.minY + 1e-9)
+        XCTAssertNil(
+            CaptureAspectFaceMarkers.normalizedInActiveFrame(topLetterbox, aspect: .sixteenByNine))
+    }
+
+    func test_facesInActiveFrame_filtersAndClips() {
+        let crop = CaptureAspectFaceMarkers.activeCrop(imageSize: portrait, aspect: .sixteenByNine)
+        let inside = RecognisedFace(
+            rect: CGRect(x: crop.midX - 20, y: crop.midY - 20, width: 40, height: 40),
+            name: "Ada")
+        let outside = RecognisedFace(
+            rect: CGRect(x: 100, y: 5, width: 40, height: 40),
+            name: "Stranger-ish")
+        let straddling = RecognisedFace(
+            rect: CGRect(x: crop.minX + 10, y: crop.minY - 20, width: 60, height: 60),
+            name: "Ben")
+        let visible = CaptureAspectFaceMarkers.facesInActiveFrame(
+            [inside, outside, straddling], imageSize: portrait, aspect: .sixteenByNine)
+        XCTAssertEqual(visible.map(\.name), ["Ada", "Ben"])
+        XCTAssertEqual(visible[0].rect, inside.rect)
+        XCTAssertEqual(visible[1].rect.minY, crop.minY, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(visible[1].rect.minY, crop.minY)
+    }
+
+    func test_identityAspect_passesBoxesThroughUnchanged() {
+        // 4:3 on a 3:4 portrait upright is NOT identity; use landscape 4:3 sensor.
+        let landscape = CGSize(width: 4000, height: 3000)
+        XCTAssertTrue(CaptureAspectCrop.isIdentity(size: landscape, aspect: .fourByThree))
+        let face = RecognisedFace(rect: CGRect(x: 10, y: 20, width: 100, height: 120), name: "Ada")
+        let visible = CaptureAspectFaceMarkers.facesInActiveFrame(
+            [face], imageSize: landscape, aspect: .fourByThree)
+        XCTAssertEqual(visible, [face])
+    }
+}

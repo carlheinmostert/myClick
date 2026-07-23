@@ -6,37 +6,59 @@ import RecognitionKit
 /// recognised face it maps the face rect (image-pixel coords) to the on-screen scaledToFit rect via
 /// `faceOverlayRect` (the SAME mapping the review screen uses), then draws a thin white rounded-rect
 /// outline hugging the face and the person's name in white just below it, with a subtle dark backing
-/// for legibility. Restrained on purpose (thin line, small label) so several recognised faces don't
+/// for legibility. When a Format aspect is active, boxes are clipped to that center crop (same
+/// geometry as the preview masks / export crop) so markers never sit in the dimmed letterbox /
+/// pillarbox. Restrained on purpose (thin line, small label) so several recognised faces don't
 /// clutter. `.allowsHitTesting(false)` so it never intercepts the shutter tap. This is overlay UI over
 /// already-computed per-frame data — it adds NO detection or embedding to the frame loop, and is never
 /// baked into the saved photo.
 private struct RecognisedFaceOverlay: View {
     let faces: [RecognisedFace]
     let imageSize: CGSize
+    /// Active Format aspect. Nil keeps full-sensor markers (hosts / tests without Format).
+    var aspect: CaptureAspectRatio? = nil
 
     var body: some View {
         GeometryReader { proxy in
             let display = proxy.size
-            ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
-                let r = faceOverlayRect(faceRect: face.rect, imageSize: imageSize, in: display)
-                // Thin white outline hugging the face (a soft rounded rect, not a per-frame contour).
-                // No coral anywhere (issue #135): the trust-display markers are white, not coral.
-                RoundedRectangle(cornerRadius: min(r.width, r.height) * 0.18, style: .continuous)
-                    .stroke(Color.white, lineWidth: 2)
-                    .frame(width: r.width, height: r.height)
-                    .position(x: r.midX, y: r.midY)
-                // Name in white, small, just below the box, with a subtle dark backing for legibility.
-                if !face.name.isEmpty {
-                    Text(face.name)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.black.opacity(0.45), in: Capsule())
-                        .fixedSize()
-                        .position(x: r.midX, y: r.maxY + 12)
+            let visibleFaces: [RecognisedFace] = {
+                guard let aspect else { return faces }
+                return CaptureAspectFaceMarkers.facesInActiveFrame(
+                    faces, imageSize: imageSize, aspect: aspect)
+            }()
+            // Clip chrome (outline + name) to the active frame in display space so labels cannot
+            // spill into the masked region even when the clipped box sits on the crop edge.
+            let clipRect: CGRect = {
+                guard let aspect else {
+                    return CGRect(origin: .zero, size: display)
+                }
+                return CaptureAspectMaskGeometry.activeFrame(
+                    imageSize: imageSize, viewSize: display, aspect: aspect).active
+            }()
+            ZStack {
+                ForEach(Array(visibleFaces.enumerated()), id: \.offset) { _, face in
+                    let r = faceOverlayRect(faceRect: face.rect, imageSize: imageSize, in: display)
+                    // Thin white outline hugging the face (a soft rounded rect, not a per-frame contour).
+                    // No coral anywhere (issue #135): the trust-display markers are white, not coral.
+                    RoundedRectangle(cornerRadius: min(r.width, r.height) * 0.18, style: .continuous)
+                        .stroke(Color.white, lineWidth: 2)
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                    // Name in white, small, just below the box, with a subtle dark backing for legibility.
+                    if !face.name.isEmpty {
+                        Text(face.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.black.opacity(0.45), in: Capsule())
+                            .fixedSize()
+                            .position(x: r.midX, y: r.maxY + 12)
+                    }
                 }
             }
+            .frame(width: display.width, height: display.height, alignment: .topLeading)
+            .clipShape(Path(clipRect))
         }
         .allowsHitTesting(false)
     }
@@ -94,7 +116,8 @@ struct LivePreviewLayer: View {
                     // They are never baked into the saved photo.
                     RecognisedFaceOverlay(
                         faces: store.recognisedFaces,
-                        imageSize: CGSize(width: img.width, height: img.height))
+                        imageSize: CGSize(width: img.width, height: img.height),
+                        aspect: formatAspect)
                     // Format aspect masks — full sensor visible; dim outside the active crop.
                     // Preview-only; never written into the saved still/movie.
                     if let formatAspect {
