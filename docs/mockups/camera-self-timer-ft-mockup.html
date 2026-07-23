@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Camera self-timer (FT) mockup</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #161a22;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --faint: rgba(232, 234, 237, 0.35);
+      --accent: #6b9bd1;
+      --accent-soft: rgba(107, 155, 209, 0.22);
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --on-fill: #f5f5f7;
+      --on-ink: #111318;
+      --warn: #fbbf24;
+      --shutter: #f5f5f7;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      background:
+        radial-gradient(900px 480px at 15% -8%, #1a2740 0%, transparent 55%),
+        radial-gradient(700px 420px at 92% 8%, #2a1a28 0%, transparent 50%),
+        var(--bg);
+      color: var(--text);
+    }
+    .page {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 20px 80px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .lede {
+      margin: 0 0 18px;
+      max-width: 68ch;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(280px, 340px) 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 14px 16px;
+    }
+    .panel h2 {
+      margin: 0 0 10px;
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .seg {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .seg button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.04);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 7px 11px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg button[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #d7e7f8;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--faint);
+      line-height: 1.4;
+      margin-top: 4px;
+    }
+    .icon-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .icon-card {
+      text-align: center;
+      padding: 10px 6px 8px;
+      border-radius: 12px;
+      border: 1px solid transparent;
+      background: rgba(0,0,0,0.25);
+    }
+    .icon-card .lbl {
+      margin-top: 6px;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--muted);
+    }
+    .icon-card .sub {
+      font-size: 10px;
+      color: var(--faint);
+    }
+
+    /* Phone */
+    .phone-wrap { display: flex; flex-direction: column; gap: 14px; align-items: center; }
+    .phone {
+      width: min(100%, 360px);
+      aspect-ratio: 9 / 19.5;
+      border-radius: 36px;
+      background: #050607;
+      border: 2px solid #222;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+      position: relative;
+      overflow: hidden;
+    }
+    .vf {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(160deg, rgba(40,70,90,0.35), transparent 40%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Ccircle cx='40' cy='40' r='2' fill='%23ffffff11'/%3E%3C/svg%3E"),
+        linear-gradient(180deg, #2a3340 0%, #1a222c 45%, #121820 100%);
+    }
+    .vf-grad {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 80% 50% at 50% 35%, rgba(180,140,100,0.18), transparent 60%),
+        linear-gradient(180deg, transparent 55%, rgba(0,0,0,0.55) 100%);
+      pointer-events: none;
+    }
+    .notch {
+      position: absolute;
+      top: 10px; left: 50%;
+      transform: translateX(-50%);
+      width: 110px; height: 28px;
+      background: #050607;
+      border-radius: 20px;
+      z-index: 5;
+    }
+
+    /* Floating toolbar */
+    .ft {
+      position: absolute;
+      left: 50%;
+      bottom: 118px;
+      transform: translateX(-50%);
+      z-index: 8;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0;
+    }
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+    .pill-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 6px;
+    }
+    .pill-row.l2 {
+      margin-bottom: 10px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .l1-chip, .l2-tile {
+      appearance: none;
+      background: none;
+      border: none;
+      color: inherit;
+      padding: 0;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .l1-chip { width: 44px; }
+    .l2-tile { width: 56px; }
+    .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+      position: relative;
+    }
+    .l1-chip.is-on .glyph,
+    .l1-chip.is-open .glyph {
+      background: var(--on-fill);
+      border-color: transparent;
+      color: var(--on-ink);
+    }
+    .l1-chip.is-open .glyph {
+      background: var(--accent);
+      color: #0b1220;
+    }
+    .l2-tile .glyph { width: 40px; height: 40px; }
+    .l2-tile.is-selected .glyph {
+      background: var(--on-fill);
+      border-color: transparent;
+      color: var(--on-ink);
+    }
+    .l2-cap {
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: 0.02em;
+      color: rgba(255,255,255,0.9);
+      line-height: 1.1;
+    }
+    .l2-status {
+      font-size: 9px;
+      color: rgba(255,255,255,0.5);
+      margin-top: -2px;
+    }
+
+    /* Bottom chrome */
+    .bottom {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 110px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 36px;
+      z-index: 6;
+      padding-bottom: 10px;
+    }
+    .flip {
+      width: 40px; height: 40px;
+      border-radius: 50%;
+      border: 1px solid rgba(255,255,255,0.35);
+      background: rgba(0,0,0,0.25);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 16px;
+    }
+    .shutter {
+      width: 72px; height: 72px;
+      border-radius: 50%;
+      border: 3px solid rgba(255,255,255,0.9);
+      background: transparent;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .shutter-inner {
+      width: 58px; height: 58px;
+      border-radius: 50%;
+      background: var(--shutter);
+      transition: transform 80ms ease;
+    }
+    .shutter:active .shutter-inner { transform: scale(0.92); }
+    .thumb {
+      width: 40px; height: 40px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.15);
+      border: 1px solid rgba(255,255,255,0.25);
+    }
+
+    /* Countdown overlay */
+    .countdown {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      display: none;
+      place-items: center;
+      background: rgba(0,0,0,0.28);
+      pointer-events: none;
+    }
+    .countdown.show { display: grid; }
+    .countdown-num {
+      font-size: 120px;
+      font-weight: 200;
+      letter-spacing: -0.04em;
+      color: #fff;
+      text-shadow: 0 4px 40px rgba(0,0,0,0.55);
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      transform: translateY(-18px);
+    }
+    .countdown-label {
+      position: absolute;
+      bottom: 210px;
+      left: 0; right: 0;
+      text-align: center;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.7);
+    }
+    .flash {
+      position: absolute;
+      inset: 0;
+      background: #fff;
+      opacity: 0;
+      z-index: 25;
+      pointer-events: none;
+      transition: opacity 80ms ease;
+    }
+    .flash.on { opacity: 0.85; }
+
+    .scenario-note {
+      max-width: 360px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .scenario-note strong { color: var(--text); }
+
+    /* ===== Timer icon variants (SVG) ===== */
+    .ticon {
+      width: 22px;
+      height: 22px;
+      display: block;
+    }
+    .l2-tile .ticon { width: 24px; height: 24px; }
+    .glyph.on-dark .ticon { color: var(--on-ink); }
+    .l1-chip.is-on .ticon,
+    .l1-chip.is-open .ticon,
+    .l2-tile.is-selected .ticon { color: var(--on-ink); }
+    .ticon { color: #f0f2f5; }
+
+    .badge {
+      position: absolute;
+      right: -3px;
+      bottom: -3px;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3px;
+      border-radius: 7px;
+      background: var(--warn);
+      color: #1a1200;
+      font-size: 8px;
+      font-weight: 800;
+      line-height: 14px;
+      text-align: center;
+      letter-spacing: -0.02em;
+      box-shadow: 0 0 0 1.5px #111;
+    }
+    .l1-chip.is-on .badge,
+    .l1-chip.is-open .badge {
+      box-shadow: 0 0 0 1.5px var(--on-fill);
+    }
+    .l1-chip.is-open .badge {
+      box-shadow: 0 0 0 1.5px var(--accent);
+    }
+
+    .face-num {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: -0.04em;
+      line-height: 1;
+      color: inherit;
+      pointer-events: none;
+      padding-top: 2px;
+    }
+    .l2-tile .face-num { font-size: 12px; }
+
+    .approach-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+      width: 100%;
+    }
+    .approach {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      background: rgba(0,0,0,0.22);
+      cursor: pointer;
+    }
+    .approach[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .approach h3 {
+      margin: 0 0 4px;
+      font-size: 13px;
+      font-weight: 650;
+    }
+    .approach p {
+      margin: 0 0 10px;
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.35;
+      min-height: 2.7em;
+    }
+    .approach-icons {
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .approach-icons .sample {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .approach-icons .sample span {
+      font-size: 10px;
+      color: var(--faint);
+      font-weight: 650;
+    }
+    .sample .glyph {
+      width: 40px;
+      height: 40px;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .sample.is-armed .glyph {
+      background: var(--on-fill);
+      border-color: transparent;
+      color: var(--on-ink);
+    }
+    .sample.is-armed .ticon { color: var(--on-ink); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Camera self-timer — FT mockup</h1>
+    <p class="lede">
+      L1 Timer chip on the floating toolbar → L2: <strong>0s</strong> (reset), <strong>3s</strong>, <strong>5s</strong>, <strong>10s</strong>.
+      Tap any L2 option closes the menu. L1 icon reminds you of the armed delay.
+      Shutter starts a large viewfinder countdown, then fires.
+    </p>
+
+    <div class="layout">
+      <aside class="panel">
+        <h2>Controls</h2>
+
+        <div class="field">
+          <label>Armed delay</label>
+          <div class="seg" id="delaySeg" role="group">
+            <button type="button" data-delay="0" aria-pressed="true">0s</button>
+            <button type="button" data-delay="3" aria-pressed="false">3s</button>
+            <button type="button" data-delay="5" aria-pressed="false">5s</button>
+            <button type="button" data-delay="10" aria-pressed="false">10s</button>
+          </div>
+          <p class="hint">Same as picking from L2. 0s = off / immediate shutter.</p>
+        </div>
+
+        <div class="field">
+          <label>L1 icon approach</label>
+          <div class="seg" id="approachSeg" role="group">
+            <button type="button" data-approach="badge" aria-pressed="false">A · Badge</button>
+            <button type="button" data-approach="face" aria-pressed="false">B · Face #</button>
+            <button type="button" data-approach="arc" aria-pressed="false">C · Arc</button>
+            <button type="button" data-approach="hand" aria-pressed="true">D · Hand</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Demo</label>
+          <div class="seg">
+            <button type="button" id="btnOpenL2">Open L2</button>
+            <button type="button" id="btnCloseL2">Close L2</button>
+            <button type="button" id="btnShutter">Fire shutter</button>
+          </div>
+          <p class="hint" id="statusLine">Idle · timer off</p>
+        </div>
+
+        <h2 style="margin-top:18px">L1 states (current approach)</h2>
+        <div class="icon-grid" id="stateStrip"></div>
+      </aside>
+
+      <div class="phone-wrap">
+        <div class="phone" id="phone">
+          <div class="vf"></div>
+          <div class="vf-grad"></div>
+          <div class="notch"></div>
+          <div class="countdown" id="countdown">
+            <div class="countdown-num" id="countdownNum">3</div>
+            <div class="countdown-label">Timer</div>
+          </div>
+          <div class="flash" id="flash"></div>
+
+          <div class="ft">
+            <div class="pill">
+              <div class="pill-row l2" id="l2Row" hidden>
+                <!-- filled by JS -->
+              </div>
+              <div class="pill-row" id="l1Row">
+                <button type="button" class="l1-chip" id="chipMisc" title="Misc" aria-label="Misc">
+                  <span class="glyph">⋯</span>
+                </button>
+                <button type="button" class="l1-chip" id="chipTimer" title="Timer" aria-label="Timer">
+                  <span class="glyph" id="l1Glyph"></span>
+                </button>
+                <button type="button" class="l1-chip is-on" id="chipMode" title="Photo" aria-label="Capture mode">
+                  <span class="glyph" style="background:#f5f5f7;border:none">
+                    <span style="width:18px;height:18px;border-radius:50%;background:#111;display:block"></span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bottom">
+            <div class="flip" aria-hidden="true">⟲</div>
+            <button type="button" class="shutter" id="shutterBtn" aria-label="Shutter">
+              <span class="shutter-inner"></span>
+            </button>
+            <div class="thumb" aria-hidden="true"></div>
+          </div>
+        </div>
+
+        <p class="scenario-note" id="scenarioNote">
+          <strong>Try:</strong> open Timer L2 → pick 5s → L2 closes, L1 shows 5 → tap shutter → big 5…4…3…2…1 → flash.
+        </p>
+
+        <div class="approach-row" id="approachCards">
+          <!-- filled by JS -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DELAYS = [0, 3, 5, 10];
+    const APPROACHES = [
+      {
+        id: "badge",
+        title: "A · Corner badge",
+        desc: "Classic timer face. When armed, a yellow badge shows 3 / 5 / 10. Off = plain timer, hollow well.",
+      },
+      {
+        id: "face",
+        title: "B · Number in face",
+        desc: "Timer ring with the delay digit centered in the face. Off uses a dash or empty face.",
+      },
+      {
+        id: "arc",
+        title: "C · Progress arc",
+        desc: "Timer ring; arc length encodes delay (3 short, 5 half, 10 nearly full). Digit optional inside.",
+      },
+      {
+        id: "hand",
+        title: "D · Clock hand",
+        desc: "Timer with hand angle encoding delay (like a stopwatch). Digit badge still for glanceability.",
+      },
+    ];
+
+    const state = {
+      delay: 0,
+      approach: "hand",
+      l2Open: false,
+      counting: false,
+      countdownTask: null,
+    };
+
+    function svgTimer({ delay, approach, selected }) {
+      const armed = delay > 0;
+      const label = armed ? String(delay) : "";
+      // Arc sweep: 3→90°, 5→160°, 10→300° (clockwise from 12)
+      const sweep = delay === 3 ? 90 : delay === 5 ? 160 : delay === 10 ? 300 : 0;
+      const hand = delay === 3 ? 45 : delay === 5 ? 120 : delay === 10 ? 240 : 0;
+
+      // Base clock geometry
+      const ring = `
+        <circle cx="12" cy="12.5" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M12 3.2 V5.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        <path d="M9.2 3.6 Q12 2.2 14.8 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      `;
+
+      let body = ring;
+      if (approach === "arc" && armed) {
+        const r = 7.2;
+        const start = -Math.PI / 2;
+        const end = start + (sweep * Math.PI) / 180;
+        const x1 = 12 + r * Math.cos(start);
+        const y1 = 12.5 + r * Math.sin(start);
+        const x2 = 12 + r * Math.cos(end);
+        const y2 = 12.5 + r * Math.sin(end);
+        const large = sweep > 180 ? 1 : 0;
+        body += `<path d="M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}"
+          fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" opacity="0.95"/>`;
+        body += `<text x="12" y="14.2" text-anchor="middle" font-size="7.5" font-weight="800" fill="currentColor" font-family="system-ui,-apple-system,sans-serif">${label}</text>`;
+      } else if (approach === "hand") {
+        if (armed) {
+          const ang = (-90 + hand) * Math.PI / 180;
+          const x2 = 12 + 4.8 * Math.cos(ang);
+          const y2 = 12.5 + 4.8 * Math.sin(ang);
+          body += `<line x1="12" y1="12.5" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`;
+          body += `<circle cx="12" cy="12.5" r="1.1" fill="currentColor"/>`;
+        } else {
+          body += `<line x1="12" y1="12.5" x2="12" y2="8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.45"/>`;
+          body += `<circle cx="12" cy="12.5" r="1" fill="currentColor" opacity="0.45"/>`;
+        }
+      } else if (approach === "face") {
+        if (armed) {
+          body += `<text x="12" y="14.4" text-anchor="middle" font-size="8" font-weight="800" fill="currentColor" font-family="system-ui,-apple-system,sans-serif">${label}</text>`;
+        } else {
+          body += `<line x1="12" y1="12.5" x2="12" y2="8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`;
+          body += `<circle cx="12" cy="12.5" r="1" fill="currentColor"/>`;
+        }
+      } else {
+        // badge approach — plain face + hand at 12 when off, small tick when on
+        if (armed) {
+          body += `<line x1="12" y1="12.5" x2="12" y2="8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`;
+          body += `<circle cx="12" cy="12.5" r="1" fill="currentColor"/>`;
+        } else {
+          body += `<line x1="12" y1="12.5" x2="12" y2="8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.55"/>`;
+          body += `<circle cx="12" cy="12.5" r="1" fill="currentColor" opacity="0.55"/>`;
+        }
+      }
+
+      return `<svg class="ticon" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+    }
+
+    function glyphHTML(delay, approach, { open = false } = {}) {
+      const armed = delay > 0;
+      let html = svgTimer({ delay, approach });
+      if (approach === "badge" && armed) {
+        html += `<span class="badge">${delay}</span>`;
+      }
+      if (approach === "hand" && armed) {
+        html += `<span class="badge">${delay}</span>`;
+      }
+      return html;
+    }
+
+    function setDelay(d, { fromL2 = false } = {}) {
+      if (state.counting) return;
+      state.delay = d;
+      if (fromL2) state.l2Open = false;
+      render();
+    }
+
+    function setApproach(a) {
+      state.approach = a;
+      render();
+    }
+
+    function renderL2() {
+      const row = document.getElementById("l2Row");
+      row.hidden = !state.l2Open;
+      if (!state.l2Open) {
+        row.innerHTML = "";
+        return;
+      }
+      row.innerHTML = DELAYS.map((d) => {
+        const sel = d === state.delay ? " is-selected" : "";
+        const cap = d === 0 ? "Off" : `${d}s`;
+        const status = d === 0 ? "reset" : "delay";
+        return `
+          <button type="button" class="l2-tile${sel}" data-pick="${d}" aria-label="${cap}">
+            <span class="glyph">${glyphHTML(d, state.approach)}</span>
+            <span class="l2-cap">${cap}</span>
+            <span class="l2-status">${status}</span>
+          </button>`;
+      }).join("");
+      row.querySelectorAll("[data-pick]").forEach((btn) => {
+        btn.addEventListener("click", () => setDelay(Number(btn.dataset.pick), { fromL2: true }));
+      });
+    }
+
+    function renderL1() {
+      const chip = document.getElementById("chipTimer");
+      const glyph = document.getElementById("l1Glyph");
+      const armed = state.delay > 0;
+      chip.classList.toggle("is-on", armed && !state.l2Open);
+      chip.classList.toggle("is-open", state.l2Open);
+      glyph.innerHTML = glyphHTML(state.delay, state.approach, { open: state.l2Open });
+    }
+
+    function renderStrip() {
+      const strip = document.getElementById("stateStrip");
+      strip.innerHTML = DELAYS.map((d) => {
+        const armed = d > 0;
+        return `
+          <div class="icon-card">
+            <div class="glyph ${armed ? "" : ""}" style="${armed ? "background:var(--on-fill);border-color:transparent;color:var(--on-ink)" : ""}">
+              ${glyphHTML(d, state.approach)}
+            </div>
+            <div class="lbl">${d === 0 ? "0s / off" : d + "s"}</div>
+            <div class="sub">${armed ? "armed L1" : "hollow"}</div>
+          </div>`;
+      }).join("");
+      // fix badge/text color on filled wells in strip
+      strip.querySelectorAll(".icon-card").forEach((card, i) => {
+        if (DELAYS[i] > 0) {
+          card.querySelector(".ticon")?.style.setProperty("color", "var(--on-ink)");
+        }
+      });
+    }
+
+    function renderApproachCards() {
+      const host = document.getElementById("approachCards");
+      host.innerHTML = APPROACHES.map((a) => {
+        const pressed = a.id === state.approach;
+        const samples = DELAYS.map((d) => {
+          const armed = d > 0;
+          return `
+            <div class="sample ${armed ? "is-armed" : ""}">
+              <div class="glyph">${glyphHTML(d, a.id)}</div>
+              <span>${d === 0 ? "off" : d + "s"}</span>
+            </div>`;
+        }).join("");
+        return `
+          <button type="button" class="approach" data-approach-card="${a.id}" aria-pressed="${pressed}">
+            <h3>${a.title}</h3>
+            <p>${a.desc}</p>
+            <div class="approach-icons">${samples}</div>
+          </button>`;
+      }).join("");
+      host.querySelectorAll("[data-approach-card]").forEach((btn) => {
+        btn.addEventListener("click", () => setApproach(btn.dataset.approachCard));
+      });
+    }
+
+    function renderStatus() {
+      const el = document.getElementById("statusLine");
+      if (state.counting) {
+        el.textContent = `Counting down from ${state.delay}s…`;
+        return;
+      }
+      el.textContent = state.delay === 0
+        ? "Idle · timer off (immediate shutter)"
+        : `Armed · ${state.delay}s · L2 ${state.l2Open ? "open" : "closed"}`;
+    }
+
+    function renderSegs() {
+      document.querySelectorAll("#delaySeg button").forEach((b) => {
+        b.setAttribute("aria-pressed", String(Number(b.dataset.delay) === state.delay));
+      });
+      document.querySelectorAll("#approachSeg button").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.approach === state.approach));
+      });
+    }
+
+    function render() {
+      renderSegs();
+      renderL2();
+      renderL1();
+      renderStrip();
+      renderApproachCards();
+      renderStatus();
+    }
+
+    function cancelCountdown() {
+      if (state.countdownTask) {
+        clearInterval(state.countdownTask);
+        state.countdownTask = null;
+      }
+      state.counting = false;
+      document.getElementById("countdown").classList.remove("show");
+    }
+
+    function fireShutterFlash() {
+      const flash = document.getElementById("flash");
+      flash.classList.add("on");
+      setTimeout(() => flash.classList.remove("on"), 120);
+    }
+
+    function startCountdown() {
+      if (state.counting) return;
+      state.l2Open = false;
+      if (state.delay === 0) {
+        fireShutterFlash();
+        render();
+        return;
+      }
+      state.counting = true;
+      let n = state.delay;
+      const overlay = document.getElementById("countdown");
+      const num = document.getElementById("countdownNum");
+      overlay.classList.add("show");
+      num.textContent = String(n);
+      render();
+      state.countdownTask = setInterval(() => {
+        n -= 1;
+        if (n <= 0) {
+          cancelCountdown();
+          fireShutterFlash();
+          render();
+          return;
+        }
+        num.textContent = String(n);
+      }, 1000);
+    }
+
+    // Wire controls
+    document.getElementById("delaySeg").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-delay]");
+      if (!b) return;
+      setDelay(Number(b.dataset.delay));
+    });
+    document.getElementById("approachSeg").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-approach]");
+      if (!b) return;
+      setApproach(b.dataset.approach);
+    });
+    document.getElementById("chipTimer").addEventListener("click", () => {
+      if (state.counting) return;
+      state.l2Open = !state.l2Open;
+      render();
+    });
+    document.getElementById("btnOpenL2").addEventListener("click", () => {
+      state.l2Open = true; render();
+    });
+    document.getElementById("btnCloseL2").addEventListener("click", () => {
+      state.l2Open = false; render();
+    });
+    document.getElementById("btnShutter").addEventListener("click", startCountdown);
+    document.getElementById("shutterBtn").addEventListener("click", startCountdown);
+
+    render();
+  </script>
+</body>
+</html>
