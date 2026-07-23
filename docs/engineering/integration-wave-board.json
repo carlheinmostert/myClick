@@ -8,12 +8,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "b6f3e5b1",
+      "tip": "e1b33bf8",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "2108",
-        "integTip": "b6f3e5b1",
+        "number": "2110",
+        "integTip": "e1b33bf8",
         "installedAt": "2026-07-23"
       },
       "tier2PR": null,
@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "2108 vaporware — #930 30% leave bar cleared by must-visit geometry; fix PR #932 stay-while-visible (not merged)"
+              "notes": "build 2110 includes #932 (stay-while-visible) — retest AN-T8"
             },
             {
               "id": "AN-T9",
@@ -2665,7 +2665,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fe5ea11a",
+      "tip": "22b49f4f",
       "deviceBuild": null
     }
   ],
