@@ -2344,7 +2344,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "build 2082 @ 88e9d8b4 — A Pass (chrome snug). B Fail/partial: Make Key Photo commits key (slider sits at key) but resting display stays original shutter until slider thumb touch — filmstrip plate + loupe same. Carl direction: single path with frameIndex (original=0; key=ref to that frame); suspect dual poster vs key-index paths."
+              "notes": "build 2082 @ 88e9d8b4 — A Pass (chrome snug). B Fail/partial: key set + slider at key, resting display stayed shutter until scrub touch (loupe + filmstrip). Fix open: PR #926 — prefer key still, hydrate race, Live plate remount, extract-before-persist. Retest B after merge+new build."
             },
             {
               "id": "AN-T5",
@@ -2369,7 +2369,7 @@
             "count": 8,
             "building": 0
           },
-          "notes": "DEVICE 2026-07-23: build 2082 @ 88e9d8b4. Front Photo+Live Pass (#925 crash fix verified). AN-T4 A Pass (chrome snug); B Fail: Make Key Photo sets key + slider at key, but resting display/poster stays on original shutter until slider touch — filmstrip plate + loupe. Carl: one-path frameIndex (0=original; key=that frame). AN32 zoom pill stays stacked.",
+          "notes": "DEVICE 2026-07-23: build 2082 @ 88e9d8b4. Front Photo+Live Pass (#925 verified). AN-T4 A Pass (chrome snug); B Fail on 2082 — fix PR #926 (fix/live-key-still-resting-display) open, not merged. AN32 zoom pill stays stacked.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2590,7 +2590,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c51e731d",
+      "tip": "e2f79191",
       "deviceBuild": null
     }
   ],
