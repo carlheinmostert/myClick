@@ -93,7 +93,7 @@ final class StreamCurrentTopGroupCoherenceTests: XCTestCase {
         vm.refreshCurrentTopGroup(forFraction: 0)
         let eveningKey = try XCTUnwrap(vm.currentTopGroupKey)
 
-        // Evening 0.40 vs Afternoon 0.43 — lead is sub-threshold for both 10% and one-row bars.
+        // Evening 0.40 vs Afternoon 0.43 — lead is sub-threshold for the 10% hysteresis bar.
         let shares = [
             share(vm.visible[0].id, 0.20),
             share(vm.visible[1].id, 0.20),

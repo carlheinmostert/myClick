@@ -2640,8 +2640,8 @@ final class StreamViewModel: ObservableObject {
     // AN-T5 / OCD48: the grid spotlights the bucket with the MOST VISIBLE PIXEL AREA in the viewport (not the
     // bucket owning the top-most cell). Its cells stay fully lit while every other cell RECEDES (dim +
     // desaturate — never colour, never blur; the numbers live in `StreamGroupSpotlight`). Hysteresis in
-    // `StreamBucketAreaDominance` keeps the current bucket until a challenger clearly leads (~10% area or ≥1
-    // row), so near-ties do not flicker. `currentTopGroupKey` is the STABLE head-index key of that bucket,
+    // `StreamBucketAreaDominance` keeps the current bucket until a challenger clearly leads (~10% area) and
+    // must-visits intervening buckets so a small middle period is never A→C-skipped. `currentTopGroupKey` is the STABLE head-index key of that bucket,
     // recomputed from live per-cell area shares on each scroll tick (`refreshCurrentTopGroup` off the grid's
     // FEED→THUMB publish) and re-seeded on feed change. It changes ONLY when the active bucket changes
     // (guarded assignment), so a pure scroll that does not cross the hysteresis bar does not invalidate the

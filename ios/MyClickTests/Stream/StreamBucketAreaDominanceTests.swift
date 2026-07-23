@@ -58,18 +58,68 @@ final class StreamBucketAreaDominanceTests: XCTestCase {
 
     func test_selectBucket_hysteresis_switchesWhenLeadClearsTenPercent() {
         let areas = [0: 0.40, 1: 0.52] // lead 0.12; total 0.92 → 10% = 0.092
+        // AN-T5: rowEquivalent no longer hardens the bar — 10% of total alone unlocks.
         XCTAssertEqual(
             StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
                                                    currentBucketIndex: 0,
                                                    rowEquivalentArea: 0.50),
-            0,
-            "when rowEquivalent is the LARGER threshold and lead is below it, keep current")
+            1,
+            "lead 0.12 ≥ 10% of total switches even when a large rowEquivalent is passed")
         XCTAssertEqual(
             StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
                                                    currentBucketIndex: 0,
                                                    rowEquivalentArea: 0.05),
             1,
-            "lead 0.12 ≥ 10% of total unlocks the switch even if rowEquivalent is tiny")
+            "lead 0.12 ≥ 10% of total unlocks the switch")
+    }
+
+    // MARK: - Must-visit — never A→C skip a small middle period (AN-T5)
+
+    /// Device Fail (build 2074): sticky on large bucket A, area leader jumps to C while small middle B
+    /// (1–3 photos) still has visible area — B was never lit. Must step A→B first.
+    func test_selectBucket_mustVisit_stepsThroughSmallMiddleBucket() {
+        // A peeking, small B still on screen, C already area-dominant.
+        // Lead C over A is huge, but B must light before C.
+        let areas = [0: 0.10, 1: 0.25, 2: 0.55]
+        XCTAssertEqual(
+            StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
+                                                   currentBucketIndex: 0,
+                                                   rowEquivalentArea: 0.25),
+            1,
+            "must not jump A→C while intervening B still has positive area")
+    }
+
+    /// After must-visit lands on B, a clear lead for C may then take over (adjacent hysteresis path).
+    func test_selectBucket_mustVisit_thenAdjacentCanAdvanceToLeader() {
+        let areas = [0: 0.10, 1: 0.25, 2: 0.55] // lead C−B = 0.30 ≥ 10% of 0.90
+        XCTAssertEqual(
+            StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
+                                                   currentBucketIndex: 1,
+                                                   rowEquivalentArea: 0.25),
+            2,
+            "once sticky on the middle bucket, a clear adjacent lead advances to C")
+    }
+
+    /// Sub-threshold near-tie between A and small B still keeps A (anti-flicker preserved).
+    func test_selectBucket_smallMiddle_subThresholdLeadKeepsCurrent() {
+        let areas = [0: 0.30, 1: 0.35, 2: 0.25] // lead 0.05 < 10% of 0.90
+        XCTAssertEqual(
+            StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
+                                                   currentBucketIndex: 0,
+                                                   rowEquivalentArea: 0.25),
+            0,
+            "adjacent small middle with sub-10% lead must not flicker")
+    }
+
+    /// Small middle that clearly leads (≥10%) must light — one-row bar must not block it.
+    func test_selectBucket_smallMiddle_tenPercentLeadSwitchesDespiteLargeRowBar() {
+        let areas = [0: 0.28, 1: 0.40, 2: 0.20] // lead 0.12 ≥ 10% of 0.88 ≈ 0.088
+        XCTAssertEqual(
+            StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
+                                                   currentBucketIndex: 0,
+                                                   rowEquivalentArea: 0.25),
+            1,
+            "1–3 photo middle clearing 10% must light even when one-row bar is larger")
     }
 
     func test_selectBucket_tieForLead_prefersCurrent() {
