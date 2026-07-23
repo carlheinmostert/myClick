@@ -38,11 +38,13 @@ enum PillChromeBuilders {
         ]
     }
 
-    // MARK: - Viewfinder (#67 Capture mode · #8 Misc · #9 Mic promote)
+    // MARK: - Viewfinder (#67 Capture mode · #72 Timer · #8 Misc · #9 Mic promote)
 
     static func viewfinder(
         captureMode: CaptureMode,
         isRecording: Bool = false,
+        selfTimerDelay: SelfTimerDelay = .off,
+        onSelectSelfTimer: @escaping (SelfTimerDelay) -> Void = { _ in },
         micEnabled: @escaping () -> Bool,
         onMicToggle: @escaping () -> Void,
         onSelectMode: @escaping (CaptureMode) -> Void,
@@ -58,6 +60,19 @@ enum PillChromeBuilders {
                 requiresConfirm: false,
                 isOn: { captureMode == mode },
                 activate: { onSelectMode(mode) }
+            )
+        }
+        let timerChildren: [PillNode] = SelfTimerDelay.allCases.map { delay in
+            PillNode(
+                id: "pill.surface.viewfinder.l1.selfTimer.\(delay.rawValue)",
+                kind: .action,
+                label: delay.shortLabel,
+                glyph: .selfTimer(delay),
+                statusKind: .action,
+                statusExample: delay.statusExample,
+                requiresConfirm: false,
+                isOn: { selfTimerDelay == delay },
+                activate: { onSelectSelfTimer(delay) }
             )
         }
         let mic = PillNode(
@@ -85,6 +100,16 @@ enum PillChromeBuilders {
             statusExample: "Tap to open",
             children: miscSettingsChild(prefix: miscPrefix, nav: nav) + [mic]
         )
+        let timer = PillNode(
+            id: "pill.surface.viewfinder.l1.selfTimer",
+            kind: .branch,
+            label: "Timer",
+            glyph: .selfTimer(selfTimerDelay),
+            statusKind: .branch,
+            statusExample: "Off · 3s · 5s · 10s",
+            children: timerChildren,
+            isOn: { selfTimerDelay.isArmed }
+        )
         let capture = PillNode(
             id: "pill.surface.viewfinder.l1.captureMode",
             kind: .branch,
@@ -95,8 +120,8 @@ enum PillChromeBuilders {
             children: captureChildren
         )
         _ = isRecording // reserved for L1 shutter recording cue via host env
-        // Misc remains the first surface tool; direct L1 Hub + collapse are composed by FloatingToolPill.
-        return PillChrome(nodes: [misc, capture])
+        // Misc · Timer · Capture mode. Direct L1 Hub + collapse are composed by FloatingToolPill.
+        return PillChrome(nodes: [misc, timer, capture])
     }
 
     // MARK: - Light Table shared L1

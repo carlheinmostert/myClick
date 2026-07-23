@@ -168,6 +168,8 @@ struct FloatingToolPill: View {
     var chrome: PillChrome? = nil
     /// Environment for visibility + Mic promotion. Required when `chrome` is set.
     var composeEnv: PillComposeEnv? = nil
+    /// Bumped by the host to force-collapse an open L2 branch (e.g. self-timer countdown start).
+    var collapseBranchTrigger: Int = 0
     /// Video recording cue for Capture mode shutter glyphs (viewfinder). Ignored elsewhere.
     var isRecording: Bool = false
     /// Light Table plate brush ownership (X32): erase brush / DoF refine. When true, the L2 dismiss
@@ -566,6 +568,10 @@ struct FloatingToolPill: View {
         }
         .onAppear { syncCollapsedFromStore() }
         .onChange(of: surface) { _, _ in syncCollapsedFromStore() }
+        .onChange(of: collapseBranchTrigger) { _, _ in
+            // Host signal (self-timer countdown start): close L2 without waiting for a scrim tap.
+            if openBranchID != nil { collapseChromeBranch() }
+        }
         .onChange(of: openBranchID) { _, next in
             syncL2ExpandSession(openBranchID: next)
         }
@@ -1062,10 +1068,13 @@ struct FloatingToolPill: View {
                 clearL2ExpandSession()
             }
         case .action:
-            // Capture-mode radio: select + collapse L1 branch.
+            // Capture-mode / self-timer / Direction radio: select + collapse (or pop one drill level).
             let isCaptureModeChild = node.id.contains(".captureMode.")
+            let isSelfTimerChild = node.id.contains(".selfTimer.")
             let isDirectionChild = node.id.contains(".direction.")
-            handleChromeAction(node, collapseOnFire: isCaptureModeChild || isDirectionChild)
+            handleChromeAction(
+                node,
+                collapseOnFire: isCaptureModeChild || isSelfTimerChild || isDirectionChild)
         case .navigate:
             Haptics.tap()
             node.activate()

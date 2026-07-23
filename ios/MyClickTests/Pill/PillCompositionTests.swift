@@ -38,11 +38,49 @@ final class PillCompositionTests: XCTestCase {
         let photoL1 = PillComposition.composeL1(chrome: chrome, env: photoEnv).map(\.id)
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.captureMode"))
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.misc"))
+        XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.selfTimer"))
         XCTAssertFalse(photoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
 
         let videoEnv = PillComposeEnv(surface: .viewfinder, mode: "video")
         let videoL1 = PillComposition.composeL1(chrome: chrome, env: videoEnv).map(\.id)
         XCTAssertTrue(videoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
+    }
+
+    func test_viewfinderCompose_timerImmediatelyLeftOfCaptureMode() {
+        var delay = SelfTimerDelay.off
+        let chrome = PillChromeBuilders.viewfinder(
+            captureMode: .photo,
+            selfTimerDelay: delay,
+            onSelectSelfTimer: { delay = $0 },
+            micEnabled: { false },
+            onMicToggle: {},
+            onSelectMode: { _ in }
+        )
+        XCTAssertEqual(chrome.nodes.map(\.id), [
+            "pill.surface.viewfinder.l1.misc",
+            "pill.surface.viewfinder.l1.selfTimer",
+            "pill.surface.viewfinder.l1.captureMode",
+        ])
+        let timer = chrome.nodes.first { $0.id.hasSuffix(".selfTimer") }
+        XCTAssertEqual(timer?.children.map(\.id), [
+            "pill.surface.viewfinder.l1.selfTimer.0",
+            "pill.surface.viewfinder.l1.selfTimer.3",
+            "pill.surface.viewfinder.l1.selfTimer.5",
+            "pill.surface.viewfinder.l1.selfTimer.10",
+        ])
+        XCTAssertFalse(timer?.isOn() ?? true)
+        delay = .five
+        let armed = PillChromeBuilders.viewfinder(
+            captureMode: .photo,
+            selfTimerDelay: delay,
+            onSelectSelfTimer: { delay = $0 },
+            micEnabled: { false },
+            onMicToggle: {},
+            onSelectMode: { _ in }
+        )
+        let armedTimer = armed.nodes.first { $0.id.hasSuffix(".selfTimer") }
+        XCTAssertTrue(armedTimer?.isOn() ?? false)
+        XCTAssertEqual(armedTimer?.glyph, .selfTimer(.five))
     }
 
     func test_lightTable_miscDoesNotDuplicateFacesOrStyles() {

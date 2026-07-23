@@ -786,6 +786,37 @@ struct ViewfinderView: View {
     /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes), in both
     /// orientations. Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
     /// edges (AH3). The default spawn spot still clears the island (see `PillRest.defaultRest`).
+    /// Viewfinder FT host — Misc · Timer · Capture mode. Extracted so `body` type-checks.
+    @ViewBuilder
+    private func viewfinderFloatingToolPill(safeFrame: CGRect) -> some View {
+        FloatingToolPill(
+            surface: .viewfinder,
+            tools: [],
+            safeFrame: safeFrame,
+            coordinateSpaceName: Self.viewfinderPillSpace,
+            restFor: { settings.pillRest(for: $0, orientation: $1) },
+            onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
+            systemControls: viewfinderSystemControls,
+            chrome: PillChromeBuilders.viewfinder(
+                captureMode: model.captureMode,
+                isRecording: model.isRecordingVideo
+                    && CaptureModeRouting.showsRecordingStopAffordance(
+                        modeRawValue: model.captureMode.rawValue),
+                selfTimerDelay: model.selfTimerDelay,
+                onSelectSelfTimer: { model.setSelfTimerDelay($0) },
+                micEnabled: { settings.micEnabled },
+                onMicToggle: { settings.micEnabled.toggle() },
+                onSelectMode: { model.captureMode = $0 },
+                nav: PillChromeBuilders.NavInputs(from: viewfinderSystemControls)
+            ),
+            composeEnv: PillComposeEnv(
+                surface: .viewfinder,
+                mode: model.captureMode.rawValue
+            ),
+            collapseBranchTrigger: model.selfTimerChromeCollapseEpoch
+        )
+    }
+
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
         let top = deviceSafeArea.top
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
@@ -1437,35 +1468,14 @@ struct ViewfinderView: View {
         .onChange(of: model.showReview) { _, reviewing in
             if reviewing { collapsePullPresets(clearHint: true) }
         }
-        // THE FLOATING TOOL PILL on the viewfinder — redesign: L1 Capture mode + Misc (Mic promotes on
+        // THE FLOATING TOOL PILL on the viewfinder — Misc · Timer · Capture mode (Mic promotes on
         // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
+        // Built via a helper so the root body stays under the Swift type-check budget.
         .overlay {
             if !model.showReview {
                 GeometryReader { proxy in
-                    FloatingToolPill(
-                        surface: .viewfinder,
-                        tools: [],
-                        safeFrame: pillSafeFrame(proxy: proxy),
-                        coordinateSpaceName: Self.viewfinderPillSpace,
-                        restFor: { settings.pillRest(for: $0, orientation: $1) },
-                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
-                        systemControls: viewfinderSystemControls,
-                        chrome: PillChromeBuilders.viewfinder(
-                            captureMode: model.captureMode,
-                            isRecording: model.isRecordingVideo
-                                && CaptureModeRouting.showsRecordingStopAffordance(
-                                    modeRawValue: model.captureMode.rawValue),
-                            micEnabled: { settings.micEnabled },
-                            onMicToggle: { settings.micEnabled.toggle() },
-                            onSelectMode: { model.captureMode = $0 },
-                            nav: PillChromeBuilders.NavInputs(from: viewfinderSystemControls)
-                        ),
-                        composeEnv: PillComposeEnv(
-                            surface: .viewfinder,
-                            mode: model.captureMode.rawValue
-                        )
-                    )
-                    .coordinateSpace(name: Self.viewfinderPillSpace)
+                    viewfinderFloatingToolPill(safeFrame: pillSafeFrame(proxy: proxy))
+                        .coordinateSpace(name: Self.viewfinderPillSpace)
                 }
                 .ignoresSafeArea()
             }
