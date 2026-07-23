@@ -136,14 +136,14 @@ final class CaptureFormatSettingsTests: XCTestCase {
 
 final class CaptureAspectFaceMarkersTests: XCTestCase {
 
-    /// Portrait upright sensor (3:4) — 16:9 letterboxes top/bottom; 1:1 pillarboxes sides.
+    /// Portrait upright sensor (3:4) — 16:9 flips to 9:16 (pillarbox sides); 1:1 also pillarboxes.
     private let portrait = CGSize(width: 3000, height: 4000)
 
-    func test_clippedFaceRect_dropsFaceWhollyInLetterbox() {
+    func test_clippedFaceRect_dropsFaceWhollyInPillarbox() {
         let crop = CaptureAspectFaceMarkers.activeCrop(imageSize: portrait, aspect: .sixteenByNine)
-        // Face entirely above the 16:9 crop (masked letterbox).
-        let outside = CGRect(x: 1000, y: 10, width: 200, height: 200)
-        XCTAssertLessThan(outside.maxY, crop.minY)
+        // Face entirely left of the 9:16 crop (masked pillarbox).
+        let outside = CGRect(x: 10, y: 1000, width: 200, height: 200)
+        XCTAssertLessThan(outside.maxX, crop.minX)
         XCTAssertNil(
             CaptureAspectFaceMarkers.clippedFaceRect(outside, imageSize: portrait, aspect: .sixteenByNine))
     }
@@ -219,17 +219,17 @@ final class CaptureAspectFaceMarkersTests: XCTestCase {
             rect: CGRect(x: crop.midX - 20, y: crop.midY - 20, width: 40, height: 40),
             name: "Ada")
         let outside = RecognisedFace(
-            rect: CGRect(x: 100, y: 5, width: 40, height: 40),
+            rect: CGRect(x: 5, y: 100, width: 40, height: 40),
             name: "Stranger-ish")
         let straddling = RecognisedFace(
-            rect: CGRect(x: crop.minX + 10, y: crop.minY - 20, width: 60, height: 60),
+            rect: CGRect(x: crop.minX - 20, y: crop.minY + 10, width: 60, height: 60),
             name: "Ben")
         let visible = CaptureAspectFaceMarkers.facesInActiveFrame(
             [inside, outside, straddling], imageSize: portrait, aspect: .sixteenByNine)
         XCTAssertEqual(visible.map(\.name), ["Ada", "Ben"])
         XCTAssertEqual(visible[0].rect, inside.rect)
-        XCTAssertEqual(visible[1].rect.minY, crop.minY, accuracy: 0.5)
-        XCTAssertGreaterThanOrEqual(visible[1].rect.minY, crop.minY)
+        XCTAssertEqual(visible[1].rect.minX, crop.minX, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(visible[1].rect.minX, crop.minX)
     }
 
     func test_identityAspect_passesBoxesThroughUnchanged() {

@@ -26,18 +26,15 @@ enum CaptureAspectRatio: String, CaseIterable, Equatable, Codable, Sendable {
 
     /// Width / height of the active capture frame inside `size`.
     /// - Landscape (`width ≥ height`): 4:3 → 4/3, 16:9 → 16/9, 1:1 → 1
-    /// - Portrait (`height > width`): 4:3 → 3/4 (tall, near-fill on a 3:4 sensor);
-    ///   16:9 → 16/9 (wide letterbox — Apple Camera Photo); 1:1 → 1
-    ///
-    /// 16:9 stays the wide frame in both orientations so portrait upright buffers
-    /// letterbox (shorter active height), not pillarbox into 9:16.
+    /// - Portrait (`height > width`): 4:3 → 3/4, 16:9 → 9/16, 1:1 → 1
+    ///   (flip the ratio with orientation — upright tall frame; pillarbox on a 3:4 sensor).
     func widthOverHeight(fitting size: CGSize) -> CGFloat {
         let isPortrait = size.height > size.width
         switch self {
         case .fourByThree:
             return isPortrait ? 3.0 / 4.0 : 4.0 / 3.0
         case .sixteenByNine:
-            return 16.0 / 9.0
+            return isPortrait ? 9.0 / 16.0 : 16.0 / 9.0
         case .oneByOne:
             return 1.0
         }

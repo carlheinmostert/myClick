@@ -106,15 +106,16 @@ final class CaptureAspectCropTests: XCTestCase {
         XCTAssertGreaterThan(rect.height, rect.width)
     }
 
-    func test_centerCrop_16by9_letterboxesPortraitUpright() {
-        // Portrait upright: 16:9 stays the wide frame → shorter active height (top/bottom crop).
+    func test_centerCrop_16by9_pillarboxesPortraitUpright() {
+        // Portrait upright: 16:9 flips to 9:16 → taller-than-wide active frame (side crop).
         let size = CGSize(width: 3024, height: 4032)
         let fourByThree = CaptureAspectCrop.centerCropRect(in: size, aspect: .fourByThree)
         let rect = CaptureAspectCrop.centerCropRect(in: size, aspect: .sixteenByNine)
-        XCTAssertEqual(rect.width, size.width, accuracy: 1)
-        XCTAssertEqual(rect.height / rect.width, 9.0 / 16.0, accuracy: 0.02)
-        XCTAssertGreaterThan(rect.minY, 0)
-        XCTAssertLessThan(rect.height, fourByThree.height)
+        XCTAssertEqual(rect.height, size.height, accuracy: 1)
+        XCTAssertEqual(rect.width / rect.height, 9.0 / 16.0, accuracy: 0.02)
+        XCTAssertGreaterThan(rect.minX, 0)
+        XCTAssertGreaterThan(rect.height, rect.width)
+        XCTAssertLessThan(rect.width, fourByThree.width)
         XCTAssertFalse(CaptureAspectCrop.isIdentity(size: size, aspect: .sixteenByNine))
     }
 
@@ -132,7 +133,7 @@ final class CaptureAspectCropTests: XCTestCase {
             16.0 / 9.0, accuracy: 1e-9)
         XCTAssertEqual(
             CaptureAspectRatio.sixteenByNine.widthOverHeight(fitting: portrait),
-            16.0 / 9.0, accuracy: 1e-9)
+            9.0 / 16.0, accuracy: 1e-9)
         XCTAssertEqual(
             CaptureAspectRatio.oneByOne.widthOverHeight(fitting: portrait),
             1.0, accuracy: 1e-9)
