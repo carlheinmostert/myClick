@@ -142,16 +142,20 @@ final class PillCompositionTests: XCTestCase {
 
     func test_viewfinderCompose_timerImmediatelyLeftOfCaptureMode() {
         var delay = SelfTimerDelay.off
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let chrome = PillChromeBuilders.viewfinder(
             captureMode: .photo,
+            formatSettings: format,
             selfTimerDelay: delay,
             onSelectSelfTimer: { delay = $0 },
             micEnabled: { false },
             onMicToggle: {},
             onSelectMode: { _ in }
         )
+        // Format sits between misc and selfTimer on L1 (capture-mode Format #72).
         XCTAssertEqual(chrome.nodes.map(\.id), [
             "pill.surface.viewfinder.l1.misc",
+            "pill.surface.viewfinder.l1.format",
             "pill.surface.viewfinder.l1.selfTimer",
             "pill.surface.viewfinder.l1.captureMode",
         ])
@@ -166,6 +170,7 @@ final class PillCompositionTests: XCTestCase {
         delay = .five
         let armed = PillChromeBuilders.viewfinder(
             captureMode: .photo,
+            formatSettings: format,
             selfTimerDelay: delay,
             onSelectSelfTimer: { delay = $0 },
             micEnabled: { false },

@@ -17,12 +17,14 @@ import Foundation
 // Step one index toward the area leader so every scrolled-through period can become the lit bucket. Carl
 // confirmed skipped photos are typically a small middle period of 1–3 photos between two larger lit periods.
 //
-// SMALL-BUCKET STICKINESS (AN34 / AN-T8): once a 1–2 photo bucket is lit (often via must-visit), a neighbour
-// already fills most of the viewport. A leave-lead bar alone is vapor here — even ~30% of total is cleared by
-// the same geometry that forced must-visit entry, so the small bucket flashes on then immediately off.
-// Real stickiness: while that small sticky current still owns ≥ `smallBucketStayAreaFraction` of total visible
-// photo area ("meaningfully on screen"), stay lit regardless of neighbour lead. Only when it shrinks below
-// that floor do we yield to the area leader.
+// SMALL-BUCKET STICKINESS (AN34 / AN-T8 settle floor): once a 1–2 photo bucket is lit (often via must-visit),
+// a neighbour already fills most of the viewport. A leave-lead bar alone is vapor here — even ~30% of total
+// is cleared by the same geometry that forced must-visit entry, so the small bucket flashes on then
+// immediately off. Real stickiness on SETTLE: while that small sticky current still owns
+// ≥ `smallBucketStayAreaFraction` of total visible photo area ("meaningfully on screen"), stay lit
+// regardless of neighbour lead. Only when it shrinks below that floor do we yield to the area leader.
+// Mid-scroll hunting with 4+ thin buckets is handled separately by AN-T8 freeze-while-moving + sticky flick
+// (`StreamSpotlightScrollIntent`) — do not rely on this floor alone during motion.
 //
 // Pure value logic — no UIKit, no view, no store. Callers supply already-aggregated per-bucket areas (same
 // units — typically viewport-area shares from `ViewTimeAreaShare`) and the sticky current index.
