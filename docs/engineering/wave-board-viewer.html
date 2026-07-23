@@ -2733,14 +2733,14 @@
               "id": "AP-T1",
               "text": "Camera zoom (Variant G) — on rear viewfinder, pinch and/or vertical drag and/or optical cycle changes the preview zoom; factor readout updates. Must work on single-wide devices (iPhone 12) not only multi-camera phones.",
               "status": "Fail",
-              "notes": "Phone B iPhone 12 — zoom does nothing (build ~2089 / integ tip). Device-feedback 2026-07-23."
+              "notes": "Phone B iPhone 12 — zoom did nothing (build ~2089). Root cause: Mode A depth delivery left armed on photo output collapses dual-wide zoom span. Fix on feat/camera-tap-focus-and-zoom (SessionDepthZoomPolicy) — needs rebuild + Phone B retest: pinch, vertical drag, 0.5↔1 chips."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Merged into integ/light-table-wave-july @ 1613c59d. Consolidated camera workline: Variant G zoom + tap-to-focus/EV. DEVICE FAIL 2026-07-23: Phone B iPhone 12 — new zoom does nothing (AP-T1).",
+          "notes": "Merged @ 1613c59d. DEVICE FAIL 2026-07-23 Phone B iPhone 12 zoom no-op (AP-T1). Fix coded on branch (disarm session depth when it collapses zoom; per-shot depth when safe). Awaiting commit/PR + Phone B retest.",
           "onDeviceBuild": "Unknown",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_camera-tap-focus-and-zoom.md"
         },
@@ -2806,7 +2806,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6bacbc75",
+      "tip": "9c8a773e",
       "deviceBuild": null
     }
   ],
