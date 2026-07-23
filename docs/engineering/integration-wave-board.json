@@ -2528,6 +2528,12 @@
               "mergeTarget": "integ/light-table-wave-july",
               "status": "open",
               "stackId": "AN35"
+            },
+            {
+              "branch": "fix/stream-spotlight-sticky-stay-while-visible",
+              "role": "spawn",
+              "mergeTarget": "integ/light-table-wave-july",
+              "status": "open"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
@@ -2643,7 +2649,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "32900446",
+      "tip": "f636942d",
       "deviceBuild": null
     }
   ],
