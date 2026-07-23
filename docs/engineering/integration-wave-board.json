@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "2113 worse; flick does not stop scroll at next bucket; asking if snap code exists"
+              "notes": "2113 worse — #933 snap wired via targetContentOffset but dead: velocity threshold 400 assumed pt/s; UIKit willEndDragging is pt/ms (~0.5–3.5) so flick never classified; free coast + freeze. Fix PR pending (velocity units)."
             },
             {
               "id": "AN-T9",
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "DEVICE 2026-07-23: build 2113 @ 90c5e282. #933 sticky flick + freeze-while-scrolling on device — AN-T8 Fail until Carl retests (flick snap+haptic; slow drag no hunt; 1–2 middle usable).",
+          "notes": "DEVICE 2026-07-23: build 2113 @ 90c5e282. AN-T8 Fail — sticky flick vapor from wrong velocity units (#933). Fix: flick-velocity-units PR (not merged).",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2665,7 +2665,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6d857d99",
+      "tip": "dc8b566d",
       "deviceBuild": null
     }
   ],
