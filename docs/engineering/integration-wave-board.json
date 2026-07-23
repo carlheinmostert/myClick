@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "build 2110 includes #932 (stay-while-visible) — retest AN-T8"
+              "notes": "build 2113 @ 90c5e282 — #933 sticky flick (snap next bucket edge under viewport-top guide + haptic) + freeze continuous scroll until settle (keep ≥12% small-bucket floor on settle). Fail until Carl retests."
             },
             {
               "id": "AN-T9",
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "DEVICE 2026-07-23: build 2089 @ 6d445498. AN-T5 Pass (no A→C skip of 1–3 middles). AN-T6 Pass (#929 filmstrip Live long-press). AN-T4 Pass retained (#926). Front Photo+Live Pass (#925). AN32 zoom pill stays stacked. AN34 sticky small-bucket spotlight + AN35 filmstrip Video autofocus play graduated.",
+          "notes": "DEVICE 2026-07-23: build 2113 @ 90c5e282. #933 sticky flick + freeze-while-scrolling on device — AN-T8 Fail until Carl retests (flick snap+haptic; slow drag no hunt; 1–2 middle usable).",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2665,7 +2665,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bd2c0018",
+      "tip": "b2cacbad",
       "deviceBuild": null
     }
   ],
