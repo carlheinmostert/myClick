@@ -68,6 +68,8 @@ struct LivePreviewLayer: View {
     /// exactly what must not be. A value passed in changes only when the state genuinely changes (about
     /// once per camera open), and the parent's body pass is what carries it.
     let cameraState: CameraAccessState
+    /// Active Format aspect (workline AR). Nil skips the preview masks (tests / no-format hosts).
+    var formatAspect: CaptureAspectRatio? = nil
 
     var body: some View {
         // FRAME-FIRST. The frame is checked BEFORE the state, so a delivered frame always draws no matter
@@ -93,6 +95,13 @@ struct LivePreviewLayer: View {
                     RecognisedFaceOverlay(
                         faces: store.recognisedFaces,
                         imageSize: CGSize(width: img.width, height: img.height))
+                    // Format aspect masks — full sensor visible; dim outside the active crop.
+                    // Preview-only; never written into the saved still/movie.
+                    if let formatAspect {
+                        ViewfinderAspectMaskOverlay(
+                            imageSize: CGSize(width: img.width, height: img.height),
+                            aspect: formatAspect)
+                    }
                 }
                 // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
                 // black background's .ignoresSafeArea(). Without this the preview is confined to the
@@ -870,7 +879,10 @@ struct ViewfinderView: View {
             // subscribes to nothing and the per-frame repaint still stops at the layer.) The AF99c move
             // itself was render-neutral; the no-frame branch changed later, when the camera-state message
             // replaced the unconditional spinner.
-            LivePreviewLayer(store: model.livePreview, cameraState: model.cameraState)
+            LivePreviewLayer(
+                store: model.livePreview,
+                cameraState: model.cameraState,
+                formatAspect: model.formatSettings.aspect(for: model.captureMode))
             // Zoom + tap-to-focus / EV gestures — above the preview, UNDER shutter / capsule / pill so
             // chrome keeps first hit rights. Peanuts + FloatingToolPill sit in RingNavShell above this view.
             // Ignore band follows physical-bottom edge.
@@ -1455,6 +1467,8 @@ struct ViewfinderView: View {
                             isRecording: model.isRecordingVideo
                                 && CaptureModeRouting.showsRecordingStopAffordance(
                                     modeRawValue: model.captureMode.rawValue),
+                            formatSettings: model.formatSettings,
+                            onFormatChanged: { model.syncCaptureFormatToSession() },
                             micEnabled: { settings.micEnabled },
                             onMicToggle: { settings.micEnabled.toggle() },
                             onSelectMode: { model.captureMode = $0 },
@@ -1463,7 +1477,10 @@ struct ViewfinderView: View {
                         composeEnv: PillComposeEnv(
                             surface: .viewfinder,
                             mode: model.captureMode.rawValue
-                        )
+                        ),
+                        isRecording: model.isRecordingVideo
+                            && CaptureModeRouting.showsRecordingStopAffordance(
+                                modeRawValue: model.captureMode.rawValue)
                     )
                     .coordinateSpace(name: Self.viewfinderPillSpace)
                 }

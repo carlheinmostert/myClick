@@ -1,0 +1,366 @@
+// MyClick/Viewfinder/CaptureFormatSettings.swift
+//
+// Camera Format settings contract (workline AR) — aspect + quality per capture mode.
+// UI chrome and the (pipeline-owned) AVCaptureSession reconfiguration both read this
+// type. Persistence keys match docs/design/camera-format/camera-format.md.
+
+import Combine
+import CoreGraphics
+import CoreImage
+import Foundation
+
+/// Viewfinder framing aspects. Saved still/movie is a tight center crop; preview shows
+/// the full sensor with dimmed masks outside this frame.
+enum CaptureAspectRatio: String, CaseIterable, Equatable, Codable, Sendable {
+    case fourByThree = "4:3"
+    case sixteenByNine = "16:9"
+    case oneByOne = "1:1"
+
+    var displayLabel: String { rawValue }
+
+    /// Width / height of the active capture frame.
+    var widthOverHeight: CGFloat {
+        switch self {
+        case .fourByThree: return 4.0 / 3.0
+        case .sixteenByNine: return 16.0 / 9.0
+        case .oneByOne: return 1.0
+        }
+    }
+}
+
+/// Pixel-space center crop for Format exports. Applied to upright stills (after ADR-0002
+/// orientation) and to upright-baked movie frames so still + movie share one framing.
+enum CaptureAspectCrop {
+    /// Axis-aligned center crop rect inside `size` for `aspect`. Integral, clamped, never empty
+    /// when `size` is positive. Matches `CaptureAspectMaskGeometry.activeFrame` for the same inputs.
+    static func centerCropRect(in size: CGSize, aspect: CaptureAspectRatio) -> CGRect {
+        let frame = CaptureAspectMaskGeometry.activeFrame(
+            in: CGRect(origin: .zero, size: size),
+            aspect: aspect.widthOverHeight)
+        // CGImage.cropping uses top-left integer pixels; snap inward so we never read past edges.
+        let x = max(0, floor(frame.minX))
+        let y = max(0, floor(frame.minY))
+        let maxW = max(0, size.width - x)
+        let maxH = max(0, size.height - y)
+        let w = min(maxW, ceil(frame.width))
+        let h = min(maxH, ceil(frame.height))
+        return CGRect(x: x, y: y, width: max(1, w), height: max(1, h))
+    }
+
+    /// True when the crop would leave the full image (within 1 px).
+    static func isIdentity(size: CGSize, aspect: CaptureAspectRatio) -> Bool {
+        guard size.width > 0, size.height > 0 else { return true }
+        let r = centerCropRect(in: size, aspect: aspect)
+        return abs(r.width - size.width) < 1.5 && abs(r.height - size.height) < 1.5
+            && abs(r.minX) < 1.5 && abs(r.minY) < 1.5
+    }
+
+    /// Center-crop an upright `CGImage`. Returns the original when the crop is identity; nil only if
+    /// CoreGraphics refuses the crop (degenerate).
+    static func crop(_ image: CGImage, to aspect: CaptureAspectRatio) -> CGImage? {
+        let size = CGSize(width: image.width, height: image.height)
+        if isIdentity(size: size, aspect: aspect) { return image }
+        let rect = centerCropRect(in: size, aspect: aspect)
+        return image.cropping(to: rect)
+    }
+
+    /// Center-crop an upright `CIImage` (extent-origin may be non-zero). Output is translated to
+    /// origin zero so writers can size from `extent`.
+    static func crop(_ image: CIImage, to aspect: CaptureAspectRatio) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return image }
+        let local = centerCropRect(in: extent.size, aspect: aspect)
+            .offsetBy(dx: extent.minX, dy: extent.minY)
+        let cropped = image.cropped(to: local)
+        if cropped.extent.origin == .zero { return cropped }
+        return cropped.transformed(by: CGAffineTransform(
+            translationX: -cropped.extent.minX, y: -cropped.extent.minY))
+    }
+
+    /// Fit `size` inside a quality ceiling (long/short edge), preserving aspect; even-floor for H.264.
+    static func fittedEvenDimensions(size: CGSize, maxLongEdge: Int, maxShortEdge: Int)
+        -> (width: Int, height: Int) {
+        let w = max(1, Int(size.width.rounded(.down)))
+        let h = max(1, Int(size.height.rounded(.down)))
+        let longEdge = max(w, h)
+        let shortEdge = min(w, h)
+        if longEdge <= maxLongEdge, shortEdge <= maxShortEdge {
+            return (evenFloor(w), evenFloor(h))
+        }
+        let scale = min(Double(maxLongEdge) / Double(longEdge),
+                        Double(maxShortEdge) / Double(shortEdge))
+        return (evenFloor(Int((Double(w) * scale).rounded(.down))),
+                evenFloor(Int((Double(h) * scale).rounded(.down))))
+    }
+
+    private static func evenFloor(_ n: Int) -> Int { max(2, n - (n % 2)) }
+}
+
+/// Photo / Live still quality. Bracket copy prefers megapixel numbers when they differ;
+/// otherwise uses the locked fallback strings (rule B).
+enum PhotoCaptureQuality: String, CaseIterable, Equatable, Codable, Sendable {
+    case standard
+    case high
+
+    func cloudLabel(standardMP: Int? = nil, highMP: Int? = nil) -> String {
+        switch self {
+        case .standard:
+            if let standardMP, let highMP, standardMP != highMP {
+                return "Standard (\(standardMP) MP)"
+            }
+            return "Standard (smaller files)"
+        case .high:
+            if let standardMP, let highMP, standardMP != highMP {
+                return "High (\(highMP) MP)"
+            }
+            return "High (full detail)"
+        }
+    }
+}
+
+/// Video quality presets. Fail loud (disable chip) when a device cannot deliver — never
+/// silently downgrade under the same label.
+enum VideoCaptureQuality: String, CaseIterable, Equatable, Codable, Sendable {
+    case good
+    case better
+    case best
+
+    var cloudLabel: String {
+        switch self {
+        case .good: return "Good (1080p30)"
+        case .better: return "Better (1080p60)"
+        case .best: return "Best (4K30)"
+        }
+    }
+
+    /// Short-edge pixel target (1080p / 4K).
+    var targetHeight: Int {
+        switch self {
+        case .good, .better: return 1080
+        case .best: return 2160
+        }
+    }
+
+    /// Long-edge pixel target paired with `targetHeight`.
+    var targetWidth: Int {
+        switch self {
+        case .good, .better: return 1920
+        case .best: return 3840
+        }
+    }
+
+    var targetFrameRate: Int {
+        switch self {
+        case .good, .best: return 30
+        case .better: return 60
+        }
+    }
+
+    /// Fixed under-the-hood Live Photo movie fidelity (not user-facing). Matches Good.
+    static let livePhotoMovieDefault: VideoCaptureQuality = .good
+}
+
+/// On-device Format memory. Aspect + quality are per-mode; Live Photo reads/writes the
+/// photo keys only (no Live movie quality row). Hosts mutate on the main thread (SwiftUI).
+final class CaptureFormatSettings: ObservableObject {
+
+    static let photoAspectKey = "format.aspect.photo"
+    static let videoAspectKey = "format.aspect.video"
+    static let photoQualityKey = "format.quality.photo"
+    static let videoQualityKey = "format.quality.video"
+
+    static let defaultPhotoAspect: CaptureAspectRatio = .fourByThree
+    static let defaultVideoAspect: CaptureAspectRatio = .sixteenByNine
+    static let defaultPhotoQuality: PhotoCaptureQuality = .standard
+    static let defaultVideoQuality: VideoCaptureQuality = .good
+
+    private let defaults: UserDefaults
+
+    @Published var photoAspect: CaptureAspectRatio {
+        didSet { defaults.set(photoAspect.rawValue, forKey: Self.photoAspectKey) }
+    }
+    @Published var videoAspect: CaptureAspectRatio {
+        didSet { defaults.set(videoAspect.rawValue, forKey: Self.videoAspectKey) }
+    }
+    @Published var photoQuality: PhotoCaptureQuality {
+        didSet { defaults.set(photoQuality.rawValue, forKey: Self.photoQualityKey) }
+    }
+    @Published var videoQuality: VideoCaptureQuality {
+        didSet { defaults.set(videoQuality.rawValue, forKey: Self.videoQualityKey) }
+    }
+
+    /// Optional megapixel brackets for photo quality labels. Nil → rule-B fallback copy.
+    var photoQualityMegapixels: (standard: Int, high: Int)? = nil
+
+    /// When false, the Better (1080p60) chip is disabled (device cannot deliver). Pipeline fills this.
+    @Published var videoBetterAvailable: Bool = true
+    /// When false, the Best (4K30) chip is disabled.
+    @Published var videoBestAvailable: Bool = true
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.photoAspect = Self.loadAspect(defaults: defaults, key: Self.photoAspectKey,
+                                           fallback: Self.defaultPhotoAspect)
+        self.videoAspect = Self.loadAspect(defaults: defaults, key: Self.videoAspectKey,
+                                           fallback: Self.defaultVideoAspect)
+        self.photoQuality = Self.loadPhotoQuality(defaults: defaults)
+        self.videoQuality = Self.loadVideoQuality(defaults: defaults)
+    }
+
+    /// Active aspect for the current capture mode. Live uses Photo.
+    func aspect(for mode: CaptureMode) -> CaptureAspectRatio {
+        switch mode {
+        case .photo, .live: return photoAspect
+        case .video: return videoAspect
+        }
+    }
+
+    /// Apply aspect for the mode. Live writes the photo key. No-op when `locked` (recording).
+    func setAspect(_ aspect: CaptureAspectRatio, for mode: CaptureMode, locked: Bool) {
+        guard !locked else { return }
+        switch mode {
+        case .photo, .live: photoAspect = aspect
+        case .video: videoAspect = aspect
+        }
+    }
+
+    func setPhotoQuality(_ quality: PhotoCaptureQuality, locked: Bool) {
+        guard !locked else { return }
+        photoQuality = quality
+    }
+
+    func setVideoQuality(_ quality: VideoCaptureQuality, locked: Bool) {
+        guard !locked else { return }
+        videoQuality = quality
+    }
+
+    /// Whether a video quality chip may be selected on this device.
+    func isVideoQualityAvailable(_ quality: VideoCaptureQuality) -> Bool {
+        switch quality {
+        case .good: return true
+        case .better: return videoBetterAvailable
+        case .best: return videoBestAvailable
+        }
+    }
+
+    func photoQualityCloudLabel(for quality: PhotoCaptureQuality) -> String {
+        if let mp = photoQualityMegapixels {
+            return quality.cloudLabel(standardMP: mp.standard, highMP: mp.high)
+        }
+        return quality.cloudLabel()
+    }
+
+    /// Format is locked while Video is recording (Live auto-clip does not lock Format).
+    static func isLocked(captureMode: CaptureMode, isRecordingVideo: Bool) -> Bool {
+        captureMode == .video && isRecordingVideo
+    }
+
+    /// Sheet hint: mode name, plus " · locked" while recording.
+    static func sheetHint(captureMode: CaptureMode, isLocked: Bool) -> String {
+        let mode = captureMode.accessibilityName
+        return isLocked ? "\(mode) · locked" : mode
+    }
+
+    // MARK: - Persistence helpers (testable)
+
+    static func loadAspect(defaults: UserDefaults, key: String,
+                           fallback: CaptureAspectRatio) -> CaptureAspectRatio {
+        guard let raw = defaults.string(forKey: key),
+              let value = CaptureAspectRatio(rawValue: raw) else {
+            return fallback
+        }
+        return value
+    }
+
+    static func loadPhotoQuality(defaults: UserDefaults) -> PhotoCaptureQuality {
+        guard let raw = defaults.string(forKey: photoQualityKey),
+              let value = PhotoCaptureQuality(rawValue: raw) else {
+            return defaultPhotoQuality
+        }
+        return value
+    }
+
+    static func loadVideoQuality(defaults: UserDefaults) -> VideoCaptureQuality {
+        guard let raw = defaults.string(forKey: videoQualityKey),
+              let value = VideoCaptureQuality(rawValue: raw) else {
+            return defaultVideoQuality
+        }
+        return value
+    }
+
+    // MARK: - Construction-free readers (camera queue / tests)
+
+    static func storedPhotoAspect(defaults: UserDefaults = .standard) -> CaptureAspectRatio {
+        loadAspect(defaults: defaults, key: photoAspectKey, fallback: defaultPhotoAspect)
+    }
+
+    static func storedVideoAspect(defaults: UserDefaults = .standard) -> CaptureAspectRatio {
+        loadAspect(defaults: defaults, key: videoAspectKey, fallback: defaultVideoAspect)
+    }
+
+    static func storedPhotoQuality(defaults: UserDefaults = .standard) -> PhotoCaptureQuality {
+        loadPhotoQuality(defaults: defaults)
+    }
+
+    static func storedVideoQuality(defaults: UserDefaults = .standard) -> VideoCaptureQuality {
+        loadVideoQuality(defaults: defaults)
+    }
+
+    /// Aspect for a capture mode without constructing the ObservableObject. Live → photo keys.
+    static func storedAspect(for mode: CaptureMode, defaults: UserDefaults = .standard) -> CaptureAspectRatio {
+        switch mode {
+        case .photo, .live: return storedPhotoAspect(defaults: defaults)
+        case .video: return storedVideoAspect(defaults: defaults)
+        }
+    }
+}
+
+// MARK: - Aspect mask geometry (preview-only)
+
+/// Pure crop / mask math for the viewfinder Format masks. Preview shows the full sensor;
+/// dimmed regions are outside the active aspect's center crop. Not baked into exports.
+enum CaptureAspectMaskGeometry {
+    /// Axis-aligned center crop of `container` to `aspect` (width/height).
+    static func activeFrame(in container: CGRect, aspect widthOverHeight: CGFloat) -> CGRect {
+        guard container.width > 0, container.height > 0, widthOverHeight > 0 else { return container }
+        let containerAspect = container.width / container.height
+        if containerAspect > widthOverHeight {
+            // Container wider than target → pillarbox (crop sides).
+            let height = container.height
+            let width = height * widthOverHeight
+            let x = container.minX + (container.width - width) / 2
+            return CGRect(x: x, y: container.minY, width: width, height: height)
+        } else {
+            // Container taller than target → letterbox (crop top/bottom).
+            let width = container.width
+            let height = width / widthOverHeight
+            let y = container.minY + (container.height - height) / 2
+            return CGRect(x: container.minX, y: y, width: width, height: height)
+        }
+    }
+
+    /// Where `imageSize` (sensor) lands inside `viewSize` under `.scaledToFit`, then the
+    /// active aspect rectangle inside that fitted image.
+    static func fittedImageRect(imageSize: CGSize, in viewSize: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              viewSize.width > 0, viewSize.height > 0 else {
+            return .zero
+        }
+        let scale = min(viewSize.width / imageSize.width, viewSize.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        return CGRect(
+            x: (viewSize.width - w) / 2,
+            y: (viewSize.height - h) / 2,
+            width: w,
+            height: h
+        )
+    }
+
+    static func activeFrame(imageSize: CGSize, viewSize: CGSize,
+                            aspect: CaptureAspectRatio) -> (fittedImage: CGRect, active: CGRect) {
+        let fitted = fittedImageRect(imageSize: imageSize, in: viewSize)
+        let active = activeFrame(in: fitted, aspect: aspect.widthOverHeight)
+        return (fitted, active)
+    }
+}

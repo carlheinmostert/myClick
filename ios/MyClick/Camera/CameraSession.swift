@@ -259,6 +259,35 @@ final class CameraSession: NSObject {
     /// `applyAudioSession()`.
     private(set) var microphoneEnabled = false
 
+    // MARK: - Camera Format (aspect + quality)
+
+    /// Frozen Format snapshot applied to photo prioritization / video preset / recording crop.
+    /// Written from `applyCaptureFormat` (camera `queue`) and read from capture + recording paths.
+    private let formatLock = NSLock()
+    private var formatConfig = CaptureFormatSessionConfig(
+        mode: .photo,
+        aspect: CaptureFormatSettings.defaultPhotoAspect,
+        photoQuality: CaptureFormatSettings.defaultPhotoQuality,
+        videoQuality: CaptureFormatSettings.defaultVideoQuality)
+    /// Device capability flags — Better (1080p60) / Best (4K30). No silent downgrade: UI disables chips.
+    private var _videoBetterAvailable = true
+    private var _videoBestAvailable = true
+    /// Main-thread mirror of Better/Best availability for `CaptureFormatSettings` / Format sheet.
+    var onVideoQualityAvailabilityChanged: ((_ better: Bool, _ best: Bool) -> Void)?
+
+    var isVideoBetterAvailable: Bool {
+        formatLock.lock(); defer { formatLock.unlock() }; return _videoBetterAvailable
+    }
+    var isVideoBestAvailable: Bool {
+        formatLock.lock(); defer { formatLock.unlock() }; return _videoBestAvailable
+    }
+
+    /// Current Format config (copy). Safe to call from any queue.
+    func currentCaptureFormat() -> CaptureFormatSessionConfig {
+        formatLock.lock(); defer { formatLock.unlock() }
+        return formatConfig
+    }
+
     /// Cached window-scene interface orientation, used to choose the upright
     /// `CGImagePropertyOrientation`. Updated on the MAIN thread (configure + device-orientation
     /// notifications) and read on the camera background `queue`, so all access goes through the lock.
@@ -433,6 +462,8 @@ final class CameraSession: NSObject {
         applyAudioSession()
         // Variant G: optical stops / range from the attached (preferably virtual multi-cam) device.
         publishZoomHardware()
+        // Format: probe Better/Best on the cold-start camera (no silent downgrade in the sheet).
+        publishVideoQualityAvailability()
     }
 
     /// A LIVE-session runtime fault (#553): AVFoundation posted `AVCaptureSessionRuntimeError` for a hardware
@@ -537,15 +568,11 @@ final class CameraSession: NSObject {
     /// never the obscure pass. The frame is still processed in-memory and the obscured result written;
     /// the raw frame never touches disk.
     private func configureResponsiveCapture() {
-        // SPEED-CEILING the output (rapid-fire shutter jam fix). Cap the output's quality ceiling at `.speed` so it
-        // does not RESERVE the multi-frame-merge (balanced/quality) sensor/ISP resources that briefly commandeer the
-        // pipeline and hitch the preview during each capture. The still feeds the on-device obscure pass + review
-        // screen, never a print, so speed over peak quality is the right trade here (the same reason `capturePhoto`
-        // requests `.speed`). This must be set BEFORE the per-capture `photoQualityPrioritization` and is independent
-        // of — and deliberately ordered before — the zero-shutter-lag / responsive-capture switches below, which are
-        // LEFT EXACTLY AS THEY WERE: ZSL stays on (the press-instant frame) and responsive + fast-capture stay on
-        // (rapid fire doesn't serialise). We only lower the quality CEILING; we do not touch the ZSL config.
-        photoOutput.maxPhotoQualityPrioritization = .speed
+        // Photo quality ceiling follows Format Standard/High. Standard keeps the rapid-fire `.speed`
+        // ceiling (shutter-jam fix); High raises it to `.quality` for full detail. Must be set BEFORE
+        // per-capture `photoQualityPrioritization`. ZSL / responsive / fast-capture stay as proven.
+        formatLock.lock(); let photoQ = formatConfig.photoQuality; formatLock.unlock()
+        applyPhotoQualityCeiling(photoQ)
         // Zero-shutter-lag: return the buffered frame from the moment of the press.
         if photoOutput.isZeroShutterLagSupported {
             photoOutput.isZeroShutterLagEnabled = true
@@ -565,6 +592,105 @@ final class CameraSession: NSObject {
         // to segmentation. Never blocks configure.
         if photoOutput.isDepthDataDeliverySupported {
             photoOutput.isDepthDataDeliveryEnabled = true
+        }
+    }
+
+    /// Set the photo-output quality ceiling from Format Standard / High. Call inside a session
+    /// configuration block when possible; safe after the output is attached.
+    private func applyPhotoQualityCeiling(_ quality: PhotoCaptureQuality) {
+        photoOutput.maxPhotoQualityPrioritization =
+            CaptureFormatPipeline.maxPhotoQualityPrioritization(quality)
+    }
+
+    /// Apply Format settings to the live session. **No mid-recording reconfigure** — returns `false` and
+    /// leaves the session graph untouched when a clip is rolling (or `allowReconfigure` is false). The
+    /// desired config is still stashed so the next idle apply / recording start sees it. Session work
+    /// runs on the camera `queue` (fire-and-forget, never blocks the caller).
+    @discardableResult
+    func applyCaptureFormat(_ config: CaptureFormatSessionConfig, allowReconfigure: Bool = true) -> Bool {
+        if SimRig.active || CameraSession.isHostedTest {
+            formatLock.lock()
+            formatConfig = config
+            _videoBetterAvailable = true
+            _videoBestAvailable = true
+            formatLock.unlock()
+            DispatchQueue.main.async { [weak self] in
+                self?.onVideoQualityAvailabilityChanged?(true, true)
+            }
+            return true
+        }
+        // Synchronous recording lock — never beginConfiguration mid-clip.
+        if recorder.isRecording || !allowReconfigure {
+            formatLock.lock()
+            formatConfig = config
+            formatLock.unlock()
+            log.error("camera: Format apply deferred — recording lock (no mid-clip reconfigure)")
+            return false
+        }
+        formatLock.lock()
+        formatConfig = config
+        formatLock.unlock()
+        queue.async {
+            // Re-check on the camera queue: recording may have started since the sync gate.
+            guard !self.recorder.isRecording else {
+                self.log.error("camera: Format apply aborted on queue — recording started")
+                return
+            }
+            self.publishVideoQualityAvailability()
+            guard self.isConfigured else { return }
+            self.session.beginConfiguration()
+            let preferred = CaptureFormatPipeline.preferredSessionPreset(
+                mode: config.mode, videoQuality: config.videoQuality)
+            if self.session.canSetSessionPreset(preferred) {
+                self.session.sessionPreset = preferred
+            } else if preferred != .photo {
+                // Fail loud: do not silently land on a different labeled preset.
+                self.log.error(
+                    "camera: cannot set Format preset \(preferred.rawValue, privacy: .public) for \(config.videoQuality.rawValue, privacy: .public) — leaving prior preset")
+            }
+            self.applyPhotoQualityCeiling(config.photoQuality)
+            self.pinConnectionMirroringOff()
+            self.session.commitConfiguration()
+            if config.mode == .video {
+                self.applyVideoFrameRate(config.videoQuality)
+            }
+        }
+        return true
+    }
+
+    /// Pin the active device's frame rate to the Format video quality. Fail loud (log) when the
+    /// active format cannot deliver — never silently set a different fps under the same label.
+    private func applyVideoFrameRate(_ quality: VideoCaptureQuality) {
+        guard let device = videoInput?.device else { return }
+        let fps = Int32(quality.targetFrameRate)
+        let duration = CMTime(value: 1, timescale: fps)
+        let supports = device.activeFormat.videoSupportedFrameRateRanges.contains {
+            $0.minFrameRate <= Double(fps) + 0.01 && $0.maxFrameRate >= Double(fps) - 0.01
+        }
+        guard supports else {
+            log.error("camera: active format cannot deliver \(fps) fps for \(quality.rawValue, privacy: .public)")
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+            device.unlockForConfiguration()
+        } catch {
+            log.error("camera: failed to set Format frame rate: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Re-probe Better/Best on the attached device and notify the owner on the main thread.
+    private func publishVideoQualityAvailability() {
+        let device = videoInput?.device
+        let avail = CaptureFormatPipeline.videoAvailability(on: device)
+        formatLock.lock()
+        _videoBetterAvailable = avail.better
+        _videoBestAvailable = avail.best
+        formatLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            self?.onVideoQualityAvailabilityChanged?(avail.better, avail.best)
         }
     }
 
@@ -969,6 +1095,8 @@ final class CameraSession: NSObject {
                 self.inputRecoveryAttempts = 0
                 // DIAGNOSTIC (issue #67): the new input attached — the flip succeeded.
                 self.lastSwapReason = "flip->\(targetTag): OK"
+                // Format Better/Best can differ front vs back — re-probe, never silently relabel.
+                self.publishVideoQualityAvailability()
             } else if let previous, self.session.canAddInput(previous) {
                 // The new input can't be added (e.g. transient resource contention). Re-attach the
                 // previous input so the session is never input-less; leave `position` unchanged. The
@@ -1262,14 +1390,11 @@ final class CameraSession: NSObject {
                 return
             }
             let settings = AVCapturePhotoSettings()
-            // ALWAYS `.speed` (rapid-fire shutter jam fix). The previous `.balanced` branch ran Apple's multi-frame
-            // merge, which is heavy and briefly commandeers the sensor/ISP — so the preview HITCHED during each
-            // capture and rapid-fire presses returned late. The captured still feeds the on-device obscure pass and
-            // goes to the review screen, NOT a print, so a fast, single-frame grab that returns promptly is the right
-            // trade over peak resolution. `.speed` skips the merge so each capture is light and finishes quickly.
-            // The output's ceiling is already set to `.speed` in `configureResponsiveCapture()`, so this never asks
-            // for more than the output reserves.
-            settings.photoQualityPrioritization = .speed
+            // Format Standard → `.speed` (rapid-fire / smaller files); High → `.quality` (full detail).
+            // Ceiling was raised in `applyPhotoQualityCeiling` so High never asks above what the output reserved.
+            self.formatLock.lock(); let photoQ = self.formatConfig.photoQuality; self.formatLock.unlock()
+            settings.photoQualityPrioritization =
+                CaptureFormatPipeline.photoQualityPrioritization(photoQ)
             // Opportunistic depth for Mode A depth-guided DoF. Apple throws NSInvalidArgumentException
             // from `capturePhoto` if settings request depth while the OUTPUT pipeline is not prepared
             // (`isDepthDataDeliveryEnabled == false`) — even when `isDepthDataDeliverySupported` is true.
@@ -1345,9 +1470,14 @@ final class CameraSession: NSObject {
                 self.log.error("camera: startVideoRecording with no active video connection — ignoring (session not video-capable)")
                 return
             }
-            // Display transform from the CURRENT capture orientation so the movie plays upright (not sideways).
-            let transform = Self.recordingTransform(for: self.captureUprightOrientation())
-            if !self.recorder.start(to: url, transform: transform) {
+            // Freeze Format at recording start — mid-clip Format changes are ignored (recording lock).
+            self.formatLock.lock(); let fmt = self.formatConfig; self.formatLock.unlock()
+            let upright = self.captureUprightOrientation()
+            let recordingFormat = VideoRecordingFormat.make(
+                aspect: fmt.aspect, quality: fmt.recordingVideoQuality)
+            // Bake upright + aspect crop into pixels (identity transform) so still + movie share
+            // CaptureAspectCrop math. Legacy path used `recordingTransform` without crop.
+            if !self.recorder.start(to: url, uprightOrientation: upright, format: recordingFormat) {
                 // Fail LOUD (project rule: no silent fallbacks). The recorder logs the specific reason; we do not
                 // fire the finished callback, so the owner never seals a non-existent clip.
                 self.log.error("camera: video recorder failed to start writing to \(url.lastPathComponent, privacy: .public) — not recording")
@@ -1802,6 +1932,11 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 /// with an `AVCaptureVideoDataOutput` on a single-camera iOS session (the movie output could not be added, so it had
 /// no connection and recording silently no-oped).
 ///
+/// FORMAT (workline AR): each frame is oriented upright (ADR-0002 capture orientation), center-cropped to the
+/// active aspect, then scaled into the selected video-quality ceiling. The writer uses an identity transform so
+/// still + movie share `CaptureAspectCrop` math. Distribution (§11.2.1) remains a publish-time concern — capture
+/// follows Format quality, not `StreamDistributionCap`.
+///
 /// VIDEO-ONLY: this slice records the video track only — no audio.
 /// TODO: record audio track (spine follow-up).
 ///
@@ -1813,18 +1948,21 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 private final class VideoSampleRecorder {
     private let log = Logger(subsystem: "camera.myclick", category: "recorder")
 
-    /// Pinned H.264 average bitrate for capture. Chosen so a 10 s slice at ≤1080p stays comfortably under the
-    /// 16 MiB §11.2.1 wire cap (10 Mbps × 10 s = 12.5 MB, ~28% headroom for VBR overshoot), so the published/
-    /// first-N-seconds-trimmed copy always fits AND the free tier is honestly "1080p". DISTRIBUTION drives this
-    /// resolution/bitrate pin only — clip LENGTH is never capped (Develop-to-Photos is always the full clip).
+    /// Pinned H.264 average bitrate for capture. Bounded so short clips stay publish-friendly under §11.2.1
+    /// when the free-tier wire cap applies; clip LENGTH is never capped here.
     private static let pinnedVideoBitrate = 10_000_000
 
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
+    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var outputURL: URL?
-    private var transform: CGAffineTransform = .identity
+    private var uprightOrientation: CGImagePropertyOrientation = .right
+    private var format = VideoRecordingFormat.make(aspect: .sixteenByNine, quality: .good)
+    private var outputWidth = 0
+    private var outputHeight = 0
     /// Whether the writer session has been started (at the first buffer's PTS). The input is lazily configured from
-    /// the first sample buffer's format description, so the session start is deferred to that first `append`.
+    /// the first sample buffer, so the session start is deferred to that first `append`.
     private var sessionStarted = false
 
     /// Guards the public `isRecording` flag only (the owner reads it off-queue). All other state is queue-confined.
@@ -1833,11 +1971,11 @@ private final class VideoSampleRecorder {
     var isRecording: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _isRecording }
     private func setRecording(_ v: Bool) { stateLock.lock(); _isRecording = v; stateLock.unlock() }
 
-    /// Begin a recording to `url` with the given display `transform`. Creates the `AVAssetWriter` (which needs only
-    /// the url + file type); the video input is configured lazily on the first appended buffer, from that buffer's
-    /// real dimensions. Returns `false` (and stays not-recording) if a writer is already live or the writer cannot
-    /// be created — the caller then fails LOUD (no silent fallback). Call on the sample-buffer queue.
-    func start(to url: URL, transform: CGAffineTransform) -> Bool {
+    /// Begin a recording to `url`. Frames will be upright-baked + aspect-cropped per `format`. Returns `false`
+    /// (and stays not-recording) if a writer is already live or the writer cannot be created — the caller then
+    /// fails LOUD (no silent fallback). Call on the sample-buffer queue.
+    func start(to url: URL, uprightOrientation: CGImagePropertyOrientation,
+               format: VideoRecordingFormat) -> Bool {
         guard writer == nil else {
             log.error("recorder: start called while already recording — ignoring")
             return false
@@ -1846,9 +1984,13 @@ private final class VideoSampleRecorder {
             let w = try AVAssetWriter(outputURL: url, fileType: .mov)
             writer = w
             outputURL = url
-            self.transform = transform
+            self.uprightOrientation = uprightOrientation
+            self.format = format
             sessionStarted = false
             input = nil
+            adaptor = nil
+            outputWidth = 0
+            outputHeight = 0
             setRecording(true)
             return true
         } catch {
@@ -1857,24 +1999,24 @@ private final class VideoSampleRecorder {
         }
     }
 
-    /// Append a video sample buffer to the writer (video track only). On the FIRST buffer it configures the video
-    /// input from the buffer's format description (H.264 at the real frame dimensions), adds it to the writer, and
-    /// starts the writing session at that buffer's PTS. Respects `isReadyForMoreMediaData` — a not-ready or
-    /// non-ready-data buffer is dropped rather than blocking the preview. A no-op unless a recording is active.
-    /// Call on the sample-buffer queue.
+    /// Append a video sample buffer (video track only). Lazily configures the writer from the first rendered
+    /// (upright + cropped) frame. Drops when the writer is not ready rather than blocking preview.
     func append(_ sampleBuffer: CMSampleBuffer) {
         guard isRecording, let writer else { return }
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+
+        let upright = CIImage(cvPixelBuffer: pixelBuffer).oriented(uprightOrientation)
+        let cropped = CaptureAspectCrop.crop(upright, to: format.aspect)
 
         if input == nil {
-            guard let fmt = CMSampleBufferGetFormatDescription(sampleBuffer) else { return }
-            let dims = CMVideoFormatDescriptionGetDimensions(fmt)
-            // PIN capture to the free-tier distribution ceiling: fit ≤1080p (preserving aspect) at a bounded
-            // bitrate so a 10 s slice stays under the 16 MiB wire cap. This governs RESOLUTION/bitrate only; clip
-            // LENGTH is never capped here — the Develop-to-Photos copy is always the full clip. The single
-            // `StreamDistributionCap` owns the ceiling, so a future bolt-on lifts capture and distribution together.
-            let fitted = StreamDistributionCap.current.fittedRecordingDimensions(
-                width: Int(dims.width), height: Int(dims.height))
+            let fitted = CaptureAspectCrop.fittedEvenDimensions(
+                size: cropped.extent.size,
+                maxLongEdge: format.maxLongEdge,
+                maxShortEdge: format.maxShortEdge)
+            outputWidth = fitted.width
+            outputHeight = fitted.height
             let settings: [String: Any] = [
                 AVVideoCodecKey: AVVideoCodecType.h264,
                 AVVideoWidthKey: fitted.width,
@@ -1885,26 +2027,64 @@ private final class VideoSampleRecorder {
             ]
             let inp = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             inp.expectsMediaDataInRealTime = true
-            inp.transform = transform   // rotate the movie upright on playback (portrait not stored sideways)
+            inp.transform = .identity   // upright + crop already baked into pixels
+            let pixelAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: inp,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+                    kCVPixelBufferWidthKey as String: fitted.width,
+                    kCVPixelBufferHeightKey as String: fitted.height,
+                ])
             guard writer.canAdd(inp) else {
-                // Fail LOUD and stop this recording cleanly so we never keep a dead writer around.
                 log.error("recorder: writer refused the video input — aborting recording")
                 setRecording(false)
                 return
             }
             writer.add(inp)
             input = inp
+            adaptor = pixelAdaptor
             guard writer.startWriting() else {
                 log.error("recorder: startWriting failed: \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
                 setRecording(false)
                 return
             }
-            writer.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+            writer.startSession(atSourceTime: pts)
             sessionStarted = true
         }
 
-        guard let input, input.isReadyForMoreMediaData else { return }
-        input.append(sampleBuffer)
+        guard let input, input.isReadyForMoreMediaData, let adaptor else { return }
+        guard let outPB = makePixelBuffer(from: cropped, width: outputWidth, height: outputHeight,
+                                          pool: adaptor.pixelBufferPool) else {
+            log.error("recorder: could not render Format frame into pixel buffer — dropping frame")
+            return
+        }
+        if !adaptor.append(outPB, withPresentationTime: pts) {
+            log.error("recorder: adaptor.append failed — \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+        }
+    }
+
+    /// Render `image` into a BGRA pixel buffer of `width`×`height` (scaled to fill). Prefers the adaptor pool.
+    private func makePixelBuffer(from image: CIImage, width: Int, height: Int,
+                                 pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+        var pb: CVPixelBuffer?
+        if let pool {
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+        }
+        if pb == nil {
+            let attrs: [String: Any] = [
+                kCVPixelBufferCGImageCompatibilityKey as String: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            ]
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
+                                attrs as CFDictionary, &pb)
+        }
+        guard let pb else { return nil }
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
+        let sx = CGFloat(width) / image.extent.width
+        let sy = CGFloat(height) / image.extent.height
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        ciContext.render(scaled, to: pb, bounds: target, colorSpace: CGColorSpaceCreateDeviceRGB())
+        return pb
     }
 
     /// Finalise the recording and deliver the url + any writer error to `completion` (fired on the writer's own
@@ -1938,7 +2118,10 @@ private final class VideoSampleRecorder {
     private func reset() {
         writer = nil
         input = nil
+        adaptor = nil
         outputURL = nil
         sessionStarted = false
+        outputWidth = 0
+        outputHeight = 0
     }
 }
