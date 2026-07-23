@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Fail",
-              "notes": "2108 vaporware — #930 30% leave bar cleared by must-visit geometry; real stay-while-visible fix PR pending merge"
+              "notes": "2108 vaporware — #930 30% leave bar cleared by must-visit geometry; fix PR #932 stay-while-visible (not merged)"
             },
             {
               "id": "AN-T9",
@@ -2538,10 +2538,11 @@
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
           "build": "2074",
-          "pr": 925,
+          "pr": 932,
           "prs": [
             907,
-            925
+            925,
+            932
           ]
         },
         {
@@ -2649,7 +2650,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f636942d",
+      "tip": "aeb9e9cf",
       "deviceBuild": null
     }
   ],
