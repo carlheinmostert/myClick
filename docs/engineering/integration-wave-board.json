@@ -2344,7 +2344,7 @@
               "id": "AN-T4",
               "text": "Open a Live Photo in the loupe. The play/scrub row sits snug above the Lens/Provenance band — no floating gap, no ride-up over the picture — in portrait AND landscape. Scrub and lift your finger: the picture parks on that frame and a small prompt offers Make Key Photo / Reset. Tap elsewhere: prompt dismisses, picture stays parked, key photo unchanged. Make Key Photo commits; Reset returns to the shutter still. [OCD46]",
               "status": "Fail",
-              "notes": "BLOCKED by front-camera still/Live crash on build 2080 — depth settings vs unarmed TrueDepth output. Fix PR #925 fix/front-camera-capture-crash. Retest AN-T4 only after merge + new phone build."
+              "notes": "blocked cleared on paper — retest on 2082 after front capture smoke (Photo+Live). Still Fail until Carl confirms A+B."
             },
             {
               "id": "AN-T5",
@@ -2369,7 +2369,7 @@
             "count": 8,
             "building": 0
           },
-          "notes": "DEVICE 2080 @ 477d7a26: AN-T4 retest BLOCKED — front Photo/Live crash. Crash fix PR #925. Zoom/focus pill under status bar stacked secondary.",
+          "notes": "DEVICE 2026-07-23: build 2082 @ 88e9d8b4 (#925 front depth crash fix). Retest: front Photo+Live no crash, then AN-T4 A+B. Zoom pill AN32 stacked.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2568,7 +2568,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1e8005c6",
+      "tip": "379ba49d",
       "deviceBuild": null
     }
   ],
