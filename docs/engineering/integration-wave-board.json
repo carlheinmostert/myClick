@@ -2527,6 +2527,21 @@
           "notes": "Merged into integ/light-table-wave-july @ 1613c59d. Consolidated camera workline: Variant G zoom + tap-to-focus/EV. Worktree retained pending Carl.",
           "onDeviceBuild": "Unknown",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_camera-tap-focus-and-zoom.md"
+        },
+        {
+          "label": "AQ",
+          "featureBranch": "feat/minor-camera-features",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-minor-camera-features",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -2545,7 +2560,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e4e54da3",
+      "tip": "9b45aef4",
       "deviceBuild": null
     }
   ],
