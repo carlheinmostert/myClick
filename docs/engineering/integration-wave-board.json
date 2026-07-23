@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "34e80a35",
+      "tip": "b6f3e5b1",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Pending",
-              "notes": "build after sticky spotlight PR"
+              "notes": "build 2108 @ b6f3e5b1 includes #930 sticky spotlight; retest AN-T8 on phone (unlock first)."
             },
             {
               "id": "AN-T9",
@@ -2643,7 +2643,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9a8946cd",
+      "tip": "4a27ad83",
       "deviceBuild": null
     }
   ],
