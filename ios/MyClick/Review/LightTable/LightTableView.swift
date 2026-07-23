@@ -2233,6 +2233,17 @@ var body: some View {
                                         message: RecognitionScoreExplanation.message(forName: scored.name))
                     return
                 }
+                // AN35 / AN-T9 — browse-mode tap on a focused plain Video toggles play/pause (after face/score
+                // gates above). Live stays long-press play-once; Blur mode still places a mask below.
+                let focusedPlainVideo = frame.isVideo && !frame.isLivePhoto && !frame.isRendering
+                    && localMotionPlaybackAllowed
+                let surfaceReady = stripVideoSurface.loadedFrameID == frame.id && stripVideoSurface.isReady
+                if StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: focusedPlainVideo,
+                                                                  surfaceReadyForFocusedFrame: surfaceReady,
+                                                                  manualObscureMode: session.manualObscureMode) {
+                    stripVideoSurface.togglePlayPause()
+                    return
+                }
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
                 // pure no-op (browse/pan only — never a stray mask, the same browse-safe gate the loupe enforces).
                 guard session.manualObscureMode else { return }
@@ -2574,12 +2585,25 @@ var body: some View {
     }
 
     /// Load the centred plain video's obscured render into the film-strip aperture.
+    /// AN35 / AN-T9 — autoplay when the focused plate's surface is ready; pause (via tearDown) when
+    /// scrolled past / loupe / non-video. Live long-press play-once is unchanged (separate surface).
     private func syncStripEmbeddedVideo() {
         guard inspecting == nil, let frame = centredPlayableVideoFrame else {
+            // Scroll-past / loupe / still: tearDown pauses + shreds the decrypt temp.
+            applyStripVideoFocusAction(
+                StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: false,
+                                                    surfaceReadyForFocusedFrame: false,
+                                                    isPlaying: stripVideoSurface.isPlaying))
             stripVideoSurface.tearDown()
             return
         }
-        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady { return }
+        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady {
+            applyStripVideoFocusAction(
+                StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: true,
+                                                    surfaceReadyForFocusedFrame: true,
+                                                    isPlaying: stripVideoSurface.isPlaying))
+            return
+        }
         let id = frame.id
         // X38 — decrypt the render movie OFF the main actor (same class of hang as pocket loadAll).
         Task { @MainActor in
@@ -2590,11 +2614,26 @@ var body: some View {
                     return
                 }
                 stripVideoSurface.load(url: url, frameID: id)
+                applyStripVideoFocusAction(
+                    StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: true,
+                                                        surfaceReadyForFocusedFrame: stripVideoSurface.isReady,
+                                                        isPlaying: stripVideoSurface.isPlaying))
             } catch {
                 stripVideoSurface.tearDown()
                 session.lastError = "Couldn't open that video for playback."
                 print("[LightTable] embedded video: could not decrypt render movie for \(id): \(error)")
             }
+        }
+    }
+
+    private func applyStripVideoFocusAction(_ action: StripVideoFocusPlayback.FocusAction) {
+        switch action {
+        case .autoplay:
+            stripVideoSurface.play()
+        case .pause:
+            stripVideoSurface.pause()
+        case .none:
+            break
         }
     }
 
