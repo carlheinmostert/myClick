@@ -2534,12 +2534,19 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-camera-tap-to-focus",
-          "tests": [],
+          "tests": [
+            {
+              "id": "AP-T1",
+              "text": "Camera zoom (Variant G) — on rear viewfinder, pinch and/or vertical drag and/or optical cycle changes the preview zoom; factor readout updates. Must work on single-wide devices (iPhone 12) not only multi-camera phones.",
+              "status": "Fail",
+              "notes": "Phone B iPhone 12 — zoom does nothing (build ~2089 / integ tip). Device-feedback 2026-07-23."
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Merged into integ/light-table-wave-july @ 1613c59d. Consolidated camera workline: Variant G zoom + tap-to-focus/EV. Worktree retained pending Carl.",
+          "notes": "Merged into integ/light-table-wave-july @ 1613c59d. Consolidated camera workline: Variant G zoom + tap-to-focus/EV. DEVICE FAIL 2026-07-23: Phone B iPhone 12 — new zoom does nothing (AP-T1).",
           "onDeviceBuild": "Unknown",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_camera-tap-focus-and-zoom.md"
         },
@@ -2605,7 +2612,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8d32a2d1",
+      "tip": "6bacbc75",
       "deviceBuild": null
     }
   ],
