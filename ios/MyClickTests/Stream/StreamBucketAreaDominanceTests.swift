@@ -104,11 +104,12 @@ final class StreamBucketAreaDominanceTests: XCTestCase {
 
     // MARK: - Small-bucket stickiness (AN34 / AN-T8)
 
-    /// Device follow-up (build 2089): 1–2 photo buckets light via must-visit then immediately un-light because
-    /// a large neighbour already clears the 10% leave bar. Sticky leave requires ~30% lead.
-    func test_selectBucket_smallBucket_staysLitWhenNeighbourLeadIsOnlyFifteenPercent() {
-        // Sticky on 2-photo middle B (0.25); C leads by 0.15 → 16.7% of total 0.90 — clears 10%, not 30%.
-        let areas = [0: 0.10, 1: 0.25, 2: 0.40]
+    /// THE DEVICE BUG (#930 vapor): must-visit lights small B while C already leads by ≥30% of total; the next
+    /// identical tick must KEEP B lit. A leave-lead bar (10% or 30%) clears immediately — stay-while-visible
+    /// requires B's own share to shrink below `smallBucketStayAreaFraction` before leaving.
+    func test_selectBucket_smallBucket_staysLitOnMustVisitEntryGeometry() {
+        // Same areas as must-visit entry: B=0.25 (≥12% of 0.90), C already dominant.
+        let areas = [0: 0.10, 1: 0.25, 2: 0.55]
         let counts = [0: 10, 1: 2, 2: 12]
         XCTAssertEqual(
             StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
@@ -116,11 +117,25 @@ final class StreamBucketAreaDominanceTests: XCTestCase {
                                                    rowEquivalentArea: 0.25,
                                                    photoCountsByBucket: counts),
             1,
-            "1–2 photo sticky current must not flicker off on a sub-30% neighbour lead")
+            "after must-visit lands on a 1–2 photo middle, same geometry must not immediately un-light it")
     }
 
-    func test_selectBucket_smallBucket_leavesWhenNeighbourClearsThirtyPercent() {
-        let areas = [0: 0.05, 1: 0.20, 2: 0.55] // lead 0.35 ≥ 30% of 0.80
+    func test_selectBucket_smallBucket_staysLitWhileMeaningfullyVisibleDespiteHugeNeighbourLead() {
+        // B still ~25% of total; C leads by 0.35 (≥30% of total) — old #930 leave bar would yield; stay floor keeps B.
+        let areas = [0: 0.05, 1: 0.20, 2: 0.55]
+        let counts = [0: 10, 1: 1, 2: 12]
+        XCTAssertEqual(
+            StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
+                                                   currentBucketIndex: 1,
+                                                   rowEquivalentArea: 0.25,
+                                                   photoCountsByBucket: counts),
+            1,
+            "1-photo sticky current stays while its own share is still meaningfully on screen")
+    }
+
+    func test_selectBucket_smallBucket_leavesWhenOwnShareDropsBelowStayFloor() {
+        // B=0.08 < 12% of total 0.83 ≈ 0.0996 → yield to C.
+        let areas = [0: 0.05, 1: 0.08, 2: 0.70]
         let counts = [0: 10, 1: 1, 2: 12]
         XCTAssertEqual(
             StreamBucketAreaDominance.selectBucket(areasByBucket: areas,
@@ -128,7 +143,7 @@ final class StreamBucketAreaDominanceTests: XCTestCase {
                                                    rowEquivalentArea: 0.25,
                                                    photoCountsByBucket: counts),
             2,
-            "even a 1-photo sticky current yields once the neighbour clearly dominates (~30%)")
+            "once the small bucket shrinks below the stay floor, yield to the area leader")
     }
 
     func test_selectBucket_largeBucket_stillLeavesAtTenPercent() {
@@ -153,7 +168,7 @@ final class StreamBucketAreaDominanceTests: XCTestCase {
                                                    rowEquivalentArea: 0.25,
                                                    photoCountsByBucket: counts),
             1,
-            "must-visit must still land on a 1–2 photo middle before the elevated leave bar applies")
+            "must-visit must still land on a 1–2 photo middle before stay-while-visible applies")
     }
 
     /// Sub-threshold near-tie between A and small B still keeps A (anti-flicker preserved).
