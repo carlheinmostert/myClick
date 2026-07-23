@@ -2374,7 +2374,7 @@
               "id": "AN-T9",
               "text": "Filmstrip (not loupe): centre a plain Video — it autoplays when the plate comes into focus. Scroll past — playback pauses. Tap the centred video plate to pause; tap again to play. Live long-press play-once still works (no regression). [AN35]",
               "status": "Pending",
-              "notes": "build after filmstrip video PR"
+              "notes": "build 2108 @ b6f3e5b1 includes #931 filmstrip video autofocus; retest AN-T9 on phone (unlock first)."
             }
           ],
           "stack": {
@@ -2643,7 +2643,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4a27ad83",
+      "tip": "2d23f8cc",
       "deviceBuild": null
     }
   ],
