@@ -173,6 +173,11 @@ struct StreamGridView: UIViewRepresentable {
         // first scroll (the eager path got this from its layout-driven preferences for free).
         model.attachGridScroller(context.coordinator)
         DispatchQueue.main.async {
+            // AS7 — seed the zoom from the persisted EXACT column count now that the first layout has given us a
+            // real feed width (the column→scale conversion is width-dependent). Runs once per model; a no-op on a
+            // surface re-mount and a no-op if a coarse/rung zoom is the fresher persisted intent.
+            let feedWidth = max(0, collectionView.bounds.width - StreamView.contentHPadding * 2)
+            model.seedZoomForFeedWidth(feedWidth)
             context.coordinator.publishSpineState()
             // Resolve the initial autoplay slots once the first layout has settled (so cell frames + the zoom
             // zone are real) — otherwise nothing autoplays until the first scroll.

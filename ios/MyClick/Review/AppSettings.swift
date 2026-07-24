@@ -1026,6 +1026,33 @@ final class AppSettings: ObservableObject {
         defaults.set(zoom.rawValue, forKey: streamZoomKey)
     }
 
+    /// AS7 — whether the coarse Stream zoom bridge has EVER been persisted. `storedStreamZoom` reads `.feed` on
+    /// an absent key, so its value cannot distinguish a fresh first run (seed 2 across) from a user who has set
+    /// a coarse zoom; the key's presence can. Read only by the width-aware zoom seed.
+    static func hasStoredStreamZoom(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: streamZoomKey) != nil
+    }
+
+    private static let streamColumnsKey = "stream.columns"
+
+    /// AS7 — the persisted EXACT Stream grid column count (how many photos sit across a row). Absent -> nil (no
+    /// preference yet — the model then seeds the 2-across first-run default). Unlike `storedStreamZoom` (a coarse
+    /// 4-bucket bridge), this is the precise column count the user's last pinch rested on, so a relaunch resumes
+    /// at exactly that grid density rather than the nearest coarse bucket.
+    static func storedStreamColumns(defaults: UserDefaults = .standard) -> Int? {
+        guard defaults.object(forKey: streamColumnsKey) != nil else { return nil }
+        return defaults.integer(forKey: streamColumnsKey)
+    }
+    static func storeStreamColumns(_ columns: Int, defaults: UserDefaults = .standard) {
+        defaults.set(columns, forKey: streamColumnsKey)
+    }
+    /// AS7 — forget the exact column count. A coarse/rung zoom path (the pill segment tap or the legacy snap) set
+    /// the size instead, so the coarse `storedStreamZoom` bridge is the fresher intent; clearing this lets the
+    /// width-aware seed fall back to that bridge rather than resume a stale pinch column count.
+    static func clearStreamColumns(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: streamColumnsKey)
+    }
+
     /// The persisted set of hidden-Click ids (the OFF display-filter pills), stored as an array of UUID
     /// strings under one key. Absent / un-decodable -> empty (nothing hidden — the model's default).
     static func storedStreamHiddenClicks(defaults: UserDefaults = .standard) -> Set<ClickID> {
