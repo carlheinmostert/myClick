@@ -9,6 +9,19 @@
 --
 -- Resolved from migration history: defined 1 time(s) across 0056_delete_person.sql.
 -- True-latest definition taken from 0056_delete_person.sql.
+--
+-- Amended in place (AN18/SB3, fix/an18-tombstone-revocations-on-delete): delete_person no
+-- longer DESTROYS the distribution_revocation and stream_blob_subject rows the stream delivery
+-- gate (clause 5 of _stream_blob_deliverable_to) reads to WITHHOLD a blob. Destroying them
+-- lifted the withhold: a guardian who withdrew a child from a Click (a forward-only revocation
+-- that stopped every live photo of that child) and then DELETED the child saw those photos
+-- RE-DELIVER to all-scope members — the strongest consent action producing the weakest
+-- distribution outcome. The fix TOMBSTONES the withhold instead of deleting it: the revocation
+-- and subject rows are RETAINED (their person FKs were severed in migration 0094 so the rows
+-- outlive the person) and stamped with person_deleted_at, so clause 5's join still matches on
+-- the now-orphaned person_id and every previously-withheld blob stays undeliverable. Biometrics
+-- and every other server row are still purged exactly as ADR-0023 requires. This file supersedes
+-- the 0056 body; migration 0094 restates it (ADR-0050).
 
 -- 0056_delete_person.sql
 --
@@ -25,17 +38,21 @@
 -- the owner deletes a person, their server footprint is removed too, so the heal
 -- has nothing to resurrect.
 --
--- WHAT IT DOES. Purges a person and EVERY server row that references them, in
--- FK-safe order (child tables first, then the person row), all-or-nothing in one
--- transaction. The nine tables that reference person(id) are: content_key_wrap,
--- embedding, optin, event_exclusion, distribution_revocation, stream_blob_subject,
--- guardian_proposal, guardianship_request, guardianship — then person itself. Eight
--- of those FKs are ON DELETE CASCADE; stream_blob_subject is ON DELETE NO ACTION,
--- so it MUST be deleted explicitly before the person row or the purge raises an FK
--- violation (verified against staging). The device additionally holds a durable
--- deletion tombstone that keeps the heal from resurrecting the person until this
--- purge confirms — so a transport failure here is safe (the client retries; the
--- tombstone blocks the heal meanwhile).
+-- WHAT IT DOES. Purges a person's biometrics and governance rows, TOMBSTONES the
+-- distribution withhold, then removes the person row — all-or-nothing in one
+-- transaction. Nine tables reference person(id). SEVEN are purged outright
+-- (content_key_wrap, embedding, optin, event_exclusion, guardian_proposal,
+-- guardianship_request, guardianship). TWO are RETAINED and tombstoned rather than
+-- deleted — distribution_revocation and stream_blob_subject — because clause 5 of the
+-- delivery gate reads them to WITHHOLD a blob, and destroying them would RE-DELIVER a
+-- withheld photo (AN18/SB3; see the amendment note above). Migration 0094 dropped those
+-- two person FKs (distribution_revocation was ON DELETE CASCADE, stream_blob_subject was
+-- ON DELETE NO ACTION), so the retained rows outlive the person and the final person
+-- delete neither cascades them away nor is blocked by them; clause 5's join keeps
+-- matching on the orphaned person_id, so the withhold survives. The device additionally
+-- holds a durable deletion tombstone that keeps the heal from resurrecting the person
+-- until this purge confirms — so a transport failure here is safe (the client retries;
+-- the tombstone blocks the heal meanwhile).
 --
 -- WHY THIS IS SAFE (consent + privacy invariants, ADR-0023).
 --   * Guardian-gated. Only a guardian (primary OR co) of the person may purge
@@ -55,6 +72,15 @@
 --     content-key wraps that make it openable are both gone, so the stored
 --     biometric is unrecoverable server-side (CLAUDE.md: raw frames of unconsented
 --     faces never persist; a deleted person's templates must not linger either).
+--   * The withhold only ever tightens, never loosens (AN18/SB3). Delete is the
+--     STRONGEST consent action, so it must never produce a WEAKER distribution
+--     outcome. The invariant: any blob that was undeliverable to a recipient BEFORE
+--     the delete stays undeliverable to that recipient AFTER it. The retained,
+--     tombstoned distribution_revocation + stream_blob_subject rows preserve clause 5
+--     exactly, so a withdrawn-then-deleted child's photos never re-deliver. The
+--     retained rows are server-blind metadata (a person_id UUID, a click_id, a
+--     monotone epoch, a blob_id — never a key/face/name); the PII (display_name) lived
+--     on the person row, which IS deleted.
 --
 -- Conventions (data-model.md §7.1, mirroring 0034/0030): additive, idempotent,
 -- state-stamped (no exception-driven control flow on the happy path). Genuine
@@ -111,27 +137,46 @@ begin
         raise exception 'delete_person: caller is not a guardian of person %', p_person_id;
     end if;
 
-    -- Purge in FK-safe order: EVERY table that references public.person, children
-    -- first, then the person row. There are NINE such tables. Eight are ON DELETE
-    -- CASCADE (content_key_wrap, distribution_revocation, embedding, optin,
-    -- event_exclusion, guardian_proposal, guardianship_request, guardianship), so
-    -- the final person delete would cascade them on its own. But stream_blob_subject
-    -- is ON DELETE *NO ACTION* (verified against staging) — without an explicit
-    -- delete here, `delete from public.person` would RAISE an FK violation whenever a
-    -- stream_blob_subject row references the person, and the whole purge would fail.
-    -- So every child is deleted explicitly (children before parents): this makes the
-    -- NO-ACTION case correct, keeps the purge robust if any cascade is later dropped,
-    -- and makes the audit an accurate inventory of what was removed.
-    delete from public.content_key_wrap        where person_id = p_person_id;
-    delete from public.embedding               where person_id = p_person_id;
-    delete from public.optin                   where person_id = p_person_id;
-    delete from public.event_exclusion         where person_id = p_person_id;
-    delete from public.distribution_revocation where person_id = p_person_id;
-    delete from public.stream_blob_subject     where person_id = p_person_id;  -- NO ACTION FK — must precede person
-    delete from public.guardian_proposal       where person_id = p_person_id;
-    delete from public.guardianship_request    where person_id = p_person_id;
-    delete from public.guardianship            where person_id = p_person_id;
-    delete from public.person                  where id        = p_person_id;
+    -- PURGE the biometrics and governance rows (ADR-0023, unchanged). Children first,
+    -- then the person row. These SEVEN tables are deleted outright — the stored
+    -- biometric (embedding + the content_key_wrap that opens it) and every pending or
+    -- standing governance link. Deleting them explicitly (rather than leaning on the
+    -- ON DELETE CASCADE most of them carry) keeps the purge robust if a cascade is later
+    -- dropped and makes the audit an accurate inventory of what was removed.
+    delete from public.content_key_wrap     where person_id = p_person_id;
+    delete from public.embedding            where person_id = p_person_id;
+    delete from public.optin                where person_id = p_person_id;
+    delete from public.event_exclusion      where person_id = p_person_id;
+    delete from public.guardian_proposal    where person_id = p_person_id;
+    delete from public.guardianship_request where person_id = p_person_id;
+    delete from public.guardianship         where person_id = p_person_id;
+
+    -- TOMBSTONE the distribution withhold (AN18/SB3) — do NOT delete these two tables.
+    -- Clause 5 of _stream_blob_deliverable_to reads distribution_revocation (the person's
+    -- forward-only revoked_epoch) joined to stream_blob_subject (which blobs depict the
+    -- person) to WITHHOLD delivery of a blob whose consent_epoch predates the revocation.
+    -- Destroying either row lifts that withhold and RE-DELIVERS a photo a guardian
+    -- deliberately withdrew — the bug this fix closes. So the rows are RETAINED and stamped
+    -- with person_deleted_at (a self-documenting orphan marker); their person FKs were
+    -- severed in migration 0094 so they survive the person delete below. The person_id UUID
+    -- stays intact, so clause 5's join keeps matching and every previously-withheld blob
+    -- stays undeliverable. gen_random_uuid() person ids never recur, so an orphaned
+    -- person_id can never collide with a future person. Idempotent (only stamp unstamped
+    -- rows) so a retry is a no-op.
+    update public.distribution_revocation
+       set person_deleted_at = now()
+     where person_id = p_person_id
+       and person_deleted_at is null;
+    update public.stream_blob_subject
+       set person_deleted_at = now()
+     where person_id = p_person_id
+       and person_deleted_at is null;
+
+    -- Finally the person row itself. With the two person FKs dropped (0094), this delete
+    -- neither cascades the retained withhold rows away nor is blocked by them. The person
+    -- row (which holds display_name, the only PII) is gone, so the reinstall heal has
+    -- nothing to resurrect (ADR-0023) and no PII lingers.
+    delete from public.person where id = p_person_id;
 
     -- Audit the purge (append-only; the only writer is _audit_append). Not
     -- Click-scoped — a person delete spans every Click the person was opted into —
@@ -142,7 +187,7 @@ end;
 $$;
 
 comment on function public.delete_person(uuid) is
-    'data-model.md §7.3 / ADR-0023 — the owner PURGES a person server-side: their content-key wraps, embedding, opt-ins, event exclusions, distribution revocations, stream-blob subjects (NO-ACTION FK — deleted explicitly before person), pending guardian proposals + requests, guardianships, then the person row (FK-safe, all-or-nothing). Guardian-gated; idempotent (already-gone → no-op); forward-only (no group-key rotation — content removal, not member revocation). The SERVER half of "delete must purge the server" (#504), closing the #473 reinstall-heal resurrection. Migration 0056.';
+    'data-model.md §7.3 / ADR-0023 — the owner PURGES a person server-side: their content-key wraps, embedding, opt-ins, event exclusions, pending guardian proposals + requests, guardianships, then the person row (all-or-nothing). The distribution_revocation + stream_blob_subject rows are NOT deleted but TOMBSTONED (retained, person FK severed in 0094, person_deleted_at stamped): clause 5 of the delivery gate reads them to withhold a blob, so destroying them would re-deliver a withdrawn-then-deleted child''s photos (AN18/SB3). Guardian-gated; idempotent (already-gone → no-op); forward-only (no group-key rotation — content removal, not member revocation); the withhold only tightens, never loosens. The SERVER half of "delete must purge the server" (#504), closing the #473 reinstall-heal resurrection. Migration 0056; tombstone amendment 0094.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ===========================================================================
