@@ -26,6 +26,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // in-flight render started after launch), is what makes reaping a LIVE file impossible.
         // See `LightTablePlaybackTemp`.
         LightTablePlaybackTemp.sweepAtLaunch()
+        // ONE-TIME (per install) historical cleanup (AN8): pre-AN3/OCD60 installs read Files-import
+        // `asCopy: true` copies without ever deleting them, stranding CLEARTEXT picked originals in an
+        // OS-created tmp SUBDIRECTORY the per-launch reaper above cannot reach (it enumerates only the tmp
+        // root, and only our own prefixes). This one-shot, age-gated subdir sweep heals those strays. A
+        // persisted stamp makes it run exactly once; dispatched off the main thread like the reaper above.
+        // See `HistoricalImportTempSweep`.
+        HistoricalImportTempSweep.sweepAtLaunch()
         LiveActivityBrandIconCache.syncFromMainAppBundle()
         Task { @MainActor in
             _ = StreamLiveActivityManager.shared
