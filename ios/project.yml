@@ -279,6 +279,11 @@ targets:
         # master, opaque, no alpha). The MyClick folder is already a source path so the
         # catalog compiles automatically; this names which set is the app icon.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The single action accent. AccentColor.colorset (MyClick/Assets.xcassets) holds the
+        # locked signature blue #2F6BFF; naming it here as the global accent is what makes
+        # SwiftUI's `Color.accentColor` resolve to the brand blue app-wide (previously it fell
+        # back to the system blue because no global accent was named).
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         # Let the build-number pre-build script reach .git during the archive (Xcode 26
         # defaults user-script sandboxing on, which blocks it and drops the build number
         # to the fallback). The script is also preserve-on-failure as a backstop.
