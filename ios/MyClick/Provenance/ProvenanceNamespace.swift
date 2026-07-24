@@ -5,7 +5,7 @@ import Foundation
 /// optional signature (a sibling property under the same prefix).
 enum ProvenanceNamespace {
     /// The custom XMP namespace URI. MUST end in a separator so registered paths resolve.
-    static let xmpURI = "https://myclickapp.com/ns/provenance/1.0/"
+    static let xmpURI = "https://myclick.camera/ns/provenance/1.0/"
     /// The XMP prefix bound to the URI for the registered namespace.
     static let xmpPrefix = "myclick"
     /// The XMP property under that prefix that holds the token string.
@@ -23,7 +23,7 @@ enum ProvenanceNamespace {
     ///    myClick namespace, so an XMP-aware pipeline still surfaces the provenance.
     ///
     /// The reverse-DNS `mdta` key that holds the raw token.
-    static let quickTimeKey = "com.myclickapp.provenance"
+    static let quickTimeKey = "camera.myclick.provenance"
     /// The `mdta` key that holds the XMP packet (the modern XMP-for-video container).
     static let videoXMPKey = "com.adobe.xmp"
 
