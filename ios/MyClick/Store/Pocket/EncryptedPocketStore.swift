@@ -573,8 +573,15 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// poster so the strip shows the obscured render instead of the placeholder tile. Re-uses the item's existing
     /// per-item content key (the original movie stays sealed under the SAME key). Updates the face set and,
     /// when supplied, the Pass-1 per-track timeline (#665) so loupe corrections can target whole tracks.
+    ///
+    /// `styleToken` is the obscure-style vocabulary token the render was actually developed in (UI2S-3). It is
+    /// the video twin of the still path's `putUndecided(styleToken:)`: the render worker resolves the style once
+    /// and passes its `.token` here, so the provenance stamp reads the real look (not the legacy Gaussian) and a
+    /// later re-obscure uses the render-time style rather than the current dial. `nil` leaves the recorded style
+    /// unchanged (e.g. a re-render after a loupe correction that keeps the original style), matching the
+    /// nil-means-unchanged contract of `update(_:render:faces:styleToken:)`.
     func setVideoRender(id: UUID, renderMovie: Data, posterRender: CGImage, faces: [FaceRecord],
-                        videoTracks: VideoTrackTimeline? = nil) throws {
+                        videoTracks: VideoTrackTimeline? = nil, styleToken: String? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -590,6 +597,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.renderVideoBlob = renderVideoName
         record.faces = faces
         if let videoTracks { record.videoTracks = videoTracks }
+        if let styleToken { record.styleToken = styleToken }  // nil = leave the recorded style unchanged
         record.state = .undecided                             // render produced -> now reviewable
         try journal.upsert(record)
     }

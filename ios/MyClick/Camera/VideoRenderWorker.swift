@@ -276,15 +276,23 @@ final class VideoRenderWorker: @unchecked Sendable {
         // Live Photo (#669): prefer the full-res obscured shutter still as the default key/poster when sealed.
         let shutterStill = (try? store.decryptLivePhotoShutterStill(id)) ?? nil
 
+        // Resolve the obscure STYLE ONCE here (UI2S-3), exactly as the still path reads `captureStyle` a single
+        // time: the same value drives the render's stranger-mask fill AND the `styleToken` sealed into the pocket
+        // record, so the two can never disagree even across a mid-render Settings flip. Without persisting it the
+        // record's `styleToken` stayed nil and provenance mislabelled the clip as "Blur (legacy)", and a later
+        // re-obscure resolved the CURRENT dial rather than the style this render used.
+        let style = AppSettings.storedObscureStyle()
+
         let (poster, faces, timeline) = try Self.renderMovie(
             at: inURL, to: outURL,
             engine: engine, obscurer: obscurer, roster: roster,
+            style: style,
             timelineOverride: timelineOverride,
             shutterStill: shutterStill,
             onProgress: onFrameProgress)
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
-                                 faces: faces, videoTracks: timeline)
+                                 faces: faces, videoTracks: timeline, styleToken: style.token)
         return Rendered(id: id, poster: poster, faces: faces, timeline: timeline)
     }
 
@@ -295,9 +303,17 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// `shutterStill` (Live Photo): when present, obscured as the full-res default key/poster.
     /// Shared by the capture worker and Stream recipient re-mask (`VideoStreamSharedCopy`). A
     /// `timelineOverride` skips Pass 1 so publish can tighten consent without re-running recognition.
+    /// `style` is the obscure STYLE the render's stranger masks are filled with — the exact look this render
+    /// develops in. It defaults to the live dial (`AppSettings.storedObscureStyle()`) so the stream re-mask
+    /// path and headless tests read the current preference, but `renderOne` resolves it ONCE and passes it in
+    /// explicitly so the pixels it obscures with and the `styleToken` it persists to the pocket record can never
+    /// disagree — the same "read once" guarantee the still path documents at `ViewfinderModel.persistCapture`.
+    /// Before UI2S-3 this was read internally with no way for the caller to learn which style was used, so the
+    /// video record's `styleToken` stayed nil and provenance mislabelled every clip as "Blur (legacy)".
     static func renderMovie(at inURL: URL, to outURL: URL,
                             engine: RecognitionEngine, obscurer: ImageObscuring,
                             roster: [EnrolledPerson],
+                            style: ObscureStyle = AppSettings.storedObscureStyle(),
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
                             onProgress: ((Double, Int, Int) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
@@ -387,7 +403,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         writer.startSession(atSourceTime: .zero)
 
-        let style = AppSettings.storedObscureStyle()
+        // `style` is now supplied by the caller (default: the live dial) so the token persisted alongside the
+        // render matches the fill actually rendered here (UI2S-3).
         var wroteAny = false
         let _p2s = CFAbsoluteTimeGetCurrent()
         try streamFrames(asset: asset, track: track) { frame, pts in
