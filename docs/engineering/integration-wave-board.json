@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "DECRYPT DIAGNOSIS: 'Couldn't decrypt' = one-off cross-world orphan, NOT a wave bug. Decoded wrapped_blob_key: blobs 1-3 (09:45-47) sealed under OLD constant world a1b2c3d4 by build 2120 (pre-repoint); blobs 4-5 (11:47-48) under resolved world 48f2b551 by 2141. 2141 correctly refuses old-world blobs (worldMismatch->cannotDecrypt). Only oldest SHOWS it (2/3 still served from display cache). Wave code correct; enforcement per ADR-0051. Does NOT block promotion. Cleanup owed: delete 3 orphan blobs+R2 (bde22d3d/7c7535e2/88e8cdf7, destructive-needs-go). Optional: gentler worldMismatch wording. PROMOTION HARD-BLOCKER remains CFG1 (Fastlane extension targets).",
+          "notes": "PROMOTION PREREQS: CFG1 Fastlane fix PR #956 (per-target provisioning via MYCLICK_BUNDLE_INFIX). MANUAL Apple-portal step owed by Carl: enable App Groups + Keychain Sharing on 4 new extension App IDs (camera.myclick.ios(.dev).NotificationService/.StreamLiveActivity) before TestFlight export. Security batch: DUP-2 #955 done; DUP-1 decision-pending; SB5/SB4/UI2S-3/DP3/wording building. Orphan blobs cleaned. Disk 12->40G. Open Carl asks: build-artifact cleanup, DUP-1 opt1/2, portal capabilities.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2730,7 +2730,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b0bb43cf",
+      "tip": "f7be7bcb",
       "deviceBuild": null
     }
   ],
