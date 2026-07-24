@@ -26,7 +26,9 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(PillComposition.shouldPromote(placement: placement, env: live))
     }
 
-    func test_viewfinderCompose_micOnL1OnlyWhenPromoted() {
+    /// AS6 — the microphone is no longer a Misc child promoted to L1 in video/live. It now lives SOLELY under
+    /// Format (its Audio section), so it must NEVER appear on L1 in ANY mode — only the Format L1 chip does.
+    func test_viewfinderCompose_micNeverOnL1_livesUnderFormatOnly() {
         var mode = CaptureMode.photo
         let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let chrome = PillChromeBuilders.viewfinder(
@@ -42,12 +44,20 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.format"))
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.misc"))
         XCTAssertTrue(photoL1.contains("pill.surface.viewfinder.l1.selfTimer"))
+        // Mic is absent from L1 in photo, under both the old Misc id and the new Format id.
         XCTAssertFalse(photoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
+        XCTAssertFalse(photoL1.contains("pill.surface.viewfinder.l1.format.audio.mic"))
 
-        let videoEnv = PillComposeEnv(surface: .viewfinder, mode: "video")
-        let videoL1 = PillComposition.composeL1(chrome: chrome, env: videoEnv).map(\.id)
-        XCTAssertTrue(videoL1.contains("pill.surface.viewfinder.l1.misc.mic"))
-        XCTAssertTrue(videoL1.contains("pill.surface.viewfinder.l1.format"))
+        // AS6 — and it stays off L1 in video / live too (no promotion any more); only Format is on L1.
+        for m in ["video", "live"] {
+            let env = PillComposeEnv(surface: .viewfinder, mode: m)
+            let l1 = PillComposition.composeL1(chrome: chrome, env: env).map(\.id)
+            XCTAssertTrue(l1.contains("pill.surface.viewfinder.l1.format"), "Format on L1 in \(m)")
+            XCTAssertFalse(l1.contains("pill.surface.viewfinder.l1.misc.mic"),
+                           "mic must not promote to L1 in \(m)")
+            XCTAssertFalse(l1.contains("pill.surface.viewfinder.l1.format.audio.mic"),
+                           "the Format Audio mic is an L2 sheet entry, never an L1 chip, in \(m)")
+        }
     }
 
     /// #72 Format — L1 icon-only sliders glyph, formatClouds sheet, Live shares photo keys,
@@ -74,13 +84,19 @@ final class PillCompositionTests: XCTestCase {
         } else {
             XCTFail("Format L1 must be icon-only slider.horizontal.3")
         }
-        XCTAssertEqual(formatNode?.children.map(\.id), [
+        // AS6 — photo-mode Format shows only Aspect + Quality; the Audio (mic) section is gated to
+        // video / live via a visibility predicate and is filtered out here.
+        let photoFormatEnv = PillComposeEnv(surface: .viewfinder, mode: "photo")
+        let photoFormatKids = formatNode
+            .flatMap { PillComposition.visible($0, in: photoFormatEnv) }?
+            .children.map(\.id)
+        XCTAssertEqual(photoFormatKids, [
             "pill.surface.viewfinder.l1.format.aspect",
             "pill.surface.viewfinder.l1.format.quality",
         ])
-        let aspectChips = formatNode?.children.first?.children ?? []
+        let aspectChips = formatNode?.children.first { $0.id.hasSuffix(".aspect") }?.children ?? []
         XCTAssertEqual(aspectChips.map(\.label), ["4:3", "16:9", "1:1"])
-        let photoQuality = formatNode?.children.last?.children ?? []
+        let photoQuality = formatNode?.children.first { $0.id.hasSuffix(".quality") }?.children ?? []
         XCTAssertTrue(photoQuality.allSatisfy { $0.id.contains(".quality.photo.") })
         XCTAssertEqual(photoQuality.count, 2)
 
@@ -119,6 +135,22 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(better?.isEnabled(), false, "Better must disable when unavailable")
         XCTAssertEqual(best?.isEnabled(), true)
 
+        // AS6 — video-mode Format ALSO surfaces the Audio (mic) section, after Aspect + Quality; the mic is
+        // a `.toggle` (rendered as glyph + On/Muted), not a label-only radio chip.
+        let videoFormatNode = videoChrome.nodes.first { $0.id.hasSuffix(".format") }
+        let videoFormatEnv = PillComposeEnv(surface: .viewfinder, mode: "video")
+        let videoFormatKids = videoFormatNode
+            .flatMap { PillComposition.visible($0, in: videoFormatEnv) }?
+            .children.map(\.id)
+        XCTAssertEqual(videoFormatKids, [
+            "pill.surface.viewfinder.l1.format.aspect",
+            "pill.surface.viewfinder.l1.format.quality",
+            "pill.surface.viewfinder.l1.format.audio",
+        ])
+        let audioMic = videoFormatNode?.children.first { $0.id.hasSuffix(".audio") }?.children.first
+        XCTAssertEqual(audioMic?.id, "pill.surface.viewfinder.l1.format.audio.mic")
+        XCTAssertEqual(audioMic?.kind, .toggle)
+
         let lockedChrome = PillChromeBuilders.viewfinder(
             captureMode: .video,
             isRecording: true,
@@ -142,16 +174,20 @@ final class PillCompositionTests: XCTestCase {
 
     func test_viewfinderCompose_timerImmediatelyLeftOfCaptureMode() {
         var delay = SelfTimerDelay.off
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let chrome = PillChromeBuilders.viewfinder(
             captureMode: .photo,
+            formatSettings: format,
             selfTimerDelay: delay,
             onSelectSelfTimer: { delay = $0 },
             micEnabled: { false },
             onMicToggle: {},
             onSelectMode: { _ in }
         )
+        // Misc · Format · Timer · Capture — Timer sits immediately left of Capture mode (its point here).
         XCTAssertEqual(chrome.nodes.map(\.id), [
             "pill.surface.viewfinder.l1.misc",
+            "pill.surface.viewfinder.l1.format",
             "pill.surface.viewfinder.l1.selfTimer",
             "pill.surface.viewfinder.l1.captureMode",
         ])
@@ -166,6 +202,7 @@ final class PillCompositionTests: XCTestCase {
         delay = .five
         let armed = PillChromeBuilders.viewfinder(
             captureMode: .photo,
+            formatSettings: format,
             selfTimerDelay: delay,
             onSelectSelfTimer: { delay = $0 },
             micEnabled: { false },
@@ -491,6 +528,7 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(vf.nodes.map(\.id), [
             "pill.surface.viewfinder.l1.misc",
             "pill.surface.viewfinder.l1.format",
+            "pill.surface.viewfinder.l1.selfTimer",
             "pill.surface.viewfinder.l1.captureMode",
         ])
 

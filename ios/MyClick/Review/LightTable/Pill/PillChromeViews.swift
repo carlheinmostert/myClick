@@ -332,6 +332,48 @@ struct FormatCloudChip: View {
     }
 }
 
+/// AS6 — Format sheet Audio (microphone) control. Unlike the label-only `FormatCloudChip` used for
+/// Aspect / Quality, the mic shows its GLYPH (`mic.fill` / `mic.slash.fill`) plus an explicit On / Muted
+/// word, so a muted mic reads at a glance. Tapping toggles it; the Format sheet stays open. The video/live
+/// gate lives on the Audio section node, not here — this view just renders the mic node it is handed.
+struct FormatAudioToggleChip: View {
+    let glyph: PillGlyph
+    let isOn: Bool
+    var isEnabled: Bool = true
+    let onTap: () -> Void
+
+    private var symbolName: String {
+        if case .sfSymbol(let on, let off) = glyph {
+            return isOn ? on : (off ?? on)
+        }
+        return isOn ? "mic.fill" : "mic.slash.fill"
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                Image(systemName: symbolName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(isOn ? "On" : "Muted")
+                    .font(.system(size: 12.5, weight: isOn ? .semibold : .medium))
+            }
+            .foregroundStyle(isOn ? Color.black : Color.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                Capsule().fill(isOn ? Color.white : Color.white.opacity(0.07))
+            )
+            .overlay(
+                Capsule().stroke(.white.opacity(isOn ? 0 : 0.16), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.42)
+        .accessibilityLabel("Microphone, \(isOn ? "on" : "muted")")
+    }
+}
+
 /// L2 multiSelectCloud — wrapping chip cloud capped to `maxWidth` (l2-no-widen).
 struct PillL2MultiSelectCloud: View {
     let nodes: [PillNode]
@@ -413,16 +455,29 @@ struct PillL2Row: View {
                         PillFlowLayout(spacing: 6, lineSpacing: 6) {
                             ForEach(section.children) { chip in
                                 let chipEnabled = chip.isEnabled() && !formatLocked
-                                FormatCloudChip(
-                                    label: chip.label,
-                                    isOn: chip.isOn(),
-                                    isEnabled: chipEnabled,
-                                    disabledHint: formatLocked
-                                        ? "Locked while recording"
-                                        : "Unavailable on this camera",
-                                    onTap: { onTap(chip) }
-                                )
-                                .accessibilityIdentifier("toolbar.l2.cloud.\(chip.id)")
+                                // AS6 — a `.toggle` child in the Format sheet (the Audio/microphone entry) is
+                                // shown as a GLYPH + On/Muted state control, not a label-only radio chip, so a
+                                // muted mic reads at a glance. Aspect / Quality stay `.action` label chips.
+                                if chip.kind == .toggle {
+                                    FormatAudioToggleChip(
+                                        glyph: chip.glyph,
+                                        isOn: chip.isOn(),
+                                        isEnabled: chipEnabled,
+                                        onTap: { onTap(chip) }
+                                    )
+                                    .accessibilityIdentifier("toolbar.l2.cloud.\(chip.id)")
+                                } else {
+                                    FormatCloudChip(
+                                        label: chip.label,
+                                        isOn: chip.isOn(),
+                                        isEnabled: chipEnabled,
+                                        disabledHint: formatLocked
+                                            ? "Locked while recording"
+                                            : "Unavailable on this camera",
+                                        onTap: { onTap(chip) }
+                                    )
+                                    .accessibilityIdentifier("toolbar.l2.cloud.\(chip.id)")
+                                }
                             }
                         }
                     }

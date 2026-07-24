@@ -38,7 +38,7 @@ enum PillChromeBuilders {
         ]
     }
 
-    // MARK: - Viewfinder (#72 Format · #72b Timer · #67 Capture mode · #8 Misc · #9 Mic promote)
+    // MARK: - Viewfinder (#72 Format · #72b Timer · #67 Capture mode · #8 Misc · AS6 Mic under Format)
 
     static func viewfinder(
         captureMode: CaptureMode,
@@ -77,22 +77,9 @@ enum PillChromeBuilders {
                 activate: { onSelectSelfTimer(delay) }
             )
         }
-        let mic = PillNode(
-            id: "pill.surface.viewfinder.l1.misc.mic",
-            kind: .toggle,
-            label: "Microphone",
-            glyph: .sfSymbol(on: ToggleSpec.mic.onGlyph, off: ToggleSpec.mic.offGlyph),
-            statusKind: .onOff,
-            placement: PillPlacement(
-                parent: "pill.surface.viewfinder.l1.misc",
-                promoteToL1When: [
-                    PillEnvPredicate(surface: .viewfinder, mode: ["video", "live"])
-                ]
-            ),
-            isOn: micEnabled,
-            activate: onMicToggle
-        )
         let miscPrefix = "pill.surface.viewfinder.l1.misc"
+        // AS6 — the microphone no longer lives under Misc (nor is it promoted to L1). Misc keeps only its
+        // Settings route; the mic now sits under Format's Audio section (built below), gated to video / live.
         let misc = PillNode(
             id: miscPrefix,
             kind: .branch,
@@ -100,16 +87,46 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .branch,
             statusExample: "Tap to open",
-            children: miscSettingsChild(prefix: miscPrefix, nav: nav) + [mic]
+            children: miscSettingsChild(prefix: miscPrefix, nav: nav)
         )
         let formatLocked = CaptureFormatSettings.isLocked(
             captureMode: captureMode, isRecordingVideo: isRecording)
-        let format = formatBranch(
+        var format = formatBranch(
             captureMode: captureMode,
             formatSettings: formatSettings,
             locked: formatLocked,
             onFormatChanged: onFormatChanged
         )
+        // AS6 — the microphone as a Format entry. It sits in its own one-entry "Audio" section (so the
+        // Format sheet renders it under a clean section header rather than an empty one), and carries a
+        // visibility gate: hidden by default, shown only in video / live. The Format render path
+        // (`FloatingToolPill.chromeL2` → `drilledChildren` → `visible`) applies that gate, so photo-mode
+        // Format shows only Aspect + Quality while video / live also show Audio. The Audio section renders
+        // the mic with its glyph + On/Muted state (see `PillL2Row.formatCloudsBody`), not a label-only chip.
+        let audioSection = PillNode(
+            id: "pill.surface.viewfinder.l1.format.audio",
+            kind: .branch,
+            label: "Audio",
+            glyph: .unset,
+            statusKind: .none,
+            l2Chrome: .formatClouds,
+            visibility: PillVisibility(
+                default: .hidden,
+                when: [PillEnvPredicate(surface: .viewfinder, mode: ["video", "live"])]
+            ),
+            children: [
+                PillNode(
+                    id: "pill.surface.viewfinder.l1.format.audio.mic",
+                    kind: .toggle,
+                    label: "Microphone",
+                    glyph: .sfSymbol(on: ToggleSpec.mic.onGlyph, off: ToggleSpec.mic.offGlyph),
+                    statusKind: .onOff,
+                    isOn: micEnabled,
+                    activate: onMicToggle
+                ),
+            ]
+        )
+        format.children.append(audioSection)
         let timer = PillNode(
             id: "pill.surface.viewfinder.l1.selfTimer",
             kind: .branch,
