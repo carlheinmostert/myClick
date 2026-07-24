@@ -86,6 +86,16 @@ final class LightTablePublishModel: ObservableObject {
     /// delta from build 906, which used a bare `requestShred` and collapsed the strip). Separate from
     /// `onPublishOutcome`, which gates the irreversible crypto-shred on confirmed delivery. No-op default.
     private let onTeleportEnd: (_ frameID: UUID) -> Void
+
+    /// AN15 / UI2S-2 (2026-07-23): fired when a RETRY begins, so the host can RE-ARM its publish handshake
+    /// (`consumingFrameIDs`) for this frame. The retry path resolves "consumed" via a glyph-phase scan
+    /// (`maybeCompleteFrameAfterRetry`) that is decoupled from the flick path's `consumingFrameIDs` handshake —
+    /// and that handshake's id was evicted by the failure branch of `applyPublishOutcome` (it removes
+    /// unconditionally). Without a re-arm, the retry's success outcome hits the host guard
+    /// (`consumingFrameIDs.contains`) and is dropped before reaching `confirmShred`, so the sealed original is
+    /// never shredded and the frame never leaves the Light Table. Re-arming at retry start restores the
+    /// handshake so the success reaches the crypto-shred. No-op default (tests / hosts without the handshake).
+    private let onRetryArmed: (_ frameID: UUID) -> Void
     /// First-publish blast-radius copy: id -> subscriber count, for the one-time confirm. Empty until the
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
@@ -338,6 +348,7 @@ final class LightTablePublishModel: ObservableObject {
          saveToMyPhotos: @escaping (UUID) async -> Bool,
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
+         onRetryArmed: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:],
          distributeByClick: @escaping (UUID) async -> [UUID: Bool]? = { _ in [:] },
          armedStore: ArmedClicksStore = ArmedClicksStore()) {
@@ -348,6 +359,7 @@ final class LightTablePublishModel: ObservableObject {
         self.saveToMyPhotos = saveToMyPhotos
         self.onPublishOutcome = onPublishOutcome
         self.onTeleportEnd = onTeleportEnd
+        self.onRetryArmed = onRetryArmed
         self.blastRadius = blastRadius
         self.distributeByClick = distributeByClick
         self.armedStore = armedStore
@@ -1137,6 +1149,10 @@ final class LightTablePublishModel: ObservableObject {
         guard let detail = presentedFailure else { return }
         presentedFailure = nil
         flowing[detail.bandID]?.removeAll { $0.id == detail.glyphID }
+        // AN15 / UI2S-2: re-arm the host's publish handshake before the retry task starts. The original flick
+        // inserted the id into the host's `consumingFrameIDs`; the failure evicted it. Without this re-arm the
+        // retry's success outcome is dropped by the host guard and the frame is never consumed/shredded.
+        onRetryArmed(frame.id)
         if detail.isMyPhotos {
             retryMyPhotosSave(frame: frame)
         } else {

@@ -200,7 +200,8 @@ final class PublishModelHolder: ObservableObject {
     func configure(context: PublishContext?,
                    saveToMyPhotos: @escaping (UUID) async -> Bool,
                    onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
-                   onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in }) {
+                   onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
+                   onRetryArmed: @escaping (_ frameID: UUID) -> Void = { _ in }) {
         // #region agent log
         // LT3-H5: log that the publish model is being built ONCE (the lazy @StateObject seat). The
         // relay's `clickWorld` is built from `contributingClicks` at PublishContext.live call time
@@ -222,6 +223,7 @@ final class PublishModelHolder: ObservableObject {
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,
+                                           onRetryArmed: onRetryArmed,
                                            blastRadius: context.blastRadius,
                                            // The SAME real per-Click distribute read the seal path uses — so the
                                            // on-device coverage chip and the published pixels agree (fail-closed).
@@ -234,6 +236,7 @@ final class PublishModelHolder: ObservableObject {
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,
+                                           onRetryArmed: onRetryArmed,
                                            blastRadius: [:],
                                            // No-host (repro / preview / tests) path: an isolated defaults suite
                                            // so the mock model never reads or writes the real armed intent (K28).
