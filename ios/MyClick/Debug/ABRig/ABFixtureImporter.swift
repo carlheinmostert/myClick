@@ -10,13 +10,17 @@ import os
 enum ABFixtureImporter {
     private static let log = Logger(subsystem: "camera.myclick", category: "ABFixtureImporter")
 
-    /// Decode a staged fixture off disk. `ImageCodec.decode` is throwing/non-optional (it powers the
-    /// pocket's own encode/decode round-trip); a missing file or a decode failure both fold to `nil` so
-    /// the caller has one fail-closed branch. `nonisolated`: pure file I/O + codec work, touches no
-    /// actor state, so it can run (and be unit-tested) off the main actor.
+    /// Decode a staged fixture off disk using `ImageDecoding.decode` — the SAME orientation-aware decoder
+    /// the real Mode B import path uses (`ImagePickers.swift`). PRIVACY-LOAD-BEARING: a staged fixture like
+    /// `IMG_1844.HEIC` carries its orientation in an EXIF/HEIC tag, not in the pixels; the bare
+    /// `CGImageSourceCreateImageAtIndex` decode (e.g. `ImageCodec.decode`, which powers the pocket's own
+    /// encode/decode round-trip and is NOT orientation-aware) would hand face detection a sideways frame,
+    /// risking a missed face left unobscured. A missing file or a decode failure both fold to `nil` so the
+    /// caller has one fail-closed branch. `nonisolated`: pure file I/O + codec work, touches no actor
+    /// state, so it can run (and be unit-tested) off the main actor.
     nonisolated static func decodeFixture(at url: URL) -> CGImage? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? ImageCodec.decode(data)
+        return ImageDecoding.decode(data)
     }
 
     /// Run the staged `-ABImportFixture` (if any) through `ViewfinderModel.importImages`. This is the
