@@ -45,6 +45,18 @@ settings:
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: J9R837QRR6
     CODE_SIGN_STYLE: Automatic
+    # Bundle-id infix that flips the whole target graph (app + every embedded
+    # extension) from the production id family to the .dev family in ONE override.
+    # Default empty -> production ids (camera.myclick.ios, .NotificationService,
+    # .StreamLiveActivity). The dev TestFlight lane (Fastfile beta_dev) archives the
+    # Release config with MYCLICK_BUNDLE_INFIX=.dev, which resolves each target to its
+    # OWN nested .dev id (camera.myclick.ios.dev, .dev.NotificationService,
+    # .dev.StreamLiveActivity). This replaces the old single global
+    # PRODUCT_BUNDLE_IDENTIFIER=camera.myclick.ios.dev override, which collapsed all
+    # three targets onto the identical id — an invalid extension nesting (an appex id
+    # must be prefixed by, and distinct from, its host id) that broke gym/export and
+    # App Store validation fleet-wide once the two extensions were added.
+    MYCLICK_BUNDLE_INFIX: ""
 
 targets:
   MyClick:
@@ -270,7 +282,10 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
+        # Production id by default; MYCLICK_BUNDLE_INFIX=.dev (set by the beta_dev lane)
+        # flips it to camera.myclick.ios.dev without a parallel Release-dev config. The
+        # Debug config below keeps its own explicit .dev id for local device installs.
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX)
         # MARKETING_VERSION is set in MyClick/Version.xcconfig (the single-source), referenced
         # via configFiles above — not inline here, so a release bump edits one file.
         GENERATE_INFOPLIST_FILE: NO
@@ -396,7 +411,10 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
+        # Nested under the host app's id via the same infix, so beta_dev's
+        # MYCLICK_BUNDLE_INFIX=.dev yields camera.myclick.ios.dev.StreamLiveActivity
+        # while production resolves to camera.myclick.ios.StreamLiveActivity.
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).StreamLiveActivity
         # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
@@ -406,7 +424,7 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.StreamLiveActivity
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
         Release:
-          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).StreamLiveActivity
     dependencies:
       - package: NotificationCryptoKit
         product: NotificationCryptoKit
@@ -467,7 +485,10 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+        # Nested under the host app's id via the same infix, so beta_dev's
+        # MYCLICK_BUNDLE_INFIX=.dev yields camera.myclick.ios.dev.NotificationService
+        # while production resolves to camera.myclick.ios.NotificationService.
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).NotificationService
         # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
@@ -476,7 +497,7 @@ targets:
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
         Release:
-          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).NotificationService
     dependencies:
       - package: NotificationCryptoKit
         product: NotificationCryptoKit

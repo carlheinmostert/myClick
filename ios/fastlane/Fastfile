@@ -28,6 +28,18 @@ PROJECT = File.join(IOS_DIR, "MyClick.xcodeproj")
 APP_ID  = "camera.myclick.ios"
 IPA     = File.join(IOS_DIR, "build", "myClick.ipa")
 
+# The app embeds two app-extension targets (project.yml: NotificationServiceExtension,
+# StreamLiveActivityExtension). Their bundle ids are NESTED under the host app id
+# (`<host>.NotificationService`, `<host>.StreamLiveActivity`). Manual-signing export
+# (`signingStyle: manual`) requires a provisioning-profile entry for EVERY embedded
+# bundle id, and each id needs its own App ID registered + an app-store profile minted.
+# Before this was added the lanes provisioned the host app only, so gym/export (and Apple
+# validation) failed the moment the two extensions shipped in the archive.
+NSE_SUFFIX = ".NotificationService"
+LA_SUFFIX  = ".StreamLiveActivity"
+NSE_ID     = "#{APP_ID}#{NSE_SUFFIX}"
+LA_ID      = "#{APP_ID}#{LA_SUFFIX}"
+
 # DEV flavour — the .dev bundle that never collides with production on a tester's phone
 # (separate keychain/keys, "myClick dev" name, DEV-badged icon, and its OWN `myclickdev://`
 # URL scheme for invite + magic-link deep-links). The .dev bundle is the Debug config's
@@ -39,6 +51,18 @@ IPA     = File.join(IOS_DIR, "build", "myClick.ipa")
 APP_ID_DEV     = "camera.myclick.ios.dev"
 URL_SCHEME_DEV = "myclickdev"
 IPA_DEV        = File.join(IOS_DIR, "build", "myClick-dev.ipa")
+NSE_ID_DEV     = "#{APP_ID_DEV}#{NSE_SUFFIX}"
+LA_ID_DEV      = "#{APP_ID_DEV}#{LA_SUFFIX}"
+
+# The .dev archive is the Release config with the whole target graph flipped to the .dev
+# id family via a SINGLE build setting, MYCLICK_BUNDLE_INFIX=.dev (project.yml threads it
+# into every target's PRODUCT_BUNDLE_IDENTIFIER). This supersedes the old
+# `PRODUCT_BUNDLE_IDENTIFIER=camera.myclick.ios.dev` command-line override: a bare
+# PRODUCT_BUNDLE_IDENTIFIER override is GLOBAL, so it stamped the identical id onto the
+# app AND both extensions — collapsing three targets onto one id (an invalid appex
+# nesting). The infix keeps each target's own suffix, so the three ids stay distinct and
+# correctly nested.
+DEV_BUNDLE_INFIX = ".dev"
 
 def asc_key
   app_store_connect_api_key(
@@ -70,15 +94,41 @@ def ensure_bundle_id(identifier: APP_ID, name: "myClick")
   end
 end
 
+# Register + mint an app-store provisioning profile for the host app and BOTH embedded
+# extension targets, returning the { bundle_id => profile_name } map that
+# `export_options.provisioningProfiles` needs for manual-signing export. `targets` is an
+# array of [identifier, App-ID display name] pairs. force: regenerates the profile in CI
+# so it includes the CI-imported distribution cert (mirrors the single-app behaviour that
+# was already here). NOTE on Apple-portal prerequisites: the extension App IDs must carry
+# the App Groups (group.camera.myclick.ios) and Keychain Sharing capabilities that their
+# .entitlements declare, or the minted profile is missing entitlements and export fails.
+# ensure_bundle_id creates the raw App ID but does not attach capabilities — see the
+# header comment in project.yml and the fix report for the exact ids to configure once.
+def provision_targets(key:, targets:, force:)
+  targets.each_with_object({}) do |(identifier, name), profiles|
+    ensure_bundle_id(identifier: identifier, name: name)
+    sigh(api_key: key, app_identifier: identifier, platform: "ios", force: force)
+    profiles[identifier] = lane_context[SharedValues::SIGH_NAME]
+  end
+end
+
 platform :ios do
   desc "Build the signed Release IPA (creates dist cert + app-store profile via the key)"
   lane :build_only do
     regenerate_project
     key = asc_key
-    ensure_bundle_id
     cert(api_key: key) unless ENV["MYCLICK_CI"] == "1" # CI pre-imports its own dist cert into a throwaway keychain; letting `cert` run there picks the laptop cert whose key is absent on the runner
-    sigh(api_key: key, app_identifier: APP_ID, platform: "ios", force: ENV["MYCLICK_CI"] == "1") # app-store profile (force-regenerate in CI so it includes the CI cert)
-    prof = lane_context[SharedValues::SIGH_NAME]
+    # Register + profile the host app AND both embedded extensions. Manual-signing export
+    # needs a profile per embedded bundle id; the archive carries all three.
+    profiles = provision_targets(
+      key: key,
+      targets: [
+        [APP_ID, "myClick"],
+        [NSE_ID, "myClick Notification Service"],
+        [LA_ID,  "myClick Live Activity"]
+      ],
+      force: ENV["MYCLICK_CI"] == "1" # force-regenerate in CI so the profiles include the CI cert
+    )
     build_app(
       project: PROJECT,
       scheme: "MyClick",
@@ -88,7 +138,7 @@ platform :ios do
       output_name: "myClick.ipa",
       clean: ENV["MYCLICK_CI"] != "1", # in CI we clear DerivedData externally; a `clean archive` in one xcodebuild invocation races SwiftPM C-module resolution (swift-crypto CCryptoBoringSSL)
       # Archive signs automatically per-target (so the Swift packages get no profile);
-      # the explicit profile is applied only at export.
+      # the explicit profiles are applied only at export.
       xcargs: "-allowProvisioningUpdates " \
               "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
               "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')} " \
@@ -97,7 +147,7 @@ platform :ios do
         method: "app-store",
         signingStyle: "manual",
         teamID: "J9R837QRR6",
-        provisioningProfiles: { APP_ID => prof }
+        provisioningProfiles: profiles
       }
     )
   end
@@ -135,10 +185,17 @@ platform :ios do
   lane :build_only_dev do
     regenerate_project
     key = asc_key
-    ensure_bundle_id(identifier: APP_ID_DEV, name: "myClick dev")
     cert(api_key: key) unless ENV["MYCLICK_CI"] == "1" # CI pre-imports its own dist cert; letting `cert` run there picks the laptop cert whose key is absent on the runner
-    sigh(api_key: key, app_identifier: APP_ID_DEV, platform: "ios", force: ENV["MYCLICK_CI"] == "1") # app-store profile for .dev (force-regenerate in CI so it includes the CI cert)
-    prof = lane_context[SharedValues::SIGH_NAME]
+    # Register + profile the .dev host app AND both embedded .dev extensions.
+    profiles = provision_targets(
+      key: key,
+      targets: [
+        [APP_ID_DEV, "myClick dev"],
+        [NSE_ID_DEV, "myClick dev Notification Service"],
+        [LA_ID_DEV,  "myClick dev Live Activity"]
+      ],
+      force: ENV["MYCLICK_CI"] == "1" # force-regenerate in CI so the profiles include the CI cert
+    )
     build_app(
       project: PROJECT,
       scheme: "MyClick",
@@ -147,16 +204,20 @@ platform :ios do
       output_directory: File.join(IOS_DIR, "build"),
       output_name: "myClick-dev.ipa",
       clean: ENV["MYCLICK_CI"] != "1", # in CI we clear DerivedData externally; a `clean archive` in one xcodebuild invocation races SwiftPM C-module resolution (swift-crypto CCryptoBoringSSL)
-      # Override the bundle id AND the URL scheme to the .dev values for both the archive
-      # and the Info.plist `$(...)` substitution. Without the URL_SCHEME override the
-      # Release config would bake `myclick` into the .dev app, re-introducing the very
-      # deep-link collision the .dev scheme exists to prevent.
+      # Flip the ENTIRE target graph (app + both extensions) to the .dev id family with the
+      # single MYCLICK_BUNDLE_INFIX override — project.yml threads it into each target's
+      # PRODUCT_BUNDLE_IDENTIFIER, so every id keeps its own suffix and stays correctly
+      # nested (a bare PRODUCT_BUNDLE_IDENTIFIER override is global and would collapse all
+      # three onto one id). Override the URL scheme to the .dev value too, for both the
+      # archive and the Info.plist `$(...)` substitution: without it the Release config
+      # would bake `myclick` into the .dev app, re-introducing the very deep-link collision
+      # the .dev scheme exists to prevent.
       # MYCLICK_STAGING points the dev build at the STAGING Supabase (SupabaseConfig is #if DEBUG ||
       # MYCLICK_STAGING) — a dev QA build must never touch production data and needs the staging-only RPCs.
       # We re-state MYCLICK_DEVELOPER (the Release config carries it) because a command-line override
       # REPLACES the setting, so omitting it would strip the dev tools from the dev build. APP_DISPLAY_NAME
       # makes the dev app read "myClick dev" on the home screen (Release otherwise sets "myClick").
-      xcargs: "PRODUCT_BUNDLE_IDENTIFIER=#{APP_ID_DEV} " \
+      xcargs: "MYCLICK_BUNDLE_INFIX=#{DEV_BUNDLE_INFIX} " \
               "URL_SCHEME=#{URL_SCHEME_DEV} " \
               "SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) MYCLICK_STAGING' " \
               "APP_DISPLAY_NAME='myClick dev' " \
@@ -168,7 +229,7 @@ platform :ios do
         method: "app-store",
         signingStyle: "manual",
         teamID: "J9R837QRR6",
-        provisioningProfiles: { APP_ID_DEV => prof }
+        provisioningProfiles: profiles
       }
     )
   end
