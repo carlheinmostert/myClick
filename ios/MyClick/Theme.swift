@@ -19,8 +19,9 @@ extension Color {
     /// dots' red bloom and their contact sparkle (`LaserCurtain`). Red here is DESCRIPTIVE of the object (a
     /// laser point), not a colour-coded verdict, so it does not break the no-colour-coding rule (#135): cut
     /// and keep are told apart by geography, motion, the word, and the haptic, never by hue. Originally
-    /// chosen as a chinagraph wax-pencil red for the keep mark; the keep mark is now a white peg on the
-    /// drying line, so this red lives only on the lasers — the one sanctioned colour on the surface. It is a
+    /// chosen as a chinagraph wax-pencil red for the keep mark; the keep-mark chinagraph use is retired with the
+    /// drying line; this red now lives only on the laser curtain — the one sanctioned colour on the Light Table
+    /// surface. It is a
     /// DELIBERATE, named domain colour, NOT the retired homefit coral (#FF6B35) and NOT the dock orange. The
     /// final brand signature colour is still pending the brand sprint and is unrelated to this red.
     static let chinagraph = Color(red: 225 / 255, green: 29 / 255, blue: 42 / 255)   // #E11D2A

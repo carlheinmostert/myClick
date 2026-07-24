@@ -13,9 +13,10 @@
 -- ---------------------------------------------------------------------
 -- 5. list_stream  (PROTOCOL.md §11.4 count rule, data-model §7.10)
 --    is_member-gated. For an ENTITLED caller: returns deliverable blob
---    references gated by ALL FIVE clauses. For a NON-entitled (lapsed) member:
+--    references gated by ALL SIX clauses. For a NON-entitled (lapsed) member:
 --    returns only a COUNT of waiting photos computed AFTER receive_scope +
---    state=live + standing-withdrawal (the honest per-caller deliverable count,
+--    state=live + standing-withdrawal + the join window (clause 6) (the honest
+--    per-caller deliverable count,
 --    never the gross total). receive_scope='off' => 0. Never a teaser.
 --    Returns a single row: (entitled, deliverable_count, blobs jsonb).
 -- ----------------------------------------------------------------------
@@ -49,7 +50,8 @@ begin
   v_entitled := public._stream_entitlement_admits(v_account);
 
   -- The per-caller deliverable set: live blobs in this Click that pass
-  -- receive_scope (clause 3) + standing-withdrawal (clause 5). Computed the same
+  -- receive_scope (clause 3) + standing-withdrawal (clause 5) + the join window
+  -- (clause 6). Computed the same
   -- way whether entitled or not — the count an unentitled member sees is the
   -- HONEST count of what WOULD reach them, never the gross total.
   select count(*)::int into v_count

@@ -19,10 +19,11 @@ extension View {
 }
 
 /// The Light Table surface — the darkroom "clothesline". A film-frame plate of UNDECIDED negatives floats
-/// over a frosted live viewfinder; 2-axis gestures cut (up), keep (down), or page (sideways). A KEPT
-/// negative shrinks and flies down to hang on a DRYING LINE pinned along the bottom (the kept prints,
-/// pegged). The light-switch is now the ONLY commit: switching off dries the hung prints into Apple Photos
-/// and powers down; undecided negatives persist. A hung print is dragged back UP to return to the strip.
+/// over a frosted live viewfinder; 2-axis gestures cut (up), keep (down), or page (sideways). An UP drag
+/// cuts (laser shred behind a 4s undo window); a DOWN flick PUBLISHES the centred negative to the armed
+/// bands (Click streams and/or My Photos — the leak boundary). Leaving the table is pure navigation
+/// (`dismissWithoutDevelop()`): nothing is written to Photos and the pocket persists. The old drying line
+/// / light-switch-develops model is retired.
 ///
 /// SLICE 2 — motion choreography. The surface warms up in place (the outer cross-dissolve in
 /// ViewfinderView dissolves the live feed into this surface like a bulb coming up to temperature; the
@@ -249,8 +250,9 @@ struct LightTableView: View {
     /// Build 908: a delivery outcome (success/failure) that resolved while the frame was STILL draining. Applied
     /// by `healStripAfterDrain` at drain-end so the heal/shred/restore order is deterministic.
     @State private var pendingPublishOutcome: [UUID: Bool] = [:]
-    /// Build 902: the latest captured strip-photo rect (in `teleportSpace`), snapshotted onto a teleport at
-    /// flick so the drain survives the immediate removal of the frame. Updated by the geometry preference.
+    /// Build 908: the latest captured strip-photo rect (in `teleportSpace`), updated by the geometry preference.
+    /// The flicked frame now STAYS in the strip (slot held) and the drain reads the LIVE cell rect; this
+    /// snapshot is only the fallback for a teleport entry that passed no live cell.
     @State private var lastStripPhotoRect: CGRect?
     /// AH16 / K16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
     /// handles. K16 (Carl's corrected spec) revives this: PLACING a blur at the FILMSTRIP level auto-advances to
@@ -320,12 +322,9 @@ struct LightTableView: View {
     @State private var accountEmail: String?
     // K33 — `loupeZoomToFitTick` (the bar's zoom-back-to-fit command) is RETIRED: double-tap toggles
     // fit <-> zoom (K32) and pinch handles finer zoom, so the bar carries no zoom-out control any more.
-    /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
-    /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
-    /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
-    /// window closing — shape + motion carry the meaning, one quiet colour. Even under Reduce Motion the ring still
-    /// drains (it is progress, not decoration), so it is driven by an EXPLICIT `withAnimation`, which RM honours,
-    /// rather than a `.animation` modifier (which RM would strip). 0 at rest — no disc, no ring.
+    /// Legacy draining-ring trim for the retired top-right undo disc. Still written by
+    /// `finishCut`/`commitPendingShred` (cheap, keeps the cut path unchanged) but painted nowhere — the
+    /// take-back affordance is the bar's undo chip + the card's Undo action.
     @State private var undoRingTrim: CGFloat = 0
 
     /// THE §13 PUBLISH MODEL HOLDER. The publish band rack's model (`LightTablePublishModel`) owns per-photo
@@ -421,7 +420,7 @@ struct LightTableView: View {
     @State private var tearHealBoost: CGFloat = 0
 
     /// HAND-DRIVEN TEAR snapshot (issue #153 item 1, build-356 feedback). Pre-rasterised ONCE per up-drag —
-    /// the whole-plate render + the 16 column crops — before the finger reaches the commit boundary, so
+    /// the whole-plate render + the 13 kerf-cropped shreds — before the finger reaches the commit boundary, so
     /// crossing the boundary mounts the shred with no mid-drag render hitch. Captured lazily on the first
     /// up-drag tick past a small threshold (well short of `commitTravel`); cleared whenever a vertical drag
     /// ends without a committed cut (spring-back) or once the cut hands off to the undo flow. The plate is
@@ -535,13 +534,8 @@ struct LightTableView: View {
     /// through 0 at the band midpoint. First-pass; Carl tunes on device alongside `carryDeadband`.
     private let carryTransition: CGFloat = 60
 
-    /// Bumped by `resetInFlightGestures()` to RE-MINT the `DryingLine` (it rides this in the line's `.id`).
-    /// A `DragGesture` that iOS CANCELS mid-flight (an incoming call, Control Center, the app switcher) does
-    /// NOT reliably deliver `.onEnded`, so the line's own internal lift state (`takeBackStreaming` /
-    /// `takeBackIndex` / `takeBackLift`) can strand a print lifted off the line — and a competing inspect
-    /// `MagnificationGesture` can likewise pre-empt the line pan's `onEnded`. Those are private `@State` inside
-    /// `DryingLine`, unreachable from here; changing this tick hands SwiftUI a fresh `DryingLine` with all of
-    /// it back at rest. Bumped only on the interruption paths (background / inspect entry), never per drag.
+    /// Vestigial: incremented on gesture-cancellation paths; nothing reads it since the DryingLine was retired.
+    /// Remove with the dead take-back machinery.
     @State private var gestureResetTick = 0
 
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
@@ -739,18 +733,9 @@ struct LightTableView: View {
     /// exact reverse of the empty room warming up.
     private var deGlowDuration: Double { warmUpDuration }
 
-    // THE UNDO DISC — top-RIGHT, paired with the power switch top-LEFT (issue #153 item 32, Carl 2026-06-12:
-    // "move the undo to the top right of the screen as a round icon, opposite the power down icon"). SUPERSEDES the
-    // bottom `undoCapsuleBottomInset: CGFloat = 232` (item 21's dead-button fix, which had floated the capsule
-    // ABOVE the line band): that capsule sat "right in my thumb area, where you would want to shred", so a rapid
-    // shred run kept hitting undo. The undo is now a ROUND DISC in the top-right corner — the two corners are the
-    // room's controls framing the work surface (power off left, take-back right) — far from EVERY gesture lane, so
-    // consecutive cuts can never graze it. The bottom mount + its inset constant are GONE; the disc rides the
-    // TRAILING end of the power switch's SINGLE top safe-area band (an `HStack { powerSwitch; Spacer; undoBar }` in
-    // the body) — one always-present inset, so arming/disarming a shred never reflows the table or shifts the switch.
-    //
-    /// The undo disc's MATERIAL FAMILY — identical to the power switch's so the two corners read as one control
-    /// pair: a 46pt circle, half-black fill, a faint white hairline edge. Carl-passed on the switch; mirrored here.
+    // RETIRED top-right undo disc (issue #153 item 32): the disc is gone (see the part-4 note near `finishCut`);
+    // the four geometry constants here (undoDiscSize/undoDiscTrailingInset/undoDiscTopInset/undoRingWidth) are
+    // unused, kept for reference only.
     private let undoDiscSize: CGFloat = 46
     /// The named coordinate space the floating tool pill measures its own rect + drag-start against (the table's
     /// outer surface, above both the strip and the loupe).
@@ -759,12 +744,8 @@ struct LightTableView: View {
     /// the REAL strip negative (captured at its on-screen rect) and the CHANNEL can pour from the strip's
     /// actual bottom edge down to the lane middles (also captured here). One space spanning strip + lanes.
     static let teleportSpace = "teleportSpace"
-    /// The undo disc's trailing + top padding — MIRRORS the power switch's `.padding(.leading, 18)` / `.top, 6` so
-    /// the two discs sit at symmetric insets in their corners (the switch reads `18`/`6` in the top-leading inset).
     private let undoDiscTrailingInset: CGFloat = 18
     private let undoDiscTopInset: CGFloat = 6
-    /// The DRAINING-RING stroke width (pt) drawn around the disc — the take-back window emptying as a circular
-    /// progress arc. Thin enough to ring the 46pt disc without crowding the glyph; one quiet colour, no colour-code.
     private let undoRingWidth: CGFloat = 3
     /// THE TAKE-BACK WINDOW (seconds) — how long the undo stays available after a cut, and the EXACT span the
     /// draining ring empties over. The auto-confirm task waits this long; the ring animates 1 → 0 with a linear
@@ -786,7 +767,7 @@ struct LightTableView: View {
     /// above and the line/pegs/prints below.
     private let keepHintBottomInset: CGFloat = 135
 
-    /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
+    /// An in-flight shred: the frame being torn, its render, the 13 precomputed kerf-cropped shreds, and the
     /// animated progress (0 → 1). `strips` is cropped once when the shred starts, not per animation tick.
     /// `progress` is the FED-THROUGH fraction (issue #153 item 4): 0 = plate fully below the beam, 1 = the
     /// whole plate has fed up through the laser curtain and the strips have flown off the top. Hand-driven
@@ -1205,7 +1186,7 @@ var body: some View {
                         .offset(y: centreOffset)
 
                     // LASER CUT (issue #153 item 4) — the geographic split: below the beam the plate is intact,
-                    // above it the picture is 16 lifting strips. It is a SIBLING of the strip (not a plate
+                    // above it the picture is 13 lifting shreds (12 beam channels). It is a SIBLING of the strip (not a plate
                     // overlay) so it owns the feed geometry against the FIXED beam rather than inheriting the
                     // plate's finger-follow offset. Behind the beam comb (the plate feeds UP through the
                     // beams). Present only while a cut is mounted.
@@ -1301,12 +1282,8 @@ var body: some View {
                         .offset(y: centreOffset)
                 }
 
-                // NOTE: the undo capsule (`undoBar`) is NOT mounted here in the ZStack any more (issue #153
-                // item 21 — the dead-undo-button fix). It used to sit at the bottom INSIDE this ZStack, which
-                // put it UNDERNEATH the always-on `DryingLine` (a `.overlay` on the GeometryReader, so it
-                // renders above everything in this ZStack) — and the line's full-band `.contentShape` +
-                // `.gesture(lineDrag)` swallowed every tap on the capsule, so it never fired. It is now a
-                // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
+                // NOTE: no undo chrome mounts here — the shred take-back lives on the floating tool bar
+                // (undo chip + card Undo; see the part-4 note near `finishCut`).
                 if let frame = inspecting {
                     inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets))
                     // X30 — loupe provenance mounts as a GeometryReader overlay (below), not a ZStack sibling:
@@ -3108,7 +3085,7 @@ var body: some View {
 
     /// The LASER CUT composition (issue #153 item 4) — a SIBLING of the strip, present only while a cut is
     /// mounted. It renders the geographic split against the FIXED beam: the part of the plate that has fed UP
-    /// past the beam is 16 lifting strips, the part still below is the intact plate. Driven purely by the
+    /// past the beam is 13 lifting shreds (12 beam channels), the part still below is the intact plate. Driven purely by the
     /// fed-through fraction (`shred.progress`), so it does NOT inherit the plate's finger-follow offset (that
     /// would double-count the upward motion). `beamYLocal` here is relative to the layer's centre (= the
     /// strip's centre, both at `centreOffset`), which is exactly how `beamYLocal` is defined. The plate is
@@ -3524,8 +3501,8 @@ var body: some View {
     /// old `.loupeZoomToFit` rung is retired: double-tap TOGGLES fit <-> zoom (K32) and pinch handles finer
     /// zoom, so the bar carries no zoom-out control any more. `.none` (viewfinder and, since F16, the strip)
     /// never reaches here — those surfaces mount no out handle. Leaving the table entirely is the surface tabs'
-    /// job; the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`).
-    /// The loupe route is pure navigation and never develops.
+    /// job; the deliberate publish lives ONLY in the per-print downward flick (`PublishBandRack` →
+    /// `flickPublish` / `session.saveToMyPhotos`). The loupe route is pure navigation and never develops.
     private func drillOut(from surface: PillSurface) {
         switch PillOutRoute.single(for: surface) {
         case .none:
@@ -3539,7 +3516,8 @@ var body: some View {
     /// open (so we never leave a stale inspect overlay behind), then DISMISS WITHOUT DEVELOPING
     /// (`dismissWithoutDevelop()` — the warm-down + power-off, NO `session.develop`). The long-press is pure
     /// navigation, exactly like the single-press out handle: leaving the table never writes to Photos. The
-    /// deliberate publish lives ONLY behind the gated Develop card action now. The drill-in/out ladder collapses
+    /// deliberate publish lives ONLY in the per-print downward flick (`PublishBandRack` → `flickPublish` /
+    /// `session.saveToMyPhotos`) now. The drill-in/out ladder collapses
     /// in one gesture; the pocket persists (kept + undecided frames stay on disk for next time).
     private func drillOutToCamera() {
         if inspecting != nil { closeInspect() }
@@ -3701,9 +3679,7 @@ var body: some View {
 
     /// The device-true safe FRAME the pill snaps inside, in the table's coordinate space. Built from the
     /// host-captured `deviceScreenSize` (falling back to `geo.size` for previews) and the effective safe-area
-    /// insets. The `.table` surface additionally insets the TOP power/undo band and the BOTTOM drying-line band
-    /// so a snapped pill never lands on top of those controls; the loupe surfaces use the full safe frame (the
-    /// loupe owns the whole screen).
+    /// insets. All surfaces use the full safe frame — the merged toolbar floats edge to edge (AH3; see the body).
     /// The DEVICE-TRUE layout size the pill's overlay frame + named coordinate space are sized to (Fix 2). One
     /// basis with `pillSafeFrame`. Uses the SAME tolerance-aware resolver the loupe uses
     /// (`LoupeFrame.loupeScreenSize`): the host-captured `deviceScreenSize` wins ONLY when it positively differs
@@ -3750,8 +3726,8 @@ var body: some View {
     /// COMPOUNDS with normal paging into a wrecked layout. No model / biometric / obscuring state is ever wrong
     /// here (unkeep/keep/requestShred are all release-gated, and `commitPendingShred()` owns the undo flow) —
     /// this is purely the stuck VISUAL. Reset is harmless when nothing is in flight (every value is already at
-    /// rest), so both interruption sites call it unconditionally. Bumping `gestureResetTick` re-mints the
-    /// `DryingLine` so its own private lift state (unreachable from here) comes back at rest too.
+    /// rest), so both interruption sites call it unconditionally. Bumping `gestureResetTick` is vestigial —
+    /// nothing reads it since the DryingLine was retired.
     private func resetInFlightGestures() {
         // Live take-back (the wave-new surface, items 4/27): the open, the rise overlay, the snapshot/flight, the
         // splice slot (item 1), the hand-carry x (item 27).
@@ -3775,7 +3751,7 @@ var body: some View {
         // The laser-cut buzz (issue #153 item 29): a cancelled drag (background / inspect entry) gets no
         // `onEnded`, so stop the buzz here too — it must never sustain past the gesture.
         stopCutBuzz()
-        // Re-mint the DryingLine so a cancelled line drag can't strand its private lift off the line.
+        // Vestigial gestureResetTick bump — nothing reads it since the DryingLine was retired.
         gestureResetTick &+= 1
     }
 
@@ -4085,20 +4061,6 @@ var body: some View {
         }
     }
 
-    /// KEEP-AND-HANG: the centred negative is always undecided (kept prints have left the strip), so a
-    /// down-drag is always a KEEP — never an un-keep, so no toggle. The hand drove the descent live (the
-    /// plate already shrank + sank under the finger via `keepProgress`); on release we FINISH the remaining
-    /// travel into the line. We move the frame negatives -> kept AND reset `drag`/`dragAxis` to rest in ONE
-    /// animated transaction, and that single transaction drives BOTH halves of the motion at once — with NO
-    /// bridge (issue #153 items 2/3, now structural via persistent identity, not a matched-geometry patch):
-    ///   - the KEPT negative's VIEW leaves the `ForEach` (it is no longer in `negativeFrames`), so its
-    ///     `lineNS` source — riding its persistent identity at its LAST dragged position/scale — interpolates
-    ///     down to its drying-line thumbnail. The dead negative carries its own offset OUT with it.
-    ///   - every REMAINING frame's `restX` recomputes: the successor (its array index just dropped toward
-    ///     centre) slides from its healed position to dead-centre, its tail following rigidly behind; the
-    ///     far side is already at rest and never moves. The successor is a DIFFERENT identity at its own
-    ///     computed x — it can inherit nothing from the dead negative (the whole point). The close IS the
-    ///     heal finishing its travel.
     /// §13 — the strip's downward-flick PUBLISH. Dispatches the centred photo to every armed band at once
     /// (Click bands publish through the relay; the My Photos band routes through the leak-boundary save).
     /// ARMED → the strip SLOT IS HELD OPEN and the teleport drain takes over the visual: the real plate is

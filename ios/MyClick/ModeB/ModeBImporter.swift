@@ -99,10 +99,10 @@ final class ModeBImporter {
     private static let decodeFraction = 0.33
     private static let sealFraction = 0.7
 
-    /// The OBSCURED render of the LAST photo successfully sealed in the most recent `importImages` run — the
-    /// "last introduced onto the Light Table" for the Mode B path (#329), so the viewfinder's Light Table icon
-    /// can preview the just-imported batch the same way it previews the last capture. Never the raw original
-    /// (it is the same obscured render written to the pocket). nil if the last run sealed nothing.
+    /// Obscured render of the last photo sealed in the most recent import (#329) — currently written into
+    /// `ViewfinderModel.lastThumbnail`, which nothing paints (AN25). Prefer deleting the write with AN25, or
+    /// document as unused until a consumer returns. Never the raw original (it is the same obscured render
+    /// written to the pocket). nil if the last run sealed nothing.
     private(set) var lastSealedRender: CGImage?
 
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB")
@@ -260,8 +260,8 @@ final class ModeBImporter {
                 if let sealable, await persist(sealable, original: image, clickIDs: clickIDs,
                                                styleToken: style.token) {
                     sealed += 1
-                    // Track the last successfully sealed obscured render — the "last introduced onto the table"
-                    // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
+                    // Track the last successfully sealed obscured render (#329) — currently written into
+                    // `ViewfinderModel.lastThumbnail`, which nothing paints (AN25). Obscured render only, never raw.
                     lastSealedRender = sealable.render
                 } else {
                     // A fail-closed skip is a VISIBLE failure (ADR-0026: ERROR cell), never a silent drop.

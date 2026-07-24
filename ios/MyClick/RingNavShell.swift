@@ -69,8 +69,9 @@ import NotificationCryptoKit
 //     paging: a horizontal swipe anywhere on the centred plate pages the reel, with no edge boundary to
 //     arbitrate against.
 //
-// DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
-// (prototype)". The default/production camera path is byte-unchanged.
+// PRODUCTION DEFAULT: mounted unconditionally from `MyClickApp.mainScene` via
+// `ProductionStreamClient.liveStreamClient()`. The Settings > Developer "Ring nav" row and `-RingNav` launch arg
+// are legacy/dev affordances; the shell compiles into Release by design (#630).
 
 // MARK: - StreamHolder — the LONG-LIVED Stream composition (Task A — model hoist)
 //

@@ -73,8 +73,10 @@ private let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
 /// That whole format/preset/video-frame-still path is INVISIBLE to the simulator (the real `AVCaptureSession`
 /// path early-returns under `SimRig.active`), so no sim or unit test caught it — it only reproduced on device.
 /// Carl decided: REVERT to the proven path. So this file is back to `.photo` preset, NO format pinning, NO
-/// runtime-error observer, and the still comes from `AVCapturePhotoOutput.capturePhoto` again (full-resolution
-/// by design). The flip path here is the proven 481976a one (which worked) with no per-flip format re-pin.
+/// self-healing runtime-error observer (a MINIMAL surface-only observer returned for #553 — it logs and notifies
+/// the delegate, never re-pins a format or restarts the session; see `sessionRuntimeError`), and the still comes
+/// from `AVCapturePhotoOutput.capturePhoto` again (full-resolution by design). The flip path here is the proven
+/// 481976a one (which worked) with no per-flip format re-pin.
 ///
 /// THE ONE GOOD OUTCOME OF ITEM 55 IS KEPT, DIFFERENTLY (see `ViewfinderModel.shutter`): the shutter cue is
 /// synchronous with the press and does not trail the burst. The trailing sound came from item 55's #232 async
@@ -116,9 +118,9 @@ final class CameraSession: NSObject {
     /// user had moved, while the preview hitched. Putting the capture trigger on its own serial queue means a
     /// press can never wait on preview-frame work and a preview frame can never wait on a capture dispatch. The
     /// video-data-output delegate stays on `queue` (frame delivery is unchanged); only the `capturePhoto` trigger
-    /// moves here. AVFoundation still delivers the capture COMPLETION on its own internal queue, NOT on this one —
-    /// which is exactly why `photoCompletions` is guarded by `photoCompletionsLock` (below), not by serialising on
-    /// a queue.
+    /// moves here. AVFoundation still delivers the capture COMPLETION on its own internal queue — the delegate hops
+    /// it onto `captureQueue` before touching `photoCompletions`; the lock stays for the off-queue flush path (see
+    /// `photoCompletions`).
     private let captureQueue = DispatchQueue(label: "camera.myclick.capture")
     /// The PREVIEW decode CIContext (`cgImage(from buffer:)` renders through it on the preview `queue`). The
     /// photo-capture decode no longer happens in `CameraSession` (compressed-hold fix): the 12MP decode is
@@ -129,10 +131,11 @@ final class CameraSession: NSObject {
     // each tick and reuses no intermediates, so CoreImage's default cache only accumulates while the camera
     // runs — part of the ~2 GB "CoreImage" pile the device VM breakdown named. Disable it on this context too.
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
-    /// uniqueID -> completion map for in-flight captures. WRITTEN on `captureQueue` (insert in `capturePhoto`) and
-    /// READ/REMOVED in the `AVCapturePhotoCaptureDelegate` callback, which AVFoundation delivers on ITS OWN internal
-    /// queue — not `captureQueue`. That is a genuine cross-queue data race, so every access is guarded by
-    /// `photoCompletionsLock`. Do NOT assume the delegate runs on `captureQueue`.
+    /// uniqueID -> completion map for in-flight captures. Inserted in `capturePhoto` and removed in the
+    /// photo-finished delegate — which AVFoundation delivers on its own internal queue but which hops onto
+    /// `captureQueue` before touching the map, so insert and remove are serialised on one queue today.
+    /// `photoCompletionsLock` still guards EVERY access: `flushPendingCaptures` drains the map from
+    /// `stop()`/`deinit` on the caller's thread, and the lock is defence-in-depth against any future off-queue path.
     ///
     /// COMPRESSED-HOLD (rapid-fire burst MEMORY fix): the completion now receives a `CapturedFrame` — the
     /// COMPRESSED capture bytes + the upright orientation — NOT a pre-decoded 12MP `CGImage`. The heavy decode
@@ -203,9 +206,9 @@ final class CameraSession: NSObject {
     /// `-CameraFlipProbe` device harness (issue #153 item 55 revert), which reads it to confirm a flip to front
     /// really attached the front camera — numbers only, no pixels.
     ///
-    /// OBSERVABILITY-ONLY AGAIN. `ViewfinderModel.captureLivePhoto` briefly read it to decide whether the Live
-    /// shutter still needed un-mirroring before it was sealed; that still now comes from `photoOutput` already
-    /// un-mirrored, so no capture path branches on the lens any more. If a future caller does need it: it tracks
+    /// NOT observability-only any more: `ViewfinderModel`'s frame callback reads this every frame for the
+    /// fail-closed position-change guard (a flip clears the cached live blur boxes and forces a fresh detection),
+    /// and the `-CameraFlipProbe` harness reads it to confirm a flip attached. It tracks
     /// the LIVE input, so read it AT THE MOMENT THE FRAME IS TAKEN and freeze the answer — a flip mid-recording
     /// changes what it returns and a later read would describe the wrong lens (the cached-position-drift class
     /// commit 71242f28 fixed).

@@ -13,7 +13,7 @@
 -- ---------------------------------------------------------------------------
 -- (2) INSTALL (internal helper): apply one page of re-wrapped blob keys + re-sealed
 --     face-region sidecars, each under its OWN per-blob CAS. SECURITY DEFINER, NO
---     authenticated EXECUTE (called only from the two RPCs below, both already is_admin
+--     authenticated EXECUTE (called only from the two rotation RPCs that invoke it, both already is_admin
 --     gated). Returns the count of blobs actually installed (CAS-matched). The REMAINING-
 --     members-only property is structural: the blob's per-blob content key is wrapped under
 --     the GROUP key, and the new group_key_version's wraps were minted (by rotate_group_key)

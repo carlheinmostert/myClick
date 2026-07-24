@@ -9,13 +9,14 @@
 //   - faceMarkers    -> a face boxed by a recognition marker under a fingertip. OFF: the box drops to a faint
 //                       dashed outline. Same face + same fingertip as manual obscure, plus the box — Carl: "same
 //                       icon, same animation, just put the block around the face", and "the hand is the trick".
-//   - keepAll        -> photos pegged to a washing line, swaying gently (the drying line they hang on after a
-//                       bulk keep). A gentle sway loop unless reduce-motion is on.
+//   - keepAll        -> RETIRED glyph (#20) — Keep all bulk action was removed; case kept so `ToolIconKind`
+//                       stays exhaustive. (Was: photos pegged to a washing line, swaying gently — the drying
+//                       line they hung on after a bulk keep.) Do not reintroduce without restoring the action.
 //   - shredAll       -> a photo fed UP through a dotted laser line, emerging as separated strips above it,
 //                       looping. The solid picture is below the laser, the shreds above — exactly Carl's note.
-//   - developAll     -> a print PEGGED to the drying line releases DOWN into the developing tray below it, the
-//                       darkroom-true read of "develop these out to Photos" (the reverse of keep-all's hang).
-//                       The leak boundary made visual: the print LEAVES the on-device line for the tray (Photos).
+//   - developAll     -> RETIRED glyph (#20) — Develop bulk action was removed; case kept so `ToolIconKind`
+//                       stays exhaustive. (Was: a print released DOWN off the drying line into the developing
+//                       tray below it — the leak boundary made visual.) Do not reintroduce without restoring the action.
 //
 // MONOCHROME: everything is drawn in ONE passed-in `tint` (white on a hollow chip, black on a filled/armed
 // chip), never a hue — the app-UI colour rule. The glyphs are sized to a nominal `size` (the tile passes ~28

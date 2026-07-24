@@ -32,7 +32,7 @@ THE HARD PART: RESOLVING THE TRUE LATEST
 A function is DEFINED by some migrations and merely MENTIONED by others -- in prose,
 in a `comment on function`, in a `grant execute on function`, in a `perform` call
 inside another function's body. For join_click, migrations 0007/0016/0017/0055/0063/
-0066 define it while 0027/0086 only mention it. Resolving a mention as a definition
+0066/0088 define it while 0027/0086 only mention it. Resolving a mention as a definition
 would make this tool lie in exactly the way the bug does.
 
 So the resolver:
