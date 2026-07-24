@@ -229,6 +229,117 @@ final class WorldResolverTests: XCTestCase {
         }
     }
 
+    // MARK: - ensureResolved — resolve-on-demand at the async seal/open boundary (AN6 regression fix)
+    //
+    // The seal and open paths are async, so they await `ensureResolved()` instead of failing loud on a
+    // launch seam that had not fired. The properties that matter: it pins on demand when the launch resolve
+    // had not landed (the fresh-install regression), it fails loud ONLY on a genuine inability to obtain the
+    // world, a transient failure self-heals via retry, and it NEVER re-pins a changed world.
+
+    /// Fails its first `failuresBeforeSuccess` calls, then serves `worldID`. Models a relay whose
+    /// `get_world_id` is transiently unavailable at launch but recovers by the time the user publishes.
+    private final class FlakyWorldApi: WorldApi, @unchecked Sendable {
+        private let worldID: UUID
+        private var remainingFailures: Int
+        private(set) var callCount = 0
+
+        init(serving worldID: UUID, failuresBeforeSuccess: Int) {
+            self.worldID = worldID
+            self.remainingFailures = failuresBeforeSuccess
+        }
+
+        func getWorldID() async throws -> UUID {
+            callCount += 1
+            if remainingFailures > 0 {
+                remainingFailures -= 1
+                throw TransportFailure()
+            }
+            return worldID
+        }
+    }
+
+    func test_ensureResolved_whenNotYetPinned_resolvesAndPins() async throws {
+        // The seal reached the boundary before the launch resolve landed. ensureResolved pins on demand,
+        // so the publish proceeds (resolves then seals, no throw) instead of aborting on `.notResolved`.
+        let api = FakeWorldApi(serving: worldA)
+        let store = InMemoryPinStore()
+        let resolver = WorldResolver(api: api, store: store)
+
+        XCTAssertNil(resolver.current, "precondition: no launch-time pin")
+        let resolved = try await resolver.ensureResolved()
+
+        XCTAssertEqual(resolved, worldA)
+        XCTAssertEqual(store.pin, worldA)
+        XCTAssertEqual(resolver.current, worldA)
+        XCTAssertEqual(api.callCount, 1)
+    }
+
+    func test_ensureResolved_whenAlreadyPinned_returnsPinWithoutHittingTheRelay() async throws {
+        // The common case: the launch resolve already pinned. The seal must not pay a round-trip, and must
+        // not give the relay a chance to serve anything else.
+        let api = FakeWorldApi(serving: worldA)
+        let resolver = WorldResolver(api: api, store: InMemoryPinStore(pin: worldA))
+
+        let resolved = try await resolver.ensureResolved()
+
+        XCTAssertEqual(resolved, worldA)
+        XCTAssertEqual(api.callCount, 0, "an already-pinned world must be returned without a relay call")
+    }
+
+    func test_ensureResolved_whenGetWorldIDGenuinelyFails_throwsAfterRetriesAndInventsNothing() async {
+        // A genuine, persistent `get_world_id` failure (network/RPC/unbootstrapped DB) must fail loud: the
+        // publish surfaces an error, never a silent success, and nothing is substituted for the world.
+        let api = FakeWorldApi(serving: worldA)
+        api.result = .failure(TransportFailure())
+        let store = InMemoryPinStore()
+        let resolver = WorldResolver(api: api, store: store)
+
+        do {
+            _ = try await resolver.ensureResolved(maxAttempts: 3)
+            XCTFail("expected ensureResolved to fail loud when the world genuinely cannot be obtained")
+        } catch is TransportFailure {
+            // expected — the real underlying failure is surfaced, not masked as a success
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        XCTAssertEqual(api.callCount, 3, "a persistent failure must be retried up to maxAttempts")
+        XCTAssertNil(store.pin, "nothing pinned")
+        XCTAssertNil(resolver.current)
+        XCTAssertThrowsError(try resolver.requireCurrent()) { error in
+            XCTAssertEqual(error as? WorldError, .notResolved)
+        }
+    }
+
+    func test_ensureResolved_retriesATransientFailureThenSucceeds() async throws {
+        // A transient failure must not permanently wedge publishing for the session: two failures then a
+        // success still pins the world.
+        let api = FlakyWorldApi(serving: worldA, failuresBeforeSuccess: 2)
+        let store = InMemoryPinStore()
+        let resolver = WorldResolver(api: api, store: store)
+
+        let resolved = try await resolver.ensureResolved(maxAttempts: 3)
+
+        XCTAssertEqual(resolved, worldA)
+        XCTAssertEqual(store.pin, worldA)
+        XCTAssertEqual(api.callCount, 3, "failed twice, succeeded on the third attempt")
+    }
+
+    func test_ensureResolved_neverAdoptsAChangedWorld() async throws {
+        // Cross-world safety is unchanged: with a world already pinned, a relay that would serve a DIFFERENT
+        // world is never consulted and never re-pins. The fast path returns the pin.
+        let api = FakeWorldApi(serving: worldB)
+        let store = InMemoryPinStore(pin: worldA)
+        let resolver = WorldResolver(api: api, store: store)
+
+        let resolved = try await resolver.ensureResolved()
+
+        XCTAssertEqual(resolved, worldA, "the pinned world wins; the relay's different answer is never adopted")
+        XCTAssertEqual(store.pin, worldA)
+        XCTAssertEqual(store.saveCount, 0)
+        XCTAssertEqual(api.callCount, 0)
+    }
+
     // MARK: - Error surface
 
     func test_worldErrorDescriptions_nameTheValuesAndTheRefusal() {

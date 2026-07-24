@@ -154,23 +154,31 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     }
 
     /// The `world_id` every seal and every envelope open in this client binds (AN6, PROTOCOL.md §2.1 /
-    /// §11.2.1, ADR-0051).
+    /// §11.2.1, ADR-0051). Async and **resolve-on-demand**: both callers (the seal main path and the receive
+    /// open) are already async boundaries, so this awaits a resolve when the world has not been pinned yet
+    /// rather than failing loud on a launch seam that simply had not fired.
     ///
-    /// **STAGING (Debug / `MYCLICK_STAGING`):** the resolver-pinned deployment world (migration 0091's
-    /// `get_world_id`). A client that has not resolved one fails loud (`WorldError.notResolved`) — no world,
-    /// no cryptography — rather than substituting anything.
+    /// **STAGING (Debug / `MYCLICK_STAGING`):** `worldResolver.ensureResolved()` — the resolver-pinned
+    /// deployment world (migration 0091's `get_world_id`), pinned NOW (with transient-failure retry) if the
+    /// best-effort launch resolve had not landed. This is the fix for the fresh-install publish regression: a
+    /// client that reached the seal before `resolveDeploymentWorldIfStaging()` completed used to throw
+    /// `WorldError.notResolved`. It still fails loud — no world, no cryptography — but ONLY when the world
+    /// genuinely cannot be obtained (real network/RPC/unbootstrapped-DB failure), never merely because a
+    /// launch task had not run. A resolved-but-DIFFERENT served world is still refused (`WorldError.changed`),
+    /// never silently re-pinned, so cross-world safety is unchanged.
     ///
     /// **PRODUCTION (Release):** the legacy `StreamEnvelopeCrypto.productionFallbackWorldID`. This is the
     /// prod GUARDRAIL: production has no `world` row yet (migration 0091 unapplied there), so `get_world_id`
-    /// raises and `requireCurrent()` would throw — which would make ALL Stream crypto fail loud on the live
+    /// raises and a resolve could never succeed — which would make ALL Stream crypto fail loud on the live
     /// backend the instant this shipped. Binding the constant on Release keeps a production build
     /// byte-identical to every prior build (and prod carries no Stream data anyway), until production
     /// performs its own deliberate §11.2.1 break (apply 0091, wipe, version floor). The `#if` — not a
     /// runtime `SupabaseConfig.isStagingBranch` check — is deliberate: the fallback must be compiled OUT of
-    /// staging so a staging build can never silently bind the dead constant.
-    private func streamWorldID() throws -> UUID {
+    /// staging so a staging build can never silently bind the dead constant, and NO resolve is ever attempted
+    /// on Release.
+    private func streamWorldID() async throws -> UUID {
         #if DEBUG || MYCLICK_STAGING
-        return try worldResolver.requireCurrent()
+        return try await worldResolver.ensureResolved()
         #else
         return StreamEnvelopeCrypto.productionFallbackWorldID
         #endif
@@ -329,10 +337,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let ttl = ttlDays(for: click)
         let rootExpiresAt = UInt64(Date().addingTimeInterval(Double(ttl) * 86400).timeIntervalSince1970)
         // AN6 (§2.1 / §11.2.1, ADR-0051): the deployment world every PublicationContext below binds — the
-        // outer `AAD_base` field and every HKDF salt. Resolved on the MAIN path so a missing world fails loud
-        // HERE (staging: `WorldError.notResolved`) before any heavy seal work, and captured into the detached
-        // seal as a plain Sendable UUID. This is the repoint off the retired hardcoded constant.
-        let streamWorld = try streamWorldID()
+        // outer `AAD_base` field and every HKDF salt. Resolved ON DEMAND on the MAIN path (staging awaits
+        // `WorldResolver.ensureResolved()`, pinning now if the best-effort launch resolve had not landed), so
+        // a fresh install that publishes immediately no longer aborts on `WorldError.notResolved`; it fails
+        // loud only when the world genuinely cannot be obtained. Captured into the detached seal as a plain
+        // Sendable UUID. This is the repoint off the retired hardcoded constant.
+        let streamWorld = try await streamWorldID()
 
         // The accountable PHOTOGRAPHER's account email (ADR-0040 §2.4), resolved at the seal boundary — the
         // pocket record stores no PII at rest, so the publishing account resolves its own email here (auth is
@@ -727,9 +737,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 // AN6 (§2.1 / §11.2.1): this client's resolved deployment world, captured into the off-main
                 // open. `openPublication` rejects (`worldMismatch`) any envelope whose bound `world_id` is not
                 // this one — the receive-side enforcement that a blob sealed in another world (the restored-dump
-                // collision case) can never open here, even if its group key collides. Resolved on the main path
-                // so a missing world fails closed as a decrypt failure below (staging: `WorldError.notResolved`).
-                let expectedWorld = try streamWorldID()
+                // collision case) can never open here, even if its group key collides. Resolved ON DEMAND on
+                // the main path (staging awaits `ensureResolved()`, pinning now if the launch resolve had not
+                // landed) so receiving isn't wedged on a fresh install either; a genuinely unobtainable world
+                // fails closed as a decrypt failure below. Cross-world rejection is unchanged.
+                let expectedWorld = try await streamWorldID()
                 // Carry BOTH the plaintext media AND the sealed provenance token out of the off-main decrypt.
                 // The token was sealed INSIDE the payload manifest at publish (ADR-0040 §2.4) — it is decrypted
                 // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
