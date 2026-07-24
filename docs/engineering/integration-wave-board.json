@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "Device build 2118 @ fix/an-t8-spotlight-hunt-trace (off integ 4ccff65e + spotlight/AN15/AN7/AN32 fixes). Carl device Pass 2026-07-24: zoom pill, publish retry consume, fail-loud shred. Fixes NOT yet merged to integ — external agent to land as PRs.",
+          "notes": "PRs open into integ, awaiting Carl merge go: #937 (AN-T8 spotlight + AN15 + AN7 + AN32; iOS; device Pass 2118) + #938 (AN17/SB2 outbox crypto-shred; backend; needs throwaway-branch DB validation before staging apply). Standalone fix/an7-shred-fail-loud dropped (redundant, contained in #937). integ tip 4ccff65e.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2538,13 +2538,14 @@
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
           "build": "2118@fix/an-t8-spotlight-hunt-trace",
-          "pr": 937,
+          "pr": 938,
           "prs": [
             907,
             925,
             932,
             934,
-            937
+            937,
+            938
           ]
         },
         {
@@ -2668,7 +2669,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e3cb0361",
+      "tip": "d6d09771",
       "deviceBuild": null
     }
   ],
