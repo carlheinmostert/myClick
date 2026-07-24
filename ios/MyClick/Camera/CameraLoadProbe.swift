@@ -229,6 +229,8 @@ final class CameraLoadProbeDriver: NSObject, ObservableObject, CameraSessionDele
 
     override init() {
         // Snapshot the real roster once on the main thread before the camera queue starts reading it.
+        // This DEBUG-probe construction is a pure warm READ — safe post-DP3, where the destructive §4.8
+        // reconcile is launch-scoped on the shared store, never a construction side effect.
         self.roster = RosterStore.production().all()
         super.init()
     }

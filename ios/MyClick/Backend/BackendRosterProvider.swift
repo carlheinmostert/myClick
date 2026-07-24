@@ -244,6 +244,11 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
             let bytes = row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             return try? await Backend.crypto.openOwnedDisplayName(bytes, forOwnedPerson: row.personID, inClick: clickID)
         }
+        // Fallback closures for when no store-backed reads are injected (previews / a bare `init`). They
+        // mint a fresh `RosterStore.production()` per call — a pure warm READ, safe since the destructive
+        // §4.8 reconcile is no longer a construction side effect (DP3). The production path never hits
+        // these: `production(store:)` injects reads over the ONE shared store, avoiding the redundant
+        // construction entirely. `ServerBackedNameSource.production(store:)` is the wired seam.
         let resolveLocal = localName ?? { id in
             RosterStore.production().all().first(where: { $0.id == id })?.name
         }
@@ -254,6 +259,19 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
         }
         // Seed the cache from the local roster so a name shows before the first successful refresh.
         self.cache = self.localNamesSnapshot()
+    }
+
+    /// The production name source, wired to read the ONE shared `RosterStore` for its local-name
+    /// fallbacks (the seed cache, the legacy-row name, the fail-closed-decrypt fallback). Threading the
+    /// shared store here is what keeps name resolution off the fresh-`RosterStore.production()` path
+    /// (DP3): a hot per-name read never builds a throwaway store — it reads the same object the app
+    /// enrols into.
+    static func production(store: RosterStore) -> ServerBackedNameSource {
+        ServerBackedNameSource(
+            localName: { id in store.all().first(where: { $0.id == id })?.name },
+            localNamesSnapshot: {
+                Dictionary(store.all().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            })
     }
 
     /// The cached snapshot — synchronous, read inline by the roster reconstruction.
@@ -398,9 +416,11 @@ struct BackendRosterProvider {
             premises: Backend.cachedPremises,
             location: location,
             // #473: names are SERVER-sourced (and reinstall-surviving), not read from the wiped-on-
-            // uninstall local roster. The server source seeds its cache from `store` (so a just-enrolled
-            // or offline person still shows) and rebuilds it from `fetch_my_persons` on every refresh.
-            names: ServerBackedNameSource(),
+            // uninstall local roster. The server source seeds its cache from the SHARED `store` (so a
+            // just-enrolled or offline person still shows) and rebuilds it from `fetch_my_persons` on
+            // every refresh. Wired via `.production(store:)` so its local-name reads use the one shared
+            // store, never a fresh `RosterStore.production()` per lookup (DP3).
+            names: ServerBackedNameSource.production(store: store),
             homeClick: AppSettingsHomeClickStore(),
             localRoster: { store.all() })
     }

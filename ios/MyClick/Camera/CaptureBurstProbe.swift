@@ -362,6 +362,8 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     private let maxRunSeconds: TimeInterval = 90.0
 
     override init() {
+        // DEBUG-probe one-shot warm READ — safe post-DP3 (the §4.8 reconcile is launch-scoped on the
+        // shared store now, never a construction side effect), so this cannot shred a live sidecar.
         self.roster = RosterStore.production().all()
         let count = CaptureBurstProbeDriver.resolvedCaptureCount(default: 20)
         self.capturesToFire = count
