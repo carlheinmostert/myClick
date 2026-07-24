@@ -68,18 +68,36 @@ staging, so concurrent work on staging is undisturbed. Reset goes through the en
 Three parts. Nothing here touches the App Store build — the rig is `#if DEBUG` +
 simulator-gated throughout, in the same style as the existing dev rigs (ADR-0004).
 
-**1. Scenario seed/reset (server-side, staging).** A repeatable step that puts Account A
-and Account B into a known world: A and B share one Click; A has an enrolled person P; the
-Click's group key is current. Built on RPCs, scoped to the two accounts.
+**1. Scenario reset + build (two honest halves).** Recon confirmed a scenario *cannot* be
+seeded purely server-side: `enrol_person` and group-key distribution require the
+**device-held identity key**, so raw SQL/RPC can mint accounts and a Click but physically
+cannot create the encrypted key-wraps that let B decrypt A's person (the existing
+`streaming-ui-staging-demo.sql` documents this exact "live-crypto provisioning gap"). So the
+seed is two parts:
 
-**2. The A-B launch-arg rig (client-side).** Extends the `StreamingUIRig` convention: each
-sim launches with arguments declaring **which test account to be** (A or B) and **which
-seeded scenario UUIDs** to use, lands past the camera scene (which fatal-errors on a
-camera-less sim), and drives Mode B import for the capture stand-in. Fails **loud** if
-pointed at no real scenario — never silently succeeds. Sign-in is a DEBUG-only,
-simulator-gated launch-arg sign-in for the two reserved accounts (see
-[Risks](#risks-and-device-only-carve-outs)); an ADR is logged for it because it touches
-auth.
+- **Reset (server-side, new RPC).** An account-scoped `reset_test_account_world` RPC that
+  tears Accounts A and B back to baseline, orchestrating the existing primitives
+  (`delete_person` + its 0094 tombstone, `delete_click`, `remove_member`). Guarded to refuse
+  any account not flagged as a test-rig account. This is the one net-new server primitive.
+- **Build (on-device, existing RPCs).** The world is built *on the sims* through the real,
+  already-existing RPCs run by the signed-in account — `create_click`, `enrol_person`,
+  `create_invite`/`join_click`/`admit_member`, `propose_capture`/`accept_capture`,
+  `rotate_group_key`/`distribute_group_key`. This is a feature, not a tax: every run
+  exercises the *actual* cross-account crypto handshake — the exact thing we are proving.
+
+**2. The A-B launch-arg rig (client-side).** Extends the `StreamingUIRig` convention, with
+one critical difference the recon caught: every existing dev rig *suppresses* the sign-in
+gate (any flag ending `Rig`/`Repro`/`Probe` skips auth via `MyClickApp.debugRigActive`). Our
+rig is the opposite — it needs a **real authenticated session** and then the **real
+`mainScene`** (camera scene), so its launch flags must deliberately **not** end in those
+suffixes. Each sim launches with args declaring **which test account to be** (A or B) plus
+its staging session token; the entry calls the existing non-interactive
+`AuthService.setSession` (or `verifyOTP` on a magic-link `token_hash`) →
+`AuthSessionModel.refreshAndProvision()`, then falls through to `mainScene`. A separate
+`-ABImportFixture <name>` arg feeds a bundled fixture through the **real** `ModeBImporter`
+(not a pocket bypass), so the recognition path genuinely runs. DEBUG- and
+`DeviceEnvironment.isSimulator`-gated; fails **loud** if pointed at no real scenario. An ADR
+is logged because it touches auth.
 
 **3. The driver (replaces Carl's hands).** Boots two simulators, installs the debug app on
 both, launches Sim A as Account A and Sim B as Account B with the seed args, drives the
@@ -192,15 +210,31 @@ All three are built before the first green run (phasing option 1b).
 
 ## Assertion affordances
 
-The driver asserts from the accessibility tree, so the app must expose enough there. Audit
-before building; add only what's missing (each addition is small and dev-gated):
+The driver asserts from the accessibility tree. Recon established exactly what is already
+readable and what must be added (each addition is small and dev-gated):
 
-- Kept / obscured face counts per develop (the provenance stamp already carries these — the
-  `ShutterEventLog` in-memory events are the host-rig read surface).
-- The recognised-name marker on the Light Table (already rendered; confirm it is
-  accessibility-labelled with the person identity).
-- Pocket state — whether the original for a given capture is present or shredded.
-- Current group-key-version id for the Click (the publish gate already threads this).
+**Already exposed — read directly:**
+- **Kept / obscured counts** — the on-table provenance pill exposes them via
+  `lighttable.provenance.pill` / `lt-band-provenance-label` accessibility labels
+  ("Kept N Obscured N Removed N"). Prerequisite: the sequence must first **flip the
+  Provenance toggle** so the summary mounts — that becomes an explicit rig step.
+- **On-table count** — `lt-band-status-chip` carries index/total and the kept/pending dot; a
+  shred decrements it (an indirect shred signal).
+
+**Must be added (small, labelled hooks):**
+- **Recognised subject name.** The marker's `CaptionPill` currently has *no* accessibility
+  label, so the recognised child's name is not readable — yet "P kept, marker = P" is the
+  crown-jewel assertion. Add a labelled hook exposing the recognised subject identity per
+  face on the review surface (`MarkerAnnotationView` / `LightTableInspectEditor`).
+- **Positive shred signal (optional).** There is no shred event today — a shred is only
+  observable as *absence* (pocket `loadAll` no longer returns the id, files gone, count
+  decrements). The absence check is sufficient for v1; a dedicated DEBUG shred event in
+  `EncryptedPocketStore` would upgrade it to a positive assertion.
+
+**Actuation, not observation — inject drags, not taps:** publish (south flick), keep
+(swipe-down), and discard (swipe-up cut) are raw `DragGesture`s with *no* accessibility
+action. The driver cannot tap them; it must inject a **directional drag at coordinates**.
+The run report and interactive mode account for this.
 
 ## What we reuse
 
@@ -208,9 +242,17 @@ before building; add only what's missing (each addition is small and dev-gated):
   switching genuinely re-keys the principal. The two-user mechanism, already proven.
 - **`StreamingUIRig`** — the `#if DEBUG` + launch-arg dev-rig pattern: swap in past the
   camera scene, point at live staging, take real scenario UUIDs as launch args, fail loud.
-- **`SimulatorDevStoreKeys`** — simulator gets its own dev store keys (separate-keys rule).
-- **`ios/testbench`** — `testcases.json`, `ground-truth`, `fixtures`, roster export, 0.40
-  threshold. The A-B fixtures and ground truth are the bench's.
+- **`SimulatorDevStoreKeys`** — simulator gets its own dev store keys (separate-keys rule),
+  which is also what lets the encrypted stores open on a sim with no Keychain entitlement.
+- **`AuthService.setSession` / `AuthSessionModel.refreshAndProvision` / `Backend.crypto.repoint`**
+  — the non-interactive session + per-account-key primitives the launch-arg sign-in reuses.
+- **`ApiClient`** — the one-method-per-RPC wrapper; every build-the-world RPC already exists
+  and is called through it (no direct DB, deny-all schema).
+- **`ModeBImporter` / `ViewfinderModel.importImages`** — the real import pipeline the fixture
+  import drives.
+- **`ios/testbench`** — `testcases.json`, `ground-truth`, `fixtures`, roster export. The A-B
+  fixtures and ground truth are the bench's. Recognition threshold binds to
+  `Matcher.defaultThreshold` (**0.47**; occluded 0.55, corrected 0.57), never a literal.
 
 ## Scope and phasing
 
@@ -225,12 +267,23 @@ before building; add only what's missing (each addition is small and dev-gated):
 
 - **Test-auth path.** A DEBUG-only, simulator-gated launch-arg sign-in for the two reserved
   accounts is new and touches auth. It must be compiled out of the App Store build (ADR-0004
-  style) and hard-gated on `DeviceEnvironment.isSimulator`. An ADR is logged for it. This is
-  the one genuinely new security-adjacent surface; everything else extends existing rigs.
+  style), hard-gated on `DeviceEnvironment.isSimulator`, and its launch flags must **not** end
+  in `Rig`/`Repro`/`Probe` (or `debugRigActive` would suppress the gate and skip the auth we
+  depend on). An ADR is logged. This is the one genuinely new security-adjacent surface.
+- **Where the session tokens come from.** The rig needs a fresh staging session for each test
+  account without a passkey ceremony. A small service-role helper mints a short-lived
+  session (or magic-link `token_hash`) for a *named test-rig account only*, which the driver
+  passes to the sim as a launch arg. No long-lived tokens are committed to the repo.
+- **Reset must be self-limiting.** `reset_test_account_world` must refuse any account not
+  explicitly flagged as a test-rig account, so a mis-pointed run can never wipe a real
+  account's world.
 - **Software keys, not hardware.** The sim exercises the software fallback; the
   hardware-attested Enclave ceremony stays device-only and is a permanent `EYE`/device
   carve-out.
-- **Mode-B-on-sim uncertainty.** If driving the Mode B import UI on a sim is unreliable for
-  a step, fall back to seeding the pocket directly (existing Light Table repro technique).
+- **Mode-B-on-sim path.** There is no launch-arg fixture import today; driving the system
+  PHPicker via UI automation is fragile. So we add a DEBUG `-ABImportFixture` arg that feeds a
+  bundled fixture through the **real** `ModeBImporter` (exercising recognise → obscure → seal),
+  rather than tapping the picker. Direct-pocket seeding stays only as a last-resort fallback
+  for a step that isn't testing recognition (it bypasses the pipeline).
 - **Visual quality is never asserted.** Blur coverage and melt naturalness are `EYE` rows by
   design, tying back to the device-truth law.
