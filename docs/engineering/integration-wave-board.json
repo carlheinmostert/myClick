@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "7e42b3fa",
+      "tip": "b2a424a3",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "PROMOTION IN FLIGHT: PR #963 integ->staging (706 commits). 3 fast checks green; Build & test (iOS sim) running on chm-mac-mini (online). Staging migrations 0093-0098 APPLIED + verified (staging now 107, prod untouched). Runner awake. Next: CI green -> merge #963 -> tag deploy-staging-* -> mac-mini ships dev TestFlight. Portal: dev ext App IDs already have App Groups (done for this promotion); prod ext App IDs owed for production release only. Handover to fire at CI checkpoint.",
+          "notes": "CONFLICT RESOLVED: integ b2a424a3 (merge of origin/staging f6560f70 into 7e42b3fa). Fastfile==staging (CFG1 infix machinery dropped, staging signing-peel authoritative); project.yml signing surface==staging, only orthogonal Version.xcconfig version-stamping differs (build# preserved via #include BuildNumber.xcconfig); dev-icon-badge auto-merged==staging. Gates: fastlane lanes clean, xcodegen clean, bundle ids distinct+nested prod+dev. Pushed integ -> #963 now MERGEABLE. Build & test (iOS sim) full suite RUNNING (run 30103084326). Next: CI green -> merge #963 -> tag deploy-staging-* -> mac-mini dev TestFlight. Migrations 0093-0098 already applied on staging; prod HOLD.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2735,7 +2735,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "387c5533",
+      "tip": "9f3abd6a",
       "deviceBuild": null
     }
   ],
