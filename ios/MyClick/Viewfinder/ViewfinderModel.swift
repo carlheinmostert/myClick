@@ -206,6 +206,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// mid-capture defers cleanup instead of stranding an unobscured movie of whoever was in frame. Injectable
     /// so tests can drive the register/destroy/reconcile cycle against a temp directory.
     let scratchJournal: CaptureScratchJournal
+    /// AN5 / OCD61 — the launch-reconcile MEDIA GATE (PROTOCOL §8.4). True when the capture-scratch journal
+    /// could not be reconciled at launch, so we cannot prove an unobscured scratch movie isn't stranded on
+    /// disk. Video and Live are the frame-INACCESSIBLE / OS-owned pipelines that write such a movie, so while
+    /// this is set they are PAUSED — but stills stay available, because a still never touches the scratch
+    /// directory. Fail-loud: the viewfinder shows a banner offering Retry (and a rare journal reset) rather
+    /// than degrading silently or blocking every surface. Set once at launch from `MyClickApp`; cleared by a
+    /// successful `retryCaptureReconcile()` / `resetCaptureJournal()`.
+    @Published private(set) var captureReconcileBlocked: Bool
     /// The REAL full-resolution shutter still for the in-flight Live capture — the frame
     /// `AVCapturePhotoOutput` produced at the press, held COMPRESSED (`CapturedFrame`, ~3-5MB) and decoded
     /// once at seal time, exactly as the still path does. Nil until the photo output's completion lands.
@@ -328,7 +336,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// chain runs ONLY while it is — a retry is pointless once the camera is no longer the recognition
     /// surface, and would needlessly wake the app. Set true on each event-driven `refreshRoster()` (the
     /// surface is live whenever a refresh is triggered) and false in `stop()` (true scene-background
-    /// teardown, the one place the camera stops). Guarded by `retryLock`.
+    /// teardown; every path that stops the camera routes through here: scene backgrounding, Light Table
+    /// open, and the sign-in gate). Guarded by `retryLock`.
     private var recognitionSurfaceActive = true
     /// The DEFAULT bounded back-off schedule (seconds) for the cold-start retry chain: ~0.6, 1.2, 2, 3, 4 —
     /// five attempts capping the total wait near ~10s, after which the chain gives up (the peer Click stays
@@ -488,8 +497,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// stateless and the heavy `CIContext` it uses is the process-wide `sharedObscurerContext`, so reuse
     /// costs nothing and avoids per-shot allocation. The render is held ONLY transiently in the capture
     /// task's scope (compute -> thumbnail -> persist -> out of scope), never stored on the `ReviewItem` or
-    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at cap-of-1 exactly
-    /// one render is alive at a time, exactly as the decoded original is.
+    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at most
+    /// `maxInFlightCaptures` renders are alive at a time, exactly as the decoded originals are.
     private let captureObscurer: ImageObscuring = SegmentationObscurer()
 
     // MARK: Temporal stabilization of the live recognised-face boxes
@@ -578,10 +587,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
          location: LocationResolving = Backend.location,
          shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback(),
          rosterMembers: (() -> [(id: UUID, name: String)])? = nil,
-         scratchJournal: CaptureScratchJournal = .shared) {
+         scratchJournal: CaptureScratchJournal = .shared,
+         reconcileBlockedAtLaunch: Bool = false) {
         self.store = store
         self.location = location
         self.scratchJournal = scratchJournal
+        // AN5: the launch reconcile already ran (in `MyClickApp.init`, on the SAME `.shared` journal this
+        // model holds). Seed the gate from its verdict so Video + Live start paused iff §8.4 could not prove
+        // the scratch directory clear. A stored-property set — no actor hop — so it is safe from any init caller.
+        self.captureReconcileBlocked = reconcileBlockedAtLaunch
         // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source — the "Who is
         // this?" picker and the `FaceIdentityHydration` name→id heal. Defaults to the local store (the
         // historical behaviour); the app root passes `RosterAuthority.people` instead so CLOUD-ONLY
@@ -1019,7 +1033,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Clear the recompute-on-fix edge (#455) so no late fix re-scopes after the camera is gone.
         location.onCoordinateUpdate = nil
         // COLD-START SELF-HEAL: the camera is no longer the recognition surface (true scene-background
-        // teardown — the one place the camera stops), so tear down any in-flight cold-start retry chain. A
+        // teardown; every path that stops the camera routes through here: scene backgrounding, Light Table
+        // open, and the sign-in gate), so tear down any in-flight cold-start retry chain. A
         // retry off the surface is pointless and would needlessly wake the app; returning to `.active`
         // re-runs `start()` + an event-driven `refreshRoster()`, which re-arms the chain with a full budget.
         // `retryLock`-guarded so this is safe whatever thread `stop()` is called on.
@@ -1312,6 +1327,59 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Launch-reconcile media gate (AN5 / OCD61, PROTOCOL §8.4)
+
+    /// Open or close the media gate. Closing it (blocked == true) also snaps `captureMode` back to Photo if
+    /// Video or Live is selected, so the shutter is never pointed at a paused pipeline; the pill separately
+    /// renders Video + Live disabled. Opening it (a successful retry/reset) re-enables both — the user picks
+    /// the mode again themselves, we don't silently restore a mode they never chose this session.
+    @MainActor
+    func setCaptureReconcileBlocked(_ blocked: Bool) {
+        guard captureReconcileBlocked != blocked else { return }
+        captureReconcileBlocked = blocked
+        if blocked && captureMode != .photo { captureMode = .photo }
+    }
+
+    /// Retry §8.4 launch reconciliation (the banner's "Try again"). Re-runs `reconcile()` on the shared
+    /// journal off the main thread; success OPENS the gate (Video + Live return), failure keeps it closed and
+    /// stays loud. Returns the verdict so the caller can settle its in-flight state. Never throws — the gate
+    /// state IS the honest signal.
+    @MainActor
+    @discardableResult
+    func retryCaptureReconcile() async -> Bool {
+        let ok = await runScratchReconcile(reset: false)
+        setCaptureReconcileBlocked(!ok)
+        return ok
+    }
+
+    /// Support recovery (the banner's guarded "Reset"): forcibly reset the capture-scratch journal, then
+    /// reconcile. For the rare stuck state where an unreadable / corrupt journal keeps `retryCaptureReconcile`
+    /// failing. Destructive in the safe direction — every scratch file is an unobscured clear movie whose only
+    /// correct fate is unlink — which is why the UI confirms before calling this. Success opens the gate.
+    @MainActor
+    @discardableResult
+    func resetCaptureJournal() async -> Bool {
+        let ok = await runScratchReconcile(reset: true)
+        setCaptureReconcileBlocked(!ok)
+        return ok
+    }
+
+    /// Run the journal's `reconcile()` (or `reset()`) off the main thread and report success. The journal is
+    /// `@unchecked Sendable` (an internal `NSLock` serialises its file I/O), so a detached task is safe and
+    /// keeps the file work off the UI. A throw is the failure signal — reported as `false`, never swallowed
+    /// into a silent success.
+    private func runScratchReconcile(reset: Bool) async -> Bool {
+        let journal = scratchJournal
+        return await Task.detached {
+            do {
+                if reset { _ = try journal.reset() } else { _ = try journal.reconcile() }
+                return true
+            } catch {
+                return false
+            }
+        }.value
+    }
+
     // MARK: - Video / Live Photo capture (mode-routed via #666 + #669)
     //
     // Capture mode lives on `captureMode` (Photo / Video / Live). Photo → still. Video → start/stop
@@ -1479,6 +1547,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     func recordVideo() {
         guard !isRecordingVideo else { return }
         guard captureMode != .photo else { return }
+        // AN5: belt-and-braces. `setCaptureReconcileBlocked` already forces the mode back to Photo when the
+        // gate closes and the pill disables Video + Live, so this should be unreachable while blocked — but a
+        // recording is exactly the write §8.4 must not permit until reconciliation succeeds, so refuse loud
+        // here too rather than trust the UI to have held.
+        guard !captureReconcileBlocked else {
+            lastError = "Video and Live are paused until myClick can safely store the unprocessed original. Take a photo, or try again from the banner."
+            return
+        }
         guard let url = Self.makeRecordingTempURL() else {
             lastError = "Couldn't start recording — no temporary space available."
             return

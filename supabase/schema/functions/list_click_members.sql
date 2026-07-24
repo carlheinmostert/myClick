@@ -50,10 +50,11 @@ comment on function public.list_click_members(uuid) is
 -- ACL HYGIENE -- revoke EXECUTE from PUBLIC and anon on eight SECURITY DEFINER
 -- functions whose grants drifted open. Tracked as issue #891.
 --
--- This migration is REVOKE-ONLY. It does not create, drop, replace or alter a
--- single function. No body, no signature, no SECURITY DEFINER flag, no
--- search_path is touched. See "Why revoke-only" below -- that constraint is the
--- point of the migration, not an incidental property of it.
+-- Migration 0089 was REVOKE-ONLY: it created, dropped, replaced or altered no
+-- function -- no body, no signature, no SECURITY DEFINER flag, no search_path.
+-- In THIS canonical file only the EXECUTE ACL for public.list_click_members
+-- (defined above) is restated from it. See "Why revoke-only" below -- that
+-- constraint was the point of the migration, not an incidental property of it.
 --
 -- ---------------------------------------------------------------------------
 -- SEVERITY, STATED ACCURATELY
@@ -190,11 +191,11 @@ comment on function public.list_click_members(uuid) is
 -- ---------------------------------------------------------------------------
 -- public schema -- reachable by anon over PostgREST (anon holds USAGE on public)
 -- ---------------------------------------------------------------------------
--- The five statements below restate the full house ACL from 0032: revoke from
--- both grantees, then grant to authenticated. `authenticated` already holds an
--- explicit EXECUTE on all five (verified on staging), and all five are called
--- from application code -- the grants are restated so the intended end state is
--- readable in one place, not to widen anything.
+-- The two statements below restate the house ACL for public.list_click_members
+-- from 0032: revoke from both grantees, then grant to authenticated.
+-- `authenticated` already holds an explicit EXECUTE (verified on staging), and
+-- the function is called from application code -- the grants are restated so the
+-- intended end state is readable in one place, not to widen anything.
 
 -- Mechanism 1. Observed: `=X/postgres | anon=X/postgres` both present.
 revoke execute on function public.list_click_members(uuid) from public, anon;

@@ -23,7 +23,8 @@ enum CaptureModeRouting {
     ///
     /// Today's pipeline records from press forward only. There is no rolling pre-shutter movie buffer yet,
     /// so the paired clip does not include the moment before the shutter. The key still is the press-instant
-    /// preview frame. Live chrome therefore stays distinct from Video: no elapsed timer or stop affordance.
+    /// FULL-RESOLUTION photo-output frame (`ViewfinderModel.captureLivePhoto` fires `capturePhoto` at the press
+    /// and seals the returned still). Live chrome therefore stays distinct from Video: no elapsed timer or stop affordance.
     static let livePhotoDuration: TimeInterval = 1.5
 
     /// Resolve the shutter action for a production `CaptureMode` raw value.

@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import CryptoKit
 import RecognitionKit
 @testable import MyClick
 
@@ -1074,32 +1075,95 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s.all().first?.captures.map(\.id), [stronger.id])
     }
 
-    func test_init_reconcilesSidecarsAgainstTheLiveRoster() throws {
+    // MARK: - DP3: launch reconciliation is EXPLICIT + launch-scoped, never a construction side effect
+
+    func test_construction_doesNotReconcile_onlyTheExplicitLaunchCallDoes() throws {
         let url = tempURL()
         let crypto = isolatedCryptoKey()
         let liveCapture = capture(0.4, pose: "straight")
         let seeded = RosterStore(fileURL: url, cryptoKey: crypto)
         try seeded.add(EnrolledPerson(name: "A", captures: [liveCapture]))
 
-        // A fresh launch over the same roster: init must reconcile against the live capture ids.
+        // DP3: constructing a store — the thing that used to happen ad-hoc, mid-session, at every
+        // `RosterStore.production()` call site — must NOT reconcile. Reconciling here against a private
+        // snapshot is exactly what crypto-shredded an in-flight enrolment sidecar.
         let fake = FakeSidecarStore()
-        _ = RosterStore(fileURL: url, cryptoKey: crypto, sidecars: fake)
+        let s = RosterStore(fileURL: url, cryptoKey: crypto, sidecars: fake)
+        XCTAssertTrue(fake.reconciledWith.isEmpty,
+                      "constructing a store must not run the destructive §4.8 reconcile (DP3)")
+
+        // The EXPLICIT launch call is the one and only place the sweep runs, against the live ids.
+        s.reconcileSidecarsAtLaunch()
         XCTAssertEqual(fake.reconciledWith, [[liveCapture.id]],
-                       "launch reconciliation runs once, with the live roster's capture ids")
+                       "the explicit launch reconciliation runs once, with the live roster's capture ids")
     }
 
-    func test_init_unreadableRoster_doesNotReconcile() throws {
+    func test_reconcileSidecarsAtLaunch_unreadableRoster_doesNotReconcile() throws {
         // An unreadable-but-present roster: the people list is empty only because it cannot be READ.
         // Reconciling against that emptiness would shred every sidecar of a possibly-recoverable
-        // roster — so reconciliation must be skipped entirely.
+        // roster — so even the explicit launch call must skip it.
         let url = tempURL()
         try Data((0..<128).map { _ in UInt8.random(in: 0...255) }).write(to: url)
         let fake = FakeSidecarStore()
         let s = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey(), sidecars: fake)
         XCTAssertTrue(s.hasUnreadableRoster)
+        s.reconcileSidecarsAtLaunch()
         XCTAssertTrue(fake.reconciledWith.isEmpty,
                       "no reconciliation against a roster we merely failed to read")
         XCTAssertTrue(fake.allShredded.isEmpty)
+    }
+
+    /// The load-bearing DP3 regression, against the REAL sidecar store: an enrolment is mid-flight — a
+    /// sidecar has been written for a capture that is NOT yet committed to `roster.json` — when some other
+    /// code path builds a fresh `RosterStore` over the same file + shared sidecar store (the old ad-hoc
+    /// `RosterStore.production()` pattern). Constructing that store must NOT crypto-shred the in-flight
+    /// sidecar; only the explicit launch reconciliation, run deliberately once, is allowed to sweep orphans.
+    func test_freshMidSessionConstruction_doesNotShredInFlightSidecar_butExplicitLaunchStillSweepsOrphans() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dp3-sidecars-" + UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let sidecars = try CaptureSidecarStore(directory: dir,
+                                               keyProvider: InMemoryStoreKeyProvider(key: SymmetricKey(size: .bits256)))
+
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+
+        // Committed enrolment: person P with capture C1 on disk, and C1's sidecar written.
+        let committed = capture(0.4, pose: "straight")
+        let store1 = RosterStore(fileURL: url, cryptoKey: crypto, sidecars: sidecars)
+        try store1.add(EnrolledPerson(name: "P", captures: [committed]))
+        try sidecars.put(dp3CropJPEG(), forCaptureID: committed.id, matcherRect: nil)
+
+        // IN-FLIGHT enrolment: a sidecar for C2 has landed, but C2 is NOT yet in `roster.json` (the harvest
+        // has not committed the person's captures). This is precisely the window DP3 is about.
+        let inFlight = UUID()
+        try sidecars.put(dp3CropJPEG(), forCaptureID: inFlight, matcherRect: nil)
+
+        // Mid-session ad-hoc construction over the SAME file + SAME shared sidecar store.
+        let store2 = RosterStore(fileURL: url, cryptoKey: crypto, sidecars: sidecars)
+        XCTAssertTrue(sidecars.hasSidecar(forCaptureID: inFlight),
+                      "constructing a store mid-session must NOT shred the in-flight enrolment sidecar (DP3)")
+        XCTAssertTrue(sidecars.hasSidecar(forCaptureID: committed.id),
+                      "the committed capture's sidecar is untouched by construction")
+
+        // The explicit launch sweep still does its job: an orphan (C2, now genuinely not in the live
+        // roster this store reads) is crypto-shredded; the committed capture survives.
+        store2.reconcileSidecarsAtLaunch()
+        XCTAssertFalse(sidecars.hasSidecar(forCaptureID: inFlight),
+                       "the explicit launch reconciliation sweeps a genuine orphan")
+        XCTAssertTrue(sidecars.hasSidecar(forCaptureID: committed.id),
+                      "the live capture's sidecar survives the launch reconciliation")
+    }
+
+    /// A tiny opaque crop stand-in for the DP3 sidecar test (a 16x16 solid JPEG).
+    private func dp3CropJPEG() throws -> Data {
+        let side = 16
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.5, green: 0.4, blue: 0.3, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return try ImageCodec.encodeJPEG(ctx.makeImage()!, quality: 0.8)
     }
 
     /// A 512-dim unit vector for correction embeddings (the gate only reads `score`, but the embedding

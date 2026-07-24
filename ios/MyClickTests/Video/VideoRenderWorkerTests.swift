@@ -79,6 +79,74 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertTrue(photoSaver.saved.isEmpty)
     }
 
+    // MARK: - UI2S-3: the video render persists the obscure-style token it developed in
+
+    /// The render worker resolves `AppSettings.storedObscureStyle()` once and seals its token onto the pocket
+    /// record (`setVideoRender(styleToken:)`), exactly as the still path does at `putUndecided(styleToken:)`.
+    /// Before UI2S-3 video sealed NO token, so `PocketRecord.styleToken` stayed nil and the provenance stamp
+    /// mislabelled every clip as "Blur (legacy)" — and a downstream re-obscure resolved the CURRENT dial rather
+    /// than the render-time style. This pins: (1) the record carries the render-time token; (2) the assembled
+    /// provenance stamp reads that real token, NOT the legacy Gaussian; (3) the still path is untouched — a still
+    /// sealed with its own distinct token still reports that token, proving the change is video-scoped.
+    func test_renderWorker_sealsRenderTimeStyleToken_provenanceReadsIt_notLegacy() throws {
+        // Pick a style deliberately different from the factory default so a stale/absent token cannot pass by
+        // coincidence. Snapshot + restore the global default key so the test leaves no residue.
+        let chosen: ObscureStyle = .mosaic(.hex)
+        XCTAssertNotEqual(chosen.token, ObscureStyle.factoryDefault.token)
+        let key = "obscureStyle"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(chosen.token, forKey: key)
+        XCTAssertEqual(AppSettings.storedObscureStyle().token, chosen.token, "test precondition: dial set")
+
+        // Share ONE key provider so a journal opened alongside the store can decrypt what the render sealed.
+        let keyProvider = InMemoryStoreKeyProvider()
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: keyProvider)
+        let journal = PocketJournal(directory: dir, storeKey: try keyProvider.storeKey())
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
+                                             placeholderThumbnail: solid(16, 128), mode: "c", clickRefs: nil)
+        _ = try VideoRenderWorker(store: store).renderOne(id: id)
+
+        // (1) the item carries the render-time token (surfaced to the UI via PocketItem).
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(item.styleToken, chosen.token,
+                       "the video render must seal the style it developed in, not nil")
+
+        // (2) the provenance stamp assembled from the sealed record reads that token — never the legacy Gaussian.
+        let record = try XCTUnwrap(try journal.loadOne(id))
+        let stamp = ProvenanceStamp.from(record: record, appVersion: "test")
+        XCTAssertEqual(stamp.style, chosen.token)
+        XCTAssertNotEqual(stamp.style, ProvenanceStamp.legacyStyleToken,
+                          "a rendered video must never mislabel as Blur (legacy)")
+
+        // (3) still path untouched: a still sealed with its OWN distinct token reports that token (video-scoped).
+        let stillToken = ObscureStyle.painterly(.dots).token
+        let stillID = try store.putUndecided(original: solid(8, 40), render: solid(8, 200), faces: [],
+                                             styleToken: stillToken)
+        let stillItem = try XCTUnwrap(try store.loadAll().first { $0.id == stillID })
+        XCTAssertEqual(stillItem.styleToken, stillToken)
+    }
+
+    /// A nil `styleToken` (the re-render-after-loupe-correction path, which keeps the original style) must LEAVE
+    /// the recorded token unchanged — the nil-means-unchanged contract `setVideoRender` shares with `update`.
+    func test_setVideoRender_nilStyleToken_leavesRecordedStyleUnchanged() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
+                                             placeholderThumbnail: solid(16, 128))
+        try store.setVideoRender(id: id, renderMovie: Data([1, 2, 3]), posterRender: solid(8, 200),
+                                 faces: [], styleToken: ObscureStyle.sticker(.star).token)
+        XCTAssertEqual(try store.loadAll().first { $0.id == id }?.styleToken, ObscureStyle.sticker(.star).token)
+
+        // A subsequent re-render with a nil token must not wipe the sealed style.
+        try store.setVideoRender(id: id, renderMovie: Data([4, 5, 6]), posterRender: solid(8, 200),
+                                 faces: [], styleToken: nil)
+        XCTAssertEqual(try store.loadAll().first { $0.id == id }?.styleToken, ObscureStyle.sticker(.star).token,
+                       "nil styleToken must leave the recorded style unchanged")
+    }
+
     // MARK: - Scheduled (background) path: enqueue -> onRendered callback -> flip
 
     func test_renderWorker_enqueue_firesOnRendered_andFlipsItem() throws {

@@ -31,6 +31,16 @@ enum Backend {
     /// The typed RPC gateway. Every app-domain read/write goes through here.
     static let api = ApiClient(client: client)
 
+    /// The deployment world resolver (PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051, migration 0091). Resolves
+    /// this deployment's `world_id` ONCE at launch (`resolve()`) and pins it, then serves it SYNCHRONOUSLY
+    /// (`requireCurrent()`) to the Stream-crypto seal/open paths, which bind it into `AAD_base` and every
+    /// HKDF salt. Reads its one RPC (`get_world_id`) through the shared `ApiClient` (which conforms to
+    /// `WorldApi`). Constructing it does NO network — only `resolve()` does — so it is safe to build here;
+    /// the launch task calls `resolve()` on STAGING only (production has no `world` row until its own
+    /// deliberate §11.2.1 break, so a Release build never resolves and Stream crypto stays on the legacy
+    /// constant — see `SupabaseStreamRelayApiClient.streamWorldID()`).
+    static let worldResolver = WorldResolver(api: api)
+
     /// The RPC-backed Storage Port, wrapped to serve cached group-key wraps + roster ciphertext offline.
     static let storagePort: StoragePort = CachingStoragePort(live: ApiClientStoragePort(api: api))
 

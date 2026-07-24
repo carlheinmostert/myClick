@@ -7,8 +7,8 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 2 time(s) across 0045_withdrawal_and_reblur_rpcs.sql, 0048_republish_deletes_predecessor_object.sql.
--- True-latest definition taken from 0048_republish_deletes_predecessor_object.sql.
+-- Resolved from migration history: defined 3 time(s) across 0045_withdrawal_and_reblur_rpcs.sql, 0048_republish_deletes_predecessor_object.sql, 0093_outbox_wrap_crypto_shred.sql.
+-- True-latest definition taken from 0093_outbox_wrap_crypto_shred.sql.
 
 -- 0048_republish_deletes_predecessor_object.sql
 --
@@ -21,7 +21,7 @@
 -- schema_migrations untouched. See ADR-0043.
 --
 
--- 0041_republish_deletes_predecessor_object
+-- 0048_republish_deletes_predecessor_object
 -- FIX (slice 0): republish must FULLY crypto-shred its predecessor.
 -- The Slice-E republish nulled the predecessor wrap + flipped state->superseded but did
 -- NOT delete the ciphertext storage object, so the superseded predecessor's encrypted
@@ -169,7 +169,13 @@ begin
         shredded_at = now()
   where id = p_old_blob_id;
 
-  -- ***FIX (0041)***: physically DELETE the predecessor's ciphertext object so the
+  -- AN17/SB2: the supersede nulls the predecessor's wrap on stream_blob; destroy the outbox's
+  -- SECOND copy of that wrap in the SAME transaction too, or a poke claimed afterwards could
+  -- still dispatch signed_url + the wrap from the stale outbox copy. Same shared helper the
+  -- retract/admin-retract/TTL paths use, so every shred path is total.
+  perform public._shred_outbox_wrap(p_old_blob_id);
+
+  -- ***FIX (0048)***: physically DELETE the predecessor's ciphertext object so the
   -- crypto-shred is COMPLETE — discard the wrap AND delete the storage object, exactly
   -- as retract / _shred_blob_object do. Authorize the deliberate delete past the Supabase
   -- protect-delete trigger, transaction-scoped (LOCAL), then delete from the private bucket.

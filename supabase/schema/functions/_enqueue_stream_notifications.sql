@@ -79,7 +79,7 @@ end;
 $$;
 
 comment on function public._enqueue_stream_notifications(uuid) is
-    'Internal helper: enqueues content-light Stream poke deliveries for eligible recipients with registered push tokens. Uses the full delivery gate when _stream_blob_deliverable_to exists.';
+    'Internal helper: enqueues content-light Stream poke deliveries for eligible recipients with registered push tokens. Eligibility delegates to _stream_notification_recipient_eligible (entitlement, membership, and the full _stream_blob_deliverable_to delivery gate).';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public._enqueue_stream_notifications(uuid) from public, anon, authenticated;

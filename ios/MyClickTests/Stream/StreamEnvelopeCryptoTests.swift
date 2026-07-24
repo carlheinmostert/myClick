@@ -6,6 +6,10 @@ import XCTest
 
 final class StreamEnvelopeCryptoTests: XCTestCase {
 
+    // AN6: the seal-side `world_id` is now a REQUIRED field (its `StreamEnvelopeCrypto.worldID` default is
+    // retired). A fixed test world stands in for the deployment's resolved world; the seal binds it into
+    // `AAD_base` + every HKDF salt, and `openPublication(expectedWorldID:)` can assert it on the receive side.
+    private let worldID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
     private let clickID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
     private let publicationID = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
     private let accountID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
@@ -179,10 +183,43 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
             groupKey: groupKey))
     }
 
+    // MARK: - AN6 — receive-side world enforcement (§2.1 / §11.2.1)
+
+    func test_open_withExpectedWorld_matchOpens_foreignWorldFailsLoud() throws {
+        let context = try makeContext()   // sealed under `worldID`
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 32, height: 24)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context, stillComponentCBOR: component, observationSidecarCBOR: sidecar,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+
+        // Matching world → opens.
+        let opened = try StreamEnvelopeCrypto.openPublication(
+            payloadEnvelope: sealed.payloadEnvelope, sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap, groupKey: groupKey, expectedWorldID: worldID)
+        XCTAssertEqual(opened.mediaKind, 0)
+
+        // A DIFFERENT world with the SAME group key (the restored-dump collision case) fails CLOSED, even
+        // though the group key would decrypt the crypto. This is the world-separation guarantee: keys, rows,
+        // publications and wraps must not cross worlds even when other UUIDs collide (§2.1 / §11.2.1).
+        let foreignWorld = UUID(uuidString: "99999999-9999-4999-8999-999999999999")!
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openPublication(
+            payloadEnvelope: sealed.payloadEnvelope, sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap, groupKey: groupKey, expectedWorldID: foreignWorld)
+        ) { error in
+            XCTAssertEqual(error as? StreamEnvelopeCrypto.Error, .worldMismatch)
+        }
+    }
+
     func test_aad_bindsPublisherDevice() throws {
         let context = try makeContext()
         let otherDevice = UUID(uuidString: "88888888-8888-4888-8888-888888888888")!
         let other = try StreamEnvelopeCrypto.PublicationContext(
+            worldID: worldID,
             clickID: clickID,
             clientPublicationID: publicationID,
             publisherAccountID: accountID,
@@ -628,6 +665,7 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
 
     private func makeContext() throws -> StreamEnvelopeCrypto.PublicationContext {
         try StreamEnvelopeCrypto.PublicationContext(
+            worldID: worldID,
             clickID: clickID,
             clientPublicationID: publicationID,
             publisherAccountID: accountID,

@@ -81,7 +81,7 @@ end;
 $function$;
 
 comment on function public._stream_notification_recipient_eligible(uuid, uuid) is
-    'Internal helper: evaluates whether an account should receive a Stream poke for a blob. Uses _stream_blob_deliverable_to when present; otherwise a documented stub.';
+    'Internal helper: evaluates whether an account should receive a Stream poke for a blob. Gates on entitlement (when _stream_entitlement_admits exists), then active membership with stream notifications enabled, then delegates the final decision to _stream_blob_deliverable_to.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- Live ACL on staging is `postgres=X/postgres | service_role=X/postgres`, which this reproduces:

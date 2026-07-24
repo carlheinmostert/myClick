@@ -1020,6 +1020,19 @@
           "statement": "Signed-in users can inspect and manage passkey sign-in from Settings."
         },
         {
+          "hash": "c2a65b8ed6794d2c2f436ab5510130aa606b134e05bc828bf6f04243f0857dfb",
+          "id": "show-zoom-pill-preference",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "settings"
+          ],
+          "statement": "Settings has a Viewfinder section with one switch, \"Show zoom pill\". It is on by default so the zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still appear while you drag."
+        },
+        {
           "hash": "528089b092c6c3b8f47572d650541c2c67ce7929ff39982668c14b5a9b845aa1",
           "id": "stream-autoplay-preference",
           "load_bearing": false,
@@ -1237,6 +1250,18 @@
             "camera"
           ],
           "statement": "When required online context is unavailable, the camera shows an explicit offline banner instead of silently changing recognition behavior."
+        },
+        {
+          "hash": "987cb10abe24e86adbaf190beaa061d7fd87e06e2d74e701b83e7705c27f38ec",
+          "id": "zoom-coach-on-capsule-tap",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "Tapping the viewfinder zoom capsule shows a short coach — drag up to zoom in, down to zoom out anywhere on the viewfinder; double-tap steps through the lenses. Dismiss with Got it, a tap outside, or by starting a real zoom drag. It is a discovery tip shown on capsule tap, not a one-time launch tip."
         }
       ],
       "failures": [

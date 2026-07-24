@@ -25,7 +25,7 @@
 -- cannot resolve a concurrent conflict, because the other device's next launch
 -- immediately undoes it.
 --
--- This migration is ADR-0048 **Stage 0** only: it STOPS THE DESTRUCTION. It does
+-- create_account is ADR-0048 **Stage 0** only: it STOPS THE DESTRUCTION. It does
 -- NOT grant multi-device support -- that needs the per-Click device-key ledger of
 -- PROTOCOL.md §6.2 and the per-device recipient wraps of §6.2.2, and Stage 1
 -- (per-device wraps) and Stage 2 (the ledger) are indivisible: without the ledger

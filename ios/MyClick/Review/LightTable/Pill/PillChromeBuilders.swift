@@ -50,6 +50,7 @@ enum PillChromeBuilders {
         micEnabled: @escaping () -> Bool,
         onMicToggle: @escaping () -> Void,
         onSelectMode: @escaping (CaptureMode) -> Void,
+        videoAndLiveEnabled: @escaping () -> Bool = { true },
         nav: NavInputs? = nil
     ) -> PillChrome {
         let captureChildren: [PillNode] = CaptureMode.allCases.map { mode in
@@ -61,6 +62,11 @@ enum PillChromeBuilders {
                 statusKind: .action,
                 requiresConfirm: false,
                 isOn: { captureMode == mode },
+                // AN5 / OCD61: while the launch-reconcile media gate is closed, Video + Live are paused
+                // (they write the unobscured scratch movie §8.4 could not prove clear). Photo is always
+                // enabled — a still never touches the scratch directory. A disabled node is inert and renders
+                // dimmed, so the block reads honestly rather than the tap silently bouncing back to Photo.
+                isEnabled: { mode == .photo || videoAndLiveEnabled() },
                 activate: { onSelectMode(mode) }
             )
         }
@@ -516,7 +522,8 @@ enum PillChromeBuilders {
                     glyph: .custom(.shredAll),
                     statusKind: .action,
                     requiresConfirm: true,
-                    // AK9 — Shred all cuts the UNDECIDED negatives only (the drying line is sacred), and an
+                    // AK9 — Shred all cuts the UNDECIDED negatives only (prints already published / deliberately
+                    // kept out of bulk shred stay out), and an
                     // undecided negative lives nowhere but this device's encrypted pocket. So the stakes are
                     // on-device data loss, not a leak: say that the shots have no other copy, and name the
                     // real limit — the bulk shred holds a short undo window before it commits for good.
@@ -743,6 +750,17 @@ enum PillChromeBuilders {
                     glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
                     statusKind: .action,
                     requiresConfirm: true,
+                    // AN11 — Download is the RECEIVE-side leak-boundary act: it writes the developed shared copy
+                    // out to Apple Photos (`StreamViewModel.download`), where it becomes a permanent personal copy
+                    // that can sync to iCloud. Until now it armed with the ring but stood alone as the one
+                    // requiresConfirm action with no consequence cue — arming without saying what confirming does.
+                    // The cue names the act (saving out of the Stream) and the honest forward-only limit that
+                    // mirrors the sibling Retract copy verbatim ("a copy someone already saved") and the shipped
+                    // Help line "A publisher cannot retract a copy after a receiver exports it": once you've saved
+                    // it, the sender can no longer pull it back.
+                    confirmCueText: {
+                        "This saves the photo to your Photos, outside the Stream. The sender can't retract a copy you've already saved."
+                    },
                     isEnabled: i.canDownload,
                     activate: i.onDownload
                 ),

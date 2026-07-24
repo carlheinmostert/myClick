@@ -134,6 +134,65 @@ final class HubAvailabilityPolicyTests: XCTestCase {
         XCTAssertNotEqual(verdict, .checking, "a real out-of-premises verdict is not a loading state")
     }
 
+    // MARK: - AN10: a live recognition state at an UNNAMED place is available, not dormant
+
+    /// THE AN10 BUG. `isHere` + `.recognisingHere` + a NIL premises label used to fall through the
+    /// `atPlace` guard (which needs a label) into "Not at this Click's place" — filing a Click that is
+    /// actively recognising you as Unavailable. Carl's ruling: a missing name must never suppress a true
+    /// recognition state. It is now AVAILABLE (`.recognisingHereUnnamed`).
+    func test_recognisingHere_withNoName_isAvailable_notUnavailable() {
+        let verdict = HubAvailabilityPolicy.classify(
+            placement: placement(reason: .recognisingHere, label: nil),
+            isMuted: false, isRecognising: true)
+
+        XCTAssertEqual(verdict, .recognisingHereUnnamed)
+        if case .unavailable(let reason) = verdict {
+            XCTFail("a live-recognising Click at an unnamed place must not be Unavailable, got: \(reason)")
+        }
+    }
+
+    /// The generic caption must carry NO place name — the whole point is that the premises has none — and
+    /// must never read as the dormant "Not at ..." copy.
+    func test_recognisingHereUnnamed_captionHasNoPlaceNameAndIsNotDormantCopy() {
+        XCTAssertFalse(MyClicksHubView.recognisingHereUnnamedCaption.contains("Not at"),
+                       "the recognising-here caption must not read as the dormant place-blame copy")
+        XCTAssertNotEqual(MyClicksHubView.recognisingHereUnnamedCaption,
+                          "Not at \(HubAvailabilityPolicy.unnamedPlace)")
+    }
+
+    /// A NAMED recognising place is unchanged — it still groups under its pin, not the generic section.
+    /// (Belt-and-suspenders alongside `test_insideItsPremises_groupsUnderThatPlace`.)
+    func test_recognisingHere_withName_stillGroupsUnderThePlace_notTheGenericSection() {
+        let verdict = HubAvailabilityPolicy.classify(
+            placement: placement(reason: .recognisingHere, label: "Greenfield"),
+            isMuted: false, isRecognising: true)
+
+        XCTAssertEqual(verdict, .atPlace("Greenfield"))
+        XCTAssertNotEqual(verdict, .recognisingHereUnnamed)
+    }
+
+    /// ONLY `.recognisingHere` earns the available generic state. A here-reason that is honestly NOT
+    /// recognising anyone at an unnamed place (`.hereNoRoster`) still takes the dormant fallback, never
+    /// `.recognisingHereUnnamed` — the fix must not over-reach into the non-recognising here-reasons.
+    func test_hereNoRoster_withNoName_staysDormant_notFalselyRecognising() {
+        let verdict = HubAvailabilityPolicy.classify(
+            placement: placement(reason: .hereNoRoster, label: nil),
+            isMuted: false, isRecognising: false)
+
+        XCTAssertEqual(verdict, .unavailable("Not at \(HubAvailabilityPolicy.unnamedPlace)"))
+        XCTAssertNotEqual(verdict, .recognisingHereUnnamed)
+    }
+
+    /// A muted Click still resolves to muted even when its reason is `.recognisingHere` with no name —
+    /// mute wins over the new available state, same as it wins over every other placement.
+    func test_mutedWins_overRecognisingHereUnnamed() {
+        let verdict = HubAvailabilityPolicy.classify(
+            placement: placement(reason: .recognisingHere, label: nil),
+            isMuted: true, isRecognising: true)
+
+        XCTAssertEqual(verdict, .unavailable(HubAvailabilityPolicy.mutedReason))
+    }
+
     // MARK: - mute
 
     func test_mutedWins_evenBeforePlacementsLoad() {

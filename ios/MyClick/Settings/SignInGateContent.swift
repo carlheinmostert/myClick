@@ -90,6 +90,8 @@ struct SignInGateContent: View {
         GeometryReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
+                    brandMark
+                        .padding(.bottom, 20)
                     wordmark
                         .padding(.bottom, 28)
                     if let invite {
@@ -116,6 +118,18 @@ struct SignInGateContent: View {
     }
 
     // MARK: - Content
+
+    /// The app mark above the wordmark (AN30, Option 1). Uses the `BrandIcon` imageset in the main
+    /// target's asset catalog — a copy of the app-icon master, so the sign-in gate shows the same face
+    /// mark the Home Screen icon does. Square, aspect-fit, ~96pt; decorative, so it is hidden from
+    /// VoiceOver (the wordmark below carries the header trait).
+    private var brandMark: some View {
+        Image("BrandIcon")
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: 96, height: 96)
+            .accessibilityHidden(true)
+    }
 
     private var wordmark: some View {
         Text("myClick")

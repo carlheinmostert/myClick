@@ -874,6 +874,9 @@ struct ViewfinderView: View {
                 micEnabled: { settings.micEnabled },
                 onMicToggle: { settings.micEnabled.toggle() },
                 onSelectMode: { model.captureMode = $0 },
+                // AN5 / OCD61: pause Video + Live in the mode selector while the launch-reconcile media gate
+                // is closed (stills stay available). The banner offers Retry / reset to re-enable them.
+                videoAndLiveEnabled: { !model.captureReconcileBlocked },
                 nav: PillChromeBuilders.NavInputs(from: viewfinderSystemControls)
             ),
             composeEnv: PillComposeEnv(
@@ -1509,6 +1512,13 @@ struct ViewfinderView: View {
             showOfflineBanner: $showOfflineBanner,
             showHub: $showHub,
             bannerTopPadding: deviceSafeArea.top + 44))
+        // AN5 / OCD61: the launch-reconcile media gate — Video + Live paused with a loud banner + Retry
+        // (and a rare, confirming journal reset) whenever §8.4 reconciliation could not prove the capture
+        // scratch directory clear at launch. Stills stay available. Folded into ONE modifier so this large
+        // body stays type-checkable, like the offline chrome above.
+        .modifier(CaptureReconcileMediaGateChrome(
+            model: model,
+            bannerTopPadding: deviceSafeArea.top + 44))
         // Shared space so the capsule can publish its frame for the gesture ignore list.
         .coordinateSpace(name: ViewfinderZoomCoordinateSpace.name)
         .onPreferenceChange(ZoomCapsuleFrameKey.self) { zoomCapsuleFrame = $0 }
@@ -1519,7 +1529,12 @@ struct ViewfinderView: View {
         // Mounted ABOVE the gesture layer so capsule / preset chips keep first hit rights;
         // the published wrap frame is ignored by drag/double-tap as belt-and-braces.
         // Full-glass pin so expand / zoom↔EV size changes cannot shift the top-leading origin.
-        .overlay {
+        .overlay(alignment: .topLeading) {
+            // AN32 (2026-07-23): restore the original capsule geometry. Commit 1613c59d rewrote this mount with
+            // `.ignoresSafeArea(edges: .top)` + a `+8` top padding, which placed the pill under the status bar /
+            // Dynamic Island on device (the manual `deviceSafeArea.top` pad is fragile if it lags a frame at
+            // render). The plain `.overlay(alignment: .topLeading)` already resolves below the safe area, so the
+            // `+56` clearance is pure extra — this is the geometry that shipped correct in de0fff46.
             if !model.showReview, captureChromeVisible {
                 ViewfinderZoomCapsuleHost(
                     zoom: model.zoom,
@@ -1530,9 +1545,7 @@ struct ViewfinderView: View {
                     onClearDragHint: { clearPullDragHint() },
                     onShowExposureCoach: { showZoomCoach = true })
                 .padding(.leading, 14)
-                .padding(.top, max(deviceSafeArea.top, 12) + 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .ignoresSafeArea(edges: .top)
+                .padding(.top, max(deviceSafeArea.top, 12) + 56)
             }
         }
         // Pull-expand tip: same EV coach card (no Got it), non-modal — below pull + chips.
@@ -1643,9 +1656,11 @@ struct ViewfinderView: View {
                 // Self-timer §8: background / leave active cancels countdown; armed delay stays.
                 model.cancelSelfTimerCountdown()
                 // Leaving the foreground (background / inactive): the camera is no longer the active
-                // recognition surface. Tear the session down here (item 6) — this is now the ONLY place the
-                // camera stops, so a navigation push keeps it live (and the card backdrop with it) while a
-                // real background still releases the camera and GPS. `model.stop()` also stops GPS sampling
+                // recognition surface. Tear the session down here (item 6) — this is the scene-driven stop that
+                // replaced the disappear-driven one, so a navigation push keeps the camera live (and the card
+                // backdrop with it) while a real background still releases the camera and GPS. The Light Table
+                // open (RingNavShell) and the sign-in gate (`setSuspendedByAuthGate`) also stop it.
+                // `model.stop()` also stops GPS sampling
                 // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
                 // re-arms location when a Click is premises-gated.
                 model.stop()

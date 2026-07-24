@@ -57,7 +57,8 @@
 //     via `.highPriorityGesture` with a `minimumDistance` threshold, so a stationary tap on the button still
 //     opens the card and a drag never steals a toggle tap (the toggle chips carry no drag).
 //   - ARM-CONFIRM IS THE ONLY DESTRUCTIVE PATH: a card ACTION arms on a tap and fires only on a second tap
-//     within the ~3s window (`ActionGate`); a SAFE action (Keep all) fires on one tap. Only one action is armed
+//     within the ~3s window (`ActionGate`); a SAFE action (today: none on the Light Table card — Keep all was
+//     removed in #20; Import is ungated one-tap) fires on one tap. Only one destructive action is armed
 //     at a time; arming another, tapping a toggle, or closing the card all disarm.
 //   - MONOCHROME: a single accent (white), no colour-coding. "On" / "armed" reads as a fill + ring, not a hue.
 
@@ -1592,8 +1593,8 @@ struct FloatingToolPill: View {
         tool.activate()
     }
 
-    /// A card ACTION tile was tapped. A SAFE, reversible action (Keep all) fires on a single tap; a destructive
-    /// one runs the two-tap arm-confirm gate. Only one action is armed at a time.
+    /// A card ACTION tile was tapped. A non-confirm action (e.g. Import) fires on a single tap; destructive
+    /// actions use the two-tap arm-confirm gate. Only one action is armed at a time.
     private func handleActionTap(_ tool: PillTool) {
         if !tool.requiresConfirm {
             guard tool.isEnabled() else { return }

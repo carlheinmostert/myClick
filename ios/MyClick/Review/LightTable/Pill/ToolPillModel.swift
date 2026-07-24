@@ -444,9 +444,9 @@ enum ToolIconKind: Equatable {
     case faces           // shared FaceGlyph only (no frame) — L1 Faces branch (#49)
     case manualObscure   // a face being blurred under a fingertip / Face blur (#13)
     case faceMarkers     // a face inside a marker box, under a fingertip / Face markers (#14)
-    case keepAll         // photos pegged to a washing line
+    case keepAll         // RETIRED (#20) — photos pegged to a washing line; case kept for exhaustiveness only
     case shredAll        // a photo fed up through a dotted laser into strips
-    case developAll      // a pegged print released DOWN off the line into the developing tray (out to Photos)
+    case developAll      // RETIRED (#20) — a pegged print released DOWN off the line into the developing tray; case kept for exhaustiveness only
 }
 
 /// THE SINGLE SOURCE OF TRUTH FOR A TOGGLE'S IDENTITY (item 8 — the structural fix behind the Markers/HUD
@@ -657,8 +657,8 @@ struct PillTool: Identifiable {
     let showsBarChip: Bool
     /// Whether an ACTION needs the two-tap arm-confirm gate before it fires. TRUE for destructive / irreversible
     /// finalizers (Shred all crypto-shreds; develop crossed the leak boundary) — the default. FALSE for a SAFE,
-    /// reversible bulk action (Keep all just moves prints onto the on-device drying line, undoable per-print and
-    /// never a leak), which fires on a SINGLE tap. Ignored for toggles (always one tap).
+    /// reversible action that fires on a single tap (Keep all formerly used this; it was removed in #20 with the
+    /// drying line). Ignored for toggles.
     let requiresConfirm: Bool
     let isOn: () -> Bool              // LIVE read for toggles (on/off state cue); ignored for actions
     let isEnabled: () -> Bool         // LIVE read — a DISABLED action is inert (cannot arm, no confirm hint)

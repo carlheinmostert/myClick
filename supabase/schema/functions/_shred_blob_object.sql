@@ -7,8 +7,8 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 3 time(s) across 0046_retract_and_admin_shred.sql, 0075_shred_reroute_to_r2.sql.
--- True-latest definition taken from 0075_shred_reroute_to_r2.sql.
+-- Resolved from migration history: defined 4 time(s) across 0046_retract_and_admin_shred.sql, 0075_shred_reroute_to_r2.sql, 0093_outbox_wrap_crypto_shred.sql.
+-- True-latest definition taken from 0093_outbox_wrap_crypto_shred.sql.
 
 -- 0075_shred_reroute_to_r2.sql
 -- Phase 2 of the R2 blob-storage migration (ADR-0041 §2.4): re-route crypto-shred's BYTE half from a
@@ -19,7 +19,9 @@
 -- applied to the live staging DB by the overnight build, because on staging the blob bytes still live in
 -- the Supabase `stream-blobs` bucket: applying the reroute there would stop deleting those bytes (the
 -- enqueued R2 DELETE would target objects that don't exist on R2 yet) — a byte leak. It is applied together
--- with the v8 `stream-blob-url` deploy + the `stream-blob-shred` deploy + the `STREAM_SHRED_SECRET` at the
+-- with the v8 `stream-blob-url` deploy + the `stream-blob-shred` deploy + the `send-stream-notifications`
+-- redeploy (the poke dispatcher now signs the R2 byte plane, not the retired Supabase `stream-blobs`
+-- bucket — SB4; without it, post-cutover poke URLs 404 fleet-wide) + the `STREAM_SHRED_SECRET` at the
 -- reviewed cutover (see the cutover runbook). Retract / admin-shred / republish-supersede / TTL-expiry all
 -- already funnel through `_shred_blob_object`, so they inherit the reroute for free.
 
@@ -54,6 +56,13 @@ begin
         shredded_at       = now(),
         version          = version + 1
   where id = p_blob_id;
+
+  -- AN17/SB2: destroy the outbox's SECOND copy of the wrap (stream_notification_delivery) in
+  -- the SAME transaction. Without this the crypto-shred is incomplete — a poke claimed after
+  -- the shred could still dispatch signed_url + the wrap from the stale outbox copy. Same-txn
+  -- so the wrap is gone everywhere atomically; the fail-closed guard in
+  -- claim_stream_notification_deliveries turns a null outbox wrap into a non-dispatch.
+  perform public._shred_outbox_wrap(p_blob_id);
 
   -- Byte half: the ciphertext now lives on Cloudflare R2, not Supabase Storage, so it cannot be deleted from
   -- Postgres. Enqueue the object key for the async R2-DELETE drain (the cron below -> stream-blob-shred edge

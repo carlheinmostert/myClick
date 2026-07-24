@@ -91,10 +91,10 @@ struct LightTableInspectEditor: View {
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
     var onClose: () -> Void
-    /// Item I — the loupe's vertical DECISION swipe at fit, consistent with the strip's swipe-up-cut /
-    /// swipe-down-keep. A decisive swipe UP asks the host to SHRED the current frame (the strip's 4s undo window);
-    /// a decisive swipe DOWN asks it to KEEP the frame onto the drying line. The host performs the keep/cut on
-    /// the current frame and advances the loupe (the live `frame` recomputes) or closes it when none remain.
+    /// Item I — the loupe's vertical DECISION swipe at fit. A decisive swipe UP asks the host to SHRED the
+    /// current frame (4s undo window); a decisive swipe DOWN ADVANCES to the next photo (build 897: the loupe
+    /// neither publishes nor stamps — no model keep runs). The host advances the loupe (the live `frame`
+    /// recomputes) or closes it when none remain.
     /// Zoom-out is double-tap only (the earlier swipe-down-to-zoom-out is retracted). Default no-ops so previews
     /// / rigs that don't wire them stay harmless.
     var onKeepCurrent: () -> Void = {}
@@ -829,9 +829,9 @@ struct LightTableInspectEditor: View {
         .onAppear {
             seed()
             growIn()
-            // DEFAULT TO THE MIDDLE LEVEL ON OPEN (#17): a fresh loupe lands one rung in (medium), not at fit.
+            // Open at the default level — `.fit` (100%) since K32; pinch takes it beyond.
             // Set after `seed()` (which resets to fit) so the entry grow swells the frame in WHILE the photo
-            // rests at the medium rung. Centred (pan zero) — the user pinches/double-taps/pans from there.
+            // rests at the default rung. Centred (pan zero) — the user pinches/double-taps/pans from there.
             applyDefaultOpenZoom()
             // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame. Subsequent
             // zoom changes flow through `.onChange(of: zoom)` below.
@@ -1447,11 +1447,6 @@ struct LightTableInspectEditor: View {
 
     // MARK: - remove-person UX overlays (design spec section 4.2)
 
-    /// The removal flow's screen chrome: the activation hint (a), the select -> confirm affordance (c), and the
-    /// quick-undo with its depleting 10s countdown (d/e). Mutually staged in time — the hint shows before any
-    /// tap, the confirm bar while a stranger is marked, the undo after a successful erase — so at most one is up
-    /// at a time. Anchored to the frame `region` (top-centre hint, bottom-centre confirm/undo) so they read as
-    /// stable HUD chrome, independent of the photo's pan/zoom. Monochrome, with blue only on the action buttons.
     /// The DoF "refine focus" brush overlay (Obscure Styles spec section 4.1). Presents the reusable
     /// `PersonBrushOverlay` over the fitted photo, seeded with the auto-kept set; on stroke-end it applies the
     /// correction via `session.applyDoFBrush` (which re-renders keeping only the brushed recognised people,
@@ -2422,8 +2417,8 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// DEFAULT THE PHOTO TO THE MIDDLE LEVEL ON OPEN (#17). Lands the photo on the `defaultOpenLevel` rung
-    /// (medium), CENTRED — no anchor, pan zero — so a fresh inspect opens one rung in. Set directly (not through
+    /// Open at the default level — `.fit` (100%) since K32; pinch takes it beyond. Lands the photo on the
+    /// `defaultOpenLevel` rung, CENTRED — no anchor, pan zero — so a fresh inspect opens at fit. Set directly (not through
     /// `snapToLevel`'s anchored animate) because on open there is no tap/pinch point to grow around and the entry
     /// `growIn` already carries the visible swell; under Reduce Motion this lands instantly, exactly like fit did.
     private func applyDefaultOpenZoom() {
@@ -2981,13 +2976,26 @@ struct LightTableInspectEditor: View {
             LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) canIdentify=\(editable) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
             return
         }
+        // AN14 FAIL-SAFE (privacy). The track branch above requires a `videoTracks` timeline; if a render-movie
+        // surface is DRIVING or PARKED on the picture but this frame has NO timeline, that branch was skipped and
+        // the still router below would un-project this tap against the POSTER's pixels while the user is looking
+        // at a MOVIE frame — a coordinate mismatch that could drop a manual mask in the wrong place. This is
+        // unreachable in production (a scrubbable/parked movie always co-carries a timeline — see `LoupeTapSafety`
+        // and `EncryptedPocketStore.setVideoRender`); REFUSE the tap rather than mis-place a privacy mask if the
+        // invariant is ever violated. Fail safe, one direction only.
+        if LoupeTapSafety.refusesMaskPlacement(hasTrackingSurface: trackingSurface != nil,
+                                               hasTimeline: frame.videoTracks != nil) {
+            LoupeTapDiag.log("route REFUSED movie-driven surface without timeline (AN14 fail-safe) loc=\(LoupeTapDiag.p(location))")
+            assertionFailure("AN14 invariant violated: a movie-driven/parked loupe surface must carry a videoTracks timeline")
+            return
+        }
         guard editable, original != nil else {
             LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
             return
         }
         // REMOVE TOOL MODE (Obscure Styles spec section 4.2, brush-to-trace) OWNS the surface via the brush
         // overlay, not the tap: while removal is on, a stray tap does NOTHING (it never places masks or opens the
-        // identity menu). Targeting is the brush; confirm is the centre-screen card. One mode at a time.
+        // identity menu). Targeting is the brush; confirm is the X54 arm-confirm ring. One mode at a time.
         //
         // Likewise while ANY touch-up brush is ARMED (item 1): the brush overlay owns the drag, but a stationary
         // dab could otherwise fall through to this router (SwiftUI/UIKit tap arbitration) and place a stray manual
@@ -3068,10 +3076,10 @@ struct LightTableInspectEditor: View {
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
     }
 
-    /// CONFIRM the pending removal (spec c) — the Remove button on the centre-screen card calls this. Dispatches
+    /// CONFIRM the pending removal — the X54 arm-confirm ring's second tap calls this. Dispatches
     /// on the resolved target: a detected stranger erases via the face-box instance path; an undetected person via
-    /// the brushed-region trace. Either way, on success the quick-undo window opens; a refusal is surfaced and
-    /// nothing changes. Clears the pending state + brush.
+    /// the brushed-region trace. On success the erase lands as a photo-level stack op (ADR-0035) and take-back is
+    /// toolbar Undo; a refusal is surfaced and nothing changes. Clears the pending state + brush.
     private func confirmRemoval() {
         let pending = pendingRemoval
         pendingRemoval = nil
@@ -3247,13 +3255,11 @@ struct LightTableInspectEditor: View {
         return face.id
     }
 
-    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). An OBSCURED face routes to the
-    /// "Who is this?" picker so the user can identify-and-teach the person rather than only blanket-revealing
-    /// them — the §4.7 correction contract, now reachable on the live surface. Fallbacks keep a tap from ever
-    /// being a dead end: with an EMPTY roster (nobody to offer) it falls straight through to the plain reveal
-    /// toggle, exactly as `ReviewView`'s `onWhoIsThis` does; and a tap on an ALREADY-REVEALED face just
-    /// re-obscures it (the picker is for revealing/identifying, not for hiding a kept face). Only acts while
-    /// editable (the original decrypted), so a teach always has the in-memory frame to crop against.
+    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). While editable, a tap on a detected
+    /// face ALWAYS opens the "Who is this?" menu (roster picker + current identity + Blur/Unblur — AH21, so a
+    /// stray tap never flips the blur), the §4.7 correction contract reachable on the live surface; only the
+    /// view-only path (the original couldn't decrypt) falls back to the plain toggle. Acts only while editable
+    /// (the original decrypted), so a teach always has the in-memory frame to crop against.
     private func tapDetected(id: UUID) {
         guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
         // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
@@ -3894,8 +3900,9 @@ private struct HandleFramePreference: PreferenceKey {
 /// drags did nothing while the rig's taps slipped through. Now they are PURELY VISUAL (`.allowsHitTesting(false)`)
 /// and report their on-screen frames via `HandleFramePreference`; the loupe container's own drag reads those
 /// frames and, when a drag STARTS inside one, drives the move/resize continuously through the live zoom into
-/// image space. DELETE stays a real tap (a discrete action the container drag never needs to own), so it keeps
-/// its own `.onTapGesture` above the aperture's tap router.
+/// image space. DELETE is likewise visual-only: the UIKit `LoupeTapCatcher` is the single tap authority and
+/// routes a tap on the reported delete frame to `deleteSelected()` (BUG B — the old descendant `.onTapGesture`
+/// double-fired).
 private struct MarkerHandles: View {
     let rect: CGRect
     let zoom: CGFloat

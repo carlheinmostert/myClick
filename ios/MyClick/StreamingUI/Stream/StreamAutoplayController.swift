@@ -666,6 +666,7 @@ struct StreamGridAutoplayMedia: View {
             EncryptedScenePlaceholder(big: isFeed,
                                       loading: model.displayDecrypting.contains(id),
                                       failed: model.displayDecryptDidFail(id),
+                                      retiredWorld: model.displayIsRetiredWorld(id),
                                       onRetry: { model.retryDisplayDecrypt(id) })
         }
     }

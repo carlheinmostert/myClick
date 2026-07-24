@@ -20,9 +20,9 @@ actor CapturePipeline {
     ///    `process` (the face is hidden, the capture proceeds), so they are not thrown today. They are
     ///    part of the vocabulary so a future hard-fail site (or the render step) can name them precisely.
     ///  - `.obscuring` / `.encoding` — the review tray's render + save step (SegmentationObscurer /
-    ///    PhotoLibrarySaver) and the camera-output path can fail here; named so those sites throw a
-    ///    specific case rather than a contextless one (the camera-nil path in ViewfinderModel uses
-    ///    `.encoding`).
+    ///    PhotoLibrarySaver) and the camera-output path can fail here; named so a future hard-fail site
+    ///    can throw a specific case rather than a contextless one. None are thrown today — the camera-nil
+    ///    press path surfaces `lastError` without entering the pipeline.
     enum ProcessingFailed: Error, CustomStringConvertible {
         /// The detection fan-out produced no result to review (fail-closed).
         case detection

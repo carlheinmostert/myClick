@@ -116,9 +116,18 @@ final class RosterAuthority: ObservableObject {
     // MARK: - Construction
 
     /// The production authority: owns the shared production `RosterStore` (with its real encrypted
-    /// sidecar store, already launch-reconciled). The app root constructs exactly one of these.
+    /// sidecar store). The app root constructs exactly one of these.
+    ///
+    /// This is the ONE place the §4.8 launch reconciliation runs (DP3): the sweep is no longer a
+    /// `RosterStore.init` side effect (which any ad-hoc mid-session construction re-triggered against a
+    /// private snapshot, crypto-shredding in-flight enrolment sidecars), so we run it here — once, on the
+    /// SHARED store, right after construction — before any surface can enrol into it. The server name
+    /// source is wired to the SAME shared store, so its local-name reads never mint a fresh store either.
     static func production() -> RosterAuthority {
-        RosterAuthority(store: RosterStore.production())
+        let store = RosterStore.production()
+        store.reconcileSidecarsAtLaunch()
+        return RosterAuthority(store: store,
+                               serverNames: { ServerBackedNameSource.production(store: store) })
     }
 
     /// Build over an explicit `RosterStore` (the production path passes the shared store). The server

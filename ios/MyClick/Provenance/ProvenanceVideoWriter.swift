@@ -5,7 +5,7 @@ import Foundation
 /// `UserComment`, so the SAME identity-free JSON token the stills carry is written into two QuickTime metadata
 /// items — the video mirror of the stills' EXIF+XMP redundancy:
 ///
-///   1. QuickTime `mdta` key `com.myclickapp.provenance` — the raw token (our own reverse-DNS key).
+///   1. QuickTime `mdta` key `camera.myclick.provenance` — the raw token (our own reverse-DNS key).
 ///   2. QuickTime `mdta` key `com.adobe.xmp` — an XMP packet wrapping the same token under the myClick namespace
 ///      (the modern XMP-for-video container).
 ///

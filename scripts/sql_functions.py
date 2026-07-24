@@ -29,7 +29,7 @@ reported, never silently accepted.
 
 USAGE
     python3 scripts/sql_functions.py extract
-    python3 scripts/sql_functions.py verify --live <staging-manifest.json>
+    python3 scripts/sql_functions.py verify --live <staging-manifest.txt>
 """
 
 import argparse
@@ -319,7 +319,7 @@ HEADER = """-- {schema}.{name}
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined {count} time(s) across {files}.
+-- Resolved from migration history: defined {count} time(s); history (definitions, grants, comments) across {files}.
 -- True-latest definition taken from {src}.
 """
 
@@ -389,7 +389,7 @@ def canonical_form(text):
     text was transported, not what it does.
 
     This MUST stay byte-identical to the SQL expression used to compute the staging side (see
-    the canonical-form query in ADR-{n} and the manifest generator) or the comparison silently
+    MANIFEST_SQL below and the manifest generator) or the comparison silently
     stops meaning anything.
     """
     lines = [ln.rstrip() for ln in ascii_fold(text).split("\n")]

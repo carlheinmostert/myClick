@@ -52,7 +52,7 @@ export function randomCancelToken(): string {
 // --- Supabase service-role client -----------------------------------------------------
 
 /** A service-role Supabase client. It BYPASSES RLS, which is exactly why the deny-all
- *  webauthn_* tables (migration 0037) are reachable only from these functions. Never
+ *  webauthn_* tables (migrations 0037/0038) are reachable only from these functions. Never
  *  expose this client or its key to the device. */
 export function serviceClient(): SupabaseClient {
   const url = Deno.env.get("SUPABASE_URL");

@@ -41,38 +41,20 @@
 // upload   -> authorize_stream_upload(p_click_id)        (member ∧ can_capture ∧ streaming)
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { AwsClient } from "npm:aws4fetch";
+import { presignR2 } from "../_shared/r2.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 
-// R2 data plane (ADR-0041). Credentials are edge-function secrets, NEVER in git. The S3 endpoint is
-// the account-level `https://<account-id>.r2.cloudflarestorage.com`; the bucket is appended per key.
-const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID")!;
-const R2_BUCKET = Deno.env.get("R2_BUCKET")!;
-const R2_BASE = `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${R2_BUCKET}`;
-const R2 = new AwsClient({
-  accessKeyId: Deno.env.get("R2_ACCESS_KEY_ID")!,
-  secretAccessKey: Deno.env.get("R2_SECRET_ACCESS_KEY")!,
-  service: "s3",
-  region: "auto",
-});
+// R2 signing lives in the shared `_shared/r2.ts` helper so this deliver path and the poke dispatcher
+// (send-stream-notifications, SB4) can never sign against different stores. R2 credentials are
+// edge-function secrets, NEVER in git — see that module.
 
 // PROTOCOL.md §11.3 pins the pre-signed URL TTL at roughly 30-60s — long enough to fetch, too short
 // to hoard. Authorization is checked at MINT time, so the window is also the withdrawal-freshness
 // bound (acceptable: the payload is E2EE ciphertext, forward-only per ADR-0016). v7 used 120s against
 // Supabase Storage; R2 tightens to 60s.
 const URL_TTL_SECONDS = 60;
-
-// Sign a short-lived S3 pre-signed R2 URL for one opaque object key. `signQuery` puts the SigV4 auth
-// in the query string (SignedHeaders=host, UNSIGNED-PAYLOAD), so the device transfers with a plain
-// PUT/GET and no extra signed headers. The function never touches the object body.
-async function presignR2(objectKey: string, method: "GET" | "PUT"): Promise<string> {
-  const u = new URL(`${R2_BASE}/${objectKey}`);
-  u.searchParams.set("X-Amz-Expires", String(URL_TTL_SECONDS));
-  const signed = await R2.sign(new Request(u, { method }), { aws: { signQuery: true } });
-  return signed.url;
-}
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -143,7 +125,7 @@ Deno.serve(async (req: Request) => {
 
     let uploadUrl: string;
     try {
-      uploadUrl = await presignR2(objectKey, "PUT");
+      uploadUrl = await presignR2(objectKey, "PUT", URL_TTL_SECONDS);
     } catch (e) {
       return json({ error: "sign_failed", detail: String(e) }, 500);
     }
@@ -186,7 +168,7 @@ Deno.serve(async (req: Request) => {
 
   let signedUrl: string;
   try {
-    signedUrl = await presignR2(row.storage_path, "GET");
+    signedUrl = await presignR2(row.storage_path, "GET", URL_TTL_SECONDS);
   } catch (e) {
     return json({ error: "sign_failed", detail: String(e) }, 500);
   }

@@ -5,12 +5,11 @@
 // The removal TOOL itself (PersonRemover / the session's rerender inpaint) is unchanged; this owns the small,
 // deliberate CHOREOGRAPHY around it so a stranger is never erased by a stray gesture:
 //
-//   c) BRUSH -> CONFIRM. The user brushes over the person to remove (the reusable person-brush gesture); once a
-//      target resolves, a CENTRE-SCREEN confirm card appears and the erase runs only on an explicit Confirm.
+//   c) BRUSH -> ARM-CONFIRM RING (X54). The user brushes over the person to remove (the reusable person-brush
+//      gesture); once a target resolves it shows the shared two-tap ActionTile ring, and the second tap erases.
 //      (v2: the old whole-scene silhouette tap-target is GONE — targeting is a brush, not a tap.)
-//   d/e) UNDO WINDOW. A successful erase arms a ~10s quick-undo window with a depleting countdown; when it
-//      elapses the fast affordance fades (the removal stays reversible by re-running the tool). A second erase
-//      re-arms the window.
+//   d/e) TAKE-BACK. Photo-level stack Undo (ADR-0035) is the authority; the legacy armUndo/undoProgress window
+//      remains only for its unit tests and the toolbar-chip availability plumbing.
 //
 // PURE + TESTABLE: the countdown maths AND the CENTRE-SCREEN confirm-frame layout are static pure functions
 // (unit-tested with no SwiftUI, no images, no wall-clock). The published state drives the editor's overlays; the
@@ -99,9 +98,10 @@ final class RemovalFlowController: ObservableObject {
 
     // MARK: - undo window (spec d/e)
 
-    /// Arm the quick-undo window for a just-erased face. RE-ARMS (restarts) the 10s countdown if a prior window
-    /// was still open, and drives `undoProgress` from 1 down to 0. `autostart:false` arms the state without the
-    /// live ticker (for deterministic unit tests).
+    /// LEGACY quick-undo window (no production callers — unit tests only; photo-level stack Undo, ADR-0035, is the
+    /// take-back authority). Arms the window for a just-erased face: RE-ARMS (restarts) the 10s countdown if a
+    /// prior window was still open, and drives `undoProgress` from 1 down to 0. `autostart:false` arms the state
+    /// without the live ticker (for deterministic unit tests).
     func armUndo(for faceID: UUID, autostart: Bool = true) {
         countdownTask?.cancel()
         undoFaceID = faceID

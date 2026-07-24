@@ -34,15 +34,19 @@ import os
 /// individually well-formed and permanently unopenable, which is strictly worse than stopping.
 /// ``requireCurrent()`` throws rather than substituting anything.
 ///
-/// ## What this does NOT yet do
+/// ## What this wires, and what it does not
 ///
-/// This is the foundation slice. It makes the value exist, obtainable and pinned. It does **not**
-/// wire it into the seven bindings (those records are unmerged and unreviewed), and it does **not**
-/// repoint `StreamEnvelopeCrypto.worldID`, which still carries a hardcoded constant. Repointing
-/// that constant changes `AAD_base` for every Stream publication and so makes every publication
-/// sealed under the old value permanently unopenable — that is the destructive pre-production break
-/// §11.2.1 prescribes, and it belongs in a slice that performs the whole break deliberately. See
-/// ADR-0051 §6.
+/// The foundation slice made the value exist, obtainable and pinned. **AN6** then wired it into the
+/// **Stream envelope** (§11.2 / §11.2.1): `WorldResolver` is constructed at `Backend`, resolved once at
+/// launch, and injected into `SupabaseStreamRelayApiClient`, whose seal and open paths now bind
+/// `requireCurrent()` instead of the retired `StreamEnvelopeCrypto` constant — on STAGING. Production
+/// (Release) has no `world` row yet (migration 0091 unapplied there), so it deliberately keeps binding the
+/// legacy `StreamEnvelopeCrypto.productionFallbackWorldID` until its own §11.2.1 rebootstrap; the repoint
+/// therefore cannot break the live backend (`SupabaseStreamRelayApiClient.streamWorldID()`).
+///
+/// It still does **not** wire the value into the other six context bindings — the device-key proof and
+/// sealed ledger envelope (§6.2), the Stream-epoch and group-key recipient wraps (§6.2.2 / §6.2.3), and
+/// the three symmetric wrap records (§6.9) — whose records remain unmerged and unreviewed. See ADR-0051.
 
 // MARK: - WorldApi seam
 
@@ -219,6 +223,52 @@ final class WorldResolver: @unchecked Sendable {
         }
 
         return pinned
+    }
+
+    /// Resolve-on-demand for the async crypto boundary (Stream seal/open), with transient-failure retry.
+    ///
+    /// ``requireCurrent()`` stays deliberately synchronous for the pure context-derivation call sites, but
+    /// the async seal/open boundary can afford to *await* a resolve when the launch-time pin has not landed
+    /// yet. That is exactly the fresh-install regression AN6 shipped: a client that publishes before the
+    /// best-effort launch ``resolve()`` completed — or whose single launch resolve hit a transient
+    /// `get_world_id` failure with no retry — reached the seal with `current == nil` and threw
+    /// ``WorldError/notResolved``, aborting a publish that a working relay could have satisfied.
+    ///
+    /// Behaviour:
+    /// - Already pinned: returns the pin immediately, no network round-trip (the common case, and the one
+    ///   that also preserves cross-world safety — an existing pin is never re-resolved here).
+    /// - Not pinned: calls ``resolve()`` to pin the served world, retrying up to `maxAttempts` times with a
+    ///   short backoff so a *transient* `get_world_id` failure does not permanently wedge publishing for the
+    ///   session (the next publish calls this again from scratch regardless).
+    ///
+    /// Fails loud ONLY on a genuine inability to obtain the world: after `maxAttempts` real network/RPC/
+    /// unbootstrapped-DB failures, the last underlying error is rethrown. A ``WorldError/changed`` is never
+    /// retried and never re-pinned — a served world that differs from the pin propagates immediately, so the
+    /// cross-world guarantee is identical to ``resolve()``.
+    @discardableResult
+    func ensureResolved(maxAttempts: Int = 3) async throws -> UUID {
+        if let pinned = current { return pinned }
+        let attempts = max(1, maxAttempts)
+        var lastError: Error = WorldError.notResolved
+        for attempt in 1...attempts {
+            do {
+                return try await resolve()
+            } catch let error as WorldError {
+                // A changed world is a settled refusal, not a transient condition: do not retry, do not
+                // re-pin — surface it so the caller fails closed exactly as `resolve()` would.
+                if case .changed = error { throw error }
+                lastError = error
+            } catch {
+                lastError = error
+            }
+            // Backoff before the next attempt (never after the last): 0.3s, 0.6s, …
+            if attempt < attempts {
+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 300_000_000)
+            }
+        }
+        Self.log.error(
+            "ensureResolved exhausted \(attempts) attempt(s) without a world: \(String(describing: lastError), privacy: .public)")
+        throw lastError
     }
 
     /// Drops the pin so the next ``resolve()`` adopts whatever the relay serves.

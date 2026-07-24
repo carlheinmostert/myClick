@@ -26,6 +26,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // in-flight render started after launch), is what makes reaping a LIVE file impossible.
         // See `LightTablePlaybackTemp`.
         LightTablePlaybackTemp.sweepAtLaunch()
+        // ONE-TIME (per install) historical cleanup (AN8): pre-AN3/OCD60 installs read Files-import
+        // `asCopy: true` copies without ever deleting them, stranding CLEARTEXT picked originals in an
+        // OS-created tmp SUBDIRECTORY the per-launch reaper above cannot reach (it enumerates only the tmp
+        // root, and only our own prefixes). This one-shot, age-gated subdir sweep heals those strays. A
+        // persisted stamp makes it run exactly once; dispatched off the main thread like the reaper above.
+        // See `HistoricalImportTempSweep`.
+        HistoricalImportTempSweep.sweepAtLaunch()
         LiveActivityBrandIconCache.syncFromMainAppBundle()
         Task { @MainActor in
             _ = StreamLiveActivityManager.shared
@@ -205,15 +212,21 @@ struct MyClickApp: App {
         // handful of tiny file operations on the healthy path (an empty journal is two `stat`s), so this costs
         // nothing measurable at launch.
         //
-        // FAIL-LOUD, NOT FATAL. A throw means we could not prove the scratch directory is clear. The full
-        // §8.4 remedy is to block every media surface; that is a user-visible product change beyond this
-        // fix's scope, so this logs at fault level and the record survives for the next launch to retry.
-        // Named here rather than papered over.
+        // FAIL-LOUD, AND NOW FAIL-CLOSED ON THE FRAME-INACCESSIBLE PIPELINES (AN5 / OCD61). A throw means we
+        // could not prove the scratch directory is clear, so an unobscured video/Live original may still be
+        // on disk. §8.4's remedy is to block media surfaces on that failure; the DECIDED posture (Carl,
+        // 2026-07-22) is NOT a full block — it pauses only Video + Live (the OS-owned / frame-inaccessible
+        // pipelines that write that scratch movie) and keeps STILLS available (a still never touches the
+        // scratch directory), behind a loud banner with Retry + a rare journal reset. The verdict is threaded
+        // into `ViewfinderModel` below as the launch state of its media gate; the record survives regardless,
+        // so the next launch (or the banner's Retry) re-attempts reconciliation.
+        var reconcileBlockedAtLaunch = false
         do {
             try CaptureScratchJournal.shared.reconcile()
         } catch {
+            reconcileBlockedAtLaunch = true
             Logger(subsystem: "camera.myclick", category: "CaptureScratchJournal").fault(
-                "launch reconciliation could NOT prove the capture scratch directory is clear — an unobscured movie may still be on disk; the record is kept and the next launch will retry: \(String(describing: error), privacy: .public)")
+                "launch reconciliation could NOT prove the capture scratch directory is clear — an unobscured movie may still be on disk; Video + Live are PAUSED (stills stay available) until Retry succeeds, and the record is kept for the next launch: \(String(describing: error), privacy: .public)")
         }
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
@@ -227,7 +240,11 @@ struct MyClickApp: App {
             store: authority.store,
             rosterMembers: {
                 MainActor.assumeIsolated { authority.people.map { (id: $0.id, name: $0.name) } }
-            })
+            },
+            // AN5 / OCD61: seed the launch-reconcile media gate from the reconcile verdict above. Video + Live
+            // start paused iff §8.4 could not prove the scratch directory clear; the model holds the SAME
+            // `.shared` journal, so the banner's Retry / Reset act on the exact instance reconciled here.
+            reconcileBlockedAtLaunch: reconcileBlockedAtLaunch)
         _viewfinder = StateObject(wrappedValue: viewfinderModel)
 
         // Offline Mode (K14): the connectivity model's re-engage runner drives the SAME idempotent
@@ -320,6 +337,30 @@ struct MyClickApp: App {
         pendingJoin = JoinToken(value: invite.token,
                                 clickName: invite.clickName,
                                 inviterName: invite.inviterName)
+    }
+
+    /// AN6 (PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051): resolve + PIN this deployment's `world_id` once, so
+    /// the Stream-crypto seal/open paths can bind it synchronously (`WorldResolver.requireCurrent`).
+    ///
+    /// STAGING ONLY, on purpose. Production (Release) has no `world` row — migration 0091 is unapplied
+    /// there — so `get_world_id` raises; a Release build deliberately never resolves and Stream crypto stays
+    /// on the legacy constant (see `SupabaseStreamRelayApiClient.streamWorldID`). This is the prod guardrail:
+    /// wiring the resolver cannot break the live backend.
+    ///
+    /// Idempotent when the relay is consistent (the pin is written once, on first bootstrap, and survives
+    /// launches). A relay that serves a DIFFERENT world throws `WorldError.changed` — logged, NEVER adopted;
+    /// the pin is never silently re-pinned. Called only AFTER provisioning succeeds, because `get_world_id`
+    /// requires an authenticated principal.
+    @MainActor
+    private func resolveDeploymentWorldIfStaging() async {
+        #if DEBUG || MYCLICK_STAGING
+        do {
+            _ = try await Backend.worldResolver.resolve()
+        } catch {
+            Logger(subsystem: "backend.myclick", category: "World").error(
+                "launch world resolve failed: \(String(describing: error), privacy: .public)")
+        }
+        #endif
     }
 
     /// The ONE reconnect routine shared by the manual tap-to-reconnect (Offline Mode K14 top-button /
@@ -490,6 +531,10 @@ struct MyClickApp: App {
                             // active Click + held group key, so re-decrypt the backend roster to bring the
                             // camera's recognition set up to date. Fail-closed — never reads the local roster.
                             await viewfinder.refreshRoster()
+                            // AN6: now that the sign-in is provisioned (authenticated principal exists), pin
+                            // this deployment's world so Stream seal/open can bind it. Staging-only; no-op on
+                            // Release. Idempotent.
+                            await resolveDeploymentWorldIfStaging()
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
                         if !NotifCache.fileExistsOnDisk() {
@@ -588,6 +633,10 @@ struct MyClickApp: App {
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
+                        // AN6: pin this deployment's world once at cold launch (post-provision, so the
+                        // `get_world_id` principal exists) — Stream seal/open bind it synchronously
+                        // thereafter. Staging-only; no-op on Release; idempotent across launches.
+                        await resolveDeploymentWorldIfStaging()
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         // Hub sync before the NSE cache refresh so group-key wraps are local before we wrap
                         // them for the extension (launch used to refresh first, then sync in background).
