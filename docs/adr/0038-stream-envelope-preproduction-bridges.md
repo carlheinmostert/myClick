@@ -35,7 +35,7 @@ Until those server/crypto primitives ship, three **named interim bridges** stand
 
    *Numbering note (2026-07-21):* migration 0086's in-file comments refer to "migration 0083" (five mentions across four comment sites: the column comment twice, the `admit_member` function comment, and the clause-6 comment twice) — a pre-land renumbering artefact; the correct ordinal is 0086. The SQL file is applied history and is not edited to fix this.
 
-[ADR-0051](0051-world-id-deployment-singleton-minted-by-relay-pinned-by-client.md) (proposed, 2026-07-21) names a further non-conformance in the same client file — the hand-typed `world_id` constant. If it is accepted and its break slice lands, that bridge gains its own row in the table below.
+[ADR-0051](0051-world-id-deployment-singleton-minted-by-relay-pinned-by-client.md) (accepted, 2026-07-24) names a further non-conformance in the same client file — the hand-typed `world_id` constant. Its break slice landed on staging (AN6, PR #944), so that bridge now has its own row in the table below. It is only **partially** retired: staging binds the resolver-pinned world; production still carries the renamed constant until its own deliberate §11.2.1 break.
 
 **Stills and video share the envelope plane.** New Stream still publishes use `still-component-v1` + `observation-sidecar-v1` under the same seal path as video. Legacy BlobCrypto + FaceRegionSidecar JSON is closed for new publishes. Receive may still open pre-break BlobCrypto stills until the destructive §11.2.1 wipe.
 
@@ -46,6 +46,7 @@ Until those server/crypto primitives ship, three **named interim bridges** stand
 | Epoch bootstrap | Mint random `K_stream_epoch`; distribute `stream-epoch-recipient-wrap-v1` per §6.2.2; stop HKDF-from-group-key | Authenticated Click device-key ledger + epoch RPC + cohort ledger |
 | Transport binding | Deliver returns `delivery-record-v1`; wrap field is pure `stream-key-wrap-v1`; recipient rebuilds AAD from the record | New fetch/deliver wire; client drops binding map |
 | Join window (GATE, not LOCK) | Real Stream epochs per §6.2.2: per-recipient device wraps + rotation on membership change, so pre-admission history is excluded by construction and no server decision is load-bearing | Same machinery as the epoch-bootstrap row (ADR-0048 stage 4; issue #889) |
+| Hand-typed `world_id` constant (**partially addressed, AN6**) | The seal/open paths now bind the `WorldResolver`-pinned deployment world (migration 0091's `get_world_id`), passed in explicitly; the `PublicationContext` / `bootstrapStreamEpochKey` world *defaults* are gone, so a missing world fails loud. The constant survives, renamed `StreamEnvelopeCrypto.productionFallbackWorldID`, as the **Release/production** fallback only — compiled out of staging by the `#if DEBUG \|\| MYCLICK_STAGING` gate in `SupabaseStreamRelayApiClient.streamWorldID()` | **Staging:** done (AN6, PR #944 — resolver live, 0091 applied). **Production:** the deliberate §11.2.1 break is still owed — apply 0091 to prod, wipe Stream, set the version floor, retire the constant (ADR-0051 §7) |
 | Pre-break BlobCrypto receive | Destructive §11.2.1 wipe; reject non-envelope objects | Server wipe + client migration marker |
 
 No production Stream traffic until the epoch and delivery-record rows in this table are green (the join-window row rides the epoch row's gate).
@@ -55,4 +56,4 @@ No production Stream traffic until the epoch and delivery-record rows in this ta
 - Pre-production device testing can exercise still + video envelope seal/open end-to-end.
 - Protocol-clean for **media envelope crypto** (still/video kinds, HKDF, AAD, wrap shape) with three documented interim bridges.
 - Not protocol-clean for **history exclusion** or **delivery-record verification** until §6.2.2 + `delivery-record-v1` land. The join window narrows the practical exposure — a new member is no longer handed the back catalogue — without touching the cryptographic gap.
-- Auditors must treat bootstrap, transport binding and join window as temporary, named non-conformances — not as silent legacy parsers, and the join window never as cryptographic exclusion.
+- Auditors must treat bootstrap, transport binding, join window and the production `world_id` fallback constant as temporary, named non-conformances — not as silent legacy parsers, and the join window never as cryptographic exclusion.

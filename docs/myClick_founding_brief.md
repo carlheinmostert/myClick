@@ -664,7 +664,7 @@ Not recommended (taken by domain investors or unrelated businesses):
 
 - Wordmark + icon mark (single iconic glyph that works as the home-screen icon)
 - Direction sketch: the "C" of Click stylised as a camera shutter aperture
-- Single signature accent colour (NOT coral — that's homefit's). To be decided together.
+- Signature accent colour: **`#2F6BFF`**, a vivid royal blue, locked 2026-07-24. It steers clear of iOS system blue (`#007AFF`) so myClick reads as its own thing, and it keeps the promises we made ourselves — not coral (that's homefit's) and not teal. It's already wired as the app's `AccentColor` and shows up on the icon's face features.
 - Word + icon mark needed for App Store
 
 ### Taglines (open — to refine together)
