@@ -2575,7 +2575,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "#938 (AN17/SB2) rebased onto integ 0a593174 @ head 10a1faea: Help-contract now GREEN, 3/4 checks pass. SQL-tests RED but pre-existing/unrelated: that gate is skipped on non-supabase PRs and has NEVER passed a full run (fails at _enqueue_stream_notifications %rowtype seed on empty DB + 0089/0092 ordering wall — repo reserves the history-rewrite for a human). 0093 itself sound by inspection but CI-unvalidated. Awaiting Carl decision: validate on staging then merge / merge on 3-green / fix CI gate first.",
+          "notes": "#938 staging validation BLOCKED: cannot positively identify staging. Documented staging ref gjwsgizrruxhviuffhqj is NOT in the Supabase MCP account; only myClick project reachable is wmfunnzchykqkkeuqmev (eu-west-1) which may be PROD. Agent correctly refused to run against an unidentified DB. 0093 static review clean but NOT run-validated. Blocks both #938 validate-then-merge AND the requested staging wipe until project identity is confirmed by Carl.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2874,7 +2874,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0b05c3ba",
+      "tip": "4d71ce8d",
       "deviceBuild": null
     }
   ],
