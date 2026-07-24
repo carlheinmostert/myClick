@@ -51,9 +51,11 @@ final class RosterStore {
     /// production always wires the real store via `production()`.
     let sidecars: CaptureSidecarStoring?
 
-    /// The production roster store: the default on-disk roster plus the real encrypted sidecar store,
-    /// already reconciled (init runs the §4.8 launch reconciliation). The app root constructs exactly
-    /// one of these (via ViewfinderModel) and every surface shares it.
+    /// The production roster store: the default on-disk roster plus the real encrypted sidecar store.
+    /// Construction is a pure warm read — it does NOT run the §4.8 launch reconciliation (DP3), so
+    /// building one mid-session cannot crypto-shred an in-flight enrolment sidecar. The app root builds
+    /// the ONE shared store (via `RosterAuthority.production`) and calls `reconcileSidecarsAtLaunch()` on
+    /// it exactly once; every surface then shares that same object.
     static func production() -> RosterStore {
         RosterStore(sidecars: CaptureSidecarStore.production())
     }
@@ -148,13 +150,34 @@ final class RosterStore {
             }
         }
 
-        // §4.8 LAUNCH RECONCILIATION: shred any sidecar with no matching live capture id (an orphan from
-        // an abandoned enrolment session or an interrupted shred). Runs AFTER load + migration so the
-        // live-id set is final. Deliberately SKIPPED when the roster file exists but is unreadable —
-        // `people` is empty only because we cannot read it, and reconciling against that emptiness would
-        // crypto-shred every sidecar of a roster that may yet be recovered. The store logs loudly on any
-        // repair (no silent fallback).
-        if _loadFailure == nil {
+        // §4.8 LAUNCH RECONCILIATION is DELIBERATELY NOT run here (DP3). It is a destructive sweep —
+        // it crypto-shreds every sidecar with no matching live capture id — and running it as a
+        // CONSTRUCTION SIDE EFFECT meant any ad-hoc `RosterStore.production()` built mid-session (a
+        // name-source closure, an out-of-band read) re-ran it against that fresh instance's PRIVATE
+        // snapshot of `roster.json`, which does not yet list an enrolment capture being harvested right
+        // then — so the sweep saw its just-written sidecar as an orphan and shredded an IN-FLIGHT
+        // enrolment crop. Reconciliation is now EXPLICIT and LAUNCH-SCOPED: the app root calls
+        // `reconcileSidecarsAtLaunch()` exactly once, on the ONE shared store it enrols into (see
+        // `RosterAuthority.production`). Constructing a store is now a pure warm read that never shreds.
+    }
+
+    /// §4.8 LAUNCH RECONCILIATION (DP3): shred any sidecar with no matching live capture id (an orphan
+    /// from an abandoned enrolment session or an interrupted shred). This USED to run as a side effect of
+    /// `init`; it is now an explicit, LAUNCH-ONLY step so it can never fire against a fresh mid-session
+    /// construction's private snapshot and crypto-shred an in-flight enrolment sidecar.
+    ///
+    /// Call this EXACTLY ONCE at app launch, on the single shared store the app enrols into — never from
+    /// an ad-hoc construction, never per read. `RosterAuthority.production()` is the one caller.
+    ///
+    /// Deliberately SKIPPED when the roster file exists but is unreadable — `people` is empty only because
+    /// we cannot read it, and reconciling against that emptiness would crypto-shred every sidecar of a
+    /// roster that may yet be recovered. The sidecar store logs loudly on any repair (no silent fallback).
+    ///
+    /// Reads `people`/`_loadFailure` under `queue` (it runs post-construction, on a fully-built instance,
+    /// so taking the queue is safe and correct — unlike the off-queue `init` path).
+    func reconcileSidecarsAtLaunch() {
+        queue.sync {
+            guard _loadFailure == nil else { return }
             sidecars?.reconcile(liveCaptureIDs: Set(people.flatMap { $0.captures.map(\.id) }))
         }
     }

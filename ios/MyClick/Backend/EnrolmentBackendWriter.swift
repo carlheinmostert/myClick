@@ -664,6 +664,10 @@ actor EnrolmentBackendWriter {
     ///     same on-disk `RosterStore`. `nil` is ordinary (the surname is optional), so it never blocks a heal.
     func backfillLegacyPersonNames(
         accountID: UUID,
+        // These `@Sendable` defaults mint a fresh `RosterStore.production()` per lookup rather than
+        // capturing a (non-Sendable) shared store. That is a pure warm READ and is safe post-DP3: the
+        // destructive §4.8 reconcile is no longer a construction side effect (it is launch-scoped on the
+        // shared store), so building one here can never crypto-shred an in-flight enrolment sidecar.
         localName: @Sendable (UUID) -> String? = { id in
             RosterStore.production().all().first(where: { $0.id == id })?.name
         },
