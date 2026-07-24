@@ -53,4 +53,15 @@ comment on function public.world_is_immutable() is
 -- verified there, revoking EXECUTE from PUBLIC does not break the trigger:
 -- PostgreSQL checks EXECUTE on a trigger function at CREATE TRIGGER time, not at
 -- fire time.
-revoke execute on function public.world_is_immutable() from public, anon;
+--
+-- "Nobody" must name authenticated and service_role too, not just public + anon.
+-- Supabase's stock bootstrap runs `alter default privileges in schema public
+-- grant execute on functions to anon, authenticated, service_role`, so a freshly
+-- created public function carries an EXPLICIT authenticated/service_role EXECUTE
+-- grant on top of the PUBLIC default. Revoking only public + anon leaves those
+-- two standing, which 0091_world_singleton.test.sql (G3) catches: authenticated
+-- can still execute a function this comment says is granted to nobody. Widening
+-- the revoke here is the ADR-0050 canonical fix -- grants live in this file and
+-- it is re-applied after migrations on every deploy, so it closes the gap in CI
+-- and in production without editing applied migration 0091.
+revoke execute on function public.world_is_immutable() from public, anon, authenticated, service_role;
