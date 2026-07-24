@@ -1475,6 +1475,17 @@ var body: some View {
                     await Task.yield()
                     screenHeight = appearHeight
                     stripCentreOffset = appearCentre
+                    // Hoist the three publish callbacks into typed locals to keep the model initializer's
+                    // trailing-closure nest within the type-checker's budget (adding onRetryArmed pushed it over).
+                    let outcomeSink: (UUID, Bool) -> Void = { frameID, success in
+                        consumePublishedFrame(frameID, success: success)
+                    }
+                    let teleportSink: (UUID) -> Void = { frameID in
+                        healStripAfterDrain(frameID)
+                    }
+                    let retryArmSink: (UUID) -> Void = { frameID in
+                        rearmPublishHandshake(frameID)
+                    }
                     publishHost.configure(context: publishContext,
                                           saveToMyPhotos: { [session, saver] id in
                                               await session.saveToMyPhotos(id, using: saver)
@@ -1486,15 +1497,15 @@ var body: some View {
                                           // crypto-shred path develop uses (ADR-0008, crash-safe). On failure we
                                           // un-hide the negative so the user can retry. HARD INVARIANT: removed
                                           // ONLY after delivery to every armed destination (never gone + undelivered).
-                                          onPublishOutcome: { frameID, success in
-                                              consumePublishedFrame(frameID, success: success)
-                                          },
+                                          onPublishOutcome: outcomeSink,
                                           // Build 908: the in-place DRAIN finished — HEAL the strip now via the proven
                                           // `disablesAnimations` swap (centering-safe). The slot was held + centred for
                                           // the whole drain; this is the deferred, centering-safe removal.
-                                          onTeleportEnd: { frameID in
-                                              healStripAfterDrain(frameID)
-                                          })
+                                          onTeleportEnd: teleportSink,
+                                          // AN15 / UI2S-2: re-arm the publish handshake at retry start so the
+                                          // retry's success reaches confirmShred instead of being dropped by the
+                                          // consumingFrameIDs guard (the failure already evicted the id).
+                                          onRetryArmed: retryArmSink)
                     LightTableOpenTrace.checkpoint("publishHost.configure")
                     LightTableOpenTrace.checkpoint("playActivation.deferred")
                     playActivation()
@@ -4171,6 +4182,21 @@ var body: some View {
         }
     }
 
+    /// AN15 / UI2S-2 (2026-07-23): RE-ARM the publish handshake for a frame that is being RETRIED after a
+    /// failure. The original flick inserted the id into `consumingFrameIDs` and the failure's
+    /// `applyPublishOutcome` evicted it — so without this re-arm the retry's success outcome is dropped by the
+    /// `consumePublishedFrame` guard and the sealed original is never shredded (the frame never leaves the LT).
+    ///
+    /// Re-stages the SAME visual drain state the flick path used: re-insert into `consumingFrameIDs`, mark the
+    /// frame drained (the photo already left the strip on the original flick — it stays hidden), and re-stage
+    /// `requestShred` (idempotent if still staged). The retry's success then flows
+    /// `onPublishOutcome → consumePublishedFrame` (guard now passes) → `applyPublishOutcome` → `confirmShred`.
+    private func rearmPublishHandshake(_ frameID: UUID) {
+        consumingFrameIDs.insert(frameID)
+        drainedFrameIDs.insert(frameID)
+        session.requestShred(frameID)
+    }
+
     /// Build 901/902/908: the per-frame publish OUTCOME landed (ALL armed destinations resolved). Build 908 ties
     /// the terminal action to the DRAIN: if the drain has already finished (strip healed via the proven swap),
     /// apply it now; if the drain is still running, STASH the outcome and let `healStripAfterDrain` apply it at
@@ -4195,7 +4221,21 @@ var body: some View {
         drainedFrameIDs.remove(frameID)
         pendingPublishOutcome.removeValue(forKey: frameID)
         if success {
-            try? session.confirmShred(frameID)   // delivered → now safe to crypto-shred the original (ADR-0008)
+            // Delivered → now safe to crypto-shred the original (ADR-0008: published originals are unrecoverable
+            // once delivery confirms). The shred MUST fail loud, NOT be swallowed: a publish that "succeeds"
+            // delivery but leaves the sealed original on disk (disk full, protection class change, file gone)
+            // must not read as a clean success — the user believes the photo left, so a shred error is surfaced
+            // here rather than dropped with `try?`. Delivery already resolved, so the frame's UI outcome stands
+            // (Carl: "a published item must leave the LT"), but the error is both logged AND surfaced as the
+            // shared fail-loud banner (`session.lastError`, same chrome as every other load-bearing failure on
+            // this surface). We do NOT crash and do NOT restore the frame — the photo was delivered; the operator
+            // is told the local erase did not complete so it can be reconciled on the next load.
+            do {
+                try session.confirmShred(frameID)
+            } catch {
+                session.lastError = "Published — but the original on this phone couldn't be erased. It'll be cleared on the next reload."
+                print("[LightTable] publish shred failed for \(frameID): \(error)")
+            }
         } else {
             session.cancelShred(frameID)          // failed → the photo RETURNS to the strip; original intact
         }

@@ -1089,6 +1089,8 @@ final class StreamViewModel: ObservableObject {
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat,
                            firstVisibleIndex: Int, visibleCount: Int, total: Int,
                            visibleShares: [ViewTimeAreaShare] = [],
+                           centreRowBucketKeys: Set<Int> = [],
+                           scrollDirection: Int = 0,
                            feedWidth: CGFloat = 0) {
         // X31 — coalesce onto the spine-only bridge. Deadband + min-interval live in
         // `StreamScrollDecorationPolicy` so slow drags no longer 120 Hz-invalidate StreamView.
@@ -1100,12 +1102,14 @@ final class StreamViewModel: ObservableObject {
                             total: total,
                             isDraggingThumb: gridSpineIsDragging,
                             feedIsScrolling: feedIsScrolling)
-        // CURRENT-GROUP SPOTLIGHT (AN-T5 / OCD48): while scrolling, pick the bucket with the MOST VISIBLE
-        // PIXEL AREA (with hysteresis). `visibleShares` come from the grid's live cell frames — same geometry
-        // ViewTime accrual reads. Fallback to the index-axis top-item mapping only when shares are not yet
-        // measurable (first layout / unit tests without a collection view). The guarded assignment inside means
-        // this invalidates the grid ONLY when the active bucket actually changes.
+        // CURRENT-GROUP SPOTLIGHT (AN-T8 centred-past): the lit bucket is whichever day-period owns a cell on the
+        // viewport's vertical CENTRE row, committed one-index-per-tick (no march) and advancing through co-row
+        // buckets in feed order (no skip). Stickiness is GEOMETRIC (position), not area-based — a 1–2 photo
+        // bucket stays lit exactly as long as a large one. Fallback to area-dominance / index-axis top-item only
+        // when the centre isn't measurable (first layout / unit tests without a collection view).
         refreshCurrentTopGroup(visibleShares: visibleShares,
+                               centreRowBucketKeys: centreRowBucketKeys,
+                               scrollDirection: scrollDirection,
                                feedWidth: feedWidth,
                                viewportHeight: viewport,
                                fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
@@ -1116,15 +1120,19 @@ final class StreamViewModel: ObservableObject {
     func gridFlushScrollPublish(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat,
                                 firstVisibleIndex: Int, visibleCount: Int, total: Int,
                                 visibleShares: [ViewTimeAreaShare] = [],
+                                centreRowBucketKeys: Set<Int> = [],
+                                scrollDirection: Int = 0,
                                 feedWidth: CGFloat = 0) {
         spineScroll.flush(offsetMinY: offsetMinY,
                           firstVisibleIndex: firstVisibleIndex,
                           visibleCount: visibleCount,
                           total: total,
                           isDraggingThumb: gridSpineIsDragging)
-        // Settle the spotlight on the area-dominant bucket (drag / deceleration end). Same AN-T5 rule as the
-        // per-tick path — caption + highlight stay locked because both read `currentTopGroupKey`.
+        // Settle the spotlight on the centred bucket (drag / deceleration end). Same AN-T8 rule as the per-tick
+        // path — caption + highlight stay locked because both read `currentTopGroupKey`.
         refreshCurrentTopGroup(visibleShares: visibleShares,
+                               centreRowBucketKeys: centreRowBucketKeys,
+                               scrollDirection: scrollDirection,
                                feedWidth: feedWidth,
                                viewportHeight: viewport,
                                fallbackFraction: TimelineSpineGeometry.viewportTopFraction(
@@ -2660,16 +2668,25 @@ final class StreamViewModel: ObservableObject {
     /// invalidates the grid on a dominance crossing rather than on every coalesced scroll tick.
     @Published private(set) var currentTopGroupKey: Int?
 
-    /// Recompute `currentTopGroupKey` from on-screen cell area shares (AN-T5). Aggregates `ViewTimeAreaShare`s
-    /// by day-period bucket, then applies `StreamBucketAreaDominance` hysteresis against the sticky current.
-    /// When `visibleShares` is empty (first layout / tests without a collection view), falls back to the
-    /// index-axis top-item mapping via `fallbackFraction` so the spotlight still seeds.
+    /// Recompute `currentTopGroupKey` from the on-screen geometry (AN-T8 centred-past). The lit bucket is the
+    /// day-period bucket owning the photo at the viewport's vertical CENTRE, committed with one-index-per-tick
+    /// hysteresis (`StreamBucketCentredPast`) so a far bucket can never pull the key through neighbours and the
+    /// key only advances when the centre genuinely flips to a neighbour. Stickiness is GEOMETRIC — a 1–2 photo
+    /// bucket stays lit exactly as long as a large one — which is the fix for the area-dominance model's
+    /// chronic fragility on small buckets (they could never lead a big neighbour by 10% while it was on screen).
+    ///
+    /// When `centreRowBucketKeys` is empty (centre in a gap / under-filled feed) the spotlight holds its current.
+    /// When it is unavailable entirely (first layout / tests without a collection view), falls back to the
+    /// legacy area-dominance path (`StreamBucketAreaDominance`) via `visibleShares`, then to the index-axis
+    /// top-item mapping via `fallbackFraction`.
     ///
     /// Refreshes the memoized id→key map as a shared side effect (one `dayPeriodGrouping()` call) so cell
     /// membership stays coherent with the key it computes. FAIL-CLOSED + LOUD: an empty feed or empty grouping
     /// resolves to nil (all cells full) and, when there ARE items but no grouping, logs rather than dimming
     /// silently.
     func refreshCurrentTopGroup(visibleShares: [ViewTimeAreaShare],
+                                centreRowBucketKeys: Set<Int> = [],
+                                scrollDirection: Int = 0,
                                 feedWidth: CGFloat,
                                 viewportHeight: CGFloat,
                                 fallbackFraction: CGFloat) {
@@ -2684,6 +2701,28 @@ final class StreamViewModel: ObservableObject {
             return
         }
 
+        // AN-T8 centred-past path (live scroll): commit to the bucket(s) owning cells on the centre row.
+        // Resolve the centre-row bucket KEYS to bucket INDICES (the rule speaks indices, so it can advance one
+        // step at a time and walk through co-row buckets in feed order).
+        if !centreRowBucketKeys.isEmpty {
+            let centreIndices = centreRowBucketKeys.compactMap { key in
+                grouping.groups.firstIndex(where: { $0.key == key })
+            }.sorted()
+            let currentIndex = currentTopGroupKey.flatMap { key in
+                grouping.groups.firstIndex(where: { $0.key == key })
+            }
+            if let selected = StreamBucketCentredPast.selectBucket(centreRowBucketIndices: centreIndices,
+                                                                   currentBucketIndex: currentIndex,
+                                                                   scrollDirection: scrollDirection) {
+                setCurrentTopGroupKey(grouping.groups[selected].key)
+            } else {
+                setCurrentTopGroupKey(nil)
+            }
+            return
+        }
+
+        // Legacy area-dominance fallback — only when no centre blob is available (pre-measurement / share-less
+        // tests). Kept so the existing `StreamBucketAreaDominanceTests` continue to exercise the pure rule.
         if !visibleShares.isEmpty {
             var areasByBucket: [Int: Double] = [:]
             for share in visibleShares where share.share > 0 {
@@ -2691,7 +2730,6 @@ final class StreamViewModel: ObservableObject {
                       let bucketIndex = grouping.groups.firstIndex(where: { $0.key == key }) else { continue }
                 areasByBucket[bucketIndex, default: 0] += share.share
             }
-            // AN34 — photo counts drive the elevated leave bar for 1–2 photo buckets (stickiness).
             var photoCountsByBucket: [Int: Int] = [:]
             for (bucketIndex, group) in grouping.groups.enumerated() {
                 photoCountsByBucket[bucketIndex] = group.entries.count

@@ -271,6 +271,11 @@ struct StreamGridView: UIViewRepresentable {
         private var dataSource: UICollectionViewDiffableDataSource<Section, Item>?
         private weak var collectionView: UICollectionView?
 
+        /// AN-T8 co-row spotlight advance: the last contentOffset.y, to derive scroll direction per tick.
+        /// Co-row buckets (sharing a grid row) can't be separated by position, so the only way to visit both
+        /// is to advance through them in feed order while they share the centre row — which needs direction.
+        private var lastScrollOffsetY: CGFloat?
+
         /// The grid's ≤2-slot muted-looping autoplay controller (owns the `AVPlayer`s, driven by the pure
         /// `StreamAutoplayPolicy`). Lives on the Coordinator so it OUTLIVES cell reuse — players never leak on a
         /// recycle. Its `model` is wired from `makeUIView` / `updateUIView` (both main-actor).
@@ -932,6 +937,8 @@ struct StreamGridView: UIViewRepresentable {
             model.gridPublishScroll(offsetMinY: -offsetFromTop, viewport: viewport, content: content,
                                     firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total,
                                     visibleShares: currentOnScreenPhotoShares(),
+                                    centreRowBucketKeys: currentCentreRowBucketKeys(),
+                                    scrollDirection: currentScrollDirection(),
                                     feedWidth: feedWidth)
         }
 
@@ -944,6 +951,8 @@ struct StreamGridView: UIViewRepresentable {
             model.gridFlushScrollPublish(offsetMinY: -offsetFromTop, viewport: viewport, content: content,
                                          firstVisibleIndex: vis.first, visibleCount: vis.count, total: vis.total,
                                          visibleShares: currentOnScreenPhotoShares(),
+                                         centreRowBucketKeys: currentCentreRowBucketKeys(),
+                                         scrollDirection: currentScrollDirection(),
                                          feedWidth: feedWidth)
         }
 
@@ -1050,6 +1059,61 @@ struct StreamGridView: UIViewRepresentable {
             }
             return out
         }
+
+        /// AN-T8 (centred-past spotlight): the SET of day-period bucket keys whose cells currently straddle
+        /// the viewport's vertical CENTRE row. Returning the full set (not a single cell) is what lets the rule
+        /// visit every CO-ROW bucket — two buckets whose cells share the same grid row (e.g. a 1-photo bucket in
+        /// column 0 beside a 2-photo bucket in columns 1–2). They cannot be separated by position, so the only
+        /// way to light both is to advance through them in feed order while they share the row; that requires
+        /// the rule to SEE both, which requires the probe to RETURN both.
+        ///
+        /// History:
+        ///  - v1 returned the first cell found at the centre — but `indexPathsForVisibleItems` order is
+        ///    arbitrary, so a big neighbour's cell shielded a co-row small bucket forever ("magnet repulsion").
+        ///  - v2 preferred the fewest-cells bucket — which fixed the magnet but then held the smallest co-row
+        ///    bucket forever, SKIPPING its co-row sibling (a 1-photo bucket held while a co-row 2-photo bucket
+        ///    never lit). That is the bug this version fixes.
+        ///  - v3 (this) returns the full set + lets `StreamBucketCentredPast` advance through them in feed
+        ///    order, using scroll direction. Both co-row buckets light, in order, no skip, no shield.
+        ///
+        /// Probes a small band around the centre (not a single line) so a thin cell is not missed between ticks.
+        func currentCentreRowBucketKeys() -> Set<Int> {
+            guard let cv = collectionView, cv.bounds.height > 0 else { return [] }
+            let top = cv.contentOffset.y + cv.adjustedContentInset.top
+            let centreY = top + cv.bounds.height / 2
+            let bandHalf: CGFloat = 8   // ~8pt either side, so a thin cell between ticks is still caught.
+            let layout = cv.collectionViewLayout
+            var keys = Set<Int>()
+            for indexPath in cv.indexPathsForVisibleItems {
+                guard let attrs = layout.layoutAttributesForItem(at: indexPath),
+                      let id = blobID(at: indexPath) else { continue }
+                let f = attrs.frame
+                let containsCentre = f.minY <= centreY && centreY <= f.maxY
+                let dist = min(abs(centreY - f.minY), abs(centreY - f.maxY))
+                if containsCentre || dist <= bandHalf,
+                   let key = model.spotlightBucketKey(of: id) {
+                    keys.insert(key)
+                }
+            }
+            return keys
+        }
+
+        /// The current scroll direction as `+1` (down → older / higher item index) or `-1` (up → newer), used by
+        /// the co-row advance to visit co-row buckets in feed order. 0 at rest / on the first tick.
+        func currentScrollDirection() -> Int {
+            guard let cv = collectionView else { return 0 }
+            let y = cv.contentOffset.y
+            let dir: Int
+            if let last = lastScrollOffsetY {
+                let delta = y - last
+                dir = abs(delta) < 0.5 ? 0 : (delta > 0 ? 1 : -1)
+            } else {
+                dir = 0
+            }
+            lastScrollOffsetY = y
+            return dir
+        }
+
 
         /// FEED FLOOR blocks (AF48): ONE BLOCK PER PHOTO — each feed photo files its OWN measured frame under its
         /// OWN id. A Feed-level `ViewTimeBlockShare` is one-member BY CONTRACT (`spineMarks` emits one mark per

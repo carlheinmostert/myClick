@@ -1519,7 +1519,12 @@ struct ViewfinderView: View {
         // Mounted ABOVE the gesture layer so capsule / preset chips keep first hit rights;
         // the published wrap frame is ignored by drag/double-tap as belt-and-braces.
         // Full-glass pin so expand / zoom↔EV size changes cannot shift the top-leading origin.
-        .overlay {
+        .overlay(alignment: .topLeading) {
+            // AN32 (2026-07-23): restore the original capsule geometry. Commit 1613c59d rewrote this mount with
+            // `.ignoresSafeArea(edges: .top)` + a `+8` top padding, which placed the pill under the status bar /
+            // Dynamic Island on device (the manual `deviceSafeArea.top` pad is fragile if it lags a frame at
+            // render). The plain `.overlay(alignment: .topLeading)` already resolves below the safe area, so the
+            // `+56` clearance is pure extra — this is the geometry that shipped correct in de0fff46.
             if !model.showReview, captureChromeVisible {
                 ViewfinderZoomCapsuleHost(
                     zoom: model.zoom,
@@ -1530,9 +1535,7 @@ struct ViewfinderView: View {
                     onClearDragHint: { clearPullDragHint() },
                     onShowExposureCoach: { showZoomCoach = true })
                 .padding(.leading, 14)
-                .padding(.top, max(deviceSafeArea.top, 12) + 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .ignoresSafeArea(edges: .top)
+                .padding(.top, max(deviceSafeArea.top, 12) + 56)
             }
         }
         // Pull-expand tip: same EV coach card (no Got it), non-modal — below pull + chips.
