@@ -2575,7 +2575,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "Build 2120 @ integ 0a593174 installed to iPhone CHM 2026-07-24 — merged tip of #937 (AN-T8 spotlight + AN15 + AN7 + AN32 + help-projection regen). Regression re-confirm owed vs build 2118. #938 (AN17/SB2 backend) still open.",
+          "notes": "#938 (AN17/SB2) rebased onto integ 0a593174 @ head 10a1faea: Help-contract now GREEN, 3/4 checks pass. SQL-tests RED but pre-existing/unrelated: that gate is skipped on non-supabase PRs and has NEVER passed a full run (fails at _enqueue_stream_notifications %rowtype seed on empty DB + 0089/0092 ordering wall — repo reserves the history-rewrite for a human). 0093 itself sound by inspection but CI-unvalidated. Awaiting Carl decision: validate on staging then merge / merge on 3-green / fix CI gate first.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2863,7 +2863,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7c8bae57",
+      "tip": "cfd534b6",
       "deviceBuild": null
     }
   ],
