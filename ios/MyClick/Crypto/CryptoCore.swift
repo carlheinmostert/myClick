@@ -525,8 +525,7 @@ final class CryptoCore {
     /// Throws only `notBootstrapped` (the identity key isn't established — fail loud, never a fresh
     /// key). An undecryptable name is a returned `nil`, not a throw, so one bad Click never blanks a list.
     func openClickName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        _ = identityKey   // bootstrap gate; heldGroupKeyVersion performs the ECDH with the held key
+        guard identityKey != nil else { throw CryptoCoreError.notBootstrapped }
         guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy Click → caller uses cached name
         // Recover the newest held group-key version; a non-member holds none → fail-closed (nil).
         // `try?` flattens the throw to nil; the function's own optional gives "held a version?".
@@ -939,8 +938,7 @@ final class CryptoCore {
         modelVersion: String,
         clearStaleSlots: () async throws -> Void
     ) async throws -> ReusedEnrolment {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        _ = identityKey   // bootstrap gate; recovery + the group path use the held key
+        guard identityKey != nil else { throw CryptoCoreError.notBootstrapped }
 
         // 0. EMPTY-TEMPLATE GUARD (F2, #496/#507): `clearStaleSlots` (reenroll_person) UNCONDITIONALLY
         //    DELETEs every server embedding before the re-store. An empty supplied set would delete the
@@ -1129,8 +1127,7 @@ final class CryptoCore {
     func reWrapContentKeyAcrossAllClicks(
         personID: UUID, homeClick homeClickID: UUID, contentKey: SymmetricKey
     ) async throws {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        _ = identityKey
+        guard identityKey != nil else { throw CryptoCoreError.notBootstrapped }
 
         // 1. Enumerate the person's Clicks from the SERVER (guardianship-gated; excludes family). The home
         //    Click is added explicitly so the family wrap is rebuilt in the same atomic call.

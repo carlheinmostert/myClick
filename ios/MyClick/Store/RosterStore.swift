@@ -1,6 +1,9 @@
 import Foundation
 import CryptoKit
+import os
 import RecognitionKit
+
+private let rosterLog = Logger(subsystem: "camera.myclick", category: "RosterStore")
 
 /// Local roster, encrypted at rest.
 ///
@@ -622,7 +625,7 @@ final class RosterStore {
         // 1. Plaintext current model.
         if let current = try? decoder.decode([EnrolledPerson].self, from: data), !current.isEmpty {
             people = current
-            try? save() // overwrite plaintext with the sealed form
+            do { try save() } catch { rosterLog.error("migration (current model): save failed: \(error)") }
             return
         }
 
@@ -642,7 +645,7 @@ final class RosterStore {
                 }
                 return EnrolledPerson(id: p.id, name: p.name, captures: captures)
             }
-            try? save() // overwrite plaintext with the sealed form
+            do { try save() } catch { rosterLog.error("migration (legacy model): save failed: \(error)") }
         }
     }
 

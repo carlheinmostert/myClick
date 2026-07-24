@@ -151,7 +151,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         // resolves on the first probe.
         for _ in 0..<20 {
             if let id = await auth.currentAccountID() { return id }
-            try? await Task.sleep(nanoseconds: 250_000_000) // 250ms × 20 = up to 5s
+            try await Task.sleep(nanoseconds: 250_000_000) // 250ms × 20 = up to 5s
         }
         throw StreamRelayError.notAMember
     }
@@ -491,10 +491,13 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // A reblur with no version id: fall back to MAX (the open() seam already does this when the
             // exact version isn't separately held). Use the newest held version's id as the selector.
             let gkvID = (try? await crypto.heldGroupKeyVersion(forClick: clickID))??.versionID ?? UUID()
-            if let jpeg = try? await streamCrypto.open(
-                ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
-                clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto) {
+            do {
+                let jpeg = try await streamCrypto.open(
+                    ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
+                    clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto)
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
+            } catch {
+                Self.log.error("fetchForReblur: decrypt failed for blob \(blobID): \(error)")
             }
         }
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL)
