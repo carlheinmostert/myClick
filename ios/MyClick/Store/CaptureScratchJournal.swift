@@ -243,6 +243,47 @@ final class CaptureScratchJournal: @unchecked Sendable {
         return outcome
     }
 
+    /// SUPPORT RECOVERY (AN5 / OCD61): forcibly clear the journal and purge the scratch directory, then
+    /// prove it empty. The escape hatch for the rare stuck state where `reconcile()` cannot make progress —
+    /// an unreadable / undecodable journal file (`journalUnreadable`), or a residue the normal sweep keeps
+    /// failing on — which is why it is offered behind a confirming, rarely-needed support affordance rather
+    /// than run automatically.
+    ///
+    /// DESTRUCTIVE IN THE SAFE DIRECTION. Every file in the scratch directory is an UNOBSCURED clear movie
+    /// whose only correct fate is unlink (§8.4), and the journal only ever records those files, so wiping
+    /// both destroys sensitive bytes and loses nothing we would ever want to keep. Unlike `reconcile`, this
+    /// does NOT read the on-disk journal first — the whole point is to survive a journal we cannot read — so
+    /// it drops the in-memory records, deletes the journal file (a corrupt file must not re-poison the next
+    /// load), sweeps the directory, and writes a fresh empty journal. Still FAILS LOUD: if a scratch file
+    /// cannot be proven absent, the first such failure is thrown so the caller keeps the gate closed.
+    @discardableResult
+    func reset() throws -> Outcome {
+        lock.lock(); defer { lock.unlock() }
+        // Abandon whatever the (possibly corrupt) journal claimed and go straight to the ground truth on
+        // disk. Clearing `loadFailed` is safe here: reset does not rely on a readable journal at all.
+        entries.removeAll()
+        loadFailed = false
+        // Remove the journal file itself so an undecodable / unreadable file can't re-latch `loadFailed`
+        // on the next launch's `load`. A missing file is the legitimate-empty state (`load` returns clean).
+        try? FileManager.default.removeItem(at: fileURL)
+        var outcome = Outcome()
+        var firstFailure: Error?
+        for url in Self.clearFiles(in: scratchDirectory) {
+            do {
+                try Self.unlinkAndVerifyAbsent(url)
+                outcome.orphansDestroyed += 1
+                Self.log.error("reset: destroyed a clear file in the capture scratch directory")
+            } catch {
+                firstFailure = firstFailure ?? error
+                Self.log.fault("reset: could not destroy a clear file in the capture scratch directory")
+            }
+        }
+        _ = save()
+        if let firstFailure { throw firstFailure }
+        Self.log.error("capture scratch journal RESET: \(outcome.orphansDestroyed, privacy: .public) file(s) destroyed")
+        return outcome
+    }
+
     /// The records still outstanding. Empty is the healthy resting state. Test/diagnostic read.
     func outstanding() -> [Entry] {
         lock.lock(); defer { lock.unlock() }

@@ -212,4 +212,44 @@ final class CaptureScratchJournalTests: XCTestCase {
         XCTAssertEqual(journal.outstanding().map(\.path), [stubborn.path],
                        "the work is still owed — the record must survive for the next launch")
     }
+
+    // MARK: - Support recovery: reset() (AN5 / OCD61)
+
+    /// The escape hatch out of the one state `reconcile()` cannot recover from. A present-but-unreadable
+    /// journal makes `reconcile()` throw forever (correctly — it will not claim a sweep it can't substantiate),
+    /// so the rare, confirming support Reset must go straight to the ground truth on disk: wipe the journal,
+    /// purge every clear file, and come back clean.
+    func test_reset_recoversFromAnUnreadableJournal_andPurgesTheScratchDirectory() throws {
+        try Data("this is not the json you are looking for".utf8).write(to: journalURL)
+        let orphan = try writeClearMovie(named: "capture-left-behind.mov")
+
+        // Precondition: reconcile() cannot make progress here — that is exactly why reset() exists.
+        XCTAssertThrowsError(try makeJournal().reconcile())
+
+        let outcome = try makeJournal().reset()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path),
+                       "reset must destroy the unobscured clear file")
+        XCTAssertEqual(outcome.orphansDestroyed, 1)
+        // The next launch must now read a CLEAN journal — the corrupt file must not re-latch `loadFailed`,
+        // so a fresh reconcile() succeeds where it threw before.
+        XCTAssertNoThrow(try makeJournal().reconcile(),
+                         "after reset the corrupt journal is gone, so the next launch reconciles cleanly")
+        XCTAssertTrue(makeJournal().outstanding().isEmpty)
+    }
+
+    /// Reset drops any outstanding records too — it abandons whatever the (possibly corrupt) journal claimed
+    /// and settles on disk reality — and is fail-loud: a file it cannot prove absent still throws.
+    func test_reset_clearsOutstandingRecords() throws {
+        let journal = makeJournal()
+        let url = scratchDir.appendingPathComponent("capture-\(UUID().uuidString).mov")
+        XCTAssertTrue(journal.register(path: url))
+        try writeClearMovie(named: url.lastPathComponent)
+
+        _ = try journal.reset()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(journal.outstanding().isEmpty, "reset leaves no work owed")
+        XCTAssertTrue(makeJournal().outstanding().isEmpty, "and the next launch agrees")
+    }
 }
