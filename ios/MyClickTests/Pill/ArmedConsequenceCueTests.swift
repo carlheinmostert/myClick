@@ -67,19 +67,21 @@ final class ArmedConsequenceCueTests: XCTestCase {
     private static let applyBrushID = "pill.surface.lightTable.shared.l1.remove.applyBrush"
     private static let shredID = "pill.surface.lightTable.shared.l1.misc.shred"
 
-    // MARK: (a) all three destructive actions carry a consequence cue
+    // MARK: (a) every consequential arm-confirm action carries a consequence cue
 
-    /// The point of fixing the COMPONENT rather than the Retract call site: one capability, three actions
-    /// covered. If any of these loses its copy, the user is back to confirming a destruction with "Tap again".
-    func test_allThreeDestructiveActions_carryAConsequenceCue() {
+    /// The point of fixing the COMPONENT rather than the Retract call site: one capability, every arm-confirm
+    /// action covered. Retract / Apply brush / Shred all DESTROY; Download crosses the leak boundary (AN11) — all
+    /// four now carry copy. If any loses it, the user is back to confirming a consequential act with "Tap again".
+    func test_everyConsequentialAction_carriesAConsequenceCue() {
         let stream = streamChrome()
         let table = lightTableChrome()
         for (id, cue) in [
             (Self.retractID, node(Self.retractID, in: stream).confirmCue),
+            (Self.downloadID, node(Self.downloadID, in: stream).confirmCue),
             (Self.applyBrushID, node(Self.applyBrushID, in: table).confirmCue),
             (Self.shredID, node(Self.shredID, in: table).confirmCue),
         ] {
-            XCTAssertNotNil(cue, "\(id) arms a destructive action with no consequence copy")
+            XCTAssertNotNil(cue, "\(id) arms a consequential action with no consequence copy")
             XCTAssertGreaterThan(cue?.count ?? 0, 40,
                                  "\(id) needs a real sentence, not a label-length stub")
         }
@@ -97,6 +99,28 @@ final class ArmedConsequenceCueTests: XCTestCase {
             cue,
             "It's destroyed for everyone, including you. It can't reach a copy someone already saved."
         )
+    }
+
+    // MARK: (b2) Download — the leak-boundary cue, verbatim
+
+    /// AN11 — Download writes the developed shared copy out to Apple Photos, where it can sync to iCloud. It does
+    /// not DESTROY anything; it crosses the leak boundary, so the honest limit is forward-only in the other
+    /// direction: once you've saved a copy, the sender can no longer retract it. The second sentence mirrors the
+    /// sibling Retract copy ("a copy someone already saved") and the shipped Help line "A publisher cannot retract
+    /// a copy after a receiver exports it". Locked verbatim so a drift fails rather than passes quietly.
+    func test_download_consequenceCue_isTheLeakBoundaryCopyVerbatim() {
+        let cue = node(Self.downloadID, in: streamChrome()).confirmCue
+        XCTAssertEqual(
+            cue,
+            "This saves the photo to your Photos, outside the Stream. The sender can't retract a copy you've already saved."
+        )
+    }
+
+    /// A DISABLED Download (nothing selected) cannot arm, so it must vend no cue — same rule as Retract.
+    func test_download_disabled_vendsNoCue() {
+        let download = node(Self.downloadID, in: streamChrome(canDownload: false))
+        XCTAssertFalse(download.isEnabled())
+        XCTAssertNil(download.confirmCue, "a disabled Download cannot arm, so it must not vend a cue")
     }
 
     // MARK: (c) Apply brush + Shred all — honest about the limit, not just the loss
@@ -185,11 +209,11 @@ final class ArmedConsequenceCueTests: XCTestCase {
     // MARK: (h) every arm-confirm action in production is accounted for
 
     /// The net that catches the NEXT one. Any node in either production tree that arms behind the two-tap gate
-    /// is enumerated here, so adding a new destructive action forces a deliberate decision about its
+    /// is enumerated here, so adding a new arm-confirm action forces a deliberate decision about its
     /// consequence copy instead of shipping another bare "Tap again".
     ///
-    /// Download is listed as gated-but-uncovered on purpose: it crosses the leak boundary rather than
-    /// destroying anything, and its copy was parked outside this change. It is visible here, not forgotten.
+    /// AN11 — Download now carries its own leak-boundary cue too, so every arm-confirm action in production is
+    /// covered; there is no longer a gated-but-uncovered action.
     func test_everyArmConfirmAction_isAccountedFor() {
         func gatedActionIDs(_ chrome: PillChrome) -> Set<String> {
             var found: Set<String> = []
@@ -206,14 +230,15 @@ final class ArmedConsequenceCueTests: XCTestCase {
         let gated = gatedActionIDs(streamChrome()).union(gatedActionIDs(lightTableChrome()))
         XCTAssertEqual(gated, [
             Self.retractID,       // covered below
+            Self.downloadID,      // covered below (AN11)
             Self.applyBrushID,    // covered below
             Self.shredID,         // covered below
-            Self.downloadID,      // gated, consequence copy parked separately
         ], "a new arm-confirm action appeared — decide on its consequence copy before shipping it")
 
         let stream = streamChrome()
         let table = lightTableChrome()
         XCTAssertNotNil(node(Self.retractID, in: stream).confirmCue)
+        XCTAssertNotNil(node(Self.downloadID, in: stream).confirmCue)
         XCTAssertNotNil(node(Self.applyBrushID, in: table).confirmCue)
         XCTAssertNotNil(node(Self.shredID, in: table).confirmCue)
     }

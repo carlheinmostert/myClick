@@ -732,6 +732,17 @@ enum PillChromeBuilders {
                     glyph: .sfSymbol(on: "square.and.arrow.down", off: nil),
                     statusKind: .action,
                     requiresConfirm: true,
+                    // AN11 — Download is the RECEIVE-side leak-boundary act: it writes the developed shared copy
+                    // out to Apple Photos (`StreamViewModel.download`), where it becomes a permanent personal copy
+                    // that can sync to iCloud. Until now it armed with the ring but stood alone as the one
+                    // requiresConfirm action with no consequence cue — arming without saying what confirming does.
+                    // The cue names the act (saving out of the Stream) and the honest forward-only limit that
+                    // mirrors the sibling Retract copy verbatim ("a copy someone already saved") and the shipped
+                    // Help line "A publisher cannot retract a copy after a receiver exports it": once you've saved
+                    // it, the sender can no longer pull it back.
+                    confirmCueText: {
+                        "This saves the photo to your Photos, outside the Stream. The sender can't retract a copy you've already saved."
+                    },
                     isEnabled: i.canDownload,
                     activate: i.onDownload
                 ),
