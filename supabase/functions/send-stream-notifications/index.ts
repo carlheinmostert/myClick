@@ -5,14 +5,23 @@
 // from the RPC boundary, mints a short-lived signed URL per blob, sends mutable-
 // content APNs pokes directly, then marks each row sent/failed/retry.
 //
+// The per-blob URL is a Cloudflare R2 pre-signed GET (ADR-0041 byte plane), signed by the shared
+// `_shared/r2.ts` helper — the SAME store and signer the device deliver path uses. It must NOT sign
+// the retired Supabase `stream-blobs` bucket: after the R2 cutover those URLs 404 fleet-wide, and the
+// NSE-prefetched poke blob would fail to load for every recipient (SB4). This function must therefore
+// be redeployed as part of the ADR-0041 cutover set (see 0075_shred_reroute_to_r2.sql).
+//
 // Required Supabase secrets:
 //   APP_NOTIFICATION_DISPATCH_SECRET — bearer/x-dispatch-secret for the scheduler
 //   APNS_KEY_ID                     — Apple 10-character APNs key id
 //   APNS_TEAM_ID                    — Apple 10-character developer team id
 //   APNS_PRIVATE_KEY_P8             — APNs .p8 private key PEM; "\n" escapes are accepted
+//   R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY — R2 byte-plane pre-signing
+//     (already provisioned project-wide for stream-blob-url / stream-blob-shred)
 // Supabase also injects SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { presignR2 } from "../_shared/r2.ts";
 import {
   type StreamPokeDelivery,
   type LiveActivityTokenRow,
@@ -32,8 +41,10 @@ import {
 } from "../_shared/app-notifications.ts";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
+// The poke URL rides an APNs push that can sit before the recipient's NSE prefetches the blob, so it
+// keeps a longer window than the device deliver path (~60s). Preserved across the R2 cutover — v7
+// used this same 5-minute TTL against Supabase Storage.
 const SIGNED_URL_TTL_SECONDS = 5 * 60;
-const STREAM_BLOBS_BUCKET = "stream-blobs";
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
@@ -117,7 +128,7 @@ Deno.serve(async (req) => {
             // Wake the recipient app (silently, no banner) so it stages obscured thumbnails for the
             // unlock collage while Flavor A stays suppressed. Best-effort spike; never fails the delivery.
             try {
-              const silentUrl = await mintSignedUrl(svc, delivery.storage_path);
+              const silentUrl = await mintSignedUrl(delivery.storage_path);
               if (silentUrl) {
                 const silentRes = await sendSilentStreamPokeApns(
                   { ...delivery, signed_url: silentUrl },
@@ -144,7 +155,7 @@ Deno.serve(async (req) => {
         // fall through to Flavor A so the tile can still advance on-device.
       }
 
-      const signedUrl = await mintSignedUrl(svc, delivery.storage_path);
+      const signedUrl = await mintSignedUrl(delivery.storage_path);
       if (!signedUrl) {
         const finalState = await mark(
           svc,
@@ -425,13 +436,18 @@ function serviceClient() {
   });
 }
 
-// deno-lint-ignore no-explicit-any
-async function mintSignedUrl(svc: any, storagePath: string): Promise<string | null> {
-  const { data, error } = await svc.storage
-    .from(STREAM_BLOBS_BUCKET)
-    .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS);
-  if (error || !data?.signedUrl) return null;
-  return data.signedUrl;
+// Mint the device-fetchable blob URL for a poke. Signs against Cloudflare R2 (the byte plane after the
+// ADR-0041 cutover), the SAME store and shared signer the device deliver path (stream-blob-url) uses —
+// NOT the retired Supabase `stream-blobs` bucket, whose signed URLs would 404 fleet-wide post-cutover
+// (SB4). `storagePath` is the opaque R2 object key <click_id>/<uuid>.enc carried on the delivery row.
+// R2 pre-signing needs no Supabase privilege, so no service client is threaded through here.
+async function mintSignedUrl(storagePath: string): Promise<string | null> {
+  try {
+    return await presignR2(storagePath, "GET", SIGNED_URL_TTL_SECONDS);
+  } catch (e) {
+    console.error(`R2 presign failed for stream poke ${storagePath}: ${String(e)}`);
+    return null;
+  }
 }
 
 // deno-lint-ignore no-explicit-any
