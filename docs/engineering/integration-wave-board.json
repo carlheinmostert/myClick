@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "185d6865",
+      "tip": "1391492c",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2368,7 +2368,7 @@
               "id": "AN-T8",
               "text": "Scroll Stream through a 1–2 photo middle bucket: it lights and STAYS lit while that bucket remains meaningfully on screen — does not flash on then immediately off. Larger neighbours still take over once they clearly dominate. [AN34]",
               "status": "Pass",
-              "notes": "centred-past + co-row advance (StreamBucketCentredPast). Fix on branch fix/an-t8-spotlight-hunt-trace off integ 4ccff65e; NOT yet merged to integ. Replaces area-dominance hunt/skip/magnet failures. Device build 2116 @ fix branch tip 2026-07-23."
+              "notes": "build 2120 merged tip 0a593174 device re-confirm 2026-07-24"
             },
             {
               "id": "AN-T9",
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "Brand PR #939 MERGED @ integ 185d6865: blue #2F6BFF locked app-wide accent + icon face features + sign-in logo. Staging streamed content fully wiped+R2-verified (prod untouched). AN6 rebootstrap / #938 0093 validation / CI-gate #940 in flight.",
+          "notes": "Build 2120 device re-confirm (Carl 2026-07-24): AN-T8 spotlight PASS, AN7 fail-loud shred PASS, AN32 zoom pill PASS, AN2 Live Photo privacy PASS (OCD55 closed). AN15 publish-retry NOT yet re-tested. #937/#939/#938 merged. AN5/AN8/AN10/AN18/AN6 building; CI-gate #940 running.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2695,7 +2695,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "90211b25",
+      "tip": "9c1e1929",
       "deviceBuild": null
     }
   ],
