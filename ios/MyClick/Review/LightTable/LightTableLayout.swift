@@ -1074,6 +1074,34 @@ enum TrackMarkerTapRouter {
     }
 }
 
+/// AN14 fail-safe — the privacy guard on the loupe tap router's ONE unhandled seam. `handlePhotoTap`'s
+/// track-marker branch requires a `videoTracks` timeline (`frame.videoTracks != nil`). If a render-movie
+/// surface is DRIVING or PARKED on the aperture picture but the frame carries NO timeline, that branch cannot
+/// run and the tap falls through to the STILL router, which un-projects it against the POSTER's pixels while the
+/// user is looking at a MOVIE frame — a coordinate mismatch that could drop a manual privacy mask in the wrong
+/// place and hold it there for the whole (indefinite) parked dwell.
+///
+/// UNREACHABLE IN PRODUCTION, AND MEANT TO STAY THAT WAY. A Live Photo is only scrubbable/parkable once its
+/// obscured render movie exists (`loadLiveScrubSurface` decrypts `renderMovieTempFileURLOffMain`; parking needs
+/// the controller READY on a valid movie). The ONLY writer of that render movie blob,
+/// `EncryptedPocketStore.setVideoRender`, is called solely by `VideoRenderWorker.renderOne`, which seals the
+/// `videoTracks` timeline in the SAME call — and no path clears the timeline while keeping the movie
+/// (`applyVideoRender`/`setVideoRender` only set it when non-nil; `showAnywayTrack` refuses a timeline-less clip
+/// outright). So a movie-driven surface always carries a non-nil timeline. This predicate makes that invariant
+/// LOAD-BEARING: if a future change (or a corrupt sidecar) ever produced a movie-driven surface with no
+/// timeline, the caller REFUSES the tap rather than mis-place a mask. Fail safe, one direction only.
+///
+/// Lifted out of the SwiftUI body for the same reason `TrackMarkerTapRouter` is: the surface it governs is a
+/// real render movie a simulator cannot produce, so the decision is only provable off-device here.
+enum LoupeTapSafety {
+    /// True when a mask-placing tap MUST be refused: a render-movie surface is driving/parked on the picture
+    /// (`hasTrackingSurface`) yet the frame carries no track timeline (`hasTimeline == false`). Only that exact
+    /// combination refuses — a still with no surface, or any surface WITH a timeline, is handled normally.
+    static func refusesMaskPlacement(hasTrackingSurface: Bool, hasTimeline: Bool) -> Bool {
+        hasTrackingSurface && !hasTimeline
+    }
+}
+
 // MARK: - the FILM STRIP's playing-frame face markers
 
 /// THE FACES THE FILM STRIP PLATE DRAWS — per-frame track boxes while a render movie drives the plate picture,

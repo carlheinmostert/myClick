@@ -2981,6 +2981,19 @@ struct LightTableInspectEditor: View {
             LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) canIdentify=\(editable) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
             return
         }
+        // AN14 FAIL-SAFE (privacy). The track branch above requires a `videoTracks` timeline; if a render-movie
+        // surface is DRIVING or PARKED on the picture but this frame has NO timeline, that branch was skipped and
+        // the still router below would un-project this tap against the POSTER's pixels while the user is looking
+        // at a MOVIE frame — a coordinate mismatch that could drop a manual mask in the wrong place. This is
+        // unreachable in production (a scrubbable/parked movie always co-carries a timeline — see `LoupeTapSafety`
+        // and `EncryptedPocketStore.setVideoRender`); REFUSE the tap rather than mis-place a privacy mask if the
+        // invariant is ever violated. Fail safe, one direction only.
+        if LoupeTapSafety.refusesMaskPlacement(hasTrackingSurface: trackingSurface != nil,
+                                               hasTimeline: frame.videoTracks != nil) {
+            LoupeTapDiag.log("route REFUSED movie-driven surface without timeline (AN14 fail-safe) loc=\(LoupeTapDiag.p(location))")
+            assertionFailure("AN14 invariant violated: a movie-driven/parked loupe surface must carry a videoTracks timeline")
+            return
+        }
         guard editable, original != nil else {
             LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
             return
