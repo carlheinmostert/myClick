@@ -19,7 +19,9 @@
 -- applied to the live staging DB by the overnight build, because on staging the blob bytes still live in
 -- the Supabase `stream-blobs` bucket: applying the reroute there would stop deleting those bytes (the
 -- enqueued R2 DELETE would target objects that don't exist on R2 yet) — a byte leak. It is applied together
--- with the v8 `stream-blob-url` deploy + the `stream-blob-shred` deploy + the `STREAM_SHRED_SECRET` at the
+-- with the v8 `stream-blob-url` deploy + the `stream-blob-shred` deploy + the `send-stream-notifications`
+-- redeploy (the poke dispatcher now signs the R2 byte plane, not the retired Supabase `stream-blobs`
+-- bucket — SB4; without it, post-cutover poke URLs 404 fleet-wide) + the `STREAM_SHRED_SECRET` at the
 -- reviewed cutover (see the cutover runbook). Retract / admin-shred / republish-supersede / TTL-expiry all
 -- already funnel through `_shred_blob_object`, so they inherit the reroute for free.
 
