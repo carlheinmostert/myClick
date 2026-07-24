@@ -34,15 +34,19 @@ import os
 /// individually well-formed and permanently unopenable, which is strictly worse than stopping.
 /// ``requireCurrent()`` throws rather than substituting anything.
 ///
-/// ## What this does NOT yet do
+/// ## What this wires, and what it does not
 ///
-/// This is the foundation slice. It makes the value exist, obtainable and pinned. It does **not**
-/// wire it into the seven bindings (those records are unmerged and unreviewed), and it does **not**
-/// repoint `StreamEnvelopeCrypto.worldID`, which still carries a hardcoded constant. Repointing
-/// that constant changes `AAD_base` for every Stream publication and so makes every publication
-/// sealed under the old value permanently unopenable — that is the destructive pre-production break
-/// §11.2.1 prescribes, and it belongs in a slice that performs the whole break deliberately. See
-/// ADR-0051 §6.
+/// The foundation slice made the value exist, obtainable and pinned. **AN6** then wired it into the
+/// **Stream envelope** (§11.2 / §11.2.1): `WorldResolver` is constructed at `Backend`, resolved once at
+/// launch, and injected into `SupabaseStreamRelayApiClient`, whose seal and open paths now bind
+/// `requireCurrent()` instead of the retired `StreamEnvelopeCrypto` constant — on STAGING. Production
+/// (Release) has no `world` row yet (migration 0091 unapplied there), so it deliberately keeps binding the
+/// legacy `StreamEnvelopeCrypto.productionFallbackWorldID` until its own §11.2.1 rebootstrap; the repoint
+/// therefore cannot break the live backend (`SupabaseStreamRelayApiClient.streamWorldID()`).
+///
+/// It still does **not** wire the value into the other six context bindings — the device-key proof and
+/// sealed ledger envelope (§6.2), the Stream-epoch and group-key recipient wraps (§6.2.2 / §6.2.3), and
+/// the three symmetric wrap records (§6.9) — whose records remain unmerged and unreviewed. See ADR-0051.
 
 // MARK: - WorldApi seam
 

@@ -106,6 +106,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// demo's explicitly-cleared set; the real app must back this with an authoritative distribution read.
     private let distributeByPerson: (ClickID) async -> [PersonID: Bool]
 
+    /// The deployment world resolver (AN6, PROTOCOL.md §2.1 / §11.2.1, ADR-0051). Every seal and every
+    /// envelope open binds the world this vends via `streamWorldID()` — the outer `AAD_base` field and every
+    /// HKDF salt. Injected (never a hardcoded constant) so staging binds its 0091-resolved world; a Release
+    /// build ignores it and binds the legacy `productionFallbackWorldID` (see `streamWorldID()`).
+    private let worldResolver: WorldResolver
+
     /// blob id → its Click id, learned from `listStream` (the deliver edge fn doesn't echo the Click, but
     /// the receiver listed the blob under a known Click). The receive decrypt needs the Click to pick the
     /// group key. Populated on every `listStream`; a fetch for an unlisted blob falls back to the stub path.
@@ -133,7 +139,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
          crypto: CryptoCore? = nil,
          pocket: EncryptedPocketStore? = nil,
          captureToPocketID: @escaping (CaptureID) -> UUID? = { _ in nil },
-         distributeByPerson: @escaping (ClickID) async -> [PersonID: Bool] = { _ in [:] }) {
+         distributeByPerson: @escaping (ClickID) async -> [PersonID: Bool] = { _ in [:] },
+         worldResolver: WorldResolver = Backend.worldResolver) {
         self.client = client
         self.auth = auth
         self.clickWorld = clickWorld
@@ -143,6 +150,30 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         self.pocket = pocket
         self.captureToPocketID = captureToPocketID
         self.distributeByPerson = distributeByPerson
+        self.worldResolver = worldResolver
+    }
+
+    /// The `world_id` every seal and every envelope open in this client binds (AN6, PROTOCOL.md §2.1 /
+    /// §11.2.1, ADR-0051).
+    ///
+    /// **STAGING (Debug / `MYCLICK_STAGING`):** the resolver-pinned deployment world (migration 0091's
+    /// `get_world_id`). A client that has not resolved one fails loud (`WorldError.notResolved`) — no world,
+    /// no cryptography — rather than substituting anything.
+    ///
+    /// **PRODUCTION (Release):** the legacy `StreamEnvelopeCrypto.productionFallbackWorldID`. This is the
+    /// prod GUARDRAIL: production has no `world` row yet (migration 0091 unapplied there), so `get_world_id`
+    /// raises and `requireCurrent()` would throw — which would make ALL Stream crypto fail loud on the live
+    /// backend the instant this shipped. Binding the constant on Release keeps a production build
+    /// byte-identical to every prior build (and prod carries no Stream data anyway), until production
+    /// performs its own deliberate §11.2.1 break (apply 0091, wipe, version floor). The `#if` — not a
+    /// runtime `SupabaseConfig.isStagingBranch` check — is deliberate: the fallback must be compiled OUT of
+    /// staging so a staging build can never silently bind the dead constant.
+    private func streamWorldID() throws -> UUID {
+        #if DEBUG || MYCLICK_STAGING
+        return try worldResolver.requireCurrent()
+        #else
+        return StreamEnvelopeCrypto.productionFallbackWorldID
+        #endif
     }
 
     /// True when the client has everything it needs to run the REAL byte plane for a given capture: a
@@ -297,6 +328,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             fromIdentityPublicKey: try crypto.ownIdentityPublicKey().x963Representation)
         let ttl = ttlDays(for: click)
         let rootExpiresAt = UInt64(Date().addingTimeInterval(Double(ttl) * 86400).timeIntervalSince1970)
+        // AN6 (§2.1 / §11.2.1, ADR-0051): the deployment world every PublicationContext below binds — the
+        // outer `AAD_base` field and every HKDF salt. Resolved on the MAIN path so a missing world fails loud
+        // HERE (staging: `WorldError.notResolved`) before any heavy seal work, and captured into the detached
+        // seal as a plain Sendable UUID. This is the repoint off the retired hardcoded constant.
+        let streamWorld = try streamWorldID()
 
         // The accountable PHOTOGRAPHER's account email (ADR-0040 §2.4), resolved at the seal boundary — the
         // pocket record stores no PII at rest, so the publishing account resolves its own email here (auth is
@@ -347,6 +383,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     }
                 }
                 let context = try StreamEnvelopeCrypto.PublicationContext(
+                    worldID: streamWorld,
                     clickID: click,
                     clientPublicationID: UUID(),
                     publisherAccountID: publisherAccountID,
@@ -397,6 +434,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         }
                     }
                     let context = try StreamEnvelopeCrypto.PublicationContext(
+                        worldID: streamWorld,
                         clickID: click,
                         clientPublicationID: UUID(),
                         publisherAccountID: publisherAccountID,
@@ -467,6 +505,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                         if let id = face.personID, !seen.contains(id) { seen.insert(id); tags.append(id) }
                     }
                     let context = try StreamEnvelopeCrypto.PublicationContext(
+                        worldID: streamWorld,
                         clickID: click,
                         clientPublicationID: UUID(),
                         publisherAccountID: publisherAccountID,
@@ -685,6 +724,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             let signedURL = signed.signedURL
             let sidecarB64 = signed.faceRegionsCiphertextB64
             do {
+                // AN6 (§2.1 / §11.2.1): this client's resolved deployment world, captured into the off-main
+                // open. `openPublication` rejects (`worldMismatch`) any envelope whose bound `world_id` is not
+                // this one — the receive-side enforcement that a blob sealed in another world (the restored-dump
+                // collision case) can never open here, even if its group key collides. Resolved on the main path
+                // so a missing world fails closed as a decrypt failure below (staging: `WorldError.notResolved`).
+                let expectedWorld = try streamWorldID()
                 // Carry BOTH the plaintext media AND the sealed provenance token out of the off-main decrypt.
                 // The token was sealed INSIDE the payload manifest at publish (ADR-0040 §2.4) — it is decrypted
                 // here, never handed by the relay in plaintext — and is baked VERBATIM by the view-model.
@@ -714,7 +759,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                                 payloadEnvelope: ciphertext,
                                 sidecarEnvelope: sidecar,
                                 transportWrap: wrap,
-                                groupKey: groupKey)
+                                groupKey: groupKey,
+                                expectedWorldID: expectedWorld)
                             // The photographer's sealed stamp rides out with the pixels (nil on a pre-field payload).
                             switch publication.mediaKind {
                             case 0:

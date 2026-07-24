@@ -316,6 +316,30 @@ struct MyClickApp: App {
                                 inviterName: invite.inviterName)
     }
 
+    /// AN6 (PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051): resolve + PIN this deployment's `world_id` once, so
+    /// the Stream-crypto seal/open paths can bind it synchronously (`WorldResolver.requireCurrent`).
+    ///
+    /// STAGING ONLY, on purpose. Production (Release) has no `world` row — migration 0091 is unapplied
+    /// there — so `get_world_id` raises; a Release build deliberately never resolves and Stream crypto stays
+    /// on the legacy constant (see `SupabaseStreamRelayApiClient.streamWorldID`). This is the prod guardrail:
+    /// wiring the resolver cannot break the live backend.
+    ///
+    /// Idempotent when the relay is consistent (the pin is written once, on first bootstrap, and survives
+    /// launches). A relay that serves a DIFFERENT world throws `WorldError.changed` — logged, NEVER adopted;
+    /// the pin is never silently re-pinned. Called only AFTER provisioning succeeds, because `get_world_id`
+    /// requires an authenticated principal.
+    @MainActor
+    private func resolveDeploymentWorldIfStaging() async {
+        #if DEBUG || MYCLICK_STAGING
+        do {
+            _ = try await Backend.worldResolver.resolve()
+        } catch {
+            Logger(subsystem: "backend.myclick", category: "World").error(
+                "launch world resolve failed: \(String(describing: error), privacy: .public)")
+        }
+        #endif
+    }
+
     /// The ONE reconnect routine shared by the manual tap-to-reconnect (Offline Mode K14 top-button /
     /// banner) and the automatic foreground path. Extracted so the two CANNOT diverge — the manual
     /// no-op bug was exactly that divergence: the manual path early-returned false whenever
@@ -484,6 +508,10 @@ struct MyClickApp: App {
                             // active Click + held group key, so re-decrypt the backend roster to bring the
                             // camera's recognition set up to date. Fail-closed — never reads the local roster.
                             await viewfinder.refreshRoster()
+                            // AN6: now that the sign-in is provisioned (authenticated principal exists), pin
+                            // this deployment's world so Stream seal/open can bind it. Staging-only; no-op on
+                            // Release. Idempotent.
+                            await resolveDeploymentWorldIfStaging()
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
                         if !NotifCache.fileExistsOnDisk() {
@@ -582,6 +610,10 @@ struct MyClickApp: App {
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
+                        // AN6: pin this deployment's world once at cold launch (post-provision, so the
+                        // `get_world_id` principal exists) — Stream seal/open bind it synchronously
+                        // thereafter. Staging-only; no-op on Release; idempotent across launches.
+                        await resolveDeploymentWorldIfStaging()
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         // Hub sync before the NSE cache refresh so group-key wraps are local before we wrap
                         // them for the extension (launch used to refresh first, then sync in background).

@@ -20,29 +20,27 @@ import Foundation
 /// for Stream; receive may still open pre-break BlobCrypto stills until the destructive §11.2.1 wipe.
 enum StreamEnvelopeCrypto {
 
-    /// Deployment world id (public, immutable) — PROTOCOL.md §2 / §2.1.
+    /// Interim **production-only** world id (public, immutable) — PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051.
     ///
-    /// **This is a third pre-production bridge, and it is a non-conformance.** ADR-0038 names two
-    /// bridges in this file (the epoch bootstrap and the transport binding); this constant is a
-    /// third that it did not name, and ADR-0051 names it now. The previous comment here said
-    /// "pre-production constant until multi-world exists", which deferred to a condition that can
-    /// never be met: the protocol has no multi-world construction and is not getting one. One
-    /// deployment is exactly one world (§2.1).
+    /// **This is no longer the seal default — that is exactly what AN6 changed.** The seal/open paths now
+    /// bind the world resolved and pinned by `WorldResolver` (migration 0091's `get_world_id`), passed in
+    /// explicitly. The `PublicationContext` and `bootstrapStreamEpochKey` world *defaults* that used to
+    /// substitute this constant are gone, so a missing world now fails loud instead of silently binding a
+    /// hand-typed value. This is the reversal of the ADR-0051 §6 caveat ("does not change
+    /// StreamEnvelopeCrypto.worldID").
     ///
-    /// **What is wrong with it.** Being a compile-time constant, it is identical in every build of
-    /// every deployment — so staging and production are cryptographically one world, and the
-    /// separation that all seven protocol context bindings depend on does not currently exist. It
-    /// is also a hand-typed value carrying essentially none of the 122 CSPRNG bits §11.2.1 requires,
-    /// though that is the smaller problem.
+    /// **Why it still exists.** It is the *production* fallback until production performs its own deliberate
+    /// §11.2.1 rebootstrap. Production (Release) has no `world` row yet — migration 0091 is unapplied there —
+    /// so `get_world_id` raises and resolution cannot succeed; a Release build therefore keeps binding this
+    /// constant (see `SupabaseStreamRelayApiClient.streamWorldID()`), which is byte-identical to every prior
+    /// production build and so cannot break the live backend. Staging (Debug / `MYCLICK_STAGING`) never
+    /// touches it: it binds its 0091-minted world. When production is broken deliberately (apply 0091 to
+    /// prod, wipe Stream, set the version floor) this constant is retired for good.
     ///
-    /// **Why it is still here.** The real value now exists server-side (migration 0091) and is
-    /// resolved and pinned by `WorldResolver`. Repointing this constant at the resolver changes
-    /// `AAD_base` for every publication and therefore makes every publication sealed under the old
-    /// value permanently unopenable — that is exactly the destructive pre-production break §11.2.1
-    /// prescribes, and it belongs in a slice that performs the whole break deliberately (server-side
-    /// wipe, version floor, client migration marker), not as a side effect of adding the resolver.
-    /// See ADR-0051 §6.
-    static let worldID = UUID(uuidString: "a1b2c3d4-e5f6-4789-a012-3456789abcde")!
+    /// It carries essentially none of the 122 CSPRNG bits §11.2.1 requires — acceptable only because it
+    /// never separates two *live* worlds: staging binds its real 0091 world, and production holds no Stream
+    /// data. It is `nonisolated`/immutable and read only from the Release `streamWorldID()` branch.
+    static let productionFallbackWorldID = UUID(uuidString: "a1b2c3d4-e5f6-4789-a012-3456789abcde")!
 
     static let wireVersion: UInt32 = 1
     static let publicationDomain = "myclick.stream.publication.v1"
@@ -65,6 +63,10 @@ enum StreamEnvelopeCrypto {
         case stillOnlyRequired
         case liveOnlyRequired
         case unsupportedMediaKind
+        /// The opened publication's bound `world_id` is not this client's resolved world (§2.1 / §11.2.1):
+        /// a blob sealed in another deployment/world whose group key happens to collide (the restored-dump
+        /// case). Fail closed — worlds MUST NOT cross even when other UUIDs collide.
+        case worldMismatch
 
         var description: String {
             switch self {
@@ -78,6 +80,7 @@ enum StreamEnvelopeCrypto {
             case .stillOnlyRequired: return "Stream envelope open expected still media-kind"
             case .liveOnlyRequired: return "Stream envelope open expected live media-kind"
             case .unsupportedMediaKind: return "Stream envelope unsupported media-kind"
+            case .worldMismatch: return "Stream envelope bound world does not match this deployment's world"
             }
         }
     }
@@ -94,7 +97,7 @@ enum StreamEnvelopeCrypto {
         let subjectTagDigest: Data
 
         init(
-            worldID: UUID = StreamEnvelopeCrypto.worldID,
+            worldID: UUID,
             clickID: UUID,
             clientPublicationID: UUID,
             publisherAccountID: UUID,
@@ -267,7 +270,7 @@ enum StreamEnvelopeCrypto {
     /// Pre-production bootstrap: derive `K_stream_epoch` from the Click group key.
     static func bootstrapStreamEpochKey(
         groupKey: SymmetricKey,
-        worldID: UUID = worldID,
+        worldID: UUID,
         clickID: UUID,
         streamEpochID: UUID
     ) -> SymmetricKey {
@@ -429,14 +432,26 @@ enum StreamEnvelopeCrypto {
     }
 
     /// Open any v1 Stream envelope (still, video, or Live aggregate). Fail-loud on unknown kind.
+    ///
+    /// `expectedWorldID` (AN6, §2.1 / §11.2.1) is this client's resolved+pinned deployment world. When
+    /// non-nil, the publication's bound `world_id` — reconstructed from the transport binding — MUST equal
+    /// it, or the open fails closed with ``Error/worldMismatch``. This is the receive-side enforcement of
+    /// "keys, rows, publications and wraps MUST NOT cross worlds even when other UUIDs collide": without it a
+    /// blob sealed in another world whose group key collides (the restored-dump case) would open, since the
+    /// wire is internally self-consistent. `nil` skips the check (unit fixtures / non-enforcing callers); the
+    /// one production receive path always passes its resolved world.
     static func openPublication(
         payloadEnvelope: Data,
         sidecarEnvelope: Data,
         transportWrap: Data,
-        groupKey: SymmetricKey
+        groupKey: SymmetricKey,
+        expectedWorldID: UUID? = nil
     ) throws -> OpenedPublication {
         let transport = try decodeTransportWrap(transportWrap)
         let context = transport.context
+        if let expectedWorldID, context.worldID != expectedWorldID {
+            throw Error.worldMismatch
+        }
         let streamEpochKey = bootstrapStreamEpochKey(
             groupKey: groupKey,
             worldID: context.worldID,
@@ -509,13 +524,15 @@ enum StreamEnvelopeCrypto {
         payloadEnvelope: Data,
         sidecarEnvelope: Data,
         transportWrap: Data,
-        groupKey: SymmetricKey
+        groupKey: SymmetricKey,
+        expectedWorldID: UUID? = nil
     ) throws -> OpenedPublication {
         let opened = try openPublication(
             payloadEnvelope: payloadEnvelope,
             sidecarEnvelope: sidecarEnvelope,
             transportWrap: transportWrap,
-            groupKey: groupKey)
+            groupKey: groupKey,
+            expectedWorldID: expectedWorldID)
         guard opened.mediaKind == 0 else { throw Error.stillOnlyRequired }
         return opened
     }
@@ -524,13 +541,15 @@ enum StreamEnvelopeCrypto {
         payloadEnvelope: Data,
         sidecarEnvelope: Data,
         transportWrap: Data,
-        groupKey: SymmetricKey
+        groupKey: SymmetricKey,
+        expectedWorldID: UUID? = nil
     ) throws -> OpenedPublication {
         let opened = try openPublication(
             payloadEnvelope: payloadEnvelope,
             sidecarEnvelope: sidecarEnvelope,
             transportWrap: transportWrap,
-            groupKey: groupKey)
+            groupKey: groupKey,
+            expectedWorldID: expectedWorldID)
         guard opened.mediaKind == 1 else { throw Error.videoOnlyRequired }
         return opened
     }
@@ -542,13 +561,15 @@ enum StreamEnvelopeCrypto {
         payloadEnvelope: Data,
         sidecarEnvelope: Data,
         transportWrap: Data,
-        groupKey: SymmetricKey
+        groupKey: SymmetricKey,
+        expectedWorldID: UUID? = nil
     ) throws -> OpenedPublication {
         let opened = try openPublication(
             payloadEnvelope: payloadEnvelope,
             sidecarEnvelope: sidecarEnvelope,
             transportWrap: transportWrap,
-            groupKey: groupKey)
+            groupKey: groupKey,
+            expectedWorldID: expectedWorldID)
         guard opened.mediaKind == 2 else { throw Error.liveOnlyRequired }
         return opened
     }
