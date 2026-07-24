@@ -46,14 +46,31 @@ begin
   -- Upsert the Subscription row, idempotent on the (provider, external_ref) key.
   -- The caller owns this subscription. A repeated StoreKit reconcile updates the
   -- tier / renews_at / trial_ends_at in place (no duplicate rows).
+  --
+  -- owner_id is IMMUTABLE on conflict: it is deliberately absent from the do-update
+  -- SET list so a replayed (provider, external_ref) can never re-point ownership to
+  -- the caller. This matches sync_subscription's owner-immutability model and closes
+  -- the cross-account billing-guard takeover (DUP-2). A mismatched owner is rejected
+  -- by the ownership guard below, not silently taken over.
   insert into public.subscription (owner_id, provider, external_ref, tier, renews_at, trial_ends_at)
   values (v_account, p_provider, p_external_ref, p_tier, p_renews_at, p_trial_ends_at)
   on conflict (provider, external_ref) do update
-    set owner_id      = excluded.owner_id,
-        tier          = excluded.tier,
+    set tier          = excluded.tier,
         renews_at     = excluded.renews_at,
         trial_ends_at = excluded.trial_ends_at
   returning id into v_sub_id;
+
+  -- Guard against cross-account ref reuse: the resolved row must belong to the caller.
+  -- Because owner_id is not overwritten on conflict, a subscription owned by a
+  -- different account keeps its original owner and this guard rejects the reconcile
+  -- (matches sync_subscription). Legitimate same-owner re-syncs pass unaffected.
+  if not exists (
+    select 1 from public.subscription s
+     where s.id = v_sub_id and s.owner_id = v_account
+  ) then
+    raise exception 'sync_stream_subscription: subscription % is not owned by caller', v_sub_id
+      using errcode = '42501';
+  end if;
 
   -- Write the caller's StreamEntitlement to active / own_subscription, linking the
   -- subscription. Upsert idempotent on account_id (the entitlement PK).
