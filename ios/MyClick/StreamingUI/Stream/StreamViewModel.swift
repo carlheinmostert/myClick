@@ -732,6 +732,13 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var entitlementGated: Bool = false
     @Published private(set) var waitingCount: Int = 0
 
+    /// AS5 — the FIRST feed load threw (offline / list error), so the empty grid is NOT "nothing shared with
+    /// you" but "we couldn't load". Kept separate from `genuinelyEmpty` so the Stream shows an honest offline
+    /// message (with pull-to-refresh) rather than the narrative empty copy. Set in `reload()` when the initial
+    /// fetch throws while `!loadedOnce`, and cleared the moment any fetch succeeds. A later transient re-mount
+    /// failure (`loadedOnce` already true) does NOT set it — that path keeps the silent swallow it always had.
+    @Published private(set) var initialLoadFailed = false
+
     // MARK: ViewTime (ADR-0022 — on-device-only attention heatmap source)
 
     /// The per-photo ViewTime (seconds) the Timeline Spine projects as the black-to-blue attention heatmap.
@@ -1814,7 +1821,19 @@ final class StreamViewModel: ObservableObject {
     }
 
     func reload() async {
-        let raw = (try? await fetchDisplayEntries()) ?? []
+        // AS5 — distinguish an OFFLINE / errored FIRST load from a genuinely-empty one. The established
+        // re-mount path (`loadedOnce`) keeps its historic silent swallow (a transient list failure while
+        // returning to the surface must not flip the empty↔offline state); but the FIRST load uses do/catch so a
+        // throw is captured into `initialLoadFailed` — an empty grid then reads as "couldn't load", not
+        // "nothing shared". Any success clears the flag.
+        let raw: [StreamEntry]
+        do {
+            raw = try await fetchDisplayEntries()
+            initialLoadFailed = false
+        } catch {
+            if !loadedOnce { initialLoadFailed = true }
+            raw = []
+        }
         entries = raw
         // AF95b — ADMIT ARRIVALS HERE, at the instant the feed changes, NOT at the tail. This is the single
         // funnel every arrival path flows through (`load`, `loadIfNeeded`, `refresh`, `handleLivePoke`,
@@ -2229,6 +2248,40 @@ final class StreamViewModel: ObservableObject {
         return true
     }
 
+    /// AS5 — the surface is loaded, un-gated, and truly holds nothing (no photos have ever been shared your
+    /// way) AND the load actually SUCCEEDED (not an offline/error empty — that is `genuinelyOffline`). Drives
+    /// the narrative "nothing shared with you yet" empty state. `loadedOnce` distinguishes "still loading" from
+    /// "loaded and empty"; `!initialLoadFailed` keeps an offline first load out of this state.
+    var genuinelyEmpty: Bool {
+        Self.genuinelyEmpty(loadedOnce: loadedOnce, entriesEmpty: entries.isEmpty,
+                            entitlementGated: entitlementGated, initialLoadFailed: initialLoadFailed)
+    }
+
+    /// AS5 — loaded and empty, but because the FIRST fetch FAILED (offline / list error), not because nothing
+    /// was shared. Drives the offline empty state (distinct copy + pull-to-refresh), never the narrative one.
+    var genuinelyOffline: Bool {
+        Self.genuinelyOffline(loadedOnce: loadedOnce, entriesEmpty: entries.isEmpty,
+                             entitlementGated: entitlementGated, initialLoadFailed: initialLoadFailed)
+    }
+
+    /// AS5 — the pure predicate behind `genuinelyEmpty`, extracted (like `showsInitialLoading`) so every input
+    /// combination is unit-testable with no model, no relay, no async. Genuinely empty is: the load FINISHED
+    /// (`loadedOnce` — not still loading), the feed is empty, the surface is NOT entitlement-gated, AND the
+    /// initial load did NOT fail (an offline/errored empty is `genuinelyOffline`, not this). Dropping the
+    /// `!initialLoadFailed` term would let an offline first load masquerade as "nothing shared" — the exact
+    /// dishonesty AS5 exists to prevent, and what the paired test pins.
+    static func genuinelyEmpty(loadedOnce: Bool, entriesEmpty: Bool,
+                               entitlementGated: Bool, initialLoadFailed: Bool) -> Bool {
+        loadedOnce && entriesEmpty && !entitlementGated && !initialLoadFailed
+    }
+
+    /// AS5 — the pure predicate behind `genuinelyOffline`: loaded, empty, un-gated, but the first fetch FAILED.
+    /// The offline twin of `genuinelyEmpty` — exactly one of the two can be true for a given input.
+    static func genuinelyOffline(loadedOnce: Bool, entriesEmpty: Bool,
+                                 entitlementGated: Bool, initialLoadFailed: Bool) -> Bool {
+        loadedOnce && entriesEmpty && !entitlementGated && initialLoadFailed
+    }
+
     /// Plain-English cause line for the constraint empty state (X20 Option D).
     var constraintEmptySummary: String {
         let filters = activeFilterToggleCount
@@ -2504,6 +2557,9 @@ final class StreamViewModel: ObservableObject {
             withAnimation(.easeInOut(duration: 0.18)) { zoomScale = target }
         }
         AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: rung))   // Task C — persist the granularity
+        // AS7 — the legacy eager-path snap rests on a whole rung (a coarse size); forget any exact pinch column
+        // count so the width-aware seed resumes from this coarse rung, not a stale finer count.
+        AppSettings.clearStreamColumns()
         // HONEST size readout, not a fake bucket-duration (continuous zoom + gap clustering 2026-06-30): the rung
         // is a SIZE, and grouping is gap-based, so "Grouped by 10m" would lie. (This is the eager-path settle.)
         flash(rung == 0 ? "Feed — the actual photos" : "\(BucketLadder.sizeLabel(forRung: rung)) photos")
@@ -2519,6 +2575,10 @@ final class StreamViewModel: ObservableObject {
         // Persist the nearest coarse level so a relaunch resumes near the resting size (a coarse bridge value —
         // the live scale itself stays continuous and is not persisted as a raw float, per the Item-6 design).
         AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: visibleRung))
+        // AS7 — persist the EXACT column count the grid rests on (the pinch's true density) so a relaunch resumes
+        // at exactly this many photos across, not merely the nearest coarse bucket. This is the ACTIVE persist
+        // path (the grid pinch lift-off); the seed prefers this exact count over the coarse `storeStreamZoom`.
+        AppSettings.storeStreamColumns(renderedColumns(feedWidth: feedWidth))
         flash(zoomReadout(feedWidth: feedWidth))
     }
 
@@ -2560,6 +2620,50 @@ final class StreamViewModel: ObservableObject {
         StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: visibleRungPosition)
     }
 
+    // MARK: - AS7 — first-run 2-across default + exact-column-count seed
+
+    /// AS7 — has the width-aware zoom seed run yet this model's lifetime? The persisted EXACT column count can
+    /// only be converted to a continuous scale once the real feed width is known (the grid's first layout), so
+    /// the seed is deferred there; this guards it to run ONCE — a surface re-mount must not re-seed over the
+    /// user's current zoom.
+    private var didSeedZoomForWidth = false
+
+    /// AS7 — the continuous `zoomScale` that renders `storedColumns` photos across at `feedWidth` (default 2
+    /// across when nothing is stored — saved columns always win). Pure + static so the seed is unit-testable
+    /// with no model, grid, or UserDefaults. The count is clamped to the width's reachable range first, then
+    /// inverted through the log-linear size ramp (`rungPosition(forColumns:feedWidth:)`) and mapped to a scale.
+    static func seededZoomScale(storedColumns: Int?, feedWidth: CGFloat) -> CGFloat {
+        let target = storedColumns ?? 2      // first-run / no-preference fallback: 2 across
+        let clamped = clampSeedColumns(target, feedWidth: feedWidth)
+        let pos = StreamLayoutEstimate.rungPosition(forColumns: clamped, feedWidth: feedWidth)
+        return StreamZoomScale.scale(forRungPosition: pos)
+    }
+
+    /// AS7 — clamp a column count to the range actually reachable at `feedWidth`: 1 (the Feed floor / 1-up) up to
+    /// the count at the coarsest rung (the smallest cell). A count carried over from a wider device could exceed
+    /// this device's maximum; clamping keeps the seed on a reachable rung.
+    static func clampSeedColumns(_ columns: Int, feedWidth: CGFloat) -> Int {
+        let coarsest = CGFloat(max(1, BucketLadder.count - 1))
+        let maxK = max(1, StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: coarsest))
+        return max(1, min(columns, maxK))
+    }
+
+    /// AS7 — seed `zoomScale` from the persisted EXACT column count once the grid's first layout supplies a real
+    /// `feedWidth` (the column→scale conversion is width-dependent). Precedence: a saved exact column count wins;
+    /// on a fresh first run (no columns AND no coarse zoom ever persisted) seed the 2-across default; otherwise a
+    /// coarse/rung zoom (the pill segment tap / legacy snap) was the last intent — leave the init seed (which read
+    /// that coarse bridge) untouched. Runs once per model, so a surface re-mount never re-seeds.
+    func seedZoomForFeedWidth(_ feedWidth: CGFloat, defaults: UserDefaults = .standard) {
+        guard !didSeedZoomForWidth, feedWidth > 0 else { return }
+        didSeedZoomForWidth = true
+        if let cols = AppSettings.storedStreamColumns(defaults: defaults) {
+            zoomScale = Self.seededZoomScale(storedColumns: cols, feedWidth: feedWidth)
+        } else if !AppSettings.hasStoredStreamZoom(defaults: defaults) {
+            zoomScale = Self.seededZoomScale(storedColumns: nil, feedWidth: feedWidth)   // first run → 2 across
+        }
+        // else: a coarse zoom (pill tap / legacy snap) is the fresher intent — keep the init seed.
+    }
+
     /// Step one rung along the ladder (the pill's +/- and the cluster overflow tap). Inward = finer (toward
     /// Feed); outward = coarser. Snaps the continuous scale exactly onto the neighbouring rung.
     func stepZoom(inward: Bool) {
@@ -2585,6 +2689,9 @@ final class StreamViewModel: ObservableObject {
         guard abs(target - zoomScale) > 0.0001 else { return }
         withAnimation(.easeInOut(duration: 0.2)) { zoomScale = target }
         AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: clamped))
+        // AS7 — a rung jump (the pill segment tap / step) sets a COARSE size; forget any exact pinch column count
+        // so the width-aware seed resumes from this coarse rung, not a stale finer count.
+        AppSettings.clearStreamColumns()
     }
 
     #if DEBUG

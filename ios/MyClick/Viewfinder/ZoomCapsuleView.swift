@@ -19,9 +19,6 @@ struct ZoomCapsuleView: View {
 
     /// Fixed pull-row height so expand / zoom↔EV never change vertical metrics (mock Mid).
     static let rowHeight: CGFloat = 33
-    /// Fixed figure slot — fits `EV -2.0` and zoom factors without growing the capsule.
-    /// Scaled ~halfway Compact (58) → Comfort (~79) with the Mid row ratio.
-    static let figureWidth: CGFloat = 68
     static let iconSide: CGFloat = 21
     static let figureFontSize: CGFloat = 14
     static let iconFigureSpacing: CGFloat = 6
@@ -87,8 +84,11 @@ struct ZoomCapsuleView: View {
                     .monospacedDigit()
                     .foregroundStyle(ink)
                     .lineLimit(1)
-                    // Fixed width across zoom ↔ EV so the shared pull does not jump in X.
-                    .frame(width: Self.figureWidth, alignment: .leading)
+                    // Capsule intentionally resizes to fit its content — the label sizes to
+                    // itself so the pill grows/shrinks as the value changes and when it swaps
+                    // between the zoom factor and the EV readout. `fixedSize` prevents the
+                    // label being truncated as the capsule sizes to content.
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, Self.capsuleHorizontalPadding)
             .frame(height: Self.rowHeight)

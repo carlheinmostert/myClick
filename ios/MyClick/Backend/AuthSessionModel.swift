@@ -166,6 +166,13 @@ final class AuthSessionModel: ObservableObject {
     /// behaviour (this is purely additive). See docs/engineering/offline-mode-design.md.
     private let engageOfflineIfPossible: @MainActor () -> Bool
 
+    /// True when the device already holds a usable recognition cache (non-empty local roster).
+    /// Drives the cold-launch restore fast path: dismiss the "Signing you in" gate as soon as
+    /// local keys are bootstrapped, then finish `create_account` / recovery without blocking the
+    /// camera. Read-only — unlike `engageOfflineIfPossible` it does NOT flip connectivity state.
+    /// Defaults to `false` so tests / previews keep waiting for full provision.
+    private let hasLocalCaptureCache: @MainActor () -> Bool
+
     /// Offline-mode EXIT seam — the symmetric counterpart to `engageOfflineIfPossible`, called by
     /// `raiseGate()` on sign-out.
     ///
@@ -194,12 +201,14 @@ final class AuthSessionModel: ObservableObject {
          backfill: RosterCloudBackfill? = nil,
          rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in },
          engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false },
+         hasLocalCaptureCache: @escaping @MainActor () -> Bool = { false },
          disengageOffline: @escaping @MainActor () -> Void = {}) {
         self.auth = auth
         self.provisioner = provisioner
         self.backfill = backfill
         self.rehydrateRoster = rehydrateRoster
         self.engageOfflineIfPossible = engageOfflineIfPossible
+        self.hasLocalCaptureCache = hasLocalCaptureCache
         self.disengageOffline = disengageOffline
     }
 
@@ -261,7 +270,8 @@ final class AuthSessionModel: ObservableObject {
 
     /// Open the app-level sign-in gate on COLD LAUNCH, before the launch provision runs.
     ///
-    /// This reads the LOCALLY-stored session (no network) to decide the gate's opening state:
+    /// This reads the LOCALLY-stored session blob (`AuthService.currentSession` — Keychain only,
+    /// no JWT refresh) to decide the gate's opening state:
     ///   * a saved session exists  → `.restoring` (calm progress, no button) + arm the timeout;
     ///   * no saved session        → `.signedOut` (active "Sign in" prompt).
     ///
@@ -436,6 +446,23 @@ final class AuthSessionModel: ObservableObject {
         let authRef = (await auth.currentSession())?.user.email ?? ""
 
         provisioning = .provisioning
+        // Cold-restore fast path: when a prior session left a recognition cache on disk, open the
+        // camera as soon as local identity keys are loaded — don't hold the "Signing you in" gate
+        // across `create_account` + durability recovery (Simulator → remote Supabase often multi-second).
+        // First-ever sign-in / empty cache still waits for full provision below.
+        var openedFromLocalCache = false
+        if gate == .restoring && hasLocalCaptureCache() {
+            do {
+                try await provisioner.ensureBootstrapped()
+                dismissGate()
+                openedFromLocalCache = true
+                AuthDiagnostics.log.info("sign-in gate: dismissed from local cache; finishing provision in background of launch task")
+            } catch {
+                // Bootstrap failed — keep the gate up and fall through to the normal provision path,
+                // which will surface the same failure loud.
+                AuthDiagnostics.log.error("sign-in gate: local bootstrap before early dismiss failed: \(error.localizedDescription, privacy: .private)")
+            }
+        }
         do {
             let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
             // ADR-0048 Stage 0 (#880). Not an error — sign-in succeeded; the device simply is not the
@@ -453,7 +480,13 @@ final class AuthSessionModel: ObservableObject {
             // and `dismissGate()` cancels the restore watchdog. This is also the seam that handles a
             // mid-app sign-in from Settings: if the gate was never raised (already `.dismissed`),
             // this is a harmless no-op, so a Settings sign-in never flashes the app-level gate.
+            // (Cold restore with a local cache may already have dismissed above.)
             dismissGate()
+            // ADR-0019 Option B — after the gate is down so `list_my_clicks` cannot hold the camera.
+            // Skipped on secondary devices (would overwrite the registered device's wraps).
+            if outcome == .provisioned {
+                await provisioner.recoverDurableGroupKeys(accountID: accountID)
+            }
             // Slice 1: give the account its first family Click + group-key v1 held by self.
             // Idempotent (skips if already stamped) and fail-loud — chained right after
             // provisioning so the identity key is bootstrapped and published first.
@@ -513,6 +546,11 @@ final class AuthSessionModel: ObservableObject {
                 } else {
                     gate = .timedOut
                 }
+            } else if openedFromLocalCache {
+                // We already let the user into the camera from cache; network provision then failed.
+                // Engage offline mode so the UI reflects that we're on last-known data (publish/stream
+                // stay blocked). Do not re-raise the gate.
+                _ = engageOfflineIfPossible()
             }
             throw error
         }

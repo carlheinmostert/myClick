@@ -7,13 +7,14 @@ import CryptoKit
 /// an identity-key swap (reinstall / sign-out mints a fresh Secure-Enclave identity key, orphaning
 /// every `group_key_wrap` sealed to the old one).
 ///
-/// ## How these tests reach a private method
+/// ## How these tests drive recovery
 ///
-/// `recoverDurableGroupKeys` is `private` and runs only as step 3 inside `performProvisioning`, which
-/// is reached through the public `ensureProvisioned(accountID:authRef:)`. So every test drives
-/// `ensureProvisioned` and asserts at the OBSERVABLE seams — there is no narrower entry point. The
-/// method is non-throwing best-effort (it can never fail sign-in), so the failure-path assertions are
-/// "`ensureProvisioned` still returns `.provisioned` and didn't throw" plus the recorded port effects.
+/// `recoverDurableGroupKeys` is public and runs AFTER the sign-in gate dismisses (so
+/// `list_my_clicks` cannot hold the camera). Production wires that via `AuthSessionModel`; these
+/// tests use `provisionAndRecover` (ensureProvisioned + recover when `.provisioned`) and assert at
+/// the OBSERVABLE seams. The method is non-throwing best-effort (it can never fail sign-in), so
+/// failure-path assertions are "`provisionAndRecover` still returns `.provisioned` and didn't throw"
+/// plus the recorded port effects.
 ///
 /// ## The seam map (why a real `CryptoCore` and the stateful double)
 ///
@@ -35,6 +36,21 @@ import CryptoKit
 /// House conventions followed: XCTest, `@testable import MyClick`, isolated software-backed key stores
 /// with mandatory `deleteForTesting()` cleanup, fail-loud assertions, no live `SupabaseClient`.
 final class AccountProvisionerRecoveryTests: XCTestCase {
+
+
+    /// Production shape: provision, then recover only for a primary device (`.provisioned`).
+    @discardableResult
+    private func provisionAndRecover(
+        _ provisioner: AccountProvisioner,
+        accountID: UUID,
+        authRef: String
+    ) async throws -> AccountProvisioner.Outcome {
+        let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+        if outcome == .provisioned {
+            await provisioner.recoverDurableGroupKeys(accountID: accountID)
+        }
+        return outcome
+    }
 
     // MARK: - Provisioner dependency doubles (these are `private` in AccountProvisionerTests, so a
     //         sibling test file re-declares the minimal versions it needs).
@@ -240,7 +256,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         XCTAssertTrue(before.groupKeyUnavailable, "pre-recovery: the orphaned Click holds no group key (Option D signature)")
 
         // Act: sign-in provisioning runs the recovery pass.
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "p@example.com")
 
         // The pass ran end-to-end without blocking sign-in.
         XCTAssertEqual(outcome, .provisioned)
@@ -280,7 +296,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             let made = makeProvisioner(api: api, clicksRead: clicksRead, vaultAccount: vaultAccount, idSuffix: UUID().uuidString)
             defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
 
-            let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+            let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "p@example.com")
 
             XCTAssertEqual(outcome, .provisioned, "[\(endedState)] sign-in still succeeds")
             XCTAssertEqual(clicksRead.callCount, 1, "[\(endedState)] the read ran")
@@ -331,7 +347,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
 
         // Reset the counters to measure ONLY what the recovery pass does (setup also used the port).
         made.port.reset()
-        let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(provisioner, accountID: accountID, authRef: "p@example.com")
 
         XCTAssertEqual(outcome, .provisioned)
         XCTAssertEqual(clicksRead.callCount, 1, "the read ran")
@@ -365,7 +381,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
         let freshIdentity = try made.idStore.loadOrCreate()
 
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "p@example.com")
 
         XCTAssertEqual(outcome, .provisioned)
         // One vault fetch returns all three versions; each is re-wrapped → three self-wrap distributions.
@@ -420,7 +436,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
         let freshIdentity = try made.idStore.loadOrCreate()
 
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "p@example.com")
 
         XCTAssertEqual(outcome, .provisioned, "an empty escrow never blocks sign-in")
         // The orphan IS active + key-less, so the fetch is attempted exactly once — the one-fetch cost ceiling.
@@ -448,7 +464,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             crypto: made.core, api: FakeAccountApi(), clickApi: FakeClickApi(),
             homeClick: FakeHomeClick(), clicksRead: nil)   // no reader
 
-        let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(provisioner, accountID: accountID, authRef: "p@example.com")
 
         XCTAssertEqual(outcome, .provisioned, "no reader wired → recovery no-ops, sign-in completes")
         XCTAssertEqual(made.port.totalVaultFetches, 0, "no reader → no Click is ever iterated")
@@ -469,7 +485,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             crypto: made.core, api: FakeAccountApi(), clickApi: FakeClickApi(),
             homeClick: FakeHomeClick(), clicksRead: clicksRead)
 
-        let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(provisioner, accountID: accountID, authRef: "p@example.com")
 
         XCTAssertEqual(outcome, .provisioned, "a failed list_my_clicks read must not block sign-in")
         XCTAssertEqual(clicksRead.callCount, 1, "the read was attempted once and the throw was swallowed")
@@ -530,7 +546,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             .backUpGroupKey(gkB, versionID: vB.versionID, clickID: clickB)
 
         made.port.reset()   // measure only the recovery pass
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "p@example.com")
 
         XCTAssertEqual(outcome, .provisioned)
         XCTAssertEqual(clicksRead.callCount, 1)
@@ -580,7 +596,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         defer { made1.idStore.deleteForTesting(); made1.vaultStore.deleteForTesting() }
         let identity = try made1.idStore.loadOrCreate()
 
-        _ = try await made1.provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        _ = try await provisionAndRecover(made1.provisioner, accountID: accountID, authRef: "p@example.com")
         XCTAssertEqual(made1.port.distributeCount(clickID: clickID), 1, "first pass re-wraps the single version once")
 
         // SECOND sign-in on the SAME device: a brand-new provisioner instance (empty in-process
@@ -592,7 +608,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             crypto: made2.core, api: FakeAccountApi(), clickApi: FakeClickApi(),
             homeClick: FakeHomeClick(), clicksRead: clicksRead)
 
-        _ = try await provisioner2.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
+        _ = try await provisionAndRecover(provisioner2, accountID: accountID, authRef: "p@example.com")
         XCTAssertEqual(made2.port.distributeCount(clickID: clickID), 0,
                        "the second sign-in HOLDS the key → the held==nil guard skips it, no re-distribution")
         XCTAssertEqual(made2.port.vaultFetchCount(clickID: clickID), 0,
@@ -639,7 +655,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
         made.port.reset()
 
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "b@example.com")
 
         // Sign-in still SUCCEEDS — this is not an auth failure, and must not be presented as one.
         XCTAssertEqual(outcome, .secondaryDevice, "a second device provisions, but reports itself as secondary")
@@ -674,7 +690,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         made.accountApi.registeredPubkeyBase64 = myKey.base64EncodedString()
         made.port.reset()
 
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "a@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "a@example.com")
         XCTAssertEqual(outcome, .provisioned, "the registered device provisions normally")
         XCTAssertEqual(made.port.distributeCount(clickID: clickID), 1,
                        "the registered device still recovers + re-wraps its orphaned Click")
@@ -701,7 +717,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
         made.port.reset()
 
-        let outcome = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "a@example.com")
+        let outcome = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "a@example.com")
         XCTAssertEqual(outcome, .provisioned, "an unreadable registered key must not strand the primary device")
         XCTAssertEqual(made.port.distributeCount(clickID: clickID), 1, "recovery still runs on the fail-open path")
     }
@@ -730,9 +746,9 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         defer { made.idStore.deleteForTesting(); made.vaultStore.deleteForTesting() }
         made.port.reset()
 
-        let first  = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
-        let second = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
-        let third  = try await made.provisioner.ensureProvisioned(accountID: accountID, authRef: "b@example.com")
+        let first  = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "b@example.com")
+        let second = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "b@example.com")
+        let third  = try await provisionAndRecover(made.provisioner, accountID: accountID, authRef: "b@example.com")
 
         XCTAssertEqual(first, .secondaryDevice)
         XCTAssertEqual(second, .secondaryDevice, "the in-launch fast-path must replay the recorded outcome, not default to .provisioned")

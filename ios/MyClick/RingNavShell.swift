@@ -1027,6 +1027,10 @@ struct RingNavShell: View {
             openLightTable(reason: "bean.cross")
             return
         }
+        // Soft bean-handle surface-change cue — fired only on a real cross (the Light-Table path
+        // delegates to `openLightTable`, which fires its own, so we sit AFTER that guard to avoid a
+        // double buzz). Not on the double-tap reset or reposition drag — those never reach here.
+        Haptics.beanTap()
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -1041,6 +1045,9 @@ struct RingNavShell: View {
             openLightTable(reason: "bean.wrap")
             return
         }
+        // Soft bean-handle surface-change cue — see `cross(to:)`: placed after the Light-Table guard so
+        // the LT path (which fires in `openLightTable`) does not double-buzz.
+        Haptics.beanTap()
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -1054,6 +1061,10 @@ struct RingNavShell: View {
     /// fixed in committed code, so the glass-freeze + preview-pause + deferred stop are all
     /// that is needed for a prompt, freeze-free open.
     private func openLightTable(reason: String) {
+        // Soft bean-handle surface-change cue for opening the Light Table. This is the single fire for
+        // the LT path — `cross`/`wrap` delegate here before firing their own, so there is exactly one
+        // beanTap per surface change.
+        Haptics.beanTap()
         LightTableOpenTrace.begin(reason)
         // Freeze BEFORE remount so a collapsing Viewfinder cannot rewrite the overlay frame / safe area.
         let glass = ringScreenSize

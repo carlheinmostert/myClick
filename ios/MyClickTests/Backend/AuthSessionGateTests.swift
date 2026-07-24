@@ -83,4 +83,19 @@ final class AuthSessionGateTests: XCTestCase {
         XCTAssertEqual(session.rosterBackfill, .idle)
         XCTAssertFalse(session.isSecondaryDevice)
     }
+
+    /// `hasLocalCaptureCache` is a read-only restore signal — wiring it must not change sign-out
+    /// gate behaviour (and must not be confused with `engageOfflineIfPossible`).
+    func test_raiseGate_ignoresLocalCaptureCacheClosure() {
+        var cacheReads = 0
+        let session = AuthSessionModel(hasLocalCaptureCache: {
+            cacheReads += 1
+            return true
+        })
+
+        session.raiseGate()
+
+        XCTAssertEqual(session.gate, .signedOut)
+        XCTAssertEqual(cacheReads, 0, "raiseGate must not consult the restore-cache signal")
+    }
 }

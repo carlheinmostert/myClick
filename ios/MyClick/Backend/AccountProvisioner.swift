@@ -231,6 +231,15 @@ actor AccountProvisioner {
         }
     }
 
+    /// Load (or mint) the account's identity + vault keys locally — no network.
+    ///
+    /// Used by the cold-launch restore fast path so the camera can open from a saved session
+    /// + cached roster before `create_account` / durability recovery round-trips finish.
+    /// Idempotent with ``ensureProvisioned`` (which bootstraps again as its first step).
+    func ensureBootstrapped() async throws {
+        _ = try crypto.bootstrap()
+    }
+
     /// Ensure the signed-in account is provisioned and its identity key published.
     ///
     /// - Parameters:
@@ -301,13 +310,9 @@ actor AccountProvisioner {
             return .secondaryDevice
         }
 
-        // 3. ADR-0019 Option B — group-key DURABILITY recovery. After the identity + vault keys are
-        //    bootstrapped (step 1) and the account row exists (step 2), and BEFORE the first roster
-        //    fetch, re-key any Click whose group key this device lost to an identity-key swap (reinstall
-        //    / sign-out mints a fresh identity key, orphaning every group_key_wrap sealed to the old
-        //    one). Recovery unseals the escrowed group key with the iCloud-recovered vault key and
-        //    re-wraps it under the fresh identity key. Best-effort + idempotent — never blocks sign-in.
-        await recoverDurableGroupKeys(accountID: accountID)
+        // Durability recovery (ADR-0019 Option B) used to run here before return. It is now invoked
+        // by `AuthSessionModel` AFTER the sign-in gate dismisses — the pass is best-effort and must
+        // not hold the camera behind `list_my_clicks`. See `recoverDurableGroupKeys(accountID:)`.
 
         // Only mark provisioned AFTER a successful round-trip, so a failure retries.
         provisioned[accountID] = .provisioned
@@ -328,7 +333,10 @@ actor AccountProvisioner {
     /// skipped (logged) — sign-in must never be blocked by a durability pass. Safe to run on every
     /// sign-in: a Click that still holds its key is skipped by the `heldGroupKeyVersion != nil` guard,
     /// and a re-recovered Click just re-writes the same self-wrap (an upsert).
-    private func recoverDurableGroupKeys(accountID: UUID) async {
+    ///
+    /// Call AFTER the root sign-in gate has dismissed (and skip for ``Outcome/secondaryDevice`` —
+    /// recovery would overwrite the registered device's wraps; see Stage 0 above).
+    func recoverDurableGroupKeys(accountID: UUID) async {
         guard let clicksRead else { return }   // no click-discovery wired (a test double) → nothing to do
         let myClicks: [MyClickRow]
         do {
