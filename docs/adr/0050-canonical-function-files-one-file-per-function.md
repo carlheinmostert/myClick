@@ -128,7 +128,7 @@ COSMETIC exists because the apply path demonstrably rewrites text: git's `0083` 
 
 `supabase/tests/` is unaffected in form and materially strengthened in value. The tests assert RPC contracts by calling the functions; they do not care how the definitions got there. What changes is that a test now has a **single file to point at** when it fails. `0055_receive_scope_category_default.test.sql` currently fails against a definition assembled from `0055` → `0063` → `0066` → `0088`; after this change it fails against `join_click.sql`, and the fix is an edit to that file rather than an archaeology exercise.
 
-This ADR does **not** close the CI gap — the suite still does not run in CI, blocked on Docker availability on the self-hosted runner, tracked separately. It does remove the excuse that finding the offending definition is hard.
+The CI gap this ADR was written under is now closed: `supabase-sql-tests.yml` runs the suite on every relevant PR (a full from-zero migration replay plus `supabase/tests/` on `ubuntu-latest`, not the self-hosted runner), and it is green. This ADR's contribution is orthogonal and still holds — it removes the excuse that finding the offending definition is hard, so a failing test now points at a single canonical file rather than an assembled definition.
 
 ## 3. What the gate found
 
