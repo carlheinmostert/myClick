@@ -142,8 +142,10 @@ final class PillCompositionTests: XCTestCase {
 
     func test_viewfinderCompose_timerImmediatelyLeftOfCaptureMode() {
         var delay = SelfTimerDelay.off
+        let format = CaptureFormatSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let chrome = PillChromeBuilders.viewfinder(
             captureMode: .photo,
+            formatSettings: format,
             selfTimerDelay: delay,
             onSelectSelfTimer: { delay = $0 },
             micEnabled: { false },
@@ -166,6 +168,7 @@ final class PillCompositionTests: XCTestCase {
         delay = .five
         let armed = PillChromeBuilders.viewfinder(
             captureMode: .photo,
+            formatSettings: format,
             selfTimerDelay: delay,
             onSelectSelfTimer: { delay = $0 },
             micEnabled: { false },
