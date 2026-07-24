@@ -45,6 +45,20 @@
 --   flagged as a separate follow-up.
 
 -- ===========================================================================
+-- 0. Make the outbox wrap copies NULLABLE. THIS IS THE ENABLING FIX.
+--    stream_notification_delivery.storage_path and .wrapped_blob_key_b64 were declared
+--    NOT NULL in migration 0065 (lines 18-19). But the whole point of AN17/SB2 is to NULL
+--    both columns on crypto-shred — _shred_outbox_wrap, and the section-5 backfill below,
+--    set them to null. Against the NOT NULL constraints every shred path (retract /
+--    admin-retract / TTL-expiry / republish) and the one-shot backfill would RAISE 23502
+--    instead of shredding — a security-critical regression that leaves the wrap recoverable.
+--    Dropping NOT NULL is what lets a crypto-shred actually null them. Naturally idempotent:
+--    DROP NOT NULL on an already-nullable column is a no-op, so re-running is safe.
+-- ===========================================================================
+alter table public.stream_notification_delivery alter column storage_path        drop not null;
+alter table public.stream_notification_delivery alter column wrapped_blob_key_b64 drop not null;
+
+-- ===========================================================================
 -- 1. public._shred_outbox_wrap — NEW shared helper. Single owner of the outbox
 --    half of every crypto-shred. Canonical: supabase/schema/functions/_shred_outbox_wrap.sql.
 -- ===========================================================================
