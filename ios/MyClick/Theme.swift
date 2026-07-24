@@ -788,6 +788,15 @@ enum Haptics {
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1.0)
     }
 
+    /// The ring bean/handle SURFACE-CHANGE cue — fired the moment a bean handle tap actually crosses,
+    /// wraps, or opens the Light Table (a real surface change), never on the double-tap reset or the
+    /// reposition drag. Deliberately SOFTER than `navTap()`'s `.rigid` press: a `.light` impact reads as
+    /// a gentle "you moved" nudge, distinct from the crisp nav press, so the bean handle has its own feel
+    /// in the hand (device-only truth — verify on glass).
+    static func beanTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     /// The Clicks Hub's manual-refresh-failed cue (K4 follow-up — a louder failure signal). Uses the
     /// `UINotificationFeedbackGenerator` "outcome" idiom (the same generator family as the enrolment
     /// success/warning buzzes referenced above) rather than a plain impact, since this reports an
