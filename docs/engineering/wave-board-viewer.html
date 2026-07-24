@@ -202,7 +202,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "0ca20d51",
+      "tip": "2c55d0cb",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2575,7 +2575,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "WAVE DEVICE-GREEN build 2141 @ integ 0ca20d51. Merged: AN-T8/AN15/AN7/AN32 (#937), brand blue+icon+sign-in (#939), AN17 crypto-shred (#938), AN6 world_id repoint (#944)+resolve fix (#948), AN5 launch gate (#943), AN8 Files sweep (#942, device-probe owed), AN10 policy+companion (#945/#947), AN18 tombstone revocations (#941), PillComp test unblock (#946). Docs on main. Staging streamed content wiped. Remaining: CI-gate #940 verifying; AN8 device log-probe; lower-pri backlog.",
+          "notes": "DECRYPT DIAGNOSIS: 'Couldn't decrypt' = one-off cross-world orphan, NOT a wave bug. Decoded wrapped_blob_key: blobs 1-3 (09:45-47) sealed under OLD constant world a1b2c3d4 by build 2120 (pre-repoint); blobs 4-5 (11:47-48) under resolved world 48f2b551 by 2141. 2141 correctly refuses old-world blobs (worldMismatch->cannotDecrypt). Only oldest SHOWS it (2/3 still served from display cache). Wave code correct; enforcement per ADR-0051. Does NOT block promotion. Cleanup owed: delete 3 orphan blobs+R2 (bde22d3d/7c7535e2/88e8cdf7, destructive-needs-go). Optional: gentler worldMismatch wording. PROMOTION HARD-BLOCKER remains CFG1 (Fastlane extension targets).",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2914,7 +2914,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7e2e7bcb",
+      "tip": "05adc167",
       "deviceBuild": null
     }
   ],
