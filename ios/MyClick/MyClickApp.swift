@@ -264,6 +264,12 @@ struct MyClickApp: App {
                 connectivityModel.engageOffline()
                 return true
             },
+            // Cold-restore fast path: same cache signal as offline mode, but READ-ONLY — opens the
+            // camera from local keys + roster without flipping connectivity to offline while
+            // `create_account` / recovery finish.
+            hasLocalCaptureCache: { [authority] in
+                !authority.store.all().isEmpty
+            },
             // The symmetric EXIT: sign-out re-arms the gate (`raiseGate()`), and an offline mode left
             // engaged across that would keep the offline indicator + publish/stream block armed behind
             // a gate that has no user — and would stand as a live instruction to dismiss the gate again
