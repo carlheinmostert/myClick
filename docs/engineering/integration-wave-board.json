@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "DEVICE 2026-07-23: build 2116 @ 4ccff65e — sticky flick (#933/#934) REVERTED after phone heat + terrible drag. Pre-flick baseline (#932 stay-while-visible kept). AN-T8 Fail for retest baseline. Flick approach parked.",
+          "notes": "Device build 2118 @ fix/an-t8-spotlight-hunt-trace (off integ 4ccff65e + spotlight/AN15/AN7/AN32 fixes). Carl device Pass 2026-07-24: zoom pill, publish retry consume, fail-loud shred. Fixes NOT yet merged to integ — external agent to land as PRs.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2537,7 +2537,7 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
-          "build": "2116",
+          "build": "2118@fix/an-t8-spotlight-hunt-trace",
           "pr": 934,
           "prs": [
             907,
@@ -2666,7 +2666,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ccb803a6",
+      "tip": "02cd5743",
       "deviceBuild": null
     }
   ],
