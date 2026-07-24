@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "2c55d0cb",
+      "tip": "1cd84072",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2663,6 +2663,11 @@
               "id": "AS-T7",
               "text": "In photo mode the Format sheet shows only Aspect + Quality — no mic entry [AS6]",
               "status": "Pending"
+            },
+            {
+              "id": "AS-T8",
+              "text": "First launch with no saved preference opens Stream at a cleanly-fitted 2-across grid (two equal columns, even gutters, no clipped/overflowing cell) instead of today's 1-up [AS7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2720,7 +2725,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "05adc167",
+      "tip": "8686af97",
       "deviceBuild": null
     }
   ],
