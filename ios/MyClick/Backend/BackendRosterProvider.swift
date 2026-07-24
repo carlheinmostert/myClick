@@ -1064,7 +1064,9 @@ struct BackendRosterProvider {
     ///   * UNRESTRICTED (no premises rows) ⇒ always "Here" by place ("Anywhere", the warned case). Then
     ///     refine by mute / contribution / orphan below.
     ///   * PLACED, read FAILED ⇒ `locationUnavailable` (we can't check the places this pass), no label.
-    ///   * PLACED, inside an active polygon now ⇒ "Here" by place (label = the matched premises). Refine.
+    ///   * PLACED, inside an active polygon now ⇒ "Here" by place (label = the matched premises, or nil
+    ///     when that premises is UNNAMED — inside an unnamed place is still HERE, just without a pin;
+    ///     AN10). Refine by the recognition-side signals below.
     ///   * PLACED, NOT inside (or no fix) ⇒ `outOfPremises` (a fix existed but we're outside) vs
     ///     `locationUnavailable` (no fix at all), with a representative place label so the row says WHERE.
     ///
@@ -1100,14 +1102,22 @@ struct BackendRosterProvider {
                 // Unrestricted, always-on ⇒ here by place. No premises label (the "Anywhere" marker stands).
                 hereByPlace = true
                 label = nil
-            } else if let coordinate,
-                      let match = activePremisesLabel(coordinate: coordinate, premises: rows, now: now) {
-                // Inside an active polygon now ⇒ here; the matched premises label is the pin.
-                hereByPlace = true
-                label = match
+            } else if let coordinate {
+                // We have a fix — is it inside an active polygon? The GEOMETRY match alone decides "here";
+                // the label is display-only. AN10: an UNNAMED premises match is still a match (here, label
+                // nil). It used to collapse into the dormant branch below — because the label-returning
+                // helper reported nil both for "inside a blank-labelled premises" AND for "inside nothing" —
+                // so a Click actively recognising you at an unnamed place was misread as `.outOfPremises`
+                // and its `.recognisingHere` state (the AN10 placement) was never produced. Split the two:
+                // insideness governs `hereByPlace`, the optional label is just the pin.
+                let match = activePremisesMatch(coordinate: coordinate, premises: rows, now: now)
+                hereByPlace = match.isInside
+                label = match.isInside ? match.label
+                                       : representativePremisesLabel(premises: rows, now: now)
             } else {
-                // Placed but not inside (or no fix) ⇒ dormant. Show a representative place label so the row
-                // can say WHERE it would light up (the first active/permanent premises, else the first row).
+                // No fix at all (placed, but no coordinate this pass) ⇒ dormant. Show a representative place
+                // label so the row can say WHERE it would light up (first active/permanent premises, else
+                // the first row). Reason resolves to `.locationUnavailable` below (coordinate == nil).
                 hereByPlace = false
                 label = representativePremisesLabel(premises: rows, now: now)
             }
@@ -1138,18 +1148,23 @@ struct BackendRosterProvider {
         }
     }
 
-    /// The label of the FIRST active polygon the coordinate is inside (event-window honoured), or nil if
-    /// inside none — the "pin" for a Click that is here by place. Pure; mirrors `PremisesEvaluator`'s
-    /// per-row active + inside test, but returns the matched row's label rather than a bare bool.
-    static func activePremisesLabel(coordinate: GeoCoordinate, premises: [PremisesRow], now: Date) -> String? {
+    /// Whether the coordinate is inside the FIRST active polygon (event-window honoured) — the geometric
+    /// "here" test — AND, separately, that matched premises' display label (nil when the premises' own
+    /// label is blank/whitespace). The two facts are DELIBERATELY split: `isInside` governs placement
+    /// ("here" vs dormant); `label` is display-only (the pin). AN10 — inside an UNNAMED premises returns
+    /// `(true, nil)`, no longer indistinguishable from `(false, nil)` ("inside nothing"), so a live
+    /// recognition state at an unnamed place survives to the hub instead of being misread as out-of-place.
+    /// Pure; mirrors `PremisesEvaluator`'s per-row active + inside test.
+    static func activePremisesMatch(coordinate: GeoCoordinate, premises: [PremisesRow], now: Date)
+        -> (isInside: Bool, label: String?) {
         for row in premises {
             if row.kind == .event, !PremisesEvaluator.isEventActive(row, now: now) { continue }
             if PremisesEvaluator.isInside(coordinate: coordinate, polygon: row.polygon) {
                 let trimmed = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
+                return (true, trimmed.isEmpty ? nil : trimmed)
             }
         }
-        return nil
+        return (false, nil)
     }
 
     /// A representative place label for a PLACED-but-dormant Click, so the hub row can name WHERE it would
