@@ -23,22 +23,22 @@
 - **Launch flags** (DEBUG + sim gated): `-ABTestAccount <A|B>`, `-ABTestTokenHash <hash>`, `-ABBuildWorld`, `-ABRole <admin|member>`, `-ABClickName <text>`, `-ABPersonName <text>`, `-ABPeerEmail <email>`, `-ABImportFixture <name>`, `-ABRekey` (A-only rekey action, see reconciliation R4).
 - **Auth:** `AuthService.signInWithTokenHash(_ tokenHash: String) async throws -> Session` wraps `client.auth.verifyOTP(tokenHash:type:.email)`. The entry calls it, then `AuthSessionModel.refreshAndProvision()` explicitly, then reaches `mainScene`.
 - **Reset RPC:** `reset_test_account_world(p_account_id uuid) returns void`, SECURITY DEFINER, EXECUTE to `service_role`.
-- **Canonical scenario values:** person **`Adams`**, click **`"AB Rig Click"`**, recognition fixture **`IMG_1764.JPG`** (bench test-case 2; `ground-truth/2.json` = Adams recognised at index 1, stranger at index 0). Used identically by every component.
+- **Canonical scenario values:** person **`lauren`**, click **`"AB Rig Click"`**, recognition fixture **`IMG_1844.HEIC`** (bench test-case 5; `ground-truth/5.json` = lauren recognised at index 1, stranger at index 0). Used identically by every component.
 
 ## Carl-supplied prerequisites (inputs only he has)
 
 1. **Two staging rig-account emails** (`<A_EMAIL>`, `<B_EMAIL>`) — filled into migration 0095 and the mint/reset env (`AB_ACCOUNT_A_EMAIL`/`AB_ACCOUNT_B_EMAIL`); must be identical across both. Both accounts must have signed in once before 0095 is applied.
-2. **Biometric fixtures** (gitignored, per the bench workflow): `ios/testbench/fixtures/roster.json` containing `Adams`, the `Adams` enrol portrait staged for on-device enrolment, and the recognition fixture `IMG_1764.JPG` (Adams + a stranger) in `ios/testbench/input/`.
+2. **Biometric fixtures** (gitignored, per the bench workflow): `ios/testbench/fixtures/roster.json` containing `lauren`, the `lauren` enrol portrait staged for on-device enrolment, and the recognition fixture `IMG_1844.HEIC` (lauren + a stranger) in `ios/testbench/input/`.
 
 ## Cross-section reconciliations (AUTHORITATIVE — override any group section that conflicts)
 
 These resolve the consistency critic's 12 findings. Where a task below contradicts one of these, the reconciliation wins.
 
-- **R1 — File relay is a real producer.** Add `scripts/ab-rig/stage-files.sh` and RUNBOOK steps using `xcrun simctl get_app_container <udid> camera.myclick.ios.dev.dev data` to: push the Adams enrol portrait into Sim A's `Documents/ab-rig/enrol/Adams.jpg` before A's build; relay A's `Documents/ab-rig/handoff/invite.json` out of A's container into Sim B's before B's member build; push `IMG_1764.JPG` into Sim B's `Documents/ab-rig/fixtures/` before B's import. (Verify the real container bundle id against `xcrun simctl listapps` during implementation.)
-- **R2 — Fixtures are Carl-supplied prerequisites** (above), reusing bench case 2 (Adams / IMG_1764.JPG). Add a Group C task documenting the roster-export provenance and the staged enrol portrait; do not fabricate face data.
-- **R3 — World-build is a convergent relaunch loop.** `buildWorld` is idempotent and re-run driven: A (create click + enrol Adams + invite) → B (join) → A (admit + distribute key) → B (request + accept capture) → A (distribute). The RUNBOOK codifies "relaunch `-ABBuildWorld` until settled" (settle signalled by a known a11y marker), and each sequence carries the multi-pass A/B build steps, not a single pass each.
-- **R4 — Re-key: the marker flip is the automated gate.** The load-bearing automated assertion is B's marker flipping from `Adams` to stranger/absent after rotation (via the `lighttable.marker.subject.*` hook). Do NOT add a group-key-version a11y hook in v1; `keyVersionAdvanced`/`keyActive` become `eye`/device sign-offs. A drives the rotation via a new `-ABRekey` build action that calls `remove_member` + `rotate_group_key` through `ApiClient` (no UI-control hunt).
-- **R5 — Canonical names everywhere.** Replace any `Adams`/`AB Rig Click`/`tc12_*` with `Adams` / `"AB Rig Click"` / `IMG_1764.JPG`. (Pure arg-parser unit tests may keep arbitrary strings.)
+- **R1 — File relay is a real producer.** Add `scripts/ab-rig/stage-files.sh` and RUNBOOK steps using `xcrun simctl get_app_container <udid> camera.myclick.ios.dev.dev data` to: push the lauren enrol portrait into Sim A's `Documents/ab-rig/enrol/lauren.jpg` before A's build; relay A's `Documents/ab-rig/handoff/invite.json` out of A's container into Sim B's before B's member build; push `IMG_1844.HEIC` into Sim B's `Documents/ab-rig/fixtures/` before B's import. (Verify the real container bundle id against `xcrun simctl listapps` during implementation.)
+- **R2 — Fixtures are Carl-supplied prerequisites** (above), reusing bench case 5 (lauren / IMG_1844.HEIC). Add a Group C task documenting the roster-export provenance and the staged enrol portrait; do not fabricate face data.
+- **R3 — World-build is a convergent relaunch loop.** `buildWorld` is idempotent and re-run driven: A (create click + enrol lauren + invite) → B (join) → A (admit + distribute key) → B (request + accept capture) → A (distribute). The RUNBOOK codifies "relaunch `-ABBuildWorld` until settled" (settle signalled by a known a11y marker), and each sequence carries the multi-pass A/B build steps, not a single pass each.
+- **R4 — Re-key: the marker flip is the automated gate.** The load-bearing automated assertion is B's marker flipping from `lauren` to stranger/absent after rotation (via the `lighttable.marker.subject.*` hook). Do NOT add a group-key-version a11y hook in v1; `keyVersionAdvanced`/`keyActive` become `eye`/device sign-offs. A drives the rotation via a new `-ABRekey` build action that calls `remove_member` + `rotate_group_key` through `ApiClient` (no UI-control hunt).
+- **R5 — Canonical names everywhere.** Replace any `lauren`/`AB Rig Click`/`tc12_*` with `lauren` / `"AB Rig Click"` / `IMG_1844.HEIC`. (Pure arg-parser unit tests may keep arbitrary strings.)
 - **R6 — Entry calls `refreshAndProvision()` explicitly** after `signInWithTokenHash`, per contract.
 - **R7 — Assert markers by label, not position.** The driver asserts the set of subject *names* present on the review surface; the a11y hook must guarantee its label is the recognised name. Do not rely on positional face index matching ground-truth index.
 - **R8 — `-ABPeerEmail` is consumed.** The relay uses it to choose which sim container receives the handoff; the admin build records it. Not a dead parameter.
@@ -596,14 +596,14 @@ final class ABTestConfigTests: XCTestCase {
         let c = ABTestConfig.parse([
             "-ABTestAccount", "A", "-ABTestTokenHash", "abc123",
             "-ABBuildWorld", "-ABRole", "admin",
-            "-ABClickName", "AB Rig Click", "-ABPersonName", "Adams",
+            "-ABClickName", "AB Rig Click", "-ABPersonName", "lauren",
             "-ABPeerEmail", "b@ab.test"])
         XCTAssertEqual(c?.account, .a)
         XCTAssertEqual(c?.tokenHash, "abc123")
         XCTAssertTrue(c?.buildWorld == true)
         XCTAssertEqual(c?.role, .admin)
         XCTAssertEqual(c?.clickName, "AB Rig Click")
-        XCTAssertEqual(c?.personName, "Adams")
+        XCTAssertEqual(c?.personName, "lauren")
         XCTAssertEqual(c?.peerEmail, "b@ab.test")
         XCTAssertNil(c?.importFixture)
     }
@@ -611,11 +611,11 @@ final class ABTestConfigTests: XCTestCase {
     func test_parsesMemberImport_noBuildWorld() {
         let c = ABTestConfig.parse([
             "-ABTestAccount", "B", "-ABTestTokenHash", "z9",
-            "-ABRole", "member", "-ABImportFixture", "IMG_1764.JPG"])
+            "-ABRole", "member", "-ABImportFixture", "IMG_1844.HEIC"])
         XCTAssertEqual(c?.account, .b)
         XCTAssertEqual(c?.role, .member)
         XCTAssertFalse(c?.buildWorld == true)
-        XCTAssertEqual(c?.importFixture, "IMG_1764.JPG")
+        XCTAssertEqual(c?.importFixture, "IMG_1844.HEIC")
     }
 
     func test_nilWhenNoAccountOrNoTokenHash() {
@@ -737,7 +737,7 @@ final class ABRigStagingTests: XCTestCase {
         let base = URL(fileURLWithPath: "/tmp/abrig-fixed")
         let s = ABRigStaging(baseDirectory: base)
         XCTAssertEqual(s.fixtureURL("a.jpg").path, "/tmp/abrig-fixed/fixtures/a.jpg")
-        XCTAssertEqual(s.enrolImageURL(personName: "Adams").path, "/tmp/abrig-fixed/enrol/Adams.jpg")
+        XCTAssertEqual(s.enrolImageURL(personName: "lauren").path, "/tmp/abrig-fixed/enrol/lauren.jpg")
     }
 }
 ```
@@ -1216,7 +1216,7 @@ PASS = `** BUILD SUCCEEDED **` and install returns 0.
 ```
 xcrun simctl launch --console-pty booted camera.myclick.ios.dev \
   -ABTestAccount A -ABTestTokenHash <hash> -ABBuildWorld -ABRole admin \
-  -ABClickName "AB Rig Click" -ABPersonName Adams -ABPeerEmail b@ab.test
+  -ABClickName "AB Rig Click" -ABPersonName lauren -ABPeerEmail b@ab.test
 ```
 PASS observations, in order: (1) the sign-in gate appears then dismisses WITHOUT any tap (real provision); (2) the app lands on the real camera scene (`mainScene`), not a rig view; (3) the console shows no `ABTestEntry`/`ABWorldBuilder` `fault`; (4) `Documents/ab-rig/handoff/invite.json` exists in the container (`xcrun simctl get_app_container booted camera.myclick.ios.dev data`). FAIL = any `fault` line, a stuck gate, or a missing handoff file.
 - [ ] Step 5 — Commit:
@@ -1533,7 +1533,7 @@ git commit -m "feat(ab-rig): sequence schema doc + validator" -m "Co-Authored-By
 - Create: `ios/testbench/ab-rig/sequences/rekey.json`
 - Test: `scripts/ab-rig/validate-sequence.mjs` (C1) run over all three
 **Interfaces:**
-- Consumes: C1's validator + enums; the design spec's three step tables; bench fixture **case 2** (`testcases.json` → `IMG_1764.JPG`) whose `ground-truth/2.json` labels face `1` recognised person **"Adams"**, face `0` **stranger** — the canonical "P + stranger" fixture (P = "Adams"). Group B's launch args (`-ABBuildWorld`, `-ABRole`, `-ABClickName`, `-ABPersonName`, `-ABPeerEmail`, `-ABImportFixture`).
+- Consumes: C1's validator + enums; the design spec's three step tables; bench fixture **case 5** (`testcases.json` → `IMG_1844.HEIC`) whose `ground-truth/5.json` labels face `1` recognised person **"lauren"**, face `0` **stranger** — the canonical "P + stranger" fixture (P = "lauren"). Group B's launch args (`-ABBuildWorld`, `-ABRole`, `-ABClickName`, `-ABPersonName`, `-ABPeerEmail`, `-ABImportFixture`).
 - Produces: the three declarative sequences the driver/RUNBOOK (C7) execute and the report (C6) summarises.
 
 - [ ] Step 1: The test is the C1 validator (a true schema check), so no separate unit test. Confirm the validator currently has nothing to pass by running it against the not-yet-created files:
@@ -1558,8 +1558,8 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
       "expect": "A verifies its magic-link token hash and lands on the real camera scene",
       "check": "tree" },
     { "n": 2, "actor": "A", "action": "buildWorld",
-      "args": { "role": "admin", "clickName": "AB Rig Click", "person": "Adams", "peerEmail": "$AB_ACCOUNT_B_EMAIL" },
-      "expect": "A creates the Click, enrols person Adams from the seeded roster, and invites B; Adams appears in A's People list",
+      "args": { "role": "admin", "clickName": "AB Rig Click", "person": "lauren", "peerEmail": "$AB_ACCOUNT_B_EMAIL" },
+      "expect": "A creates the Click, enrols person lauren from the seeded roster, and invites B; lauren appears in A's People list",
       "check": "tree" },
     { "n": 3, "actor": "B", "action": "signIn",
       "expect": "B verifies its token hash and lands on the real camera scene",
@@ -1570,7 +1570,7 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
       "check": "tree" },
     { "n": 5, "actor": "B", "action": "importFixture",
       "args": { "fixture": 2 },
-      "expect": "The bundled fixture (case 2, IMG_1764.JPG) imports through ModeBImporter and the Light Table opens on the develop",
+      "expect": "The bundled fixture (case 5, IMG_1844.HEIC) imports through ModeBImporter and the Light Table opens on the develop",
       "check": "tree",
       "assert": { "kind": "onTableCount", "count": 1 } },
     { "n": 6, "actor": "B", "action": "enableProvenance",
@@ -1581,10 +1581,10 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
       "check": "tree",
       "assert": { "kind": "provenance", "kept": 1, "obscured": 1, "comparator": "eq" } },
     { "n": 8, "actor": "B", "action": "confirmRecognised",
-      "args": { "person": "Adams", "faceIndex": 1 },
-      "expect": "The recognised marker on face 1 names Adams",
+      "args": { "person": "lauren", "faceIndex": 1 },
+      "expect": "The recognised marker on face 1 names lauren",
       "check": "tree",
-      "assert": { "kind": "marker", "faceIndex": 1, "subject": "Adams" } },
+      "assert": { "kind": "marker", "faceIndex": 1, "subject": "lauren" } },
     { "n": 9, "actor": "B", "action": "confirmRecognised",
       "args": { "person": "stranger", "faceIndex": 0 },
       "expect": "Face 0 is marked stranger",
@@ -1607,8 +1607,8 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
     { "n": 1, "actor": "A", "action": "signIn",
       "expect": "A reaches the camera scene", "check": "tree" },
     { "n": 2, "actor": "A", "action": "buildWorld",
-      "args": { "role": "admin", "clickName": "AB Rig Click", "person": "Adams", "peerEmail": "$AB_ACCOUNT_B_EMAIL" },
-      "expect": "A enrols Adams and invites B", "check": "tree" },
+      "args": { "role": "admin", "clickName": "AB Rig Click", "person": "lauren", "peerEmail": "$AB_ACCOUNT_B_EMAIL" },
+      "expect": "A enrols lauren and invites B", "check": "tree" },
     { "n": 3, "actor": "B", "action": "signIn",
       "expect": "B reaches the camera scene", "check": "tree" },
     { "n": 4, "actor": "B", "action": "buildWorld",
@@ -1648,8 +1648,8 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
     { "n": 1, "actor": "A", "action": "signIn",
       "expect": "A reaches the camera scene", "check": "tree" },
     { "n": 2, "actor": "A", "action": "buildWorld",
-      "args": { "role": "admin", "clickName": "AB Rig Click", "person": "Adams", "peerEmail": "$AB_ACCOUNT_B_EMAIL" },
-      "expect": "A enrols Adams and invites B", "check": "tree" },
+      "args": { "role": "admin", "clickName": "AB Rig Click", "person": "lauren", "peerEmail": "$AB_ACCOUNT_B_EMAIL" },
+      "expect": "A enrols lauren and invites B", "check": "tree" },
     { "n": 3, "actor": "B", "action": "signIn",
       "expect": "B reaches the camera scene", "check": "tree" },
     { "n": 4, "actor": "B", "action": "buildWorld",
@@ -1657,9 +1657,9 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
       "expect": "B joins the Click and receives the group key", "check": "tree" },
     { "n": 5, "actor": "B", "action": "importFixture",
       "args": { "fixture": 2 },
-      "expect": "B imports case 2 and recognises Adams under the current key",
+      "expect": "B imports case 5 and recognises lauren under the current key",
       "check": "tree",
-      "assert": { "kind": "marker", "faceIndex": 1, "subject": "Adams" } },
+      "assert": { "kind": "marker", "faceIndex": 1, "subject": "lauren" } },
     { "n": 6, "actor": "A", "action": "rotateKey",
       "args": { "reason": "removeMember", "peer": "B" },
       "expect": "A removes B and the group key version advances",
@@ -1671,7 +1671,7 @@ node /Users/chm/dev/myclick-a-b-automated-testing/scripts/ab-rig/validate-sequen
       "check": "tree" },
     { "n": 8, "actor": "B", "action": "importFixture",
       "args": { "fixture": 2 },
-      "expect": "B re-imports case 2 and Adams is NO LONGER recognised — face 1 now reads stranger under the new key",
+      "expect": "B re-imports case 5 and lauren is NO LONGER recognised — face 1 now reads stranger under the new key",
       "check": "tree",
       "assert": { "kind": "marker", "faceIndex": 1, "subject": "stranger" } }
   ]
@@ -2149,7 +2149,7 @@ test -f /Users/chm/dev/myclick-a-b-automated-testing/ios/testbench/ab-rig/RUNBOO
   1. **What this is** — the orchestrator (Claude) replaces Carl's hands; two sims, two staging test accounts (A, B), driven from the declarative sequences in `sequences/*.json`. Green-on-sim is a gate, not the device-truth verdict.
   2. **Prerequisites** — env: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AB_ACCOUNT_A_EMAIL`, `AB_ACCOUNT_B_EMAIL`; Group A's `reset_test_account_world` RPC + `is_test_rig` flag (migration 0095) applied on staging; a debug `MyClick.app` built (`xcodegen generate` then `xcodebuild` for the simulator, per project convention).
   3. **One-time / per-run setup** — `bash scripts/ab-rig/boot-two-sims.sh` (boots `ab-rig-A`/`ab-rig-B`, writes `.sims.env`); `bash scripts/ab-rig/install.sh <path>/MyClick.app`; `node scripts/ab-rig/reset-world.mjs` (baseline both accounts); `node scripts/ab-rig/validate-sequence.mjs sequences/<flow>.json` before executing.
-  4. **Launching a sim as an account** — for actor A: `token=$(node scripts/ab-rig/mint-session.mjs "$AB_ACCOUNT_A_EMAIL")` → parse `hashedToken` → `control action:"launch"` on `AB_SIM_A_UDID` with launch args `-ABTestAccount A -ABTestTokenHash <hashedToken> -ABBuildWorld -ABRole admin -ABClickName "AB Rig Click" -ABPersonName Adams -ABPeerEmail "$AB_ACCOUNT_B_EMAIL"`; for actor B, the same with `-ABTestAccount B -ABRole member -ABPeerEmail "$AB_ACCOUNT_A_EMAIL"` and, when the flow's next B action is `importFixture`, add `-ABImportFixture IMG_1764.JPG` (resolved from `args.fixture: 2` → `testcases.json` → photo filename). State plainly that these flags deliberately do **not** end in `Rig`/`Repro`/`Probe`, or `MyClickApp.debugRigActive` would suppress the sign-in gate and skip the very auth the rig depends on.
+  4. **Launching a sim as an account** — for actor A: `token=$(node scripts/ab-rig/mint-session.mjs "$AB_ACCOUNT_A_EMAIL")` → parse `hashedToken` → `control action:"launch"` on `AB_SIM_A_UDID` with launch args `-ABTestAccount A -ABTestTokenHash <hashedToken> -ABBuildWorld -ABRole admin -ABClickName "AB Rig Click" -ABPersonName lauren -ABPeerEmail "$AB_ACCOUNT_B_EMAIL"`; for actor B, the same with `-ABTestAccount B -ABRole member -ABPeerEmail "$AB_ACCOUNT_A_EMAIL"` and, when the flow's next B action is `importFixture`, add `-ABImportFixture IMG_1844.HEIC` (resolved from `args.fixture: 2` → `testcases.json` → photo filename). State plainly that these flags deliberately do **not** end in `Rig`/`Repro`/`Probe`, or `MyClickApp.debugRigActive` would suppress the sign-in gate and skip the very auth the rig depends on.
   5. **Executing each step** — a per-action table mapping every `action` to concrete MCP calls:
      - `signIn` / `buildWorld` → happen during launch (the launch args carry them); the checkpoint = wait, then read the tree to confirm the camera scene / roster.
      - `importFixture` → the fixture arrives via the `-ABImportFixture` launch arg feeding the **real** `ModeBImporter`; checkpoint = the Light Table opens (read `lt-band-status-chip`).
@@ -2216,11 +2216,11 @@ These close the gaps the cross-section critic found that need *new* work (not ju
 - Test: manual verification (below)
 **Interfaces:**
 - Consumes: `xcrun simctl get_app_container <udid> <bundleid> data`; the two booted sim UDIDs from `boot-two-sims.sh`.
-- Produces: three operations the RUNBOOK (C7) calls — `push-enrol <A_udid> <portrait.jpg>` → A's `Documents/ab-rig/enrol/Adams.jpg`; `relay-handoff <A_udid> <B_udid>` → copies A's `Documents/ab-rig/handoff/invite.json` into B's same path; `push-fixture <B_udid> <IMG_1764.JPG>` → B's `Documents/ab-rig/fixtures/`.
+- Produces: three operations the RUNBOOK (C7) calls — `push-enrol <A_udid> <portrait.jpg>` → A's `Documents/ab-rig/enrol/lauren.jpg`; `relay-handoff <A_udid> <B_udid>` → copies A's `Documents/ab-rig/handoff/invite.json` into B's same path; `push-fixture <B_udid> <IMG_1844.HEIC>` → B's `Documents/ab-rig/fixtures/`.
 
 - [ ] Step 1: Write `stage-files.sh` with the three subcommands, resolving each container via `get_app_container`, `mkdir -p` the target subdir, and `cp` the file. `set -euo pipefail`; fail loud if a container or source file is missing.
 - [ ] Step 2: `bash -n scripts/ab-rig/stage-files.sh` — expect exit 0 (syntax OK).
-- [ ] Step 3: MANUAL VERIFICATION: with two sims booted and the dev app installed, run `scripts/ab-rig/stage-files.sh push-fixture <B_udid> ios/testbench/input/IMG_1764.JPG`, then `xcrun simctl get_app_container <B_udid> <bundleid> data` and confirm `Documents/ab-rig/fixtures/IMG_1764.JPG` exists. PASS = file present.
+- [ ] Step 3: MANUAL VERIFICATION: with two sims booted and the dev app installed, run `scripts/ab-rig/stage-files.sh push-fixture <B_udid> ios/testbench/input/IMG_1844.HEIC`, then `xcrun simctl get_app_container <B_udid> <bundleid> data` and confirm `Documents/ab-rig/fixtures/IMG_1844.HEIC` exists. PASS = file present.
 - [ ] Step 4: Commit: `feat(a-b-rig): stage-files.sh relays enrol/fixture/handoff between sim containers`.
 
 ### Task C-R2: Fixtures provenance + staged enrol portrait
@@ -2229,9 +2229,9 @@ These close the gaps the cross-section critic found that need *new* work (not ju
 **Files:**
 - Create: `ios/testbench/ab-rig/FIXTURES.md`
 **Interfaces:**
-- Consumes: the bench roster-export workflow (`scripts/sync-bench-roster.sh` / Settings → Export roster); bench case 2 (`IMG_1764.JPG`, `ground-truth/2.json`).
-- Produces: a documented, reproducible provenance for the three Carl-supplied inputs so a fresh clone knows exactly what to stage and where — `fixtures/roster.json` (contains `Adams`), the `Adams` enrol portrait, and `input/IMG_1764.JPG`.
+- Consumes: the bench roster-export workflow (`scripts/sync-bench-roster.sh` / Settings → Export roster); bench case 5 (`IMG_1844.HEIC`, `ground-truth/5.json`).
+- Produces: a documented, reproducible provenance for the three Carl-supplied inputs so a fresh clone knows exactly what to stage and where — `fixtures/roster.json` (contains `lauren`), the `lauren` enrol portrait, and `input/IMG_1844.HEIC`.
 
-- [ ] Step 1: Write `FIXTURES.md`: which files the rig needs, that they are gitignored biometric inputs, the exact export/sync commands to produce `roster.json`, where the Adams enrol portrait lives for `stage-files.sh push-enrol`, and that `IMG_1764.JPG` is bench case 2 (Adams + stranger) already covered by `ground-truth/2.json`.
-- [ ] Step 2: MANUAL VERIFICATION: follow FIXTURES.md end to end on this machine; confirm `roster.json` decodes with an `Adams` entry and `input/IMG_1764.JPG` is present. PASS = both present and named as documented.
+- [ ] Step 1: Write `FIXTURES.md`: which files the rig needs, that they are gitignored biometric inputs, the exact export/sync commands to produce `roster.json`, where the lauren enrol portrait lives for `stage-files.sh push-enrol`, and that `IMG_1844.HEIC` is bench case 5 (lauren + stranger) already covered by `ground-truth/5.json`.
+- [ ] Step 2: MANUAL VERIFICATION: follow FIXTURES.md end to end on this machine; confirm `roster.json` decodes with an `lauren` entry and `input/IMG_1844.HEIC` is present. PASS = both present and named as documented.
 - [ ] Step 3: Commit: `docs(a-b-rig): FIXTURES.md — provenance for the rig's Carl-supplied biometric inputs`.
