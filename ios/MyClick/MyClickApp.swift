@@ -205,15 +205,21 @@ struct MyClickApp: App {
         // handful of tiny file operations on the healthy path (an empty journal is two `stat`s), so this costs
         // nothing measurable at launch.
         //
-        // FAIL-LOUD, NOT FATAL. A throw means we could not prove the scratch directory is clear. The full
-        // §8.4 remedy is to block every media surface; that is a user-visible product change beyond this
-        // fix's scope, so this logs at fault level and the record survives for the next launch to retry.
-        // Named here rather than papered over.
+        // FAIL-LOUD, AND NOW FAIL-CLOSED ON THE FRAME-INACCESSIBLE PIPELINES (AN5 / OCD61). A throw means we
+        // could not prove the scratch directory is clear, so an unobscured video/Live original may still be
+        // on disk. §8.4's remedy is to block media surfaces on that failure; the DECIDED posture (Carl,
+        // 2026-07-22) is NOT a full block — it pauses only Video + Live (the OS-owned / frame-inaccessible
+        // pipelines that write that scratch movie) and keeps STILLS available (a still never touches the
+        // scratch directory), behind a loud banner with Retry + a rare journal reset. The verdict is threaded
+        // into `ViewfinderModel` below as the launch state of its media gate; the record survives regardless,
+        // so the next launch (or the banner's Retry) re-attempts reconciliation.
+        var reconcileBlockedAtLaunch = false
         do {
             try CaptureScratchJournal.shared.reconcile()
         } catch {
+            reconcileBlockedAtLaunch = true
             Logger(subsystem: "camera.myclick", category: "CaptureScratchJournal").fault(
-                "launch reconciliation could NOT prove the capture scratch directory is clear — an unobscured movie may still be on disk; the record is kept and the next launch will retry: \(String(describing: error), privacy: .public)")
+                "launch reconciliation could NOT prove the capture scratch directory is clear — an unobscured movie may still be on disk; Video + Live are PAUSED (stills stay available) until Retry succeeds, and the record is kept for the next launch: \(String(describing: error), privacy: .public)")
         }
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
@@ -227,7 +233,11 @@ struct MyClickApp: App {
             store: authority.store,
             rosterMembers: {
                 MainActor.assumeIsolated { authority.people.map { (id: $0.id, name: $0.name) } }
-            })
+            },
+            // AN5 / OCD61: seed the launch-reconcile media gate from the reconcile verdict above. Video + Live
+            // start paused iff §8.4 could not prove the scratch directory clear; the model holds the SAME
+            // `.shared` journal, so the banner's Retry / Reset act on the exact instance reconciled here.
+            reconcileBlockedAtLaunch: reconcileBlockedAtLaunch)
         _viewfinder = StateObject(wrappedValue: viewfinderModel)
 
         // Offline Mode (K14): the connectivity model's re-engage runner drives the SAME idempotent

@@ -50,6 +50,7 @@ enum PillChromeBuilders {
         micEnabled: @escaping () -> Bool,
         onMicToggle: @escaping () -> Void,
         onSelectMode: @escaping (CaptureMode) -> Void,
+        videoAndLiveEnabled: @escaping () -> Bool = { true },
         nav: NavInputs? = nil
     ) -> PillChrome {
         let captureChildren: [PillNode] = CaptureMode.allCases.map { mode in
@@ -61,6 +62,11 @@ enum PillChromeBuilders {
                 statusKind: .action,
                 requiresConfirm: false,
                 isOn: { captureMode == mode },
+                // AN5 / OCD61: while the launch-reconcile media gate is closed, Video + Live are paused
+                // (they write the unobscured scratch movie §8.4 could not prove clear). Photo is always
+                // enabled — a still never touches the scratch directory. A disabled node is inert and renders
+                // dimmed, so the block reads honestly rather than the tap silently bouncing back to Photo.
+                isEnabled: { mode == .photo || videoAndLiveEnabled() },
                 activate: { onSelectMode(mode) }
             )
         }

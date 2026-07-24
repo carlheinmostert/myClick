@@ -874,6 +874,9 @@ struct ViewfinderView: View {
                 micEnabled: { settings.micEnabled },
                 onMicToggle: { settings.micEnabled.toggle() },
                 onSelectMode: { model.captureMode = $0 },
+                // AN5 / OCD61: pause Video + Live in the mode selector while the launch-reconcile media gate
+                // is closed (stills stay available). The banner offers Retry / reset to re-enable them.
+                videoAndLiveEnabled: { !model.captureReconcileBlocked },
                 nav: PillChromeBuilders.NavInputs(from: viewfinderSystemControls)
             ),
             composeEnv: PillComposeEnv(
@@ -1508,6 +1511,13 @@ struct ViewfinderView: View {
             showOfflineOptions: $showOfflineOptions,
             showOfflineBanner: $showOfflineBanner,
             showHub: $showHub,
+            bannerTopPadding: deviceSafeArea.top + 44))
+        // AN5 / OCD61: the launch-reconcile media gate — Video + Live paused with a loud banner + Retry
+        // (and a rare, confirming journal reset) whenever §8.4 reconciliation could not prove the capture
+        // scratch directory clear at launch. Stills stay available. Folded into ONE modifier so this large
+        // body stays type-checkable, like the offline chrome above.
+        .modifier(CaptureReconcileMediaGateChrome(
+            model: model,
             bannerTopPadding: deviceSafeArea.top + 44))
         // Shared space so the capsule can publish its frame for the gesture ignore list.
         .coordinateSpace(name: ViewfinderZoomCoordinateSpace.name)
