@@ -2633,6 +2633,11 @@
               "id": "AS-T1",
               "text": "Zoom pill hugs its content — no empty gap right of the zoom value at 0.5x or 10x; capsule resizes to fit as the value changes and when the EV readout appears [AS4]",
               "status": "Pending"
+            },
+            {
+              "id": "AS-T2",
+              "text": "Tapping a bean/ring handle to change surface fires a distinct light haptic tick, softer than the pill's nav tick; double-tap reset and reposition drag stay silent [AS3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2675,7 +2680,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dc434238",
+      "tip": "588093bb",
       "deviceBuild": null
     }
   ],
