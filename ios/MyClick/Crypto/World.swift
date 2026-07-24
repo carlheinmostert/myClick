@@ -225,6 +225,52 @@ final class WorldResolver: @unchecked Sendable {
         return pinned
     }
 
+    /// Resolve-on-demand for the async crypto boundary (Stream seal/open), with transient-failure retry.
+    ///
+    /// ``requireCurrent()`` stays deliberately synchronous for the pure context-derivation call sites, but
+    /// the async seal/open boundary can afford to *await* a resolve when the launch-time pin has not landed
+    /// yet. That is exactly the fresh-install regression AN6 shipped: a client that publishes before the
+    /// best-effort launch ``resolve()`` completed — or whose single launch resolve hit a transient
+    /// `get_world_id` failure with no retry — reached the seal with `current == nil` and threw
+    /// ``WorldError/notResolved``, aborting a publish that a working relay could have satisfied.
+    ///
+    /// Behaviour:
+    /// - Already pinned: returns the pin immediately, no network round-trip (the common case, and the one
+    ///   that also preserves cross-world safety — an existing pin is never re-resolved here).
+    /// - Not pinned: calls ``resolve()`` to pin the served world, retrying up to `maxAttempts` times with a
+    ///   short backoff so a *transient* `get_world_id` failure does not permanently wedge publishing for the
+    ///   session (the next publish calls this again from scratch regardless).
+    ///
+    /// Fails loud ONLY on a genuine inability to obtain the world: after `maxAttempts` real network/RPC/
+    /// unbootstrapped-DB failures, the last underlying error is rethrown. A ``WorldError/changed`` is never
+    /// retried and never re-pinned — a served world that differs from the pin propagates immediately, so the
+    /// cross-world guarantee is identical to ``resolve()``.
+    @discardableResult
+    func ensureResolved(maxAttempts: Int = 3) async throws -> UUID {
+        if let pinned = current { return pinned }
+        let attempts = max(1, maxAttempts)
+        var lastError: Error = WorldError.notResolved
+        for attempt in 1...attempts {
+            do {
+                return try await resolve()
+            } catch let error as WorldError {
+                // A changed world is a settled refusal, not a transient condition: do not retry, do not
+                // re-pin — surface it so the caller fails closed exactly as `resolve()` would.
+                if case .changed = error { throw error }
+                lastError = error
+            } catch {
+                lastError = error
+            }
+            // Backoff before the next attempt (never after the last): 0.3s, 0.6s, …
+            if attempt < attempts {
+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 300_000_000)
+            }
+        }
+        Self.log.error(
+            "ensureResolved exhausted \(attempts) attempt(s) without a world: \(String(describing: lastError), privacy: .public)")
+        throw lastError
+    }
+
     /// Drops the pin so the next ``resolve()`` adopts whatever the relay serves.
     ///
     /// **This is the destructive path and it is named to be hard to reach by accident.** It is
