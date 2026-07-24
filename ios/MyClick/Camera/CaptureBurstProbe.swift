@@ -315,14 +315,10 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     /// climbed with the burst; this build paces through the real gate so `maxInFlight` is bounded by the cap.
     private let backpressure = CaptureBackpressure(maxInFlight: CaptureBurstProbeDriver.resolvedMaxInFlight)
 
-    /// The in-flight cap the burst runs at. Defaults to the PRODUCTION cap (`maxInFlightCaptures`, currently 1)
-    /// so the faithful default A/B is unchanged — one obscured render alive at a time, exactly as the live
-    /// shutter path (the Light Table strip holds only a 512 px thumbnail per frame, NEVER the full render, so
-    /// renders never accumulate in normal use). `-ProbeMaxInFlight N` (DEBUG, probe-only) LIFTS the cap so
-    /// several obscured renders are alive AT ONCE — the concurrent-render scenario the `cpuBackedCopy` GPU→heap
-    /// fix was designed for and that the production cap of 1 otherwise masks. With the cap lifted the A/B can
-    /// settle whether the fix is load-bearing: under `-ObscurerGPUBacked` the N live renders pin N IOSurfaces
-    /// (peak climbs); under the default heap copy they sit in compressible malloc and the peak stays lower.
+    /// The in-flight cap the burst runs at. Defaults to the PRODUCTION cap (`ViewfinderModel.maxInFlightCaptures`,
+    /// currently 3) so the faithful default A/B matches the live shutter path — up to three obscured renders alive
+    /// at once. `-ProbeMaxInFlight N` (DEBUG, probe-only) overrides the cap so the concurrent-render scenario can be
+    /// pushed harder (or pinned back to 1 for the old single-flight baseline).
     static var resolvedMaxInFlight: Int {
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-ProbeMaxInFlight"), i + 1 < args.count,

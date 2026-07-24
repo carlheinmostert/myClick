@@ -1656,9 +1656,11 @@ struct ViewfinderView: View {
                 // Self-timer §8: background / leave active cancels countdown; armed delay stays.
                 model.cancelSelfTimerCountdown()
                 // Leaving the foreground (background / inactive): the camera is no longer the active
-                // recognition surface. Tear the session down here (item 6) — this is now the ONLY place the
-                // camera stops, so a navigation push keeps it live (and the card backdrop with it) while a
-                // real background still releases the camera and GPS. `model.stop()` also stops GPS sampling
+                // recognition surface. Tear the session down here (item 6) — this is the scene-driven stop that
+                // replaced the disappear-driven one, so a navigation push keeps the camera live (and the card
+                // backdrop with it) while a real background still releases the camera and GPS. The Light Table
+                // open (RingNavShell) and the sign-in gate (`setSuspendedByAuthGate`) also stop it.
+                // `model.stop()` also stops GPS sampling
                 // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
                 // re-arms location when a Click is premises-gated.
                 model.stop()

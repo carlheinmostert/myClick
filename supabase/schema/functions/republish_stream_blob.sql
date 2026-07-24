@@ -21,7 +21,7 @@
 -- schema_migrations untouched. See ADR-0043.
 --
 
--- 0041_republish_deletes_predecessor_object
+-- 0048_republish_deletes_predecessor_object
 -- FIX (slice 0): republish must FULLY crypto-shred its predecessor.
 -- The Slice-E republish nulled the predecessor wrap + flipped state->superseded but did
 -- NOT delete the ciphertext storage object, so the superseded predecessor's encrypted
@@ -175,7 +175,7 @@ begin
   -- retract/admin-retract/TTL paths use, so every shred path is total.
   perform public._shred_outbox_wrap(p_old_blob_id);
 
-  -- ***FIX (0041)***: physically DELETE the predecessor's ciphertext object so the
+  -- ***FIX (0048)***: physically DELETE the predecessor's ciphertext object so the
   -- crypto-shred is COMPLETE — discard the wrap AND delete the storage object, exactly
   -- as retract / _shred_blob_object do. Authorize the deliberate delete past the Supabase
   -- protect-delete trigger, transaction-scoped (LOCAL), then delete from the private bucket.

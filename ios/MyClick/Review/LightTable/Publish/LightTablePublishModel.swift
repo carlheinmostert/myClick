@@ -68,8 +68,8 @@ final class LightTablePublishModel: ObservableObject {
     /// order. Destination bands are drawn from this list — not from `frame.contributingClickIDs`. Live-updated
     /// when the hub toggles streaming or `refreshRoster()` lands (build 1137 fix — was frozen at configure).
     @Published private(set) var streamingClickIDs: [UUID]
-    /// The My Photos save — the leak boundary. The host wires this to `session.develop(using:)` (or the
-    /// per-frame saver), so the My Photos band inherits the table's existing irreversible-write gate; the
+    /// The My Photos save — the leak boundary. The host wires this to `session.saveToMyPhotos(_:using:)` — the
+    /// per-frame leak-boundary save — so the My Photos band inherits the table's irreversible-write gate; the
     /// model never writes to Apple Photos directly. Returns true on a successful save.
     private let saveToMyPhotos: (UUID) async -> Bool
     /// Build 901: the host's per-frame publish OUTCOME sink — `(frameID, success)`. Fired ONCE per flicked
@@ -315,11 +315,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Build 898: the publish TELEPORT ENTRY duration (seconds) — the SHARED drain + converging channel +
     /// bottom-up reconstitution for ALL lanes, run off one `p:0→1` over this window, after which the glyph hands
     /// off to the live phase machine at the lane middle. This is the ENTRY animation ONLY; the Apple Photos
-    /// in-lane 1s prep + 3s travel + 1s ack (build 911) runs AFTER this and is independent of it. Build 901:
+    /// in-lane 0.5s prep + 1.5s travel + 0.5s ack (build 911; K23) runs AFTER this and is independent of it. Build 901:
     /// 1.3s → 1.0s. Build 911: 1.0s → 0.5s (halve the teleport — snappier drain/reconstitute everywhere; Carl).
     /// (The relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
-    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 0.5. This flows into
-    /// `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
+    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is now 0.25 (after K34).
+    /// This flows into `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
     /// K34 (Carl, 2026-07-06): 0.5s -> 0.25s — halved again as part of the broader publish-gesture animation
     /// cut (this is the SHARED entry for every lane, Click stream and My Photos alike — not a My-Photos-only
     /// duration, so it is in scope here even though it also shortens the My Photos entry).
@@ -744,11 +744,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Build 911 — the IN-LANE 3-beat shape that runs AFTER the SEPARATE teleport entry (the ~0.5s drain +
     /// bottom-up reconstitution; `teleporting` flips false when `finishTeleport` fires). Because that entry is
     /// the teleport, this task FIRST waits out `teleportDuration` so none of the three beats overlap the drain:
-    ///   1. PREP  (`myPhotosPrepDuration`, 1s) — `.sealing` so the glyph chases the comet (indeterminate),
+    ///   1. PREP  (`myPhotosPrepDuration`, 0.5s) — `.sealing` so the glyph chases the comet (indeterminate),
     ///      mirroring a stream lane's seal, before the determinate fill starts. (Streams seal for real off-main;
     ///      My Photos has no seal, so this is a pure visual prep beat.)
-    ///   2. TRAVEL (`myPhotosSimDuration`, 3s) — `.uploading`, the determinate border-trace 0→1 fill.
-    ///   3. ACK   (`myPhotosAckDuration`, 1s)  — `.chasing` (full border + lapping comet), mirroring a stream's
+    ///   2. TRAVEL (`myPhotosSimDuration`, 1.5s) — `.uploading`, the determinate border-trace 0→1 fill.
+    ///   3. ACK   (`myPhotosAckDuration`, 0.5s)  — `.chasing` (full border + lapping comet), mirroring a stream's
     ///      awaiting-ack beat, before departure.
     /// DEPART is GATED on the REAL save: success → depart after the ack; failure → freeze + error (fail-loud).
     private func startMyPhotosSave(frame: LightTableFrame) {
@@ -756,7 +756,7 @@ final class LightTablePublishModel: ObservableObject {
         let glyphID = UUID()
         // TELEPORTING (build 898): same teleport entry as a stream lane — the photo drains + reconstitutes into
         // the lane middle over `teleportDuration`. Spawn `.sealing` so that the MOMENT the teleport reveals the
-        // glyph it is in the PREP (chase) beat, not a static fill — the in-lane 1/3/1 schedule below then runs.
+        // glyph it is in the PREP (chase) beat, not a static fill — the in-lane 0.5/1.5/0.5 schedule below then runs.
         assignVisualLane(for: band)
         flowing[band, default: []].append(
             LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: true))
@@ -773,12 +773,12 @@ final class LightTablePublishModel: ObservableObject {
             if Task.isCancelled { return }
             if saveResult.isCancelled { return }
 
-            // 1) PREP (1s): hold in the `.sealing` chase — a "preparing" beat before the fill. The glyph already
+            // 1) PREP (0.5s): hold in the `.sealing` chase — a "preparing" beat before the fill. The glyph already
             //    spawned `.sealing`; just hold for the prep duration so the determinate fill doesn't start at once.
             try? await Task.sleep(nanoseconds: UInt64(self.myPhotosPrepDuration * 1_000_000_000))
             if Task.isCancelled { return }
 
-            // 2) TRAVEL (3s): flip to the determinate fill and pace the SIMULATED border-trace 0→1. Stepped on a
+            // 2) TRAVEL (1.5s): flip to the determinate fill and pace the SIMULATED border-trace 0→1. Stepped on a
             //    short tick so the border eases smoothly. If the real save has already FAILED, abort the ramp.
             self.beginSimFill(glyphID, in: band)
             let steps = 60
@@ -794,7 +794,7 @@ final class LightTablePublishModel: ObservableObject {
             let ok = await saveResult.value
             if ok {
                 self.setSimProgress(glyphID, in: band, to: 1)
-                // 3) ACK (1s): enter the `.chasing` confirmation beat (full border + lapping comet), then depart.
+                // 3) ACK (0.5s): enter the `.chasing` confirmation beat (full border + lapping comet), then depart.
                 //    APPLE-PHOTOS ONLY — the streams use the shorter shared `departureBeat`. Still GATED on the
                 //    real save success above; a failure took the fail-loud branch below and never reaches here.
                 self.beginAck(glyphID, in: band)
@@ -1525,8 +1525,8 @@ struct VideoCapGate: Identifiable, Equatable {
 // as STUCK) → `.delivered` (server confirmed; departs after the beat) OR `.failed` (frozen + error badge —
 // never slides off). So: indeterminate work CHASES, measurable bytes FILL. The glyph holds its publish `Task`
 // through `.sealing`/`.uploading`/`.chasing` so a catch can cancel at any point before the server commits.
-// (The My Photos LOCAL save runs a SIMULATED schedule, build 911: spawns `.sealing` for a 1s PREP chase →
-//  `.uploading` 3s determinate fill → `.chasing` 1s ACK → `.delivered` depart; no relay seal/ack — the local
+// (The My Photos LOCAL save runs a SIMULATED schedule, build 911; K23: spawns `.sealing` for a 0.5s PREP chase →
+//  `.uploading` 1.5s determinate fill → `.chasing` 0.5s ACK → `.delivered` depart; no relay seal/ack — the local
 //  save IS the completion, awaited in parallel to gate departure.)
 struct LightTableFlowingGlyph: Identifiable, Equatable {
     enum Phase: Equatable { case sealing, uploading, chasing, delivered, failed }
@@ -1554,7 +1554,8 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     /// failure). The frozen glyph stays until caught/retracted, so this is the durable source the popup reads.
     /// nil unless `.failed`.
     var failureReason: String? = nil
-    /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
+    /// The in-flight publish task (present through `.sealing`/`.uploading`/`.chasing`) so a catch can abort
+    /// before the server commits; cleared by `markDelivered`/`markFailed`. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
     var task: Task<Void, Never>? = nil
     /// Plain-English failure copy for the tap-to-open sheet; present only while `.failed`.
@@ -1588,10 +1589,9 @@ struct LightTableTeleport: Equatable {
     /// `finishTeleport` at the end.
     let startedAt: TimeInterval
     let duration: TimeInterval
-    /// Build 902: the FROZEN on-screen rect of the flicked photo, snapshotted at flick time (in the host's
-    /// `teleportSpace`). Because the frame is OPTIMISTICALLY removed from the strip on flick (so swiping isn't
-    /// blocked), the live strip-photo-rect preference is gone immediately — so the DRAIN reads this frozen
-    /// snapshot instead. nil only if the host had no captured rect yet (the overlay then no-ops the drain).
+    /// Build 908: the FROZEN on-screen rect of the flicked photo (in the host's `teleportSpace`). Normally nil —
+    /// the flicked frame stays in the strip (slot held) and the drain reads the LIVE cell rect; this frozen rect
+    /// is only the fallback for a teleport entry that passed no live cell.
     let frozenPhotoRect: CGRect?
     /// Vestigial model-side mirror (kept for source compatibility); the overlay drives `p` off the clock now.
     var p: Double = 0

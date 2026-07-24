@@ -3,9 +3,9 @@ import Foundation
 import CoreGraphics
 import RecognitionKit
 
-/// The teach seam the review tray drives: turn a tapped, wrongly-obscured face into a quality-gated
-/// embedding folded into an existing member's profile (PROTOCOL §4.7). A protocol so `ReviewQueue` can be
-/// unit-tested with a fake that returns outcomes directly, without driving Vision/CoreML.
+/// The teach seam PROTOCOL §4.7 drives — today primarily the Light Table "Who is this?" path: turn a tapped,
+/// wrongly-obscured face into a quality-gated embedding folded into an existing member's profile. A protocol so
+/// `ReviewQueue` (and tests) can fake the outcomes directly, without driving Vision/CoreML.
 protocol FaceCorrecting {
     /// Teach `personID`'s profile from the wrongly-obscured `faceRect` on the in-memory `original`. Returns
     /// the outcome; never throws (gate / unknown-id / storage failures are reported, not swallowed). The
@@ -14,7 +14,7 @@ protocol FaceCorrecting {
 }
 
 /// The app-side half of deliberate-correction enrolment (PROTOCOL §4.7, slice d2). Turns a tapped,
-/// wrongly-obscured face on the post-shutter review screen into a quality-gated embedding and folds it
+/// wrongly-obscured face on the Light Table "Who is this?" path into a quality-gated embedding and folds it
 /// into an EXISTING roster member's set via `RosterStore.appendCorrection` (the d1 core).
 ///
 /// What this layer owns (the §4.7 steps the core deliberately does NOT do, because the core never holds

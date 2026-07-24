@@ -1,9 +1,9 @@
 name: Migration hygiene
 
 # Filename inspection only -- NO Docker, NO database, NO network. That is the point:
-# migration-only PRs have no gate at all today (ios-ci.yml completes green by design when
-# no ios/** file changed), and the real SQL/pgTAP gate is blocked on Docker availability
-# on the runner (#419, #429). This check needs none of that, so it can land now and catch
+# supabase-sql-tests.yml is the full SQL gate (from-zero replay + supabase/tests on
+# ubuntu-latest, on every PR with in-job change detection); this check complements it with
+# instant filename-only hygiene that needs no stack, so it can land now and catch
 # the one failure that has already bitten twice: two migrations sharing an ordinal, which
 # kills `supabase db reset` on the schema_migrations primary key and makes a from-zero
 # replay impossible. 0083 was cleared by hand in f0e48b7f; 0065 is still open (#757/#826).

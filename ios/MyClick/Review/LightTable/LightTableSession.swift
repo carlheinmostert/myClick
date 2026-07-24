@@ -81,8 +81,8 @@ final class LightTableSession: ObservableObject {
     /// every page/open). While ON, an empty-image touch PLACES a manual obscure mask; while OFF it just
     /// browses / pans / zooms. The mode GATE is the fix for the existing bug where a manual mask drops
     /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
-    /// the pill toggle (never cached). Defaults OFF (browsing is the common case); reset to OFF whenever the
-    /// surface deactivates so reopening the table never starts in placement mode.
+    /// the pill toggle (never cached). Persisted (AH11): seeded from the stored toggle at init and written on
+    /// every change, so it survives table-close and app-kill; it is deliberately NOT reset on surface deactivate.
     @Published var manualObscureMode: Bool = false {
         didSet { AppSettings.storeManualObscureMode(manualObscureMode, defaults: settingsDefaults) }   // AH11
     }
@@ -185,8 +185,8 @@ final class LightTableSession: ObservableObject {
     }
     @Published var stripPendingRemoval: StripPendingRemoval?
 
-    /// Pre-erase snapshot for the strip's quick-undo window (same ~10s `removalFlow` countdown the loupe uses).
-    /// Held here so Undo works whether the loupe is open or not after a strip erase.
+    /// Legacy pre-erase snapshot for the retired ~10s quick-undo window. Never populated since ADR-0035 made the
+    /// photo-level edit stack the take-back authority; kept only until `performSessionRemovalUndo` is removed.
     struct RemovalUndoPayload {
         let photoID: UUID
         let faces: [ReviewFace]
@@ -222,9 +222,12 @@ final class LightTableSession: ObservableObject {
     var editToolArmed: Bool { (removeMode && removeBrushMode) || dofBrushMode }
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
-    /// the zoom-gate (tap-while-zoomed-out magnifies), select -> confirm, and the ~10s quick-undo window with
-    /// its depleting countdown. SHARED like `removeMode` so BOTH the loupe editor (which drives the taps + the
-    /// on-photo overlays) and the host toolbar (whose Undo chip + `undoAvailable` read it) observe one truth.
+    /// the zoom-gate (tap-while-zoomed-out magnifies) and the brush -> X54 arm-confirm ring (two-tap; the second
+    /// tap erases). Take-back is the photo-level stack Undo (ADR-0035); the retired centre-confirm card and the
+    /// ~10s quick-undo window with its depleting countdown are gone (the legacy armUndo/undoProgress window
+    /// survives only for its unit tests + the toolbar-chip availability plumbing). SHARED like `removeMode` so
+    /// BOTH the loupe editor (which drives the taps + the on-photo overlays) and the host toolbar (whose Undo
+    /// chip + `undoAvailable` read it) observe one truth.
     /// The session forwards its `objectWillChange` (below), so a view observing the session re-renders on any
     /// flow change. Reset whenever the surface deactivates so reopening never starts mid-flow.
     let removalFlow = RemovalFlowController()
@@ -391,9 +394,9 @@ final class LightTableSession: ObservableObject {
     /// the email the developed file is stamped with. `nil` when signed-out / offline (graceful absence).
     func currentPhotographerEmail() async -> String? { await photographerEmail() }
 
-    /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
-    /// same strip order. The clothesline scrubs through these; the deliberate, gated Develop action develops them
-    /// to Photos and clears the line (leaving the table no longer develops — develop is its own explicit action).
+    /// Kept (stamped) frames, excluded from the pageable strip (again excluding pendingShred), in the same strip
+    /// order. Currently reachable only via the legacy keep API (no live UI stamps frames); `develop()` remains the
+    /// bulk commit API exercised by tests — the live leak-boundary path is the per-print flick (`saveToMyPhotos`).
     var keptFrames: [LightTableFrame] {
         frames.filter { $0.state == .stamped && !pendingShred.contains($0.id) }
     }

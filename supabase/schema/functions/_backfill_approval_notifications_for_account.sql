@@ -92,7 +92,7 @@ end;
 $$;
 
 comment on function public._backfill_approval_notifications_for_account(uuid) is
-    'Internal helper: after push-token registration, enqueues any outstanding approval-required notifications this account should receive (admin queues + inviter pending joins on live invites).';
+    'Internal helper: after push-token registration, enqueues any outstanding approval-required notifications this account should receive (admin queues + inviter pending joins on live or redeemed invites).';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public._backfill_approval_notifications_for_account(uuid) from public, anon, authenticated;

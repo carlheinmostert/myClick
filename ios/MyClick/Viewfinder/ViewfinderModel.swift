@@ -336,7 +336,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// chain runs ONLY while it is — a retry is pointless once the camera is no longer the recognition
     /// surface, and would needlessly wake the app. Set true on each event-driven `refreshRoster()` (the
     /// surface is live whenever a refresh is triggered) and false in `stop()` (true scene-background
-    /// teardown, the one place the camera stops). Guarded by `retryLock`.
+    /// teardown; every path that stops the camera routes through here: scene backgrounding, Light Table
+    /// open, and the sign-in gate). Guarded by `retryLock`.
     private var recognitionSurfaceActive = true
     /// The DEFAULT bounded back-off schedule (seconds) for the cold-start retry chain: ~0.6, 1.2, 2, 3, 4 —
     /// five attempts capping the total wait near ~10s, after which the chain gives up (the peer Click stays
@@ -496,8 +497,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// stateless and the heavy `CIContext` it uses is the process-wide `sharedObscurerContext`, so reuse
     /// costs nothing and avoids per-shot allocation. The render is held ONLY transiently in the capture
     /// task's scope (compute -> thumbnail -> persist -> out of scope), never stored on the `ReviewItem` or
-    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at cap-of-1 exactly
-    /// one render is alive at a time, exactly as the decoded original is.
+    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at most
+    /// `maxInFlightCaptures` renders are alive at a time, exactly as the decoded originals are.
     private let captureObscurer: ImageObscuring = SegmentationObscurer()
 
     // MARK: Temporal stabilization of the live recognised-face boxes
@@ -1032,7 +1033,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Clear the recompute-on-fix edge (#455) so no late fix re-scopes after the camera is gone.
         location.onCoordinateUpdate = nil
         // COLD-START SELF-HEAL: the camera is no longer the recognition surface (true scene-background
-        // teardown — the one place the camera stops), so tear down any in-flight cold-start retry chain. A
+        // teardown; every path that stops the camera routes through here: scene backgrounding, Light Table
+        // open, and the sign-in gate), so tear down any in-flight cold-start retry chain. A
         // retry off the surface is pointless and would needlessly wake the app; returning to `.active`
         // re-runs `start()` + an event-driven `refreshRoster()`, which re-arms the chain with a full budget.
         // `retryLock`-guarded so this is safe whatever thread `stop()` is called on.

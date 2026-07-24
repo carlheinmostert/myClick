@@ -65,7 +65,8 @@ begin
   end if;
 
   -- CAS holds. Crypto-shred via the shared helper (state->shredded, wrap null,
-  -- version++, object deleted) atomically under the held row lock.
+  -- version++; object key enqueued for the async R2 byte-delete drain -- the wrap
+  -- discard alone makes the ciphertext unrecoverable) under the held row lock.
   perform public._shred_blob_object(p_blob_id);
 end;
 $function$;

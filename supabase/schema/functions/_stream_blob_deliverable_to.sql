@@ -85,12 +85,12 @@ begin
     return false;  -- not an active member (clause 1 belt-and-braces)
   end if;
 
-  -- Clause 6 (JOIN WINDOW — migration 0083): the blob must have been published at or after
+  -- Clause 6 (JOIN WINDOW — migration 0086): the blob must have been published at or after
   -- the moment this account's current admission began. "You only see pictures from the time
   -- you joined." admitted_at is NOT NULL by construction, so there is no null case to fall
   -- through; a member admitted before the blob was published passes, one admitted after does
   -- not. Existing members were backfilled to the earliest possible moment for their Click, so
-  -- this clause is a no-op for everyone who was already in a Click when 0083 landed.
+  -- this clause is a no-op for everyone who was already in a Click when 0086 landed.
   --
   -- The caller's OWN publishes are exempt. A photo you took yourself is not somebody else's
   -- back catalogue — you already hold it — so the window can never be the reason a

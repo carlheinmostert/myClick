@@ -505,7 +505,8 @@ enum PillChromeBuilders {
                     glyph: .custom(.shredAll),
                     statusKind: .action,
                     requiresConfirm: true,
-                    // AK9 — Shred all cuts the UNDECIDED negatives only (the drying line is sacred), and an
+                    // AK9 — Shred all cuts the UNDECIDED negatives only (prints already published / deliberately
+                    // kept out of bulk shred stay out), and an
                     // undecided negative lives nowhere but this device's encrypted pocket. So the stakes are
                     // on-device data loss, not a leak: say that the shots have no other copy, and name the
                     // real limit — the bulk shred holds a short undo window before it commits for good.

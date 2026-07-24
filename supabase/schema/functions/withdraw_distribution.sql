@@ -26,7 +26,7 @@
 -- Slice E — Streaming relay: withdrawal STOP + restoration CORRECT RPCs
 -- PROTOCOL.md §11.7 / §11.9 / §11.12 / §11.15 / §11.17 ; data-model §7.10
 --
--- Four RPCs:
+-- Slice E RPCs (each in its own canonical file; this file defines withdraw_distribution):
 --   withdraw_distribution(person, click) -> int   STOP: advance epoch + upsert
 --       the per-(person,click) distribution-revoked marker, MONOTONE.
 --   set_distribution(person, click, bool)         consent write on optin.distribute;
@@ -94,7 +94,7 @@ $$;
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ---------------------------------------------------------------------
--- Grants: all four are authenticated-callable (none are server-only here).
+-- Grants: withdraw_distribution is authenticated-callable (not server-only here).
 -- ---------------------------------------------------------------------
 revoke all on function public.withdraw_distribution(uuid, uuid) from public;
 grant execute on function public.withdraw_distribution(uuid, uuid) to authenticated;

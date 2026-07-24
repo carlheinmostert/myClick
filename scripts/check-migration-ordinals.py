@@ -26,8 +26,8 @@ WHAT IT CHECKS
   problem check 2 detects, so the two belong together.
 
   Filename inspection only -- no Docker, no database, no network. This check is valuable
-  precisely because it is not blocked behind the Docker-on-runner problem that blocks the
-  SQL/pgTAP gate (#419, #429).
+  because it is pure filename inspection -- it needs no database at all, unlike the SQL test
+  gate (supabase-sql-tests.yml), which boots a full local stack.
 
 SCOPE
   supabase/migrations/ only, non-recursive: the CLI reads that directory flat, and the

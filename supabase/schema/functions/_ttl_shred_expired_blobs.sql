@@ -13,8 +13,9 @@
 -- ---------------------------------------------------------------------------
 -- The internal routine. SECURITY DEFINER, NO authenticated EXECUTE (it is relay machinery,
 -- never a client surface). For every blob in state ('live','superseded') whose expires_at
--- has passed, crypto-shred via _shred_blob_object — which CASes state->shredded, version++,
--- nulls the wrap, and deletes the storage object. Already-shredded blobs are excluded by the
+-- has passed, crypto-shred via _shred_blob_object — which nulls the wrap, marks shredded,
+-- bumps version, and enqueues the R2 object delete. The FOR UPDATE SKIP LOCKED select
+-- serialises against a concurrent retract/republish; already-shredded blobs are excluded by the
 -- state predicate, so a re-run is a no-op. The successor of a re-published blob INHERITS its
 -- predecessor's expires_at (republish_stream_blob), so a successor fires on the predecessor's
 -- ORIGINAL schedule — no life-laundering. We collect ids first, then shred, so the loop is not
@@ -39,7 +40,7 @@ begin
     for update skip locked          -- don't fight a concurrent retract/republish on the same row
   loop
     -- _shred_blob_object is itself the CAS-safe shred (null wrap, state=shredded, version++,
-    -- delete object). It raises only if the blob vanished; guard so one gone row can't abort
+    -- enqueue R2 object delete). It raises only if the blob vanished; guard so one gone row can't abort
     -- the whole sweep (idempotent, no exception-driven control flow).
     begin
       perform public._shred_blob_object(v_id);

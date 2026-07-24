@@ -35,7 +35,7 @@ as $$
 $$;
 
 comment on function public.list_pending_members(uuid) is
-    'Lists accounts awaiting admission (state=pending). Admins see the full queue; an invite creator with a redeemed invite on this Click also sees pending joins they sourced. admit_member remains admin-gated.';
+    'Lists accounts awaiting admission (state=pending). Admins see the full queue; an invite creator with at least one redeemed invite on this Click sees the full pending queue too (rows are account_id + timestamp + a pending-name ciphertext that only decrypts for the inviter it was sealed to). admit_member remains admin-gated.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- Mechanism 1. Observed: `=X/postgres | anon=X/postgres` both present.

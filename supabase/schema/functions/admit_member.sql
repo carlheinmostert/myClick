@@ -55,7 +55,7 @@ end;
 $$;
 
 comment on function public.admit_member(uuid, uuid) is
-    'data-model.md §7.4 / PROTOCOL.md §6.2 / ADR-0025 / ADR-0038 — admits a pending member (state pending->active; is_admin-gated; idempotent no-op for a non-pending member). Grants MEMBERSHIP ONLY: can_capture is NOT set. Stamps membership.admitted_at = now() on the pending->active edge (migration 0083), which opens the member''s Stream join window: they receive photos published at or after this instant and no earlier ones. A leave-and-rejoin re-stamps, so a returning member does not recover their original back catalogue. On admission, enqueues content-light member-request-approved APNs to the requester. The group-key distribution is the admin device''s job; this RPC only flips state.';
+    'data-model.md §7.4 / PROTOCOL.md §6.2 / ADR-0025 / ADR-0038 — admits a pending member (state pending->active; is_admin-gated; idempotent no-op for a non-pending member). Grants MEMBERSHIP ONLY: can_capture is NOT set. Stamps membership.admitted_at = now() on the pending->active edge (migration 0086), which opens the member''s Stream join window: they receive photos published at or after this instant and no earlier ones. A leave-and-rejoin re-stamps, so a returning member does not recover their original back catalogue. On admission, enqueues content-light member-request-approved APNs to the requester. The group-key distribution is the admin device''s job; this RPC only flips state.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.admit_member(uuid, uuid) from public, anon;
