@@ -15,7 +15,7 @@
 - **No direct DB** — all data access via enumerated RPCs through `ApiClient`.
 - **Recognition threshold binds to `Matcher.defaultThreshold` (0.47 today)** — never a literal, and never used as a decision value in the driver (the report only displays the passed-through value).
 - **Reset is self-limiting** — `reset_test_account_world` raises for any account where `account.is_test_rig` is not true.
-- **Home routing:** server → staging (migration flow); app → `feat/a-b-automated-testing`; driver/bench + ADR → main.
+- **Home routing:** server (migration/RPC) **and** app both ride `feat/a-b-automated-testing` — they promote together to staging with the integ wave, and nothing in the app depends on the migration landing first. Only the main-homed pieces — driver/bench tooling (`ios/testbench/ab-rig/**`, `scripts/ab-rig/**`) and the ADR — land on `main` via a separate worktree (bench-canonical + docs-direct-to-main rules).
 - **No emojis. No silent fallbacks. Comments track the code.**
 
 ## Locked interfaces (cross-task contract)
