@@ -4195,7 +4195,21 @@ var body: some View {
         drainedFrameIDs.remove(frameID)
         pendingPublishOutcome.removeValue(forKey: frameID)
         if success {
-            try? session.confirmShred(frameID)   // delivered → now safe to crypto-shred the original (ADR-0008)
+            // Delivered → now safe to crypto-shred the original (ADR-0008: published originals are unrecoverable
+            // once delivery confirms). The shred MUST fail loud, NOT be swallowed: a publish that "succeeds"
+            // delivery but leaves the sealed original on disk (disk full, protection class change, file gone)
+            // must not read as a clean success — the user believes the photo left, so a shred error is surfaced
+            // here rather than dropped with `try?`. Delivery already resolved, so the frame's UI outcome stands
+            // (Carl: "a published item must leave the LT"), but the error is both logged AND surfaced as the
+            // shared fail-loud banner (`session.lastError`, same chrome as every other load-bearing failure on
+            // this surface). We do NOT crash and do NOT restore the frame — the photo was delivered; the operator
+            // is told the local erase did not complete so it can be reconciled on the next load.
+            do {
+                try session.confirmShred(frameID)
+            } catch {
+                session.lastError = "Published — but the original on this phone couldn't be erased. It'll be cleared on the next reload."
+                print("[LightTable] publish shred failed for \(frameID): \(error)")
+            }
         } else {
             session.cancelShred(frameID)          // failed → the photo RETURNS to the strip; original intact
         }
