@@ -711,6 +711,13 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var entitlementGated: Bool = false
     @Published private(set) var waitingCount: Int = 0
 
+    /// AS5 — the FIRST feed load threw (offline / list error), so the empty grid is NOT "nothing shared with
+    /// you" but "we couldn't load". Kept separate from `genuinelyEmpty` so the Stream shows an honest offline
+    /// message (with pull-to-refresh) rather than the narrative empty copy. Set in `reload()` when the initial
+    /// fetch throws while `!loadedOnce`, and cleared the moment any fetch succeeds. A later transient re-mount
+    /// failure (`loadedOnce` already true) does NOT set it — that path keeps the silent swallow it always had.
+    @Published private(set) var initialLoadFailed = false
+
     // MARK: ViewTime (ADR-0022 — on-device-only attention heatmap source)
 
     /// The per-photo ViewTime (seconds) the Timeline Spine projects as the black-to-blue attention heatmap.
@@ -1782,7 +1789,19 @@ final class StreamViewModel: ObservableObject {
     }
 
     func reload() async {
-        let raw = (try? await fetchDisplayEntries()) ?? []
+        // AS5 — distinguish an OFFLINE / errored FIRST load from a genuinely-empty one. The established
+        // re-mount path (`loadedOnce`) keeps its historic silent swallow (a transient list failure while
+        // returning to the surface must not flip the empty↔offline state); but the FIRST load uses do/catch so a
+        // throw is captured into `initialLoadFailed` — an empty grid then reads as "couldn't load", not
+        // "nothing shared". Any success clears the flag.
+        let raw: [StreamEntry]
+        do {
+            raw = try await fetchDisplayEntries()
+            initialLoadFailed = false
+        } catch {
+            if !loadedOnce { initialLoadFailed = true }
+            raw = []
+        }
         entries = raw
         // AF95b — ADMIT ARRIVALS HERE, at the instant the feed changes, NOT at the tail. This is the single
         // funnel every arrival path flows through (`load`, `loadIfNeeded`, `refresh`, `handleLivePoke`,
@@ -2195,6 +2214,40 @@ final class StreamViewModel: ObservableObject {
             return false
         }
         return true
+    }
+
+    /// AS5 — the surface is loaded, un-gated, and truly holds nothing (no photos have ever been shared your
+    /// way) AND the load actually SUCCEEDED (not an offline/error empty — that is `genuinelyOffline`). Drives
+    /// the narrative "nothing shared with you yet" empty state. `loadedOnce` distinguishes "still loading" from
+    /// "loaded and empty"; `!initialLoadFailed` keeps an offline first load out of this state.
+    var genuinelyEmpty: Bool {
+        Self.genuinelyEmpty(loadedOnce: loadedOnce, entriesEmpty: entries.isEmpty,
+                            entitlementGated: entitlementGated, initialLoadFailed: initialLoadFailed)
+    }
+
+    /// AS5 — loaded and empty, but because the FIRST fetch FAILED (offline / list error), not because nothing
+    /// was shared. Drives the offline empty state (distinct copy + pull-to-refresh), never the narrative one.
+    var genuinelyOffline: Bool {
+        Self.genuinelyOffline(loadedOnce: loadedOnce, entriesEmpty: entries.isEmpty,
+                             entitlementGated: entitlementGated, initialLoadFailed: initialLoadFailed)
+    }
+
+    /// AS5 — the pure predicate behind `genuinelyEmpty`, extracted (like `showsInitialLoading`) so every input
+    /// combination is unit-testable with no model, no relay, no async. Genuinely empty is: the load FINISHED
+    /// (`loadedOnce` — not still loading), the feed is empty, the surface is NOT entitlement-gated, AND the
+    /// initial load did NOT fail (an offline/errored empty is `genuinelyOffline`, not this). Dropping the
+    /// `!initialLoadFailed` term would let an offline first load masquerade as "nothing shared" — the exact
+    /// dishonesty AS5 exists to prevent, and what the paired test pins.
+    static func genuinelyEmpty(loadedOnce: Bool, entriesEmpty: Bool,
+                               entitlementGated: Bool, initialLoadFailed: Bool) -> Bool {
+        loadedOnce && entriesEmpty && !entitlementGated && !initialLoadFailed
+    }
+
+    /// AS5 — the pure predicate behind `genuinelyOffline`: loaded, empty, un-gated, but the first fetch FAILED.
+    /// The offline twin of `genuinelyEmpty` — exactly one of the two can be true for a given input.
+    static func genuinelyOffline(loadedOnce: Bool, entriesEmpty: Bool,
+                                 entitlementGated: Bool, initialLoadFailed: Bool) -> Bool {
+        loadedOnce && entriesEmpty && !entitlementGated && initialLoadFailed
     }
 
     /// Plain-English cause line for the constraint empty state (X20 Option D).

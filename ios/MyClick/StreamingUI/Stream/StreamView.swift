@@ -632,14 +632,15 @@ struct StreamView: View {
     /// `AppSettings`). The CV grid is the Stream's ONE live render path across the whole zoom range, and it cannot
     /// be turned off. The eager branch is NOT a fallback anyone can select.
     ///
-    /// This goes FALSE in exactly three states — entitlement-gated, heart-filter-empty, constraint-filter-empty —
-    /// and in all three `model.visible` is empty, so no photo grid would mount anyway. That is the whole job of
-    /// the eager branch now: it renders those three gate/empty screens and nothing else. The eager per-photo
-    /// subtree it once carried was unreachable by construction (this property and the `content()` `if`-chain
-    /// tested exactly complementary conditions) and has since been DELETED — there are no eager photo cells left
-    /// to reach.
+    /// This goes FALSE in exactly five states — entitlement-gated, heart-filter-empty, constraint-filter-empty,
+    /// and (AS5) genuinely-empty / offline — and in all of them `model.visible` is empty, so no photo grid would
+    /// mount anyway. That is the whole job of the eager branch now: it renders those gate/empty screens and
+    /// nothing else. The eager per-photo subtree it once carried was unreachable by construction (this property
+    /// and the `content()` `if`-chain tested exactly complementary conditions) and has since been DELETED — there
+    /// are no eager photo cells left to reach.
     private var useGridFeed: Bool {
         !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty
+            && !model.genuinelyEmpty && !model.genuinelyOffline
     }
 
     /// Spine is hidden only during the unified 1-up overlay — NOT at the Feed floor.
@@ -1392,6 +1393,14 @@ struct StreamView: View {
                 heartFilterEmptyState
             } else if model.constraintFilterEmpty {
                 constraintFilterEmptyState
+            } else if model.genuinelyOffline {
+                // AS5 — the first load FAILED (offline / list error). NOT "nothing shared" — say so honestly and
+                // point at pull-to-refresh, so an offline empty is never mistaken for an empty Stream.
+                streamOfflineState
+            } else if model.genuinelyEmpty {
+                // AS5 — loaded, un-gated, and truly nothing has been shared your way yet. The narrative empty
+                // state (two variants: in a Click vs no Clicks yet).
+                streamEmptyState
             }
             Color.clear.frame(height: 80)   // room for the floating bar
         }
@@ -1551,6 +1560,55 @@ struct StreamView: View {
         }
         .frame(maxWidth: .infinity).padding(.vertical, 60)
         .accessibilityIdentifier("stream-heart-filter-empty")
+    }
+
+    /// AS5 — the honest "nothing shared with you yet" empty state, in founder voice (plain, warm, honest). Two
+    /// copy variants: if you are in at least one Click, the Stream is simply waiting for a photo; if you are in
+    /// none, the next step is to join or start one. Hand-rolled to match `heartFilterEmptyState` (the app uses
+    /// no `ContentUnavailableView`).
+    private var streamEmptyState: some View {
+        let inAClick = !model.clicks.isEmpty
+        return VStack(spacing: 10) {
+            Image(systemName: inAClick ? "tray" : "person.2")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text(inAClick ? "Nothing shared with you yet" : "You're not in any Clicks yet")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text(inAClick
+                 ? "When someone in one of your Clicks takes a photo and shares it your way, it lands here. Nothing's arrived yet — that's all this means."
+                 : "Join or start one, and photos your people share will show up here.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-genuinely-empty")
+    }
+
+    /// AS5 — the OFFLINE / errored-first-load state, kept honestly distinct from `streamEmptyState`: this is NOT
+    /// "nothing shared", it's "we couldn't load". Points at pull-to-refresh.
+    private var streamOfflineState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text("Can't reach your Stream")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text("You're offline or we couldn't load your Stream. This isn't 'nothing shared' — check your connection and pull to refresh.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-offline")
     }
 
     /// X20 Option D — filters and/or hidden Clicks hide every photo. Names the cause; Show everything resets.
