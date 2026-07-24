@@ -28,6 +28,20 @@ options:
   # Runs with CWD = this spec's directory (ios/); a non-zero exit aborts generation.
   preGenCommand: scripts/generate-build-info.sh
 
+# Build configurations. Declaring `configs:` explicitly REPLACES XcodeGen's default
+# Debug/Release pair, so Debug and Release must be listed here too. `ReleaseDev` is the
+# dev-TestFlight configuration: Release-optimised (non-DEBUG, so App Store accepts it — no
+# get-task-allow) but built under the .dev bundle ids + dev flags. It is `based on: release`
+# so every Release build setting (optimisation, no DEBUG) is inherited; each target then
+# overrides only the bundle id + dev-specific settings in its `settings.configs.ReleaseDev`
+# block below. This replaces the old approach of overriding PRODUCT_BUNDLE_IDENTIFIER via a
+# GLOBAL xcargs build-setting in the Fastfile, which forced ALL targets (app + both
+# extensions) onto the same .dev bundle id and collided at codesign time.
+configs:
+  Debug: debug
+  Release: release
+  ReleaseDev: release
+
 packages:
   RecognitionKit:
     path: RecognitionKit
@@ -45,18 +59,6 @@ settings:
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: J9R837QRR6
     CODE_SIGN_STYLE: Automatic
-    # Bundle-id infix that flips the whole target graph (app + every embedded
-    # extension) from the production id family to the .dev family in ONE override.
-    # Default empty -> production ids (camera.myclick.ios, .NotificationService,
-    # .StreamLiveActivity). The dev TestFlight lane (Fastfile beta_dev) archives the
-    # Release config with MYCLICK_BUNDLE_INFIX=.dev, which resolves each target to its
-    # OWN nested .dev id (camera.myclick.ios.dev, .dev.NotificationService,
-    # .dev.StreamLiveActivity). This replaces the old single global
-    # PRODUCT_BUNDLE_IDENTIFIER=camera.myclick.ios.dev override, which collapsed all
-    # three targets onto the identical id — an invalid extension nesting (an appex id
-    # must be prefixed by, and distinct from, its host id) that broke gym/export and
-    # App Store validation fleet-wide once the two extensions were added.
-    MYCLICK_BUNDLE_INFIX: ""
 
 targets:
   MyClick:
@@ -99,8 +101,13 @@ targets:
     # number (CFBundleVersion / CURRENT_PROJECT_VERSION, stamped from the git commit count by
     # the pre-build script). XcodeGen allows only one xcconfig per config, hence the include.
     configFiles:
+      # Version.xcconfig #includes BuildNumber.xcconfig, so this one file resolves both
+      # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
+      # ReleaseDev (the dev-TestFlight config) points here too, so the .dev archive gets the
+      # same version + build number as prod.
       Debug: MyClick/Version.xcconfig
       Release: MyClick/Version.xcconfig
+      ReleaseDev: MyClick/Version.xcconfig
     preBuildScripts:
       - name: Stamp build number from git commit count
         # Auto-derives the build number so it can never be hand-forgotten or drift
@@ -282,10 +289,10 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
-        # Production id by default; MYCLICK_BUNDLE_INFIX=.dev (set by the beta_dev lane)
-        # flips it to camera.myclick.ios.dev without a parallel Release-dev config. The
-        # Debug config below keeps its own explicit .dev id for local device installs.
-        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX)
+        # Production id. Release inherits it; the Debug and ReleaseDev configs below each
+        # override with the explicit .dev id (camera.myclick.ios.dev) — Debug for local
+        # device installs, ReleaseDev for the dev-TestFlight archive.
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
         # MARKETING_VERSION is set in MyClick/Version.xcconfig (the single-source), referenced
         # via configFiles above — not inline here, so a release bump edits one file.
         GENERATE_INFOPLIST_FILE: NO
@@ -334,6 +341,31 @@ targets:
           # PROD keeps the original `myclick` scheme — the one configured on the
           # production Supabase redirect-URL allow-list and shared in real invites.
           URL_SCHEME: myclick
+        # ReleaseDev — the dev-TestFlight configuration (fastlane build_only_dev / beta_dev).
+        # Release-optimised (inherits Release: no DEBUG condition, App Store-acceptable, no
+        # get-task-allow) but baked with the SAME .dev values the Debug config sets, so the
+        # app AND both extensions each get their own correct .dev bundle id at ARCHIVE time.
+        # This is what replaced the global `PRODUCT_BUNDLE_IDENTIFIER=…dev` xcargs override
+        # that used to force every target onto the app's .dev id and collide at codesign.
+        # Conditions = MYCLICK_DEVELOPER (dev tools, as Release) + MYCLICK_STAGING (points the
+        # build at STAGING Supabase — SupabaseConfig is `#if DEBUG || MYCLICK_STAGING`); DEBUG
+        # is deliberately omitted so the build stays release-optimised and App Store-acceptable.
+        ReleaseDev:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER MYCLICK_STAGING"
+          APS_ENVIRONMENT: development
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
+          APP_DISPLAY_NAME: "myClick dev"
+          URL_SCHEME: myclickdev
+          # EXPLICIT manual signing for the CI dev archive (only this config; Debug/Release
+          # stay Automatic, so Carl's laptop prod builds are untouched). The self-hosted
+          # runner's login keychain has multiple certs sharing the "Apple Distribution:
+          # carl-hein Mostert (J9R837QRR6)" common name, so signing-by-name is ambiguous.
+          # CODE_SIGN_IDENTITY is NOT set here — it's dynamic (the CI cert's unique SHA-1,
+          # injected by the Fastfile from SIGNING_IDENTITY_SHA). The profile name is exactly
+          # what `sigh` creates: "<bundle_id> AppStore".
+          CODE_SIGN_STYLE: Manual
+          PROVISIONING_PROFILE_SPECIFIER: "camera.myclick.ios.dev AppStore"
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
@@ -393,6 +425,7 @@ targets:
       # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
       Debug: MyClick/Version.xcconfig
       Release: MyClick/Version.xcconfig
+      ReleaseDev: MyClick/Version.xcconfig
     info:
       path: StreamLiveActivityExtension/Info.plist
       properties:
@@ -411,10 +444,10 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
-        # Nested under the host app's id via the same infix, so beta_dev's
-        # MYCLICK_BUNDLE_INFIX=.dev yields camera.myclick.ios.dev.StreamLiveActivity
-        # while production resolves to camera.myclick.ios.StreamLiveActivity.
-        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).StreamLiveActivity
+        # Production id, nested under the host app's id. Release inherits it; the Debug and
+        # ReleaseDev configs below override with the .dev-nested id
+        # (camera.myclick.ios.dev.StreamLiveActivity).
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
         # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
@@ -424,7 +457,18 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.StreamLiveActivity
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
         Release:
-          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).StreamLiveActivity
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
+        # ReleaseDev — the Live Activity extension's dev-TestFlight bundle id, matching the
+        # host app's camera.myclick.ios.dev prefix so the embedded appex signs cleanly under
+        # the .dev App ID. Carries MYCLICK_STAGING for parity with the host (the extension
+        # shares Stream/crypto code that may read it); no DEBUG, so it stays release-optimised.
+        ReleaseDev:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.StreamLiveActivity
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER MYCLICK_STAGING"
+          # Explicit manual signing for the CI dev archive (see the MyClick target's
+          # ReleaseDev note). CODE_SIGN_IDENTITY is injected dynamically by the Fastfile.
+          CODE_SIGN_STYLE: Manual
+          PROVISIONING_PROFILE_SPECIFIER: "camera.myclick.ios.dev.StreamLiveActivity AppStore"
     dependencies:
       - package: NotificationCryptoKit
         product: NotificationCryptoKit
@@ -447,6 +491,10 @@ targets:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER MYCLICK_ACCOUNT_SWITCHER"
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
+        # ReleaseDev mirrors Release for the (non-archived) test bundle — present only so
+        # project generation resolves the ReleaseDev config for every target without falling back.
+        ReleaseDev:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
     dependencies:
       - target: MyClick
       - package: RecognitionKit
@@ -466,6 +514,7 @@ targets:
       # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
       Debug: MyClick/Version.xcconfig
       Release: MyClick/Version.xcconfig
+      ReleaseDev: MyClick/Version.xcconfig
     info:
       path: NotificationServiceExtension/Info.plist
       properties:
@@ -485,10 +534,10 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
-        # Nested under the host app's id via the same infix, so beta_dev's
-        # MYCLICK_BUNDLE_INFIX=.dev yields camera.myclick.ios.dev.NotificationService
-        # while production resolves to camera.myclick.ios.NotificationService.
-        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).NotificationService
+        # Production id, nested under the host app's id. Release inherits it; the Debug and
+        # ReleaseDev configs below override with the .dev-nested id
+        # (camera.myclick.ios.dev.NotificationService).
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
         # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
@@ -497,7 +546,18 @@ targets:
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
         Release:
-          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios$(MYCLICK_BUNDLE_INFIX).NotificationService
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+        # ReleaseDev — the notification-service extension's dev-TestFlight bundle id, matching
+        # the host app's camera.myclick.ios.dev prefix so the embedded appex signs cleanly under
+        # the .dev App ID. MYCLICK_STAGING for parity with the host (the NSE shares
+        # NotificationCryptoKit which may branch on it); no DEBUG, so it stays release-optimised.
+        ReleaseDev:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_STAGING"
+          # Explicit manual signing for the CI dev archive (see the MyClick target's
+          # ReleaseDev note). CODE_SIGN_IDENTITY is injected dynamically by the Fastfile.
+          CODE_SIGN_STYLE: Manual
+          PROVISIONING_PROFILE_SPECIFIER: "camera.myclick.ios.dev.NotificationService AppStore"
     dependencies:
       - package: NotificationCryptoKit
         product: NotificationCryptoKit

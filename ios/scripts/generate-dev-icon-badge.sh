@@ -41,10 +41,15 @@ PROD_ICON="$IOS_DIR/StreamLiveActivityExtension/Assets.xcassets/BrandIcon.images
 mkdir -p "$(dirname "$BRAND_ICON_LA_OUT")"
 
 # Release / TestFlight uses the production AppIcon — no dev badge work.
+# Debug and ReleaseDev are the two .dev flavours that use AppIcon-Dev; both must
+# generate the badged icon. Release/TestFlight-prod uses the production AppIcon and
+# skips this. (ReleaseDev is the dev-flavour archive uploaded to the dev TestFlight —
+# without this it ships an empty AppIcon-Dev and altool rejects it: "Missing required
+# icon file" / "CFBundleIconName is missing".)
 case "${CONFIGURATION:-Debug}" in
-    Debug) ;;
+    Debug|ReleaseDev) ;;
     *)
-        echo "generate-dev-icon-badge: skip (${CONFIGURATION:-unknown} is not Debug)"
+        echo "generate-dev-icon-badge: skip (${CONFIGURATION:-unknown} is not a .dev flavour)"
         exit 0
         ;;
 esac
