@@ -13,6 +13,12 @@
 -- reviewed cutover (see the cutover runbook). Retract / admin-shred / republish-supersede / TTL-expiry all
 -- already funnel through `_shred_blob_object`, so they inherit the reroute for free.
 
+-- INTENTIONAL-REMOVAL: the Supabase Storage byte-delete (set_config storage.allow_delete_query + delete from
+-- storage.objects where bucket_id='stream-blobs') is replaced by an enqueue into stream_blob_r2_deletion —
+-- the byte plane moved from Supabase Storage to Cloudflare R2 per ADR-0041 §2.4. The synchronous crypto-shred
+-- (wrap destruction + state='shredded' + version bump) is preserved verbatim; only the byte-delete transport
+-- is rerouted.
+
 -- ---------------------------------------------------------------------------------------------------------
 -- 1. _shred_blob_object: discard the wrap SYNCHRONOUSLY (crypto-shred holds the instant the wrap is gone),
 --    then enqueue the R2 object key for the async byte-delete drain. Replaces the storage.objects DELETE.

@@ -14,6 +14,11 @@
 -- Idempotent: drop-if-exists, re-grant, and re-revoke restore the exact prior ACL
 -- (authenticated + service_role only; PUBLIC/anon revoked) on every replay.
 
+-- INTENTIONAL-REMOVAL: v_latent — a dead boolean declared in the prior 0044 definition and referenced
+-- nowhere in its body; dropped in this sidecar rewrite. The two other lines the function-redefinition gate
+-- flags are EXTENDED, not removed: the SELECT ... INTO now also fetches sb.uploaded_by (own-blob bypass), and
+-- the final projection inserts face_regions_ciphertext_b64 between the flagged tokens. No behaviour lost.
+
 drop function if exists public.fetch_stream_blob_ciphertext(uuid);
 
 create or replace function public.fetch_stream_blob_ciphertext(p_blob_id uuid)
