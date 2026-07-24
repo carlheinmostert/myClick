@@ -617,6 +617,13 @@ struct MyClickApp: App {
                         // flips it to the loud tap-to-retry state on a restore failure). This is the
                         // ONLY place the gate is opened; a later sign-in from Settings (gate already
                         // dismissed) never re-raises it.
+                        #if DEBUG
+                        // A-B automated-testing rig (sim only): sign in from the minted token hash BEFORE the launch gate
+                        // reads the session, so the gate opens as `.restoring` and provisioning dismisses it the real way.
+                        if DeviceEnvironment.isSimulator, let abConfig = ABTestConfig.fromLaunchArguments() {
+                            await ABTestEntry.signInIfPresent(abConfig, session: session)
+                        }
+                        #endif
                         await session.beginLaunchGate()
                         // Offline hub resilience: paint from persisted snapshot before network provisioning
                         // completes so a cold launch without signal still shows Clicks + capture context.
@@ -633,6 +640,13 @@ struct MyClickApp: App {
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
+                        #if DEBUG
+                        // A-B rig: the account is provisioned + crypto bootstrapped + roster refreshed; now do the role's
+                        // on-device world build and/or the fixture import through the real pipelines.
+                        if DeviceEnvironment.isSimulator, let abConfig = ABTestConfig.fromLaunchArguments() {
+                            await ABTestEntry.runPostProvision(abConfig, viewfinder: viewfinder, session: session)
+                        }
+                        #endif
                         // AN6: pin this deployment's world once at cold launch (post-provision, so the
                         // `get_world_id` principal exists) — Stream seal/open bind it synchronously
                         // thereafter. Staging-only; no-op on Release; idempotent across launches.
