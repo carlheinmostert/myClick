@@ -28,6 +28,7 @@ as $function$
 declare
     v_account       uuid := auth.uid();
     v_can_capture   boolean;
+    v_streaming     boolean;
     v_current_gkv   uuid;
     v_epoch         int;
     v_ttl_days      int;
@@ -50,6 +51,23 @@ begin
     end if;
     if not v_can_capture then
         raise exception 'publish_stream_blob: caller lacks can_capture in click %', p_click_id
+            using errcode = '42501';
+    end if;
+
+    -- SB5 (AN19/20 triage): the Click must itself be streaming-enabled. The sibling
+    -- upload gate (authorize_stream_upload) already refuses an upload slot unless
+    -- click.streaming_enabled = true; the publish gate MUST enforce the SAME predicate,
+    -- or a blob can be published and distributed in a Click whose admin turned streaming
+    -- OFF — the whole downstream distribution plane inherits publish's blindness. Read
+    -- directly from public.click (search_path is pinned empty, so schema-qualify). Fail
+    -- closed: a missing Click row (NULL) or streaming_enabled = false both refuse the
+    -- publish with the same insufficient-privilege errcode the membership gates use.
+    select c.streaming_enabled into v_streaming
+      from public.click c
+     where c.id = p_click_id;
+
+    if v_streaming is null or v_streaming = false then
+        raise exception 'publish_stream_blob: streaming is not enabled for click %', p_click_id
             using errcode = '42501';
     end if;
 
