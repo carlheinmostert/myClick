@@ -2538,12 +2538,13 @@
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
           "build": "2118@fix/an-t8-spotlight-hunt-trace",
-          "pr": 934,
+          "pr": 937,
           "prs": [
             907,
             925,
             932,
-            934
+            934,
+            937
           ]
         },
         {
@@ -2667,7 +2668,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8b963917",
+      "tip": "e3cb0361",
       "deviceBuild": null
     }
   ],
