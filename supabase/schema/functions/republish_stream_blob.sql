@@ -7,8 +7,8 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 2 time(s) across 0045_withdrawal_and_reblur_rpcs.sql, 0048_republish_deletes_predecessor_object.sql.
--- True-latest definition taken from 0048_republish_deletes_predecessor_object.sql.
+-- Resolved from migration history: defined 3 time(s) across 0045_withdrawal_and_reblur_rpcs.sql, 0048_republish_deletes_predecessor_object.sql, 0093_outbox_wrap_crypto_shred.sql.
+-- True-latest definition taken from 0093_outbox_wrap_crypto_shred.sql.
 
 -- 0048_republish_deletes_predecessor_object.sql
 --
@@ -168,6 +168,12 @@ begin
         version = version + 1,
         shredded_at = now()
   where id = p_old_blob_id;
+
+  -- AN17/SB2: the supersede nulls the predecessor's wrap on stream_blob; destroy the outbox's
+  -- SECOND copy of that wrap in the SAME transaction too, or a poke claimed afterwards could
+  -- still dispatch signed_url + the wrap from the stale outbox copy. Same shared helper the
+  -- retract/admin-retract/TTL paths use, so every shred path is total.
+  perform public._shred_outbox_wrap(p_old_blob_id);
 
   -- ***FIX (0041)***: physically DELETE the predecessor's ciphertext object so the
   -- crypto-shred is COMPLETE — discard the wrap AND delete the storage object, exactly

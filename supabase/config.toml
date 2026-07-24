@@ -101,6 +101,7 @@ sql_paths = [
   "./schema/functions/_install_blob_reseals.sql",
   "./schema/functions/_licence_applies_to_click.sql",
   "./schema/functions/_shred_blob_object.sql",
+  "./schema/functions/_shred_outbox_wrap.sql",
   "./schema/functions/_stream_blob_deliverable_to.sql",
   "./schema/functions/_stream_notification_recipient_eligible.sql",
   "./schema/functions/_ttl_shred_expired_blobs.sql",
