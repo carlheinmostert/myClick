@@ -2575,7 +2575,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "PROMOTION PREREQS: CFG1 Fastlane fix PR #956 (per-target provisioning via MYCLICK_BUNDLE_INFIX). MANUAL Apple-portal step owed by Carl: enable App Groups + Keychain Sharing on 4 new extension App IDs (camera.myclick.ios(.dev).NotificationService/.StreamLiveActivity) before TestFlight export. Security batch: DUP-2 #955 done; DUP-1 decision-pending; SB5/SB4/UI2S-3/DP3/wording building. Orphan blobs cleaned. Disk 12->40G. Open Carl asks: build-artifact cleanup, DUP-1 opt1/2, portal capabilities.",
+          "notes": "SECURITY/PROMOTION FIX BATCH ALL BUILT (8 PRs, not merged): CFG1 #956 (Fastlane ext targets), DUP-1 #961 (consent marker-guard, mig 0098, ADR-0052 on main), DUP-2 #955 (owner-immutable, mig 0096), SB5 #957 (streaming_enabled gate, mig 0097), SB4 #958 (poke R2 signer, edge-fn deploy-gated), UI2S-3 #959 (video style token), DP3 #960 (launch-scoped roster reconcile), wording #962 (.retiredWorld tile). Migrations 0096/0097/0098 no collision. Orphan blobs cleaned. Disk 12->42G. PROMOTION GATED ON: merge batch + Carl Apple-portal App Groups on 4 ext App IDs, then /myclick-ci.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2929,7 +2929,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "24e93e1d",
+      "tip": "43646ac5",
       "deviceBuild": null
     }
   ],
