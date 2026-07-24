@@ -41,6 +41,7 @@ struct StreamProtectedMediaContent: View {
             } else if model.bytesEncrypted {
                 EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
                                           failed: model.displayDecryptDidFail(id),
+                                          retiredWorld: model.displayIsRetiredWorld(id),
                                           onRetry: { model.retryDisplayDecrypt(id) })
             }
         }
@@ -2099,7 +2100,7 @@ private struct StreamPeekOverlay: View {
             } else if let entry = model.visible.first(where: { $0.id == id }) {
                 ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
             } else {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), retiredWorld: model.displayIsRetiredWorld(id), onRetry: { model.retryDisplayDecrypt(id) })
             }
         }
         .frame(width: sidecar.width, height: cardHeight)
@@ -2146,7 +2147,7 @@ private struct StreamPeekOverlay: View {
                 .offset(pan)
                 .accessibilityIdentifier("stream-peek-photo")
         } else {
-            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
+            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), retiredWorld: model.displayIsRetiredWorld(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }

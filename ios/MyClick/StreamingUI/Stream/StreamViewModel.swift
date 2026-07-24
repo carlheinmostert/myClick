@@ -366,6 +366,17 @@ final class StreamViewModel: ObservableObject {
     /// Whether a blob's display-decrypt has failed (drives the cell's FAILED state).
     func displayDecryptDidFail(_ id: BlobID) -> Bool { displayDecryptFailed.contains(id) }
 
+    /// Blobs refused because they were sealed under a RETIRED world (`StreamRelayError.retiredWorld` — a
+    /// pre-reset dump whose group key still collides, §2.1 / §11.2.1). This is NOT a decrypt failure and is
+    /// NOT retryable — re-attempting will always re-refuse — so it is kept SEPARATE from
+    /// `displayDecryptFailed`: the cell shows a gentle, permanent "from before a reset — no longer viewable"
+    /// tile with no retry affordance, rather than the "Couldn't decrypt — tap to retry" state that would lie
+    /// about both the cause (not a key problem) and the remedy (retry can't help).
+    @Published private(set) var displayRetiredWorld: Set<BlobID> = []
+
+    /// Whether a blob was refused as retired-world content (drives the cell's gentle "no longer viewable" state).
+    func displayIsRetiredWorld(_ id: BlobID) -> Bool { displayRetiredWorld.contains(id) }
+
     /// K37b (device retest fix) — latch that the FIRST photo has decrypted-and-rendered, so the cold-start
     /// initial-loading overlay hands off to the real grid the instant a tile has actual pixels (not merely when
     /// entries loaded). Idempotent; a no-op once set.
@@ -420,8 +431,11 @@ final class StreamViewModel: ObservableObject {
               !displayDecrypting.contains(id) else { return }
         displayDecrypting.insert(id)
         // A fresh attempt clears any prior failure mark so the cell reads "decrypting" again (a retry, or a
-        // re-appear after a transient failure), not stuck on the FAILED state.
+        // re-appear after a transient failure), not stuck on the FAILED state. The retired-world mark clears
+        // too so the tile doesn't flash a stale "no longer viewable" over an in-flight re-attempt; a genuine
+        // retired-world blob simply re-refuses and re-marks below.
         displayDecryptFailed.remove(id)
+        displayRetiredWorld.remove(id)
         let cache = displayCache
         // Resolve the blob's entry ONCE — its Click id decouples the receive decrypt from which side was last
         // listed (R2, part 3), and its uploaded day + Click feed the diagnostic when a decrypt fails.
@@ -535,7 +549,14 @@ final class StreamViewModel: ObservableObject {
                 }
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: stage,
                                                clickIDKnown: knownClickID != nil, day: uploadedDay, error: error)
-                displayDecryptFailed.insert(id)
+                // A blob refused as RETIRED-world content (sealed before a world reset) is NOT a decrypt
+                // failure and cannot be retried — mark it in its own set so the cell shows the gentle,
+                // permanent "no longer viewable" tile instead of the "Couldn't decrypt — tap to retry" state.
+                if case StreamRelayError.retiredWorld = error {
+                    displayRetiredWorld.insert(id)
+                } else {
+                    displayDecryptFailed.insert(id)
+                }
                 return
             }
             guard let result else {
@@ -1557,7 +1578,10 @@ final class StreamViewModel: ObservableObject {
             hasRenderedFirstPhoto: hasRenderedFirstPhoto,
             loadedOnce: loadedOnce,
             visibleIsEmpty: visible.isEmpty,
-            anyDisplayDecryptFailed: !displayDecryptFailed.isEmpty)
+            // Retired-world is ALSO a terminal, non-painting resolution (the tile shows "no longer viewable"),
+            // so it must dismiss the initial-loading cover exactly like a decrypt failure — otherwise a grid of
+            // only pre-reset blobs would spin "Loading your Stream…" forever over honest tiles underneath.
+            anyDisplayDecryptFailed: !displayDecryptFailed.isEmpty || !displayRetiredWorld.isEmpty)
     }
 
     /// The pure predicate behind `showsInitialLoading`, extracted so every exit can be unit-tested. The
@@ -1758,7 +1782,7 @@ final class StreamViewModel: ObservableObject {
             Haptics.tap()
         } catch {
             // FAIL-LOUD (no silent fallbacks): a deliberate pull that could not fetch tells the user.
-            flash("Couldn't refresh — \(describeDownloadError(error))")
+            flash("Couldn't refresh — \(Self.describeDownloadError(error))")
             Haptics.cutTear()
         }
     }
@@ -2999,7 +3023,7 @@ final class StreamViewModel: ObservableObject {
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob OR a Photos-write failure — explicit, never a
                 // silent or LYING "saved". Not marked downloaded (no copy persisted).
-                flash("Download failed — \(describeDownloadError(error))")
+                flash("Download failed — \(Self.describeDownloadError(error))")
                 Haptics.cutTear()
                 onComplete?(false)
             }
@@ -3058,10 +3082,15 @@ final class StreamViewModel: ObservableObject {
         try await saver.saveLivePhoto(stillAt: stillURL, pairedVideoAt: movieURL, stamp: stamp)
     }
 
-    private func describeDownloadError(_ error: Error) -> String {
+    /// Honest, founder-voice one-liner for a download/refresh failure. `nonisolated static` + internal so the
+    /// copy is unit testable (the pure error → sentence mapping) without a main-actor hop or a live view model.
+    nonisolated static func describeDownloadError(_ error: Error) -> String {
         switch error {
         case StreamRelayError.notLive: return "this photo is no longer on the relay"
         case StreamRelayError.cannotDecrypt: return "couldn't decrypt this photo — wrong or missing key"
+        // Retired-world content (sealed before a world reset): a gentle, accurate line — it is not a key
+        // problem and cannot be recovered, so the copy neither accuses nor invites a pointless retry.
+        case StreamRelayError.retiredWorld: return "from before a reset — no longer viewable"
         case StreamRelayError.malformedResponse: return "the relay sent an unexpected response"
         case StreamRelayError.notAMember: return "not a member of this Click"
         default: return "try again"

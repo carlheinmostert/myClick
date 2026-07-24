@@ -1384,8 +1384,11 @@ final class LightTablePublishModel: ObservableObject {
                         message: "This clip is longer than a Stream can carry. Your full video stays with you — publish the first few seconds to share it to \(destination).",
                         technicalDetail: nil,
                         shortSummary: "longer than a Stream allows")
+            // `.retiredWorld` is a RECEIVE-side classification (a viewer opening a pre-reset blob); it cannot
+            // arise on this publish/send path, but it is folded into the generic "couldn't publish" copy for
+            // switch-exhaustiveness rather than given publish-specific wording that would never show.
             case .notLive, .distributionRevoked, .scopeMismatch, .scopeNotPermitted,
-                 .versionConflict:
+                 .versionConflict, .retiredWorld:
                 return (title: isMyPhotos ? "Couldn't save" : "Couldn't publish",
                         message: isMyPhotos
                             ? "myClick couldn't save this photo to Apple Photos. Nothing was written."

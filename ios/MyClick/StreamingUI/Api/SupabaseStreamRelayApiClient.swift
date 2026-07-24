@@ -822,8 +822,18 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 }
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
-                Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
-                throw StreamRelayError.cannotDecrypt
+                // Classify the SAME fail-closed refusal honestly (no crypto/enforcement change): a blob sealed
+                // under a RETIRED world (a pre-reset dump whose group key still collides) came back as
+                // `StreamEnvelopeCrypto.Error.worldMismatch` — that is NOT a wrong/missing key, so it maps to
+                // `.retiredWorld` and the tile can say "from before a reset — no longer viewable" instead of
+                // accusing the user of a key problem. Every other decrypt failure stays `.cannotDecrypt`.
+                let classified = StreamRelayError.classifyDecryptFailure(error)
+                if classified == .retiredWorld {
+                    Self.log.error("fetchStreamBlobCiphertext: retired-world blob \(blobID, privacy: .public) — sealed before a world reset, not viewable here")
+                } else {
+                    Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
+                }
+                throw classified
             }
         }
         // Stub / no-crypto path: return the REAL signed URL but no plaintext — the view keeps the honest
