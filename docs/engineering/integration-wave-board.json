@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "1cd84072",
+      "tip": "7e42b3fa",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "SECURITY/PROMOTION FIX BATCH ALL BUILT (8 PRs, not merged): CFG1 #956 (Fastlane ext targets), DUP-1 #961 (consent marker-guard, mig 0098, ADR-0052 on main), DUP-2 #955 (owner-immutable, mig 0096), SB5 #957 (streaming_enabled gate, mig 0097), SB4 #958 (poke R2 signer, edge-fn deploy-gated), UI2S-3 #959 (video style token), DP3 #960 (launch-scoped roster reconcile), wording #962 (.retiredWorld tile). Migrations 0096/0097/0098 no collision. Orphan blobs cleaned. Disk 12->42G. PROMOTION GATED ON: merge batch + Carl Apple-portal App Groups on 4 ext App IDs, then /myclick-ci.",
+          "notes": "PROMOTION IN FLIGHT: PR #963 integ->staging (706 commits). 3 fast checks green; Build & test (iOS sim) running on chm-mac-mini (online). Staging migrations 0093-0098 APPLIED + verified (staging now 107, prod untouched). Runner awake. Next: CI green -> merge #963 -> tag deploy-staging-* -> mac-mini ships dev TestFlight. Portal: dev ext App IDs already have App Groups (done for this promotion); prod ext App IDs owed for production release only. Handover to fire at CI checkpoint.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2735,7 +2735,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "43646ac5",
+      "tip": "556c48ce",
       "deviceBuild": null
     }
   ],
