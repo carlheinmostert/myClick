@@ -1,4 +1,4 @@
--- 0096_publish_stream_blob_streaming_enabled_gate.sql
+-- 0097_publish_stream_blob_streaming_enabled_gate.sql
 --
 -- SECURITY FIX SB5 (AN19/20 triage — rec: fix-now). The publish gate
 -- publish_stream_blob OMITTED the streaming_enabled predicate that its sibling

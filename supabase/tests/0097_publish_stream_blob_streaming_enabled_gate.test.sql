@@ -1,11 +1,11 @@
--- 0096_publish_stream_blob_streaming_enabled_gate.test.sql
+-- 0097_publish_stream_blob_streaming_enabled_gate.test.sql
 --
 -- Transactional contract test for SECURITY FIX SB5: publish_stream_blob must
 -- refuse fail-loud when the target Click is NOT streaming_enabled, matching the
 -- sibling upload gate authorize_stream_upload. Runs entirely inside a
 -- begin/rollback so nothing persists.
 --
---   psql "$DB_URL" -f supabase/tests/0096_publish_stream_blob_streaming_enabled_gate.test.sql
+--   psql "$DB_URL" -f supabase/tests/0097_publish_stream_blob_streaming_enabled_gate.test.sql
 
 begin;
 
@@ -106,7 +106,7 @@ begin
     assert v_count = 1,
         'CASE 2 FAILED: expected exactly one live stream_blob after an enabled publish, found ' || v_count;
 
-    raise notice 'PASS 0096: SB5 streaming_enabled gate on publish_stream_blob verified (disabled=refused, enabled=published)';
+    raise notice 'PASS 0097: SB5 streaming_enabled gate on publish_stream_blob verified (disabled=refused, enabled=published)';
 end $$;
 
 rollback;
