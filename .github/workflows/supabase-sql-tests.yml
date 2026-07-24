@@ -154,6 +154,27 @@ jobs:
             echo "OK   deviation A still required: private needed at 0075; earliest create schema is at/after 0075 (#826 / 0092)."
           fi
 
+          # Deviation C precondition — orphan cron dispatcher revoked before it is created (#826).
+          # 0089:207 `revoke execute on function private.dispatch_stream_notifications_from_cron()`
+          # targets a function that git only CREATES at 0092, which sorts AFTER 0089. A from-zero
+          # replay therefore dies at 0089 ("function ... does not exist"). 0092's own header
+          # documents that the clean fix means editing 0075/0089 in place (applied-history rewrite —
+          # a human call), so CI pre-creates a signature-matching stub instead. The bootstrap is
+          # obsolete once any migration sorting BEFORE 0089 creates the function (e.g. 0089 is
+          # edited in place, or an earlier migration homes it), at which point 0089's revoke has a
+          # real target and this stub must be deleted.
+          early_dispatch="$(ls -1 *.sql | sort | awk '$0 < "0089"' | xargs -r grep -l -iE 'create[[:space:]]+(or[[:space:]]+replace[[:space:]]+)?function[[:space:]]+private\.dispatch_stream_notifications_from_cron' || true)"
+          if [ -n "$early_dispatch" ]; then
+            echo "STALE deviation C: $early_dispatch creates private.dispatch_stream_notifications_from_cron before 0089."
+            echo "      0089's revoke now has a real target. Delete the dispatcher stub below."
+            stale=1
+          elif ! ls -1 0089*.sql >/dev/null 2>&1; then
+            echo "STALE deviation C: 0089 is gone; re-evaluate the dispatcher stub."
+            stale=1
+          else
+            echo "OK   deviation C still required: 0089 revokes private.dispatch_stream_notifications_from_cron(), an orphan created only at 0092 (#826)."
+          fi
+
           # Deviation B precondition — unguarded index on auth.users (#826 blocker 2).
           if grep -q 'create index if not exists users_email_lower_idx on auth.users' 0072_get_account_id_by_email.sql; then
             echo "OK   deviation B still required: 0072 indexes auth.users unguarded (#826)."
@@ -203,8 +224,27 @@ jobs:
           # migrations, bring the stack up empty, make the grant, then apply the chain explicitly.
           mkdir -p /tmp/migrations-parked
           mv supabase/migrations/*.sql /tmp/migrations-parked/
+
+          # Wall A (#826): `supabase start` also auto-runs [db.seed], whose sql_paths is the whole
+          # canonical function set (schema/functions/*, owned by scripts/sql_functions.py). Seeding
+          # those onto the EMPTY database we just parked the migrations away from dies immediately:
+          # _enqueue_stream_notifications.sql declares `v_blob public.stream_blob%rowtype;`, and a
+          # %rowtype is resolved at CREATE FUNCTION time against a table that does not exist yet.
+          # The canonical set is re-applied AFTER migrations by the ADR-0050 step below (where the
+          # tables DO exist), so seeding it at start is both redundant and fatal. Disable [db.seed]
+          # for THIS CI start only — a scoped, in-place edit of the ephemeral checkout's config,
+          # restored right after start so the real [db.seed] local dev relies on is untouched. The
+          # edit is bounded to the [db.seed] block (from its header to the next section header) so
+          # no other `enabled = true` in config.toml is affected.
+          cp supabase/config.toml /tmp/config.toml.orig
+          sed -i '/^\[db\.seed\]/,/^\[/ s/^enabled = true/enabled = false/' supabase/config.toml
+          echo "Wall A: [db.seed] disabled for the CI start (canonical set is applied post-migration by ADR-0050 step)."
+
           supabase start \
             -x studio,imgproxy,edge-runtime,logflare,vector,mailpit,realtime,postgres-meta
+
+          # Restore the real config so nothing downstream (and no local dev checkout) sees the shim.
+          mv /tmp/config.toml.orig supabase/config.toml
 
       - name: Assert the database is genuinely cold
         if: steps.detect.outputs.sql_changed == 'true'
@@ -246,6 +286,21 @@ jobs:
           # then a no-op. Remains load-bearing until a pre-0075 migration creates the schema.
           psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'create schema if not exists private;'
           echo "deviation A applied: schema private pre-created for 0075 (#826 / 0092)"
+
+          # Deviation C (#826 / 0092). 0089:207 revokes EXECUTE on
+          # private.dispatch_stream_notifications_from_cron(), but git only CREATES that function at
+          # 0092, which sorts AFTER 0089. Pre-create a signature-matching stub — same name, no args,
+          # `returns bigint` (a CREATE OR REPLACE cannot change return type, and 0092 returns bigint)
+          # — so 0089's revoke has a target. 0092 then CREATE-OR-REPLACEs the real body over this
+          # stub in place, preserving the OID and ACL exactly as deviation A lets 0092's
+          # `create schema if not exists private` no-op. Stub owner is postgres, matching the live
+          # `postgres=X/postgres` ACL, so 0089's revoke of public/anon is a faithful no-op here too.
+          # Load-bearing until a migration sorting before 0089 creates the function (see the
+          # precondition check above, which fails this job the moment that happens). Kept to a
+          # single -c so it stays inside the YAML block scalar; $stub$ dollar-quoting is literal
+          # inside the single quotes and the body carries no single quote of its own.
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'create or replace function private.dispatch_stream_notifications_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
+          echo "deviation C applied: private.dispatch_stream_notifications_from_cron() stub pre-created for 0089 (#826 / 0092)"
 
           # Apply in filename order. NOTE ON #757: the duplicate 0065 ordinal needs no rename
           # here. It only breaks the CLI's schema_migrations ledger INSERT, which this loop does
@@ -369,6 +424,8 @@ jobs:
             echo "|-----------|-----|---------|"
             echo "| Pre-created schema \`private\` | 0075 needs it; 0092 creates it too late | #826 / 0092 |"
             echo "| Granted \`postgres\` membership in \`supabase_auth_admin\` | 0072 indexes \`auth.users\`; hosted grants this, local does not | #826 |"
+            echo "| Pre-created \`private.dispatch_stream_notifications_from_cron()\` stub | 0089 revokes it; 0092 creates it too late | #826 / 0092 |"
+            echo "| Disabled \`[db.seed]\` for the CI \`supabase start\` | seeds the canonical function set onto an empty DB; \`%rowtype\` decl fails pre-migration | #826 |"
             echo
             echo "The first remains until a pre-0075 migration homes the schema (applied-history"
             echo "rewrite — human call). The second is an environment-privilege difference and is"
