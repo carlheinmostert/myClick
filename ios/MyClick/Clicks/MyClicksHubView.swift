@@ -135,6 +135,15 @@ struct MyClicksHubView: View {
     /// the coordinator used to only log the failure while the UI silently kept spinning-then-stopping.
     static let refreshFailedCopy = "Refresh failed. Showing your last-known Clicks list."
 
+    /// AN10 — the generic section header/caption a live-but-unnamed recognising Click wears in place of a
+    /// pin. No place name (the whole point is that the premises has none yet), just the honest, positive
+    /// state. A section header like "Everywhere" / "Checking", not a policy reason string.
+    static let recognisingHereUnnamedCaption = "Recognising here"
+
+    /// AN10 — the gentle name-the-place nudge shown beneath a `.recognisingHereUnnamed` row. A lightweight,
+    /// additive affordance that routes to the Click where its place can be named inline.
+    static let nameThePlaceNudge = "Name this place"
+
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
 
@@ -553,6 +562,11 @@ enum HubAvailability: Equatable {
     case everywhere
     /// Placed and the device is inside this premises now; the label is the pin the row shows.
     case atPlace(String)
+    /// Actively recognising you here, but this premises has no name yet — so there is no pin to show.
+    /// AVAILABLE, not dormant: recognition is genuinely live and a missing label must never suppress a
+    /// true recognition state (AN10). The row renders as a normal available Click under a generic
+    /// "Recognising here" section, carrying a name-the-place nudge so the label can be filled in.
+    case recognisingHereUnnamed
     /// We do not KNOW yet — the placements have not arrived (cold hub open, mid-refresh). Neutral, not a
     /// verdict: the row still renders, quietly, and re-groups the moment placements land. Never claim a
     /// cause here; not knowing where a Click applies is not the same as being somewhere else.
@@ -568,13 +582,18 @@ enum HubAvailabilityPolicy {
     static let orphanedReason = "Re-join to recognise people here"
     /// The quiet caption a row wears while its placement is still resolving.
     static let checkingCaption = "Checking where this one applies"
-    /// Stand-in for a premises whose own label is blank, so the dormant copy still reads as a sentence:
+    /// Stand-in for a premises whose own label is blank, so the DORMANT copy still reads as a sentence:
     /// "Not at this Click's place".
     ///
-    /// CAREFUL: `.checking` above must NEVER be folded back into this string. A blank-labelled premises
-    /// legitimately produces "Not at this Click's place" — that IS the true statement for a Click whose
-    /// place has no name. Sharing one constant between the two would resurrect the original defect, where
-    /// "we haven't checked yet" was rendered as "you are not at the place."
+    /// CAREFUL, two ways:
+    ///   1. `.checking` above must NEVER be folded back into this string. Sharing one constant between the
+    ///      two would resurrect the original defect, where "we haven't checked yet" was rendered as "you
+    ///      are not at the place."
+    ///   2. This is the copy for a Click that is genuinely ELSEWHERE / dormant at an unnamed place
+    ///      (`.outOfPremises` with a blank label) — NOT for one that is actively recognising there. A live
+    ///      `.recognisingHere` at an unnamed place is AVAILABLE (`.recognisingHereUnnamed`), handled in
+    ///      `classify` before the dormant fallback (AN10, Carl's ruling). A missing name demotes nothing
+    ///      that is actually recognising; it only shapes the sentence for the truly-dormant case.
     static let unnamedPlace = "this Click's place"
 
     /// Classify one Click. `placement` is nil when the camera has not published placements yet;
@@ -592,16 +611,29 @@ enum HubAvailabilityPolicy {
         }
         if placement.isUnrestricted { return .everywhere }
         if placement.isHere, let label = placement.premisesLabel { return .atPlace(label) }
+        // AN10 (Carl's ruling, this session): recognition is genuinely LIVE here, but this premises has no
+        // name, so there is no pin to group it under. A missing name must NOT demote a true recognition
+        // state to Unavailable — the old behaviour fell through the `atPlace` guard (which needs a label)
+        // straight into "Not at this Click's place", wrongly filing a Click that IS recognising you as
+        // dormant. Show it as AVAILABLE instead: a generic "Recognising here", carrying a name-the-place
+        // nudge in the hub. Only `.recognisingHere` earns this; the other here-reasons are honestly not
+        // recognising anyone (muted, or no roster) and keep the dormant fallback below.
+        if placement.isHere, placement.reason == .recognisingHere {
+            return .recognisingHereUnnamed
+        }
         switch placement.reason {
         case .locationUnavailable:
             return .unavailable(locationUnavailableReason)
         case .orphaned:
             return .unavailable(orphanedReason)
         case .outOfPremises, .recognisingHere, .mutedHere, .hereNoRoster:
-            // Genuinely elsewhere — name the place when we have one. The here-reasons only reach this
-            // branch when the premises carries no usable label (the `atPlace` guard above needs one), and
-            // the same honest dormant copy is the right fallback for them. Exhaustive on purpose: a new
-            // reason must be classified deliberately, not silently blamed on the place.
+            // Genuinely dormant — name the place when we have one. A live `.recognisingHere` at an unnamed
+            // place is intercepted ABOVE as available (AN10); it is always `isHere`, so with a label it is
+            // `.atPlace` and without one it is `.recognisingHereUnnamed` — it can never actually reach this
+            // branch, but stays in the case list to keep the switch exhaustive. `.mutedHere` /
+            // `.hereNoRoster` / `.outOfPremises` are the real occupants: honestly not recognising anyone
+            // here, so the dormant place copy is the right fallback. Exhaustive on purpose: a new reason
+            // must be classified deliberately, not silently blamed on the place.
             return .unavailable("Not at \(placement.premisesLabel ?? unnamedPlace)")
         }
     }
@@ -705,6 +737,13 @@ private struct HubRowList: View, Equatable {
         clicks.activeClicks.filter { classify($0) == .checking }
     }
 
+    /// Clicks actively recognising you at a place that has no name yet (AN10). Available — same coverage
+    /// as a named place — under a generic "Recognising here" section, each row carrying a name-the-place
+    /// nudge so the label can be filled in. A missing name never suppresses a true recognition state.
+    private var recognisingHereUnnamedClicks: [MyClickRow] {
+        clicks.activeClicks.filter { classify($0) == .recognisingHereUnnamed }
+    }
+
     private var unavailableEntries: [UnavailableEntry] {
         clicks.activeClicks.compactMap { row in
             if case .unavailable(let reason) = classify(row) {
@@ -801,6 +840,23 @@ private struct HubRowList: View, Equatable {
                     }
                 } header: {
                     Text(section.label)
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+            }
+
+            // AN10: Clicks recognising you at an unnamed place. AVAILABLE — the row renders exactly like a
+            // named-place row (`statusCaption: nil` keeps the full N/M · scope · role caption, so coverage
+            // never shrinks below a named place), just under a generic "Recognising here" header with no
+            // place name (there is none yet). Each row is followed by a gentle name-the-place nudge.
+            if !recognisingHereUnnamedClicks.isEmpty {
+                Section {
+                    ForEach(recognisingHereUnnamedClicks) { row in
+                        clickRow(row, statusCaption: nil)
+                        nameThePlaceNudge(for: row)
+                    }
+                } header: {
+                    Text(MyClicksHubView.recognisingHereUnnamedCaption)
                         .onFrostedBackdrop(.header)
                 }
                 .cardSurface()
@@ -905,6 +961,32 @@ private struct HubRowList: View, Equatable {
             }
         }
         .accessibilityIdentifier("hub-click-\(row.clickID.uuidString)")
+    }
+
+    /// AN10 — the name-the-place nudge beneath a `.recognisingHereUnnamed` row. A lightweight, additive,
+    /// unobtrusive affordance: it does NOT try to re-plumb premises editing into the hub (the placement
+    /// carries no premises id, and the hub holds no policy). It routes to the Click, where the Places
+    /// section's existing inline editor (house mint-with-default / dashed-underline rename) fills in the
+    /// name. A SOLID-underline call-to-action, not the dashed inline-edit affordance (house rule: dashed =
+    /// edit-in-place, solid = tappable), tinted with `AccentColor` (the single blue action accent).
+    @ViewBuilder private func nameThePlaceNudge(for row: MyClickRow) -> some View {
+        Button {
+            onOpenClick(row.clickID)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "mappin.slash")
+                Text(MyClicksHubView.nameThePlaceNudge)
+                    .underline()
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .foregroundStyle(Color.accentColor)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("hub-name-place-\(row.clickID.uuidString)")
+        .accessibilityLabel("Name this Click's place")
+        .accessibilityHint("Opens the Click so you can name the place it's recognising you at.")
     }
 
     /// Left rail: share (top) + eye (bottom) with thumb-friendly vertical separation. Family rows have no rail.
