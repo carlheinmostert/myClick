@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "AN6 publish regression FIXED + merged (#948 @ integ 0ca20d51): ensureResolved() resolve-on-demand before seal/open + bounded retry; 16/16 WorldResolverTests pass; guardrail intact. Fresh device build cutting now to re-confirm AN15 publish. Minor follow-up: World.swift NSLock lock/unlock-across-async warning (Swift6-mode) to review.",
+          "notes": "WAVE DEVICE-GREEN build 2141 @ integ 0ca20d51. Merged: AN-T8/AN15/AN7/AN32 (#937), brand blue+icon+sign-in (#939), AN17 crypto-shred (#938), AN6 world_id repoint (#944)+resolve fix (#948), AN5 launch gate (#943), AN8 Files sweep (#942, device-probe owed), AN10 policy+companion (#945/#947), AN18 tombstone revocations (#941), PillComp test unblock (#946). Docs on main. Staging streamed content wiped. Remaining: CI-gate #940 verifying; AN8 device log-probe; lower-pri backlog.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2720,7 +2720,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "128ea077",
+      "tip": "7e2e7bcb",
       "deviceBuild": null
     }
   ],
