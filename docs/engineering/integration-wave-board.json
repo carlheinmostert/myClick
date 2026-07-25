@@ -2537,7 +2537,7 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/fix_photos-permission-string.md",
-          "build": "2120@integ/light-table-wave-july 0a593174",
+          "build": "2208",
           "pr": 938,
           "prs": [
             907,
@@ -2740,7 +2740,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e7e71360",
+      "tip": "9b3fa95e",
       "deviceBuild": null
     }
   ],
