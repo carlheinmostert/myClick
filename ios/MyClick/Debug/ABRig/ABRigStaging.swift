@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// The A-B rig's on-device staging area, under the app's Documents container so the Group C
@@ -7,7 +8,6 @@ import Foundation
 /// Layout (relative to `baseDirectory`, default `Documents/ab-rig`):
 ///   fixtures/<name>          — a Mode-B import fixture image (Task B5)
 ///   roster.json              — the staged `[EnrolledPerson]` the admin enrols person P from (Task B4)
-///   enrol/<PersonName>.jpg   — a single face image (legacy enrol source; path still asserted by a test)
 ///   handoff/invite.json      — { inviteToken, clickID } written by A, relayed to B by the orchestrator
 struct ABRigStaging {
     let baseDirectory: URL
@@ -32,11 +32,6 @@ struct ABRigStaging {
         baseDirectory.appendingPathComponent("roster.json")
     }
 
-    func enrolImageURL(personName: String) -> URL {
-        baseDirectory.appendingPathComponent("enrol", isDirectory: true)
-            .appendingPathComponent("\(personName).jpg")
-    }
-
     struct Handoff: Codable, Equatable {
         let inviteToken: String
         let clickID: UUID
@@ -58,3 +53,4 @@ struct ABRigStaging {
         return try? JSONDecoder().decode(Handoff.self, from: data)
     }
 }
+#endif

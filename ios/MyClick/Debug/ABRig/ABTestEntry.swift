@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import os
 
@@ -11,7 +12,7 @@ enum ABTestEntry {
     /// Establish the SDK session from the minted token hash, BEFORE `beginLaunchGate` reads it — so the
     /// launch gate opens as `.restoring` over a real session and `refreshAndProvision` dismisses it.
     /// Fail-loud-logged; a failure leaves no session and the gate falls to its normal signed-out state.
-    static func signInIfPresent(_ config: ABTestConfig, session: AuthSessionModel) async {
+    static func signInIfPresent(_ config: ABTestConfig) async {
         do {
             _ = try await Backend.auth.signInWithTokenHash(config.tokenHash)
         } catch {
@@ -38,3 +39,4 @@ enum ABTestEntry {
         }
     }
 }
+#endif

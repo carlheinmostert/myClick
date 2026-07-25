@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import RecognitionKit
 import os
@@ -116,7 +117,7 @@ struct ABWorldBuilder {
         // 1. Ensure the shared PEER Click (family Clicks cannot stream/share; a peer target is what
         //    lets P's content key be group-wrapped for the member to inherit). Idempotent via a local
         //    stamp keyed by (account, name); the per-run world reset keeps the create path clean.
-        let clickID = try await ensureSharedClick(name: clickName, accountID: accountID)
+        let clickID = try await ensureSharedClick(name: clickName, accountID: accountID, personName: config.personName)
 
         // 2. Enrol person P (from the staged roster's rich, pose-diverse captures) into the FAMILY
         //    Click, then opt P into the shared Click (real cross-Click content-key re-wrap). Idempotent:
@@ -125,8 +126,10 @@ struct ABWorldBuilder {
             try await ensureEnrolledAndShared(personName: personName, sharedClickID: clickID, accountID: accountID)
         }
 
-        // 3. Ensure a durable invite for the shared Click and publish it for the orchestrator to relay
-        //    to Sim B (there is no invite-token launch arg — see the group NOTE).
+        // 3. Mint a fresh invite for the shared Click and publish it for the orchestrator to relay to
+        //    Sim B (there is no invite-token launch arg — see the group NOTE). `createInvite` issues a
+        //    new token every admin pass; harmless because `joinClick` is idempotent on the membership it
+        //    produces, not on the token itself.
         let token = try await Backend.api.createInvite(clickID: clickID, expiry: nil, inviterNameCiphertextBase64: nil)
         try staging.writeHandoff(.init(inviteToken: token, clickID: clickID))
 
@@ -138,11 +141,21 @@ struct ABWorldBuilder {
     /// Create-or-reuse the shared peer Click. The stamp (UserDefaults, DEBUG rig key) is the idempotency
     /// bridge within a run; `createClickEstablishingGroupKey` mints the Click + group-key v1 held by self
     /// AND (non-family) enables streaming for the publish flow.
-    private func ensureSharedClick(name: String, accountID: UUID) async throws -> UUID {
+    ///
+    /// Self-heals like `findSharedClickID`: when the stamped Click id no longer resolves server-side
+    /// (e.g. `reset_test_account_world` tore it down), a fresh Click is minted. When that happens we ALSO
+    /// clear the stamped person id (0094): `reset_test_account_world` → `delete_person` TOMBSTONES, not
+    /// deletes, `distribution_revocation` / `stream_blob_subject` rows against the old person id, so
+    /// re-enrolling the SAME UUID into the NEW Click could bind a stale tombstone from the previous run.
+    private func ensureSharedClick(name: String, accountID: UUID, personName: String?) async throws -> UUID {
         let key = "ab-rig.sharedClick.\(accountID.uuidString).\(name)"
-        if let raw = UserDefaults.standard.string(forKey: key), let id = UUID(uuidString: raw),
-           try await Backend.api.listMyClicks().contains(where: { $0.clickID == id && $0.isAdmin }) {
-            return id
+        if let raw = UserDefaults.standard.string(forKey: key), let id = UUID(uuidString: raw) {
+            if try await Backend.api.listMyClicks().contains(where: { $0.clickID == id && $0.isAdmin }) {
+                return id
+            }
+            if let personName {
+                clearStampedPersonID(personName: personName, accountID: accountID)
+            }
         }
         let id = try await Backend.provisioner.createClickEstablishingGroupKey(
             name: name, category: .peer, accountID: accountID, purposes: [])
@@ -187,6 +200,12 @@ struct ABWorldBuilder {
         return id
     }
 
+    /// Clear the stamped person id for `personName` so `stampedPersonID` mints a fresh UUID on its next
+    /// call. Idempotent (a no-op when nothing is stamped).
+    private func clearStampedPersonID(personName: String, accountID: UUID) {
+        UserDefaults.standard.removeObject(forKey: "ab-rig.personID.\(accountID.uuidString).\(personName)")
+    }
+
     // MARK: member
 
     private func buildMemberWorld(_ config: ABTestConfig, accountID: UUID) async throws {
@@ -207,3 +226,4 @@ struct ABWorldBuilder {
 
     enum ABWorldError: Error { case personNotInRoster(String), optInPrereqMissing(UUID) }
 }
+#endif

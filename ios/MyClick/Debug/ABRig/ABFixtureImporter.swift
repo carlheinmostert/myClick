@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import CoreGraphics
 import os
@@ -42,3 +43,4 @@ enum ABFixtureImporter {
         }
     }
 }
+#endif
