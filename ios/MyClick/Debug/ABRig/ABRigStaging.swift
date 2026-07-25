@@ -6,7 +6,8 @@ import Foundation
 ///
 /// Layout (relative to `baseDirectory`, default `Documents/ab-rig`):
 ///   fixtures/<name>          — a Mode-B import fixture image (Task B5)
-///   enrol/<PersonName>.jpg   — the face image the admin enrols person P from (Task B4)
+///   roster.json              — the staged `[EnrolledPerson]` the admin enrols person P from (Task B4)
+///   enrol/<PersonName>.jpg   — a single face image (legacy enrol source; path still asserted by a test)
 ///   handoff/invite.json      — { inviteToken, clickID } written by A, relayed to B by the orchestrator
 struct ABRigStaging {
     let baseDirectory: URL
@@ -22,6 +23,13 @@ struct ABRigStaging {
 
     func fixtureURL(_ name: String) -> URL {
         baseDirectory.appendingPathComponent("fixtures", isDirectory: true).appendingPathComponent(name)
+    }
+
+    /// The staged `[EnrolledPerson]` roster the admin enrols person P from (Task B4) — the same
+    /// `roster.json` shape the recognition bench consumes, so P is enrolled from rich, pose-diverse
+    /// captures (a bench-quality enrolment) rather than a single staged portrait.
+    var rosterURL: URL {
+        baseDirectory.appendingPathComponent("roster.json")
     }
 
     func enrolImageURL(personName: String) -> URL {
