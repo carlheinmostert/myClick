@@ -15,12 +15,20 @@ final class VersionHistoryServiceTests: XCTestCase {
 
     // MARK: - Loading the seeded ledger from the real app bundle
 
-    func test_loadsSeededLedger_fromBundle_latestIs01() {
+    func test_loadsSeededLedger_fromBundle() {
         let vh = VersionHistory()
         XCTAssertFalse(vh.entries.isEmpty, "releases.json should load from the app bundle")
-        XCTAssertEqual(vh.latest?.version, "0.1")
-        XCTAssertEqual(vh.latest?.significance, .major)
-        XCTAssertEqual(vh.latest?.channel, .closedBeta)
+        // Assert against the OLDEST entry, not the latest. The ledger is append-only and
+        // prepends newest-first, so the 0.1 seed stays the last element forever — whereas
+        // `latest` changes every time a release is cut (append-release.sh). This test used to
+        // pin latest == 0.1/major/closedBeta, which meant the FIRST release ever cut broke it;
+        // that is exactly what happened when 0.2 landed. The real subject here is "the bundled
+        // JSON loads and decodes", including the Significance/Channel enums — the seed exercises
+        // both just as well, and does it stably.
+        let seed = vh.entries.last
+        XCTAssertEqual(seed?.version, "0.1")
+        XCTAssertEqual(seed?.significance, .major)
+        XCTAssertEqual(seed?.channel, .closedBeta)
     }
 
     func test_entries_sortedNewestFirst_defensively() {

@@ -13,4 +13,4 @@
 // three targets reference; BuildNumber.xcconfig stays generated and untouched.
 #include "BuildNumber.xcconfig"
 
-MARKETING_VERSION = 0.1
+MARKETING_VERSION = 0.2
