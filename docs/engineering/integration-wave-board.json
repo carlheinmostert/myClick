@@ -2320,7 +2320,7 @@
           "featureBranch": "fix/photos-permission-string",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "To test",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm",
           "tests": [
             {
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "SHIPPED TO STAGING: #963 MERGED (staging 85859e5a) 2026-07-25; dev-TestFlight deploy tag deploy-staging-2026-07-25-1 building on chm-mac-mini (run 30147962959). SB4 RESOLVED on staging: send-stream-notifications redeployed v24 (was stale v23 signing retired bucket); no code change (fix was already committed 0e7f2b3a, just never deployed); verify_jwt=false preserved; R2-signing bundle boots + returns 200 on the per-minute cron post-deploy. SB4 still owed on PROD at Mode 2 (prod HOLD). Migrations 0093-0098 on staging. Prod ext App IDs owed for Mode 2.",
+          "notes": "SHIPPED: light-table wave on staging (85859e5a); dev TestFlight build 2208 uploaded + attached to Internal group (HTTP 204), testable. SB4 done on staging (send-stream-notifications v24, R2 signer). Deploy tag deploy-staging-2026-07-25-1 kept as record. Carry-forward: SB4 + prod ext App Groups owed on PROD at Mode 2 (HOLD). Awaiting AN device-test verdicts on build 2208.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2740,7 +2740,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "125c4aec",
+      "tip": "e7e71360",
       "deviceBuild": null
     }
   ],
