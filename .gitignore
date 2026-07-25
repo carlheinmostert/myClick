@@ -86,3 +86,7 @@ __pycache__/
 
 # Xcode simulator build cache (local only)
 ios/.build-sim/
+
+# A-B rig sim-UDID dotfile (machine-local; used by C5). No tokens are ever
+# persisted to disk — mint-session.mjs prints the token hash to stdout only.
+scripts/ab-rig/.sims.env
