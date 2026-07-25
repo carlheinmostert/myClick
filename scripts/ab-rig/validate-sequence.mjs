@@ -12,11 +12,38 @@ const ACTIONS = new Set(['signIn', 'buildWorld', 'importFixture', 'openLightTabl
 const CHECKS  = new Set(['tree', 'eye']);
 const ASSERTS = new Set(['provenance', 'marker', 'pocketAbsent', 'onTableCount', 'keyVersionAdvanced']);
 
+// Closed key allow-lists per object shape, per SCHEMA.md. Any key not listed
+// here is rejected — the schema is deliberately small so a sequence file
+// cannot grow undocumented shapes over time (e.g. a stray "threshold" field).
+const DOC_KEYS    = new Set(['flow', 'description', 'resetAccounts', 'steps']);
+const STEP_KEYS   = new Set(['n', 'actor', 'action', 'expect', 'check', 'args', 'assert']);
+const ASSERT_KEYS = {
+  provenance:         new Set(['kind', 'kept', 'obscured', 'removed', 'comparator']),
+  marker:             new Set(['kind', 'faceIndex', 'subject']),
+  pocketAbsent:       new Set(['kind', 'of']),
+  onTableCount:       new Set(['kind', 'count']),
+  keyVersionAdvanced: new Set(['kind', 'from']),
+};
+
+function isPlainObject(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+// Keys present on `obj` that are not in the `allowed` set, in encounter order.
+function extraKeys(obj, allowed) {
+  return Object.keys(obj).filter(k => !allowed.has(k));
+}
+
 function validate(path) {
   const errs = [];
   let doc;
   try { doc = JSON.parse(readFileSync(path, 'utf8')); }
   catch (e) { return [`${path}: not valid JSON — ${e.message}`]; }
+
+  if (!isPlainObject(doc)) return [`${path}: top-level document must be a JSON object`];
+
+  const docExtra = extraKeys(doc, DOC_KEYS);
+  if (docExtra.length) errs.push(`unknown top-level key(s): ${docExtra.join(', ')}`);
 
   if (!FLOWS.has(doc.flow)) errs.push(`flow "${doc.flow}" not in {${[...FLOWS]}}`);
   if (typeof doc.description !== 'string' || !doc.description.trim())
@@ -26,25 +53,56 @@ function validate(path) {
   if (!Array.isArray(doc.steps) || doc.steps.length === 0)
     errs.push('steps must be a non-empty array');
 
+  // Steps that are well-formed enough to carry an (index, n) pair, for the
+  // ascending-n check below. A null/non-object entry is reported on its own
+  // and excluded here rather than crashing the rest of the walk.
+  const orderedNs = [];
+
   (doc.steps || []).forEach((s, i) => {
-    const at = `step[${i}] (n=${s && s.n})`;
+    if (!isPlainObject(s)) {
+      errs.push(`step[${i}] must be an object (got ${s === null ? 'null' : Array.isArray(s) ? 'array' : typeof s})`);
+      return;
+    }
+    const at = `step[${i}] (n=${s.n})`;
+
+    const stepExtra = extraKeys(s, STEP_KEYS);
+    if (stepExtra.length) errs.push(`${at}: unknown key(s): ${stepExtra.join(', ')}`);
+
     if (!Number.isInteger(s.n)) errs.push(`${at}: n must be an integer`);
+    else orderedNs.push({ i, n: s.n });
+
     if (!ACTORS.has(s.actor)) errs.push(`${at}: actor "${s.actor}" not in {${[...ACTORS]}}`);
     if (!ACTIONS.has(s.action)) errs.push(`${at}: action "${s.action}" not in the actions enum`);
     if (typeof s.expect !== 'string' || !s.expect.trim()) errs.push(`${at}: expect must be non-empty prose`);
     if (!CHECKS.has(s.check)) errs.push(`${at}: check "${s.check}" not in {${[...CHECKS]}}`);
-    if (s.args !== undefined && (typeof s.args !== 'object' || Array.isArray(s.args) || s.args === null))
+    if (s.args !== undefined && !isPlainObject(s.args))
       errs.push(`${at}: args, when present, must be an object`);
+
     if (s.assert !== undefined) {
-      if (typeof s.assert !== 'object' || s.assert === null) errs.push(`${at}: assert must be an object`);
-      else if (!ASSERTS.has(s.assert.kind)) errs.push(`${at}: assert.kind "${s.assert.kind}" not in the assert enum`);
-      else validateAssert(s.assert, at, errs);
+      if (s.check === 'eye')
+        errs.push(`${at}: check:"eye" steps must not carry a typed assert (eye judgements have no machine-checkable gate)`);
+
+      if (!isPlainObject(s.assert)) {
+        errs.push(`${at}: assert must be an object`);
+      } else if (!ASSERTS.has(s.assert.kind)) {
+        errs.push(`${at}: assert.kind "${s.assert.kind}" not in the assert enum`);
+      } else {
+        const allowed = ASSERT_KEYS[s.assert.kind];
+        const assertExtra = extraKeys(s.assert, allowed);
+        if (assertExtra.length) errs.push(`${at}: assert unknown key(s): ${assertExtra.join(', ')}`);
+        validateAssert(s.assert, at, errs);
+      }
     }
   });
 
-  // n values must be unique and strictly ascending — a driver runs them in file order.
-  const ns = (doc.steps || []).map(s => s.n);
-  if (ns.some((n, i) => i > 0 && !(n > ns[i - 1]))) errs.push('step n values must strictly ascend');
+  // n values must be unique and strictly ascending — a driver runs them in
+  // file order, so n is a checked label, not a sort key.
+  for (let k = 1; k < orderedNs.length; k++) {
+    const prev = orderedNs[k - 1];
+    const cur = orderedNs[k];
+    if (!(cur.n > prev.n))
+      errs.push(`step[${cur.i}] (n=${cur.n}): n must strictly ascend from the previous step's n (step[${prev.i}] n=${prev.n})`);
+  }
 
   return errs.map(e => `${path}: ${e}`);
 }
