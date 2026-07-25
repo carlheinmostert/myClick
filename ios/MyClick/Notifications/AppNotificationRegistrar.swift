@@ -78,15 +78,26 @@ final class AppNotificationRegistrar {
     }
 
     private var environment: PushTokenEnvironment {
-        // MUST match the aps-environment ENTITLEMENT baked into the build (project.yml), or APNs
-        // rejects the token with 403 BadEnvironmentKeyInToken (CFG8). Debug AND ReleaseDev (the
-        // .dev/staging TestFlight config) both ship `aps-environment=development` → Apple issues a
-        // SANDBOX token; only prod Release is `aps-environment=production`. `#if DEBUG` alone missed
-        // ReleaseDev (non-DEBUG but staging), so it mislabelled the sandbox token as "production" and
-        // every TestFlight .dev push 403'd. Gate on the SAME `DEBUG || MYCLICK_STAGING` condition
-        // SupabaseConfig uses to select the staging backend, so the reported environment tracks the
-        // entitlement across all three configs (Debug→sandbox, ReleaseDev→sandbox, Release→production).
-        #if DEBUG || MYCLICK_STAGING
+        // Which APNs environment issued this device token — it must match the endpoint the server
+        // sends to (api.sandbox.push.apple.com vs api.push.apple.com) or Apple rejects with
+        // 400 BadDeviceToken.
+        //
+        // DO NOT "fix" this to follow `APS_ENVIRONMENT` in project.yml. That trap was walked into
+        // once (CFG8, reverted here): ReleaseDev sets `APS_ENVIRONMENT: development`, which LOOKS
+        // like the .dev TestFlight build should report `.sandbox`. It must not. TestFlight builds
+        // are signed with an APP STORE distribution profile, and that profile forces
+        // `aps-environment: production` regardless of the project setting — so Apple issues a
+        // PRODUCTION token for ReleaseDev. Reporting `.sandbox` there was verified wrong on device:
+        // the sandbox endpoint answered 400 BadDeviceToken for a real TestFlight token.
+        //
+        // So the rule is simply "is this a locally-installed development build": Debug (direct
+        // install, development profile) → sandbox token; everything archived for distribution
+        // (ReleaseDev → dev TestFlight, Release → production) → production token.
+        //
+        // NOTE: a 403 BadEnvironmentKeyInToken is NOT this setting — that error is about the APNs
+        // AUTH KEY (the .p8 provider token) being restricted to the wrong environment. A
+        // Sandbox-only APNs key cannot talk to api.push.apple.com no matter what the app reports.
+        #if DEBUG
         return .sandbox
         #else
         return .production
