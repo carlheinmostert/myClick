@@ -52,6 +52,15 @@ jobs:
       # otherwise select the laptop's cert, whose private key isn't on the runner)
       # and force-regenerate the app-store profile so it includes the CI cert.
       MYCLICK_CI: "1"
+      # `xcodebuild -showBuildSettings` on this project MEASURES ~20s (it resolves the whole
+      # SwiftPM graph: Supabase, swift-crypto, swift-asn1, RecognitionKit, NotificationCryptoKit).
+      # fastlane's default is a 3s base timeout with 4 retries, which escalates 3->6->12->24s and
+      # so tops out at 24s — barely above the real cost. That is a knife-edge: the deploy passed
+      # only while the runner was idle and failed twice on build 2215 with "xcodebuild
+      # -showBuildSettings timed out after 4 retries", signing having already succeeded. Give it
+      # headroom rather than let a busy machine fail a ship.
+      FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: "180"
+      FASTLANE_XCODEBUILD_SETTINGS_RETRIES: "5"
     steps:
       - uses: actions/checkout@v4
         with:
