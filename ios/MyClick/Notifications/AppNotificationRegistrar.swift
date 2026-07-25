@@ -78,7 +78,15 @@ final class AppNotificationRegistrar {
     }
 
     private var environment: PushTokenEnvironment {
-        #if DEBUG
+        // MUST match the aps-environment ENTITLEMENT baked into the build (project.yml), or APNs
+        // rejects the token with 403 BadEnvironmentKeyInToken (CFG8). Debug AND ReleaseDev (the
+        // .dev/staging TestFlight config) both ship `aps-environment=development` → Apple issues a
+        // SANDBOX token; only prod Release is `aps-environment=production`. `#if DEBUG` alone missed
+        // ReleaseDev (non-DEBUG but staging), so it mislabelled the sandbox token as "production" and
+        // every TestFlight .dev push 403'd. Gate on the SAME `DEBUG || MYCLICK_STAGING` condition
+        // SupabaseConfig uses to select the staging backend, so the reported environment tracks the
+        // entitlement across all three configs (Debug→sandbox, ReleaseDev→sandbox, Release→production).
+        #if DEBUG || MYCLICK_STAGING
         return .sandbox
         #else
         return .production
