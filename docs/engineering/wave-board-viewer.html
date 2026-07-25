@@ -2575,7 +2575,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "SHIPPED TO STAGING: #963 MERGED (staging tip 85859e5a) 2026-07-25. Deploy tag deploy-staging-2026-07-25-1 pushed; ios-deploy.yml run 30147962959 QUEUED on chm-mac-mini (was busy). Watching to Successfully-uploaded + VALID + attached-to-Internal. Then AN device-test list. Migrations 0093-0098 already on staging. SB4 (send-stream-notifications R2 signer) still Carl-gated deploy; prod ext App IDs owed for the eventual Mode 2 prod release only.",
+          "notes": "SHIPPED TO STAGING: #963 MERGED (staging 85859e5a) 2026-07-25; dev-TestFlight deploy tag deploy-staging-2026-07-25-1 building on chm-mac-mini (run 30147962959). SB4 RESOLVED on staging: send-stream-notifications redeployed v24 (was stale v23 signing retired bucket); no code change (fix was already committed 0e7f2b3a, just never deployed); verify_jwt=false preserved; R2-signing bundle boots + returns 200 on the per-minute cron post-deploy. SB4 still owed on PROD at Mode 2 (prod HOLD). Migrations 0093-0098 on staging. Prod ext App IDs owed for Mode 2.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2934,7 +2934,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "54c8a430",
+      "tip": "125c4aec",
       "deviceBuild": null
     }
   ],
