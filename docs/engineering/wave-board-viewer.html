@@ -2575,7 +2575,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "SHIPPED 0.2 (build 2213) to dev TestFlight, attached to Internal (HTTP 204). Contains: light-table wave, CFG8 APNs env fix (TestFlight pushes were 403 BadEnvironmentKeyInToken), first released What's New entry since the v0.1 seed. SB4 done on staging (send-stream-notifications v24). Ledger records build 2212 vs actual 2213 (self-referential off-by-one; not chased). CI failures this session were machine contention (load 330 on 8 cores) not code — same commit passed in 7m49s when quiet. AWAITING: A updates to 2213, opens app once, B publishes -> A should get the notification.",
+          "notes": "CLOSED OUT 2026-07-25. Shipped 0.2 build 2217 to dev TestFlight (attached to Internal, HTTP 204) = light-table wave + CFG8 revert + deploy timeout fix. NOTIFICATIONS NOW WORK end-to-end (device-confirmed): root cause was a Sandbox-scoped APNs auth key (prod sends failed 14/14 all history) + a missing APNS_KEY_ID; CFG8 was a wrong fix and was reverted (TestFlight gets PRODUCTION tokens despite APS_ENVIRONMENT=development, because the App Store profile forces it). SB4 deployed on staging (send-stream-notifications v24). First released What's New entry since the v0.1 seed. Deploy hardened: showBuildSettings measures ~20s vs fastlane's 24s ceiling -> raised to 180s/5 retries. Prod items captured in docs/production-readiness-todo.md (on main + Library). AWAITING Carl's device tests on 2217.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2925,7 +2925,7 @@
       "integrationBranch": "staging",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3d1e239c",
+      "tip": "a6835a63",
       "deviceBuild": null
     },
     {
@@ -2934,7 +2934,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "432d0575",
+      "tip": "138b6e00",
       "deviceBuild": null
     }
   ],
