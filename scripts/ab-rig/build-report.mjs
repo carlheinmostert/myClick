@@ -25,11 +25,15 @@ function shot(label, file) {
 }
 
 function tile(cp) {
+  // cp.verdict may be missing/null/non-string on a partially-written verdicts.json
+  // (e.g. a crashed run) — fall back to UNKNOWN rather than throwing and taking
+  // down the whole report.
+  const verdict = String(cp.verdict || 'UNKNOWN');
   const notes = (cp.notes || []).map(n => `<li>${esc(n)}</li>`).join('');
-  return `<article class="tile ${esc(cp.verdict.toLowerCase())}">
+  return `<article class="tile ${esc(verdict.toLowerCase())}">
     <header><span class="n">#${esc(cp.n)}</span>
       <span class="actor">Sim ${esc(cp.actor)}</span>
-      <span class="action">${esc(cp.action)}</span>${chip(cp.verdict)}</header>
+      <span class="action">${esc(cp.action)}</span>${chip(verdict)}</header>
     <p class="expect">${esc(cp.expect)}</p>
     ${cp.detail ? `<p class="detail">${esc(cp.detail)}</p>` : ''}
     <div class="shots">${shot('A', cp.shotA)}${shot('B', cp.shotB)}</div>
@@ -37,7 +41,13 @@ function tile(cp) {
   </article>`;
 }
 
-const s = v.summary || { pass: 0, fail: 0, eye: 0, total: (v.checkpoints || []).length };
+const summaryRaw = v.summary || {};
+const s = {
+  pass: summaryRaw.pass ?? 0,
+  fail: summaryRaw.fail ?? 0,
+  eye: summaryRaw.eye ?? 0,
+  total: summaryRaw.total ?? (v.checkpoints || []).length,
+};
 const thresholdLine = (v.threshold !== undefined && v.threshold !== null)
   ? `<span class="meta">threshold (Matcher.defaultThreshold): ${esc(v.threshold)}</span>` : '';
 
