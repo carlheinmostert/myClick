@@ -664,6 +664,22 @@
       ]
     },
     {
+      "title": "Testing rigs",
+      "blurb": "How myClick's automated test rigs are driven and what their file formats mean.",
+      "items": [
+        {
+          "file": "ios/testbench/ab-rig/RUNBOOK.md",
+          "title": "A-B rig runbook",
+          "desc": "How the orchestrator drives the two-sim automated A-B testing rig — setup, per-action MCP mapping, both run modes."
+        },
+        {
+          "file": "ios/testbench/ab-rig/sequences/SCHEMA.md",
+          "title": "A-B rig sequence schema",
+          "desc": "The declarative flow-sequence file format the rig executes."
+        }
+      ]
+    },
+    {
       "title": "Legal & compliance",
       "blurb": "The compliance track — DPIA notes, and the records the school-as-controller thesis rests on.",
       "items": [
