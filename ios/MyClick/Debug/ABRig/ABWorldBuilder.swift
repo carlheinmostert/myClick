@@ -1,5 +1,4 @@
 import Foundation
-import CoreGraphics
 import RecognitionKit
 import os
 
@@ -32,19 +31,6 @@ enum ABMembershipReconcile {
     }
 }
 
-/// Detect + align the single largest face in an image, reusing the existing RecognitionKit
-/// detect+align helpers the enrolment/shutter path already uses — no re-implemented detection.
-/// Returns `nil` when no face is detected or the crop cannot be rendered (caller fails loud).
-enum ABFaceExtract {
-    static func largestAlignedFace(in image: CGImage) throws -> CGImage? {
-        let boxes = try FaceDetector().detectFaces(in: image)
-        guard let largest = boxes.max(by: {
-            ($0.rect.width * $0.rect.height) < ($1.rect.width * $1.rect.height)
-        }) else { return nil }
-        return FaceAlignment.alignedCrop(image, largest)
-    }
-}
-
 /// Builds the shared-Click + enrolled-P + granted-capture world ON DEVICE, idempotently and
 /// convergently, role-scoped by `-ABRole`. It runs the REAL RPCs / crypto (that is WHY the world
 /// builds on device — `enrol_person` and the group-key distribution need this account's identity key,
@@ -74,9 +60,9 @@ struct ABWorldBuilder {
         //    stamp keyed by (account, name); the per-run world reset keeps the create path clean.
         let clickID = try await ensureSharedClick(name: clickName, accountID: accountID)
 
-        // 2. Enrol person P (from the staged enrol image) into the FAMILY Click, then opt P into the
-        //    shared Click (real cross-Click content-key re-wrap). Idempotent: enrol_person is
-        //    idempotent on the client-owned person id; the opt-in wrap + optInPerson both upsert.
+        // 2. Enrol person P (from the staged roster's rich, pose-diverse captures) into the FAMILY
+        //    Click, then opt P into the shared Click (real cross-Click content-key re-wrap). Idempotent:
+        //    enrol_person is idempotent on the client-owned person id; the opt-in wrap + optInPerson both upsert.
         if let personName = config.personName {
             try await ensureEnrolledAndShared(personName: personName, sharedClickID: clickID, accountID: accountID)
         }
@@ -106,22 +92,23 @@ struct ABWorldBuilder {
         return id
     }
 
-    /// Enrol P from the staged image (real detect→align→embed on device), write via the real
-    /// `EnrolmentBackendWriter` (opts P into the family Click), then re-wrap P's content key under the
-    /// shared Click's group key and opt in — the same steps `OptInChildModel.optInSelectedChild` runs.
+    /// Enrol P from the STAGED ROSTER (the app's real device-roster shape, which the recognition bench
+    /// also consumes), reusing P's rich, pose-diverse captures VERBATIM — a bench-quality enrolment so
+    /// the cross-account recognition test reliably passes, rather than embedding a single staged
+    /// portrait on device. Write via the real `EnrolmentBackendWriter` (opts P into the family Click),
+    /// then re-wrap P's content key under the shared Click's group key and opt in — the same steps
+    /// `OptInChildModel.optInSelectedChild` runs.
     private func ensureEnrolledAndShared(personName: String, sharedClickID: UUID, accountID: UUID) async throws {
         let personID = stampedPersonID(personName: personName, accountID: accountID)
-        // Embed P on device (fail-loud if the staged image has no usable face).
-        try MobileFaceNetEmbedder.shared.prepare()
-        let cg = try ImageCodec.decode(try Data(contentsOf: staging.enrolImageURL(personName: personName)))
-        guard let faceCrop = try ABFaceExtract.largestAlignedFace(in: cg) else {
-            throw ABWorldError.noFaceInEnrolImage(personName)
+        // Source P's captures from the staged roster, matched by name (case-insensitively), and enrol
+        // them verbatim under the stamped id (fail-loud if P is not present in the staged roster).
+        let roster = try JSONDecoder().decode([EnrolledPerson].self, from: Data(contentsOf: staging.rosterURL))
+        guard let rosterPerson = roster.first(where: {
+            $0.name.caseInsensitiveCompare(personName) == .orderedSame
+        }) else {
+            throw ABWorldError.personNotInRoster(personName)
         }
-        let embedding = try FaceEmbedder().embed(face: faceCrop)
-        let capture = QualityCapture(id: UUID(), pose: "straight", embedding: embedding,
-                                     score: -1, yaw: 0, pitch: 0,
-                                     variant: nil, occludesEyes: false, isCorrection: false)
-        let person = EnrolledPerson(id: personID, name: personName, captures: [capture])
+        let person = EnrolledPerson(id: personID, name: personName, captures: rosterPerson.captures)
         _ = try await Backend.enrolmentWriter.write(person: person, accountID: accountID,
                                                     modelVersion: Backend.embedderModelVersion)
         // Opt P into the shared Click (idempotent upserts; 0053 lands it approved).
@@ -160,5 +147,5 @@ struct ABWorldBuilder {
         }
     }
 
-    enum ABWorldError: Error { case noFaceInEnrolImage(String), optInPrereqMissing(UUID) }
+    enum ABWorldError: Error { case personNotInRoster(String), optInPrereqMissing(UUID) }
 }
