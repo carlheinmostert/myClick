@@ -24,6 +24,9 @@ struct ABTestConfig: Equatable {
     let peerEmail: String?
     /// `-ABImportFixture <name>` → import that bundled/staged fixture through the REAL ModeBImporter.
     let importFixture: String?
+    /// `-ABRekey` present → the admin (A) sim removes the peer member and rotates+reseals the group key
+    /// after sign-in (see `ABWorldBuilder.runRekey`). A-only; the OUTCOME is asserted by B's marker flip.
+    let rekey: Bool
 
     /// Parse from the live process arguments. Returns nil (no rig) when the load-bearing pair
     /// (`-ABTestAccount` + `-ABTestTokenHash`) is absent.
@@ -48,6 +51,7 @@ struct ABTestConfig: Equatable {
             clickName: value("-ABClickName"),
             personName: value("-ABPersonName"),
             peerEmail: value("-ABPeerEmail"),
-            importFixture: value("-ABImportFixture"))
+            importFixture: value("-ABImportFixture"),
+            rekey: args.contains("-ABRekey"))
     }
 }
