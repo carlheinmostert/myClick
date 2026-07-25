@@ -359,7 +359,14 @@ final class StreamViewModelCacheTests: XCTestCase {
 
         vm.discardAllDecryptedVideos()
         XCTAssertNil(vm.decryptedVideoURL(id))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        // X71: this decrypted video was written into the on-disk video cache (auto-created here
+        // because a displayCache is present), so it is cache-owned. discard drops the in-memory URL
+        // but deliberately LEAVES the file — the video cache owns its lifecycle (shred-on-retract +
+        // size-cap sweep), and the bytes are FileProtection-protected at rest. So the cache-backed
+        // temp persists after discard, by design; only the non-cached stream-receive-*.mov temps are
+        // removed by discard.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path),
+                      "cache-backed decrypted video persists after discard — the video cache owns its lifecycle (X71)")
     }
 
     func test_nonImageNonVideoPayload_failsLoudly_insteadOfPresentingPoster() async throws {
