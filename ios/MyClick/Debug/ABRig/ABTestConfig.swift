@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// The parsed A-B rig launch configuration (DEBUG + simulator only; see `ABTestEntry`,
@@ -19,6 +20,10 @@ struct ABTestConfig: Equatable {
     /// `-ABBuildWorld` present → run the on-device world build after sign-in.
     let buildWorld: Bool
     let role: Role
+    /// `-ABClickName <name>`. WARNING: the VALUE must not end in `Rig` / `Repro` / `Probe` — see the
+    /// type doc comment above: `MyClickApp.debugRigActive` suffix-scans every launch-argument VALUE
+    /// (not just flag names) and would silently suppress the sign-in gate this rig depends on being
+    /// live. The current value ("AB Rig Click") is safe — it ends in "Click".
     let clickName: String?
     let personName: String?
     let peerEmail: String?
@@ -55,3 +60,4 @@ struct ABTestConfig: Equatable {
             rekey: args.contains("-ABRekey"))
     }
 }
+#endif

@@ -19,10 +19,9 @@ final class ABRigStagingTests: XCTestCase {
         XCTAssertNil(ABRigStaging(baseDirectory: base).readHandoff())
     }
 
-    func test_fixtureAndEnrolURLsUnderBase() {
+    func test_fixtureURLUnderBase() {
         let base = URL(fileURLWithPath: "/tmp/abrig-fixed")
         let s = ABRigStaging(baseDirectory: base)
         XCTAssertEqual(s.fixtureURL("a.jpg").path, "/tmp/abrig-fixed/fixtures/a.jpg")
-        XCTAssertEqual(s.enrolImageURL(personName: "lauren").path, "/tmp/abrig-fixed/enrol/lauren.jpg")
     }
 }

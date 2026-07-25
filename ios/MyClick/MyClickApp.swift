@@ -621,7 +621,7 @@ struct MyClickApp: App {
                         // A-B automated-testing rig (sim only): sign in from the minted token hash BEFORE the launch gate
                         // reads the session, so the gate opens as `.restoring` and provisioning dismisses it the real way.
                         if DeviceEnvironment.isSimulator, let abConfig = ABTestConfig.fromLaunchArguments() {
-                            await ABTestEntry.signInIfPresent(abConfig, session: session)
+                            await ABTestEntry.signInIfPresent(abConfig)
                         }
                         #endif
                         await session.beginLaunchGate()
