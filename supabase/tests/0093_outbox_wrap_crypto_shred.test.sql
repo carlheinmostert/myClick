@@ -57,6 +57,10 @@ begin
     v_click := public.create_click(encode('an17-click'::bytea, 'base64'), 'peer');
     select id into v_gkv from public.group_key_version where click_id = v_click and version = 1;
 
+    -- SB5 (migration 0097): publish_stream_blob now refuses unless the click has streaming
+    -- enabled. The publisher is the click admin (create_click above), so enable it before publishing.
+    perform public.set_streaming_enabled(v_click, true);
+
     v_invite := public.create_invite(v_click);
     perform pg_temp.become(v_recipient);
     perform public.join_click(v_invite);
