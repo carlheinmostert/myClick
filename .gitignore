@@ -88,5 +88,6 @@ __pycache__/
 ios/.build-sim/
 
 # A-B rig sim-UDID dotfile (machine-local; used by C5). No tokens are ever
-# persisted to disk — mint-session.mjs prints the token hash to stdout only.
+# persisted to disk — mint-session.mjs prints the bare token hash to stdout
+# only (all human-facing context goes to stderr).
 scripts/ab-rig/.sims.env

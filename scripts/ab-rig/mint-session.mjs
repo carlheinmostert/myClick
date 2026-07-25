@@ -2,15 +2,17 @@
 // Mint a short-lived magic-link token hash for ONE named test-rig account.
 // Usage: SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... \
 //        node scripts/ab-rig/mint-session.mjs <email>
-// Prints one JSON line: {"email","hashedToken","verificationType"} for the driver
-// to pass as -ABTestTokenHash. Service-role key comes from env only; nothing is
-// written to disk. Fails loud (no silent fallback) on missing env/arg or API error.
+// STDOUT carries ONLY the bare token hash (the value the driver passes as
+// -ABTestTokenHash) — nothing else, so `TOKEN=$(node mint-session.mjs <email>)`
+// yields the hash directly. All human-facing context (which email, verification
+// type, success/failure narration) goes to STDERR. Service-role key comes from
+// env only; nothing is written to disk. Fails loud (no silent fallback) on
+// missing env/arg or API error.
 //
-// The two test-rig accounts (for reference; pass the actual email as the arg,
-// sourced from AB_ACCOUNT_A_EMAIL / AB_ACCOUNT_B_EMAIL by the caller — see
-// reset-world.mjs and migration 0095, which flags these accounts is_test_rig):
-//   A: oxen_gravel0m@icloud.com
-//   B: 0.layover_pigment@icloud.com
+// Pass the actual email as the arg — the caller sources it from
+// AB_ACCOUNT_A_EMAIL / AB_ACCOUNT_B_EMAIL (the two rig accounts, which must
+// match the accounts flagged by migration 0095's is_test_rig; see
+// reset-world.mjs for the reset side of this pairing).
 const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = process.env;
 const email = process.argv[2];
 
@@ -41,4 +43,5 @@ const hashedToken = body.hashed_token ?? body.properties?.hashed_token;
 const verificationType = body.verification_type ?? body.properties?.verification_type ?? 'magiclink';
 if (!hashedToken) die(`no hashed_token in response: ${text}`);
 
-process.stdout.write(JSON.stringify({ email, hashedToken, verificationType }) + '\n');
+console.error(`mint-session: minted ${verificationType} token for ${email}`);
+process.stdout.write(hashedToken + '\n');
