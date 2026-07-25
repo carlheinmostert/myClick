@@ -42,6 +42,14 @@ struct ABWorldBuilder {
 
     func run(_ config: ABTestConfig, accountID: UUID) async {
         do {
+            // `-ABRekey` is a DEDICATED admin action, not another world-build pass: A relaunches (still
+            // carrying `-ABBuildWorld`, which is how it reaches this entry — see `ABTestEntry`) to revoke
+            // the peer and rotate the key. Branch first and return so we do NOT re-admit / re-distribute
+            // in the very run whose whole point is revocation.
+            if config.rekey {
+                try await runRekey(config, accountID: accountID)
+                return
+            }
             switch config.role {
             case .admin:  try await buildAdminWorld(config, accountID: accountID)
             case .member: try await buildMemberWorld(config, accountID: accountID)
@@ -49,6 +57,56 @@ struct ABWorldBuilder {
         } catch {
             Self.log.fault("ABWorldBuilder failed (role=\(config.role.rawValue, privacy: .public)): \(String(describing: error), privacy: .public)")
         }
+    }
+
+    // MARK: rekey (A-only revocation)
+
+    /// The `-ABRekey` admin action (reconciliation R4): remove the peer member from the shared Click and
+    /// rotate + reseal the group key, so B loses the content key and its next re-import reads P as a
+    /// stranger under the new key (forward-only revocation). The OUTCOME is asserted by B's marker flip,
+    /// not by any key-version hook here.
+    ///
+    /// REUSES the app's real admin remove-then-rotate orchestration VERBATIM — the same two calls
+    /// `ClickMembersModel.removeMember` makes: `remove_member` (the roster flip) followed by
+    /// `CryptoCore.rotateGroupKey(forClick:removedAccountID:)` (the on-device reseal engine — mint v+1,
+    /// wrap for the REMAINING members, re-wrap the roster's content keys, re-seal the names, and delete
+    /// the removed member's old wraps). NO hand-rolled crypto.
+    ///
+    /// Idempotent + admin-only: a second run (peer already removed / key already rotated) finds no peer
+    /// member and is a clean no-op; a non-admin role or a missing shared Click short-circuits with a log.
+    private func runRekey(_ config: ABTestConfig, accountID: UUID) async throws {
+        guard config.role == .admin else {
+            Self.log.info("ABWorldBuilder rekey: ignored on non-admin role (\(config.role.rawValue, privacy: .public))")
+            return
+        }
+        // Resolve the SAME shared Click the admin world build created, via its persisted stamp — never
+        // create one here (a rekey run must not mint a fresh empty Click). Nil ⇒ nothing built yet ⇒ no-op.
+        let name = config.clickName ?? "AB Shared"
+        guard let clickID = try await findSharedClickID(name: name, accountID: accountID) else {
+            Self.log.error("ABWorldBuilder rekey: no admin-owned shared Click '\(name, privacy: .public)' — nothing to rotate")
+            return
+        }
+        // The peer = the one ACTIVE member that is not self. Absent ⇒ already removed ⇒ idempotent no-op.
+        guard let peer = try await Backend.api.listClickMembers(clickID: clickID)
+            .first(where: { $0.accountID != accountID }) else {
+            Self.log.info("ABWorldBuilder rekey: no peer member to remove — already rotated / peer absent (no-op)")
+            return
+        }
+        // FLIP then ROTATE — the exact app path (`ClickMembersModel.removeMember`): drop the peer from the
+        // active roster, then rotate+reseal the group key for the remaining members via CryptoCore.
+        try await Backend.api.removeMember(clickID: clickID, accountID: peer.accountID)
+        _ = try await Backend.crypto.rotateGroupKey(forClick: clickID, removedAccountID: peer.accountID)
+        Self.log.info("ABWorldBuilder rekey: removed peer + rotated group key for click \(clickID.uuidString, privacy: .public)")
+    }
+
+    /// Resolve the admin's shared Click by the SAME stamp `ensureSharedClick` writes, WITHOUT creating
+    /// one. Returns nil when the stamp is absent or the stamped Click is no longer an admin-owned Click
+    /// of this account (so the caller no-ops instead of rotating a Click it doesn't hold).
+    private func findSharedClickID(name: String, accountID: UUID) async throws -> UUID? {
+        let key = "ab-rig.sharedClick.\(accountID.uuidString).\(name)"
+        guard let raw = UserDefaults.standard.string(forKey: key), let id = UUID(uuidString: raw) else { return nil }
+        guard try await Backend.api.listMyClicks().contains(where: { $0.clickID == id && $0.isAdmin }) else { return nil }
+        return id
     }
 
     // MARK: admin

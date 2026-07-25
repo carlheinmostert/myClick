@@ -44,4 +44,18 @@ final class ABTestConfigTests: XCTestCase {
         let c = ABTestConfig.parse(["-ABTestAccount", "A", "-ABTestTokenHash", "t"])
         XCTAssertEqual(c?.role, .member)
     }
+
+    func test_parsesRekeyFlag() {
+        // parse() still requires the load-bearing pair (account + token hash) to return non-nil, so
+        // -ABRekey rides alongside them exactly as the A-only rekey relaunch carries it.
+        let c = ABTestConfig.parse([
+            "-ABTestAccount", "A", "-ABTestTokenHash", "t",
+            "-ABRole", "admin", "-ABRekey"])
+        XCTAssertTrue(c?.rekey == true)
+    }
+
+    func test_rekeyDefaultsFalseWhenAbsent() {
+        let c = ABTestConfig.parse(["-ABTestAccount", "A", "-ABTestTokenHash", "t"])
+        XCTAssertFalse(c?.rekey == true)
+    }
 }
