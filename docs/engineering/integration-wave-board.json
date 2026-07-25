@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "SHIPPED: light-table wave on staging (85859e5a); dev TestFlight build 2208 uploaded + attached to Internal group (HTTP 204), testable. SB4 done on staging (send-stream-notifications v24, R2 signer). Deploy tag deploy-staging-2026-07-25-1 kept as record. Carry-forward: SB4 + prod ext App Groups owed on PROD at Mode 2 (HOLD). Awaiting AN device-test verdicts on build 2208.",
+          "notes": "SHIPPED 0.2 (build 2213) to dev TestFlight, attached to Internal (HTTP 204). Contains: light-table wave, CFG8 APNs env fix (TestFlight pushes were 403 BadEnvironmentKeyInToken), first released What's New entry since the v0.1 seed. SB4 done on staging (send-stream-notifications v24). Ledger records build 2212 vs actual 2213 (self-referential off-by-one; not chased). CI failures this session were machine contention (load 330 on 8 cores) not code — same commit passed in 7m49s when quiet. AWAITING: A updates to 2213, opens app once, B publishes -> A should get the notification.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2731,7 +2731,7 @@
       "integrationBranch": "staging",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "85859e5a",
+      "tip": "3d1e239c",
       "deviceBuild": null
     },
     {
@@ -2740,7 +2740,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9b3fa95e",
+      "tip": "432d0575",
       "deviceBuild": null
     }
   ],
