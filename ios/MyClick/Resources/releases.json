@@ -2,6 +2,31 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2",
+      "build": 2212,
+      "date": "2026-07-25",
+      "sha": "4d87f243fd364a82a3cda29dde2934720bbfd883",
+      "channel": "testflight",
+      "significance": "minor",
+      "headline": "Shoot, review, share",
+      "new": [
+        "Streams — share a photo with a Click, and see what they've shared with you. End-to-end encrypted: the relay holds ciphertext and never sees a face.",
+        "The Light Table — your review bench. Scrub the filmstrip, pick the key photo, paint blur on or off by hand, remove someone, then develop when you're happy with it.",
+        "A camera that grew up. Aspect and quality in one Format sheet, zoom and focus pull, a self-timer, video and Live Photos, and mic control for clips.",
+        "Clicks you can actually run. Invite with one link, admit members, choose who's allowed to photograph, and turn any child's \"appear in shared photos\" on or off.",
+        "Premises — draw the place on a map where a Click applies, so recognition only runs where you meant it to.",
+        "Sign in with a passkey. No password to forget.",
+        "A notification when someone shares to one of your Clicks.",
+        "Our signature blue, and a sign-in screen to match."
+      ],
+      "fixed": [
+        "The blur now holds all the way through develop. An earlier build could drop it after you scrubbed the key photo — that one mattered, and it is closed.",
+        "Importing from Files no longer leaves a readable copy behind inside the app.",
+        "Notifications actually arrive on test builds. Apple was rejecting every one of them because the build labelled its push environment the wrong way.",
+        "A long tail of camera, Light Table and Stream fixes — layout, gestures, playback and syncing."
+      ]
+    },
+    {
       "version": "0.1",
       "build": 355,
       "date": "2026-06-14",
