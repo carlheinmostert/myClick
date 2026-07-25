@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-24",
+    "updatedAt": "2026-07-25",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "541c97cb",
+      "tip": "fd239f19",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -2381,7 +2381,7 @@
             "count": 22,
             "building": 2
           },
-          "notes": "CONFLICT RESOLVED: integ b2a424a3 (merge of origin/staging f6560f70 into 7e42b3fa). Fastfile==staging (CFG1 infix machinery dropped, staging signing-peel authoritative); project.yml signing surface==staging, only orthogonal Version.xcconfig version-stamping differs (build# preserved via #include BuildNumber.xcconfig); dev-icon-badge auto-merged==staging. Gates: fastlane lanes clean, xcodegen clean, bundle ids distinct+nested prod+dev. Pushed integ -> #963 now MERGEABLE. Build & test (iOS sim) full suite RUNNING (run 30103084326). Next: CI green -> merge #963 -> tag deploy-staging-* -> mac-mini dev TestFlight. Migrations 0093-0098 already applied on staging; prod HOLD.",
+          "notes": "PROMOTION GREEN: #963 (integ->staging) mergeStateStatus=CLEAN, all checks pass on integ tip fd239f19. Cleared: conflict resolved (staging signing-peel authoritative, CFG1 infix dropped); runner 'iPhone 17' sim recreated (was infra fail); 2 function-redef markers (0073/0075 benign); Help contract help-pr #77 linked; SQL 0093 streaming-enabled fix; CaptureFormat XCTSkipIf; FloatingToolPill dead test deleted; StreamViewModelCache :362 X71 cache-persist fix. Migrations 0093-0098 already applied+verified on staging. AWAITING CARL: merge #963 -> tag deploy-staging-* -> mac-mini dev TestFlight.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -2740,7 +2740,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f9b91dd8",
+      "tip": "09c33626",
       "deviceBuild": null
     }
   ],
